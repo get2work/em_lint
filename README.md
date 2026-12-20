@@ -4,7 +4,7 @@
 
 ## Quick start
 
-Run [em_lint.py](em_lint.py) from anywhere and pass your entry file. It needs only Python 3.10+ and the standard library, reads source without executing EnmaScript, and does not require Perception.
+Pass your entry file to [em_lint.py](em_lint.py). The default run uses the same 20 checks, skips deep analysis, and never executes EnmaScript.
 
 ```console
 python em_lint.py main.em
@@ -39,6 +39,21 @@ python em_lint.py - < main.em
 
 The last form uses POSIX-shell redirection; `-` reads one flattened script from stdin. Use `python em_lint.py -`, not `--bundle -`.
 
+## Opt-in deep analysis
+
+```console
+python em_lint.py --deep main.em
+python em_lint.py -DDEBUG=1 -E main.em
+```
+
+`--deep` preprocesses the source before linting and adds checks for type inference, template instantiation, and overload resolution. When linting, `-D` implies `--deep`. Repeat `-D` to define more macros.
+
+`-E` only prints expanded source with `#line` markers. The second command defines `DEBUG` as `1` without running checks.
+
+Analysis is static and bounded. It instantiates supported function templates only for concrete calls it can resolve, not every possible type or runtime value. Unknown conversions and unsupported constructs may remain unresolved.
+
+`--deep --json` reports `inferred`, `instantiated`, `resolved`, and `unresolved` counts under `analysis`. A nonzero `unresolved` count alone does not cause a failing exit status.
+
 ## Command reference
 
 ```text
@@ -55,4 +70,4 @@ Exit status `0` means a complete, clean check; `1` means findings; `2` means inv
 
 ## Scope
 
-Rules cover selected syntax, lexical scope, returns, free-call arity, and documented EnmaScript and Perception API calls; API coverage is selective. The linter does not fully expand macros, infer dynamic types, instantiate every template, or reproduce overload ranking, so a clean result is an early gate rather than a replacement for compiling and testing.
+Checks cover selected syntax, lexical scope, returns, free-call arity, and some EnmaScript and Perception API calls. Neither mode covers the full language or reproduces the compiler’s behavior. A clean result does not replace compiling and testing.

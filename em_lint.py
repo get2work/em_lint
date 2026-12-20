@@ -814,7 +814,9 @@ NEXT_DECL = re.compile(r"\s*[*&]*\s*([A-Za-z_]\w*)\s*(?=$|[(;,\[{]|=(?!=))")
 # A closed template argument list can contain commas; an unmatched `<` may just be a comparison.
 DECL_DELIMITER = re.compile(r"<[\w:,*&\s<>]*>|[,;(){}\[\]]")
 LOOP_OR_CATCH = re.compile(r"\b(?:for|catch)\s*\(")
-LAMBDA_HEAD = re.compile(r"\[[\w\s&,=]*\]\s*\(")
+_LAMBDA_TYPE = r"(?:typename|class)\s+[A-Za-z_]\w*"
+LAMBDA_HEAD = re.compile(r"(?:(?<![\w)\]])|(?<=\breturn))\[(?!\s*\d)[\w\s&,=]*\]\s*"
+                         rf"(?:<\s*(?P<types>{_LAMBDA_TYPE}(?:\s*,\s*{_LAMBDA_TYPE})*)\s*>\s*)?\(")
 LAMBDA_BODY_TAIL = re.compile(r"\s*(?:mutable\s*)?(?:->\s*[\w:<>,*&\s]+)?\s*")
 # A whole, unqualified `&name` argument: not an infix &, &&, member or namespace access.
 ADDRESS_ARG = re.compile(r"[(,]\s*&\s*([A-Za-z_]\w*)\s*(?=[,)])")
@@ -1082,16 +1084,15 @@ def declared_names(unit):
                 names.add(d['name'])
                 if text[d.end():d.end() + 1] not in (':', ')'):
                     names.update(further_names(text, d.end()))
-    lambda_starts = {m.end() for m in LAMBDA_HEAD.finditer(text)}
-    for start in param_starts | lambda_starts:
+    for head, close, _, _ in lambda_definitions(text, 0, len(text)):
+        names.update(name for name, _ in lambda_parameters(text, head, close))
+    for start in param_starts:
         end = paren_end(text, start)
         if end == len(text):
             continue
         after = BODY_TAIL.match(text, end + 1).end()
         tail = text[after:after + 1]
         definition = tail == '{'
-        if not definition and start not in param_starts:
-            continue  # A subscript followed by a call is not a lambda.
         if tail == ',':
             names.update(further_names(text, after))
         # Unlike a definition, `T x(...)` can initialize a variable. Check its ambiguous pairs against known types.
@@ -1873,6 +1874,43 @@ def tables(unit, state):
     return state
 
 
+def local_lambda_shadows(text, start, end):
+    """Name -> visible intervals for direct lambda initializers in one named body."""
+    initializers = {}
+    for head, _, _, stop in lambda_definitions(text, start + 1, end):
+        after = skip_space(text, stop + 1, end)
+        if after < end and text[after] in ';,':  # `auto n = [](){...}();` binds the result, not the lambda.
+            initializers[head.start()] = after
+    if not initializers:
+        return {}
+
+    def binding(name, at):
+        equal = skip_space(text, at + len(name), end)
+        if equal < end and text[equal] == '=':
+            return initializers.get(skip_space(text, equal + 1, end))
+
+    shadows, blocks = {}, []
+    for name, at, _, close in loop_scope_declarations(text, start + 1, end, ()):
+        if begin := binding(name, at):
+            shadows.setdefault(name, []).append((begin, close))
+    for token in SEPARATOR_BRACE_OR_SEMICOLON.finditer(text, start, end + 1):
+        if token[0] == '{':
+            blocks.append([])
+        elif token[0] == '}':
+            for name, begin in blocks.pop():
+                shadows.setdefault(name, []).append((begin, token.start()))
+            if not blocks:
+                break
+        decl = PARAM_DECL.match(text, token.end(), end)
+        if not decl or not declaration_type(decl, ()):
+            continue
+        first = decl['name'], decl.start('name')
+        for name, at in (first, *further_declarations(text, decl.end())):
+            if begin := binding(name, at):
+                blocks[-1].append((name, begin))
+    return shadows
+
+
 def rule_arity(unit, state):
     """A call whose argument count matches no declaration of that name: Enma's "f() expects N argument(s), got M".
     Only a FREE function declared in the closure is checked. A name a type body also declares as a method is skipped
@@ -1880,7 +1918,7 @@ def rule_arity(unit, state):
     state = tables(unit, state)
     arity, text = state["arity"], unit.text
     host = state.get("api") or frozenset()
-    body_shadows = []
+    body_shadows, local_shadows = [], {}
     for _, _, name_at, body_start, body_end in state["bodies"]:
         params_at = text.find("(", name_at) + 1
         params = text[params_at:paren_end(text, params_at)]
@@ -1902,8 +1940,15 @@ def rule_arity(unit, state):
         if any(lo <= n <= hi for n in (got, count_args(args, True)) for lo, hi in counts):
             continue
         scopes = [scope for scope in body_shadows if scope[0] < m.start() < scope[1]]
-        if scopes and name in min(scopes, key=lambda scope: scope[1] - scope[0])[2]:
-            continue
+        if scopes:
+            start, end, params = min(scopes, key=lambda scope: scope[1] - scope[0])
+            if name in params:
+                continue
+            # Only inspect a body once it has a mismatch, never once per call.
+            if start not in local_shadows:
+                local_shadows[start] = local_lambda_shadows(text, start, end)
+            if any(a < m.start() < b for a, b in local_shadows[start].get(name, ())):
+                continue
         line = unit.line_of(m.start())
         file, where = unit.at(line)
         if (file, where, name, got) in seen:
@@ -2001,20 +2046,39 @@ def loop_scope_declarations(text, start, end, types):
     return out
 
 
+def lambda_definitions(text, start, end):
+    """Capture head, parameter close and both body braces, bounded by the enclosing scope."""
+    for head in LAMBDA_HEAD.finditer(text, start, end):
+        prev = head.start() - 1
+        while prev >= 0 and text[prev].isspace():
+            prev -= 1
+        # `table [i](...)` is a subscript, but `return [i](...)` starts a lambda.
+        if prev >= 0 and (text[prev].isalnum() or text[prev] in '_)]'):
+            keyword = prev + 1 - len('return')
+            if keyword < 0 or not word_here(text, keyword, 'return'):
+                continue
+        close = matching_bracket(text, head.end() - 1, '(', ')', end)
+        if close >= end:
+            continue
+        body = LAMBDA_BODY_TAIL.match(text, close + 1, end).end()
+        if body >= end or text[body] != '{':
+            continue
+        stop = matching_bracket(text, body, '{', '}', end)
+        if stop < end:
+            yield head, close, body, stop
+
+
+def lambda_parameters(text, head, close):
+    if head['types']:
+        yield from parameters_between(text, *head.span('types'))
+    yield from parameters_between(text, head.end(), close)
+
+
 def lambda_scope_declarations(text, start, end):
     """(name, declaration, scope-open, scope-close) for explicit lambda parameters."""
-    out = []
-    for match in LAMBDA_HEAD.finditer(text, start, end):
-        close = paren_end(text, match.end())
-        tail = LAMBDA_BODY_TAIL.match(text, close + 1).end()
-        if tail >= end or text[tail] != '{':
-            continue
-        body_end = matching_bracket(text, tail, '{', '}', end)
-        if body_end >= end:
-            continue
-        out.extend((name, at, match.start(), body_end + 1)
-                   for name, at in parameters_between(text, match.end(), close))
-    return out
+    return [(name, at, head.start(), stop + 1)
+            for head, close, _, stop in lambda_definitions(text, start, end)
+            for name, at in lambda_parameters(text, head, close)]
 
 
 def rule_scope(unit, state):
@@ -2233,15 +2297,7 @@ def block_fallthrough(text, start, end, depth=0):
 
 def lambda_ranges(text, start, end):
     """Bodies whose returns belong to a lambda, not to the containing named function."""
-    out = []
-    for m in LAMBDA_HEAD.finditer(text, start, end):
-        close = paren_end(text, m.end())
-        tail = LAMBDA_BODY_TAIL.match(text, close + 1).end()
-        if tail >= end or text[tail] != '{':
-            continue
-        stop = matching_bracket(text, tail, '{', '}', end)
-        out.append((tail, stop))
-    return out
+    return [(body, stop) for _, _, body, stop in lambda_definitions(text, start, end)]
 
 
 def rule_return(unit, state):
@@ -3803,7 +3859,1327 @@ def check_api_arity(unit, state):
         seen.add(key)
         yield file, line, _api_message(display, ranges, got_lo, got_hi)
 
-# ---- portable input assembly -----------------------------------------------
+# ---- macro definitions and expansion ----------------------------------------
+
+# ---- preprocessing tokens and macro expansion ----------------------------
+
+_ppm_id = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+_ppm_space = re.compile(r"[ \t\v\f\r\n]+")
+_ppm_digits = re.compile(r"[A-Za-z_0-9.]+")
+_ppm_raw = re.compile(r'(?:u8|[uUL])?R"')
+_ppm_quote = re.compile(r'''(?:u8|[uUL])?["']''')
+_ppm_ops = frozenset("""
+    ... <=> <<= >>= ->* ## :: .* -> => ++ -- && || == != <= >= << >>
+    += -= *= /= %= &= |= ^=
+""".split())
+_ppm_builtins = frozenset(('__LINE__', '__FILE__', '__COUNTER__', '__DATE__', '__TIME__'))
+_ppm_variadic = ('__VA_ARGS__', '__VA_OPT__')
+_ppm_input_limit = 8 << 20
+_ppm_token_limit = 1_000_000
+_ppm_output_limit = 8 << 20
+
+
+class _PPMError(ValueError):
+    def __init__(self, message, line=None):
+        super().__init__(message)
+        self.line = line
+
+
+@dataclass(slots=True)
+class _PPMToken:
+    text: str
+    gap: str
+    line: int
+    hide: frozenset = frozenset()
+
+
+def _ppm_end(text, i, line):
+    """Longest preprocessing token. In particular 1w and 0xe+1 are indivisible."""
+    c = text[i]
+    n = len(text)
+    if c in 'LuUR\'"':
+        raw = _ppm_raw.match(text, i)
+        quote = _ppm_quote.match(text, i)
+        if raw:
+            start = raw.end()
+            opening = text.find('(', start, start + 17)
+            if opening < 0 or any(ch in ' )\\\t\r\n\v\f"' for ch in text[start:opening]):
+                raise _PPMError('malformed raw string literal', line)
+            closing = ')' + text[start:opening] + '"'
+            end = text.find(closing, opening + 1)
+            if end < 0:
+                raise _PPMError('unterminated raw string literal', line)
+            end += len(closing)
+        elif quote:
+            end = quote.end()
+            delim = text[end - 1]
+            while end < n and text[end] != delim:
+                if text[end] == '\\':
+                    end += 1
+                if end >= n or text[end] in '\r\n':
+                    break
+                end += 1
+            if end >= n or text[end] != delim:
+                raise _PPMError('unterminated string or character literal', line)
+            end += 1
+        if raw or quote:
+            if end < n and text[end] == '_':
+                return _ppm_id.match(text, end).end()
+            return end
+    m = _ppm_id.match(text, i)
+    if m:
+        return m.end()
+    if '0' <= c <= '9' or (c == '.' and i + 1 < n and '0' <= text[i + 1] <= '9'):
+        end = i
+        while end < n:
+            m = _ppm_digits.match(text, end)
+            if not m:
+                break
+            end = m.end()
+            if end < n and text[end] in '+-' and text[end - 1] in 'eEpP':
+                end += 1
+            elif (end + 1 < n and text[end] == "'" and text[end + 1].isascii()
+                  and (text[end + 1].isalnum() or text[end + 1] == '_')):
+                end += 1
+            else:
+                break
+        return end
+    if i + 3 <= n and text[i:i+3] in _ppm_ops:
+        return i + 3
+    if i + 2 <= n and text[i:i+2] in _ppm_ops:
+        return i + 2
+    return i + 1
+
+
+def _ppm_scan(text, line, limit=_ppm_token_limit, *, splices=()):
+    if len(text) + len(splices) > _ppm_input_limit:
+        raise _PPMError('macro input size limit exceeded', line)
+    tokens = []
+    i = cut = 0
+    while True:
+        start = i
+        comments = False
+        while i < len(text):
+            ws = _ppm_space.match(text, i)
+            if ws:
+                i = ws.end()
+            elif text.startswith('//', i):
+                comments = True
+                end = text.find('\n', i + 2)
+                i = len(text) if end == -1 else end
+            elif text.startswith('/*', i):
+                comments = True
+                end = text.find('*/', i + 2)
+                if end < 0:
+                    raise _PPMError('unterminated block comment', line + text.count('\n', start, i))
+                i = end + 2
+            else:
+                break
+        gap = text[start:i]
+        lines = gap.count('\n')
+        line += lines
+        if comments:
+            gap = '\n' * lines if lines else ' '
+        if i == len(text):
+            return tokens, gap
+        # Cuts are zero-width: a token straddling one belongs to its first line.
+        while cut < len(splices) and splices[cut] <= i:
+            line += 1
+            cut += 1
+        if len(tokens) >= limit:
+            raise _PPMError('macro token limit exceeded', line)
+        end = _ppm_end(text, i, line)
+        word = text[i:end]
+        tokens.append(_PPMToken(word, gap, line))
+        line += word.count('\n')
+        i = end
+
+
+# Literal conversion is *after* expansion: X(CAT(1,w)) can stringize 1w.
+_ppm_number = re.compile(
+    r"(?:(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[0-7]*|[1-9][0-9]*)"
+    r"(?:[uU](?:[lL]{1,2})?|[lL]{1,2}[uU]?)?"
+    r"|(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?[fFlL]?"
+    r"|[0-9]+[eE][-+]?[0-9]+[fFlL]?|[0-9]+[fF]"
+    r"|0[xX](?:[a-fA-F0-9]+(?:\.[a-fA-F0-9]*)?|\.[a-fA-F0-9]+)[pP][-+]?[0-9]+[fFlL]?)"
+    r"(?:_[a-zA-Z_0-9]+)?")
+
+
+def _ppm_is_number(s):
+    return '0' <= s[0] <= '9' or (s[0] == '.' and len(s) > 1 and '0' <= s[1] <= '9')
+
+
+def _ppm_validate(t):
+    s = t.text
+    if _ppm_is_number(s):
+        if "'" in s:
+            digits = '0123456789abcdefABCDEF' if s.startswith(('0x', '0X')) else '0123456789'
+            for i, c in enumerate(s):
+                if c == "'" and (s[i-1] not in digits or i+1 == len(s) or s[i+1] not in digits):
+                    raise _PPMError(f'invalid number: {s[:60]}', t.line)
+            s = s.replace("'", '')
+        if not _ppm_number.fullmatch(s):
+            raise _PPMError(f'invalid number: {s[:60]}', t.line)
+    elif len(s) == 1 and s not in '_(){}[];:,.?~+-*/%&|^!<>=#' and not (s.isascii() and s.isalpha()):
+        raise _PPMError(f'invalid token: {s!r}', t.line)
+    elif s in _ppm_variadic:
+        raise _PPMError(f'{s} outside a variadic macro', t.line)
+
+
+def _ppm_separator(left, right):
+    # Never re-lex the whole prefix. Only the left token can grow at a join.
+    first = right[0]
+    if left == '/' and first in '/*':
+        return True
+    if len(left) <= 2 and (left + first in _ppm_ops or left + right[:2] in _ppm_ops):
+        return True
+    if _ppm_is_number(left):
+        return first.isalnum() or first in "_.'" or (first in '+-' and left[-1] in 'eEpP')
+    if left == '.' and first.isdigit():
+        return True
+    if left[-1].isalnum() or left[-1] == '_':
+        return (first.isalnum() or first == '_' or
+                (first in "\"'" and left in ('L', 'u', 'U', 'u8', *RAW_PREFIXES)))
+    return left[-1] in "\"'" and first == '_'
+
+
+def _ppm_render(tokens, tail, line, last, header):
+    parts = []
+    size = 0
+    prev = ''
+    dots = 0
+    end = last - tail.count('\n')
+    for t in tokens:
+        if not header:
+            _ppm_validate(t)
+        gap = t.gap
+        # Duplicated/reordered arguments must not shift later diagnostics.
+        # A computed directive operand stays on one logical line.
+        needed = gap.count('\n') if header else max(0, t.line - line)
+        if gap.count('\n') != needed:
+            if needed:
+                gap = '\n' * needed + gap.rpartition('\n')[2]
+            else:
+                gap = ' '
+        word = t.text
+        breaks = word.count('\n')
+        if breaks and (t.line < line or t.line + breaks > end):
+            # A repeated raw literal has no second source span. Quote that copy
+            # only here, after all stringizing has used its original spelling.
+            head = word.index('R"')
+            opening = word.index('(', head + 2)
+            close = word.rindex('"')
+            content = word[opening+1:close - (opening - head - 1)]
+            word = word[:head] + json.dumps(content, ensure_ascii=False) + word[close+1:]
+            breaks = 0
+        if not gap and prev and (_ppm_separator(prev, word) or (dots == 2 and word[0] == '.')):
+            gap = ' '
+        dots = (1 if gap else dots + 1) if word == '.' else 0
+        size += len(gap) + len(word)
+        if size > _ppm_output_limit:
+            raise _PPMError('macro output size limit exceeded', t.line)
+        parts.extend((gap, word))
+        line += needed + breaks
+        prev = word
+    missing = end - line
+    if missing < 0:
+        raise _PPMError('macro duplicates a multiline literal beyond its source lines', last)
+    if size + missing + len(tail) > _ppm_output_limit:
+        raise _PPMError('macro output size limit exceeded', last)
+    parts.extend(('\n' * missing, tail))
+    return ''.join(parts)
+
+
+def _ppm_params(tokens):
+    params = {}
+    i = 2
+    if i < len(tokens) and tokens[i].text == ')':
+        return params, i + 1
+    while i < len(tokens):
+        word = tokens[i].text
+        if word == '...':
+            if i + 1 >= len(tokens) or tokens[i+1].text != ')':
+                raise _PPMError('... must be the last macro parameter')
+            params['__VA_ARGS__'] = len(params)
+            return params, i + 2
+        if not _ppm_id.fullmatch(word) or word in _ppm_variadic:
+            raise _PPMError('expected macro parameter name or ...')
+        if word in params:
+            raise _PPMError(f'duplicate macro parameter {word[:60]!r}')
+        params[word] = len(params)
+        i += 1
+        if i < len(tokens):
+            if tokens[i].text == ')':
+                return params, i + 1
+            if tokens[i].text != ',':
+                raise _PPMError('expected comma or ) in macro parameter list')
+            i += 1
+    raise _PPMError('unterminated macro parameter list')
+
+
+class _PPMDefinition:
+    def __init__(self, tokens):
+        self.function = len(tokens) > 1 and tokens[1].text == '(' and not tokens[1].gap
+        self.params, start = _ppm_params(tokens) if self.function else ({}, 1)
+        self.variadic = '__VA_ARGS__' in self.params
+        self.body = tokens[start:]
+        self.body_size = sum(len(t.text) + len(t.gap) for t in self.body)
+        self.options = {}
+        self._check(0, len(self.body), False)
+        self.signature = (self.function, len(self.params), self.variadic,
+                          tuple((self.params.get(t.text, t.text), bool(i and t.gap))
+                                for i, t in enumerate(self.body)))
+
+    def _check(self, start, stop, optional):
+        i = start
+        while i < stop:
+            word = self.body[i].text
+            nxt = self.body[i+1].text if i + 1 < stop else None
+            if word == '##' and (i == start or nxt in (None, '##')):
+                raise _PPMError('## requires two operands')
+            if word == '#' and self.function and nxt not in self.params and nxt != '__VA_OPT__':
+                raise _PPMError('# must be followed by a macro parameter')
+            if word in _ppm_variadic and not self.variadic:
+                raise _PPMError(f'{word} requires a variadic macro')
+            if word == '__VA_OPT__':
+                if optional:
+                    raise _PPMError('nested __VA_OPT__ is not allowed')
+                if nxt != '(':
+                    raise _PPMError('expected ( after __VA_OPT__')
+                depth = 1
+                for end in range(i + 2, stop):
+                    s = self.body[end].text
+                    depth += (s == '(') - (s == ')')
+                    if not depth:
+                        break
+                else:
+                    raise _PPMError('unterminated __VA_OPT__')
+                self._check(i + 2, end, True)
+                self.options[i] = end
+                i = end
+            i += 1
+
+
+class _PPMExpansion:
+    """One queue per argument prescan; replacement lists rejoin the same queue."""
+    def __init__(self, macros, filename):
+        self.macros = macros
+        filename = str(filename)
+        if len(filename) > _ppm_input_limit:
+            raise _PPMError('macro filename size limit exceeded')
+        self.filename = filename
+        self.file = None
+        self.counter = macros._counter
+        self.work = self.start_work = min(macros._work, 3_000_000)
+        self.chars = self.start_chars = min(macros._chars, 32 << 20)
+
+    def _charge(self, line, work, chars=0):
+        # Include discarded intermediate lists, repeated pastes and hideset copies.
+        self.work -= work
+        self.chars -= chars
+        if self.work < 0 or self.chars < 0:
+            raise _PPMError('macro expansion work limit exceeded', line)
+
+    def _args(self, queue, call, macro):
+        queue.popleft()  # (
+        args = [[]]
+        depth = 0
+        while queue:
+            t = queue.popleft()
+            self._charge(call.line, 1)
+            if t.text == '#' and '\n' in t.gap and queue and queue[0].text == 'include':
+                raise _PPMError('#include inside macro arguments', t.line)
+            if t.text == ')' and not depth:
+                if not macro.params and args == [[]]:
+                    args.clear()
+                if macro.variadic and len(args) == len(macro.params) - 1:
+                    args.append([])
+                if len(args) != len(macro.params):
+                    raise _PPMError(f'wrong argument count for macro {call.text[:60]!r}', call.line)
+                return args, t
+            if t.text == ',' and not depth and not (macro.variadic and len(args) == len(macro.params)):
+                if len(args) >= len(macro.params):
+                    raise _PPMError(f'too many arguments for macro {call.text[:60]!r}', call.line)
+                args.append([])
+            else:
+                depth += (t.text == '(') - (t.text == ')')
+                args[-1].append(t)
+        raise _PPMError(f'unterminated call to macro {call.text[:60]!r}', call.line)
+
+    def _stringize(self, tokens, line):
+        parts = []
+        for t in tokens:
+            s = t.text
+            self._charge(line, 1, 2 * len(s) + 1)
+            if parts and t.gap:
+                parts.append(' ')
+            # Escape literal spellings, but a standalone backslash starts an escape.
+            if '"' in s or ("'" in s and not _ppm_is_number(s)):
+                s = s.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+            parts.append(s)
+        quoted = '"' + ''.join(parts) + '"'
+        if _ppm_end(quoted, 0, line) != len(quoted):
+            raise _PPMError('invalid stringized macro argument', line)
+        return quoted
+
+    def _paste(self, left, right, line):
+        if not right.text:
+            return left
+        if not left.text:
+            return _PPMToken(right.text, left.gap, right.line, right.hide)
+        self._charge(line, 1, len(left.text) + len(right.text))
+        word = left.text + right.text
+        if _ppm_end(word, 0, line) != len(word):
+            raise _PPMError(f'## does not form a single token: {word[:60]!r}', line)
+        return _PPMToken(word, left.gap, left.line, left.hide & right.hide)
+
+    def _expanded(self, index, raw, cache, depth):
+        if index not in cache:
+            cache[index] = self.scan(raw[index], depth + 1)
+        return cache[index]
+
+    def _replace(self, macro, line, raw, cache, depth, start, stop):
+        # Only ## in the definition is an operator. Empty operands are placemarkers
+        # until the whole paste chain has been processed.
+        body = macro.body
+        result = []
+        i = start
+        while i < stop:
+            self._charge(line, 1)
+            paste = body[i].text == '##'
+            if paste:
+                i += 1
+            gap = body[i].gap
+            stringify = macro.function and body[i].text == '#'
+            if stringify:
+                i += 1
+            word = body[i].text
+            if word == '__VA_OPT__':
+                end = macro.options[i]
+                part = []
+                if self._expanded(macro.params['__VA_ARGS__'], raw, cache, depth):
+                    part = self._replace(macro, line, raw, cache, depth, i+2, end)
+                i = end
+            elif word in macro.params:
+                index = macro.params[word]
+                if stringify or paste or (i + 1 < stop and body[i+1].text == '##'):
+                    part = raw[index]
+                else:
+                    part = self._expanded(index, raw, cache, depth)
+            else:
+                part = [_PPMToken(word, gap, line)]
+            if stringify:
+                part = [_PPMToken(self._stringize(part, line), gap, line)]
+            self._charge(line, len(part))
+            if part:
+                t = part[0]
+                first = _PPMToken(t.text, gap, t.line, t.hide)
+            else:
+                first = _PPMToken('', gap, line)
+            if paste:
+                result[-1] = self._paste(result[-1], first, line)
+            else:
+                result.append(first)
+            if len(part) > 1:
+                result.extend(part[1:])
+            i += 1
+        return [t for t in result if t.text]
+
+    def scan(self, tokens, depth=0):
+        if depth > 96:
+            raise _PPMError('macro argument nesting limit exceeded', tokens[0].line if tokens else None)
+        queue = deque(tokens)
+        result = []
+        carry = ''
+        while queue:
+            t = queue.popleft()
+            word = t.text
+            if carry:
+                if not t.gap:
+                    t = _PPMToken(word, carry, t.line, t.hide)
+                carry = ''
+            if word in self.macros._special:
+                if word == '__COUNTER__':
+                    value = str(self.counter)
+                    self.counter += 1
+                elif word == '__LINE__':
+                    value = str(t.line)
+                elif word == '__FILE__':
+                    if self.file is None:
+                        self.file = json.dumps(self.filename, ensure_ascii=False)
+                    value = self.file
+                else:
+                    value = self.macros._special[word]
+                self._charge(t.line, 1, len(value))
+                result.append(_PPMToken(value, t.gap, t.line))
+                continue
+            macro = self.macros._defs.get(word)
+            if (macro is None or word in t.hide or
+                    (macro.function and (not queue or queue[0].text != '('))):
+                result.append(t)
+                continue
+            raw, close = self._args(queue, t, macro) if macro.function else ([], t)
+            # Only names hidden at both ends of a call are hidden throughout it.
+            hide = (t.hide & close.hide) | {word}
+            if len(hide) > 256:
+                raise _PPMError('macro rescan depth limit exceeded', t.line)
+            self._charge(t.line, 1, macro.body_size)
+            replacement = self._replace(macro, t.line, raw, {}, depth, 0, len(macro.body))
+            if not replacement:
+                carry = t.gap
+            for i in reversed(range(len(replacement))):
+                item = replacement[i]
+                gap = item.gap if i else t.gap
+                self._charge(t.line, 1 + len(hide) + len(item.hide), len(item.text) + len(gap))
+                hidden = item.hide | hide if item.hide else hide
+                queue.appendleft(_PPMToken(item.text, gap, item.line, hidden))
+        return result
+
+
+class _PPMacros:
+    """Per translation unit. The directive reader supplies logical lines and defaults."""
+    def __init__(self):
+        self._defs = {}
+        self._counter = 0
+        self._definition_budget = 24 << 20
+        self._work = 24_000_000
+        self._chars = 128 << 20
+        now = time.localtime()
+        month = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[now.tm_mon - 1]
+        self._special = dict.fromkeys(_ppm_builtins)
+        self._special['__DATE__'] = f'"{month} {now.tm_mday:2} {now.tm_year:04}"'
+        self._special['__TIME__'] = f'"{now.tm_hour:02}:{now.tm_min:02}:{now.tm_sec:02}"'
+
+    def defined(self, name):
+        return name in self._special or name in self._defs
+
+    def undef(self, name):
+        name = name.strip(' \t\v\f\r\n')
+        if not _ppm_id.fullmatch(name) or name in _ppm_variadic:
+            raise _PPMError('expected one macro name after #undef')
+        self._special.pop(name, None)
+        self._defs.pop(name, None)
+
+    def define(self, text, *, line=1, splices=()):
+        tokens, _ = _ppm_scan(text, line, 65_536, splices=splices)
+        if not tokens or not _ppm_id.fullmatch(tokens[0].text) or tokens[0].text in _ppm_variadic:
+            raise _PPMError('expected macro name after #define')
+        if any('\n' in t.gap for t in tokens):
+            raise _PPMError('expected one logical #define line')
+        name = tokens[0].text
+        macro = _PPMDefinition(tokens)
+        old = self._defs.get(name)
+        if name in self._special or (old is not None and old.signature != macro.signature):
+            raise _PPMError(f'incompatible redefinition of macro {name[:60]!r}')
+        if old is None:
+            cost = 256 + 64 * len(tokens) + len(text)
+            if cost > self._definition_budget:
+                raise _PPMError('macro definition budget exceeded')
+            self._definition_budget -= cost
+            self._defs[name] = macro
+
+    def expand(self, text, filename, line, *, header=False, splices=()):
+        """Splices are ordered offsets in the joined text, not token separators."""
+        tokens, tail = _ppm_scan(text, line, splices=splices)
+        run = _PPMExpansion(self, filename)
+        try:
+            result = run.scan(tokens)
+        except RecursionError:
+            raise _PPMError('macro argument nesting limit exceeded', line) from None
+        finally:
+            self._work -= run.start_work - run.work
+            self._chars -= run.start_chars - run.chars
+        last = line + text.count('\n') + (0 if header else len(splices))
+        expanded = _ppm_render(result, tail, line, last, header)
+        self._counter = run.counter
+        return expanded
+
+# ---- conditional expressions ------------------------------------------------
+
+# Conditional expressions and hosted standard-library limits.
+def _pp_predefines() -> dict[str, str]:
+    limits = {
+        "__STDC_HOSTED__": "1", "CHAR_BIT": "8", "MB_LEN_MAX": "5",
+        "CHAR_MIN": "(-128)", "CHAR_MAX": "127", "SCHAR_MIN": "(-128)", "SCHAR_MAX": "127",
+        "UCHAR_MAX": "255", "SHRT_MIN": "(-32768)", "SHRT_MAX": "32767", "USHRT_MAX": "65535",
+        "WCHAR_MIN": "0", "WCHAR_MAX": "65535", "BOOL_WIDTH": "1",
+        "FLT_RADIX": "2", "FLT_ROUNDS": "1", "FLT_EVAL_METHOD": "0", "DECIMAL_DIG": "17",
+    }
+    for names, width in (("CHAR SCHAR UCHAR", 8), ("SHRT USHRT WCHAR", 16),
+                         ("INT UINT LONG ULONG", 32), ("LLONG ULLONG PTRDIFF SIZE", 64)):
+        for name in names.split():
+            limits[name + "_WIDTH"] = str(width)
+    # Writing the magnitude of the signed minimum directly would make it unsigned.
+    for name, unsigned, width in (("INT", "UINT", 32), ("LONG", "ULONG", 32),
+                                  ("LLONG", "ULLONG", 64), ("PTRDIFF", "SIZE", 64)):
+        suffix = "LL" if width == 64 else ""
+        high = str((1 << (width - 1)) - 1) + suffix
+        limits[name + "_MIN"] = f"(-{high} - 1)"
+        limits[name + "_MAX"] = high
+        limits[unsigned + "_MAX"] = str((1 << width) - 1) + "U" + suffix
+    suffixes = "DECIMAL_DIG DIG MANT_DIG MIN_EXP MIN_10_EXP MAX_EXP MAX_10_EXP HAS_SUBNORM MIN TRUE_MIN MAX EPSILON"
+    single = "9 6 24 (-125) (-37) 128 38 1 0x1p-126f 0x1p-149f 0x1.fffffep+127f 0x1p-23f"
+    double = "17 15 53 (-1021) (-307) 1024 308 1 0x1p-1022 0x1p-1074 0x1.fffffffffffffp+1023 0x1p-52"
+    for prefix, values in (("FLT_", single), ("DBL_", double), ("LDBL_", double)):
+        for suffix, value in zip(suffixes.split(), values.split(), strict=True):
+            limits[prefix + suffix] = value
+    return limits
+
+
+_PPI_MAX_CHARS = 65536
+_PPI_MAX_DEPTH = 2048
+_PPI_MASK = (1 << 64) - 1
+_PPI_TOKEN = re.compile(
+    r'''[ \t\v\f\r\n]+|(?:u8|[uUL])?R"([^"\s()\\]{0,16})\(|L?"(?:[^"\\\r\n]|\\.)*"'''
+    r"|L?'(?:[^'\\\r\n]|\\.)*'|[A-Za-z_][A-Za-z_0-9]*"
+    r"|\.?[0-9](?:[eEpP][+-]|[A-Za-z0-9_'.])*"
+    r"|&&|\|\||==|!=|<=|>=|<<|>>|\+\+|--|.", re.DOTALL)
+_PPI_INTEGER = re.compile(
+    r"(0[xX][0-9a-fA-F](?:'?[0-9a-fA-F])*|0[bB][01](?:'?[01])*|0(?:'?[0-7])*|[1-9](?:'?[0-9])*)"
+    r"([uU](?:ll|LL|[lL])?|(?:ll|LL|[lL])[uU]?)?")
+_PPI_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11,
+                "0": 0, "\\": 92, "'": 39, '"': 34, "?": 63}
+_PPI_PRIORITY = {
+    "(": 0, "?": 0, ":": 1, "||": 2, "&&": 3, "|": 4, "^": 5, "&": 6,
+    "==": 7, "!=": 7, "<": 8, "<=": 8, ">": 8, ">=": 8, "<<": 9, ">>": 9,
+    "+": 10, "-": 10, "*": 11, "/": 11, "%": 11,
+}
+
+
+def _ppi_tokens(text):
+    end = 0
+    while end < len(text):
+        match = _PPI_TOKEN.match(text, end)
+        token, end = match[0], match.end()
+        if match[1] is not None:
+            closing = ')' + match[1] + '"'
+            stop = text.find(closing, end)
+            if stop == -1:
+                raise ValueError("unterminated raw string in #if")
+            end = stop + len(closing)
+            token = text[match.start():end]
+        elif token in ("'", '"'):
+            raise ValueError("unterminated character or string literal in #if")
+        if token[0] not in " \t\v\f\r\n":
+            yield match.start(), token
+
+
+def _ppi_defined(text, macros):
+    # Resolve only the operator, never its operand's expansion or text inside literals.
+    if "defined" not in text:
+        return text
+    parts, start = [], 0
+    tokens = _ppi_tokens(text)
+    for pos, token in tokens:
+        if token != "defined":
+            continue
+        parts.append(text[start:pos])
+        at, name = next(tokens, (0, ""))
+        parens = name == "("
+        if parens:
+            at, name = next(tokens, (0, ""))
+        if not (name.isascii() and name.isidentifier()):
+            raise ValueError("expected a macro name after defined in #if")
+        start = at + len(name)
+        if parens:
+            at, close = next(tokens, (0, ""))
+            if close != ")":
+                raise ValueError("expected ')' after defined macro name in #if")
+            start = at + 1
+        parts.append(" 1 " if macros.defined(name) else " 0 ")
+    parts.append(text[start:])
+    return "".join(parts)
+
+
+def _ppi_number(token):
+    match = _PPI_INTEGER.fullmatch(token)
+    if not match:
+        if "." in token or re.search("[pP]" if token.lower().startswith("0x") else "[eE]", token):
+            raise ValueError(f"floating-point literal not allowed in #if: {token[:40]!r}")
+        raise ValueError(f"invalid integer literal in #if: {token[:40]!r}")
+    digits = match[1].replace("'", "").lower()
+    if digits.startswith(("0x", "0b")):
+        base, digits = (16 if digits[1] == "x" else 2), digits[2:]
+    else:
+        base = 8 if digits.startswith("0") else 10
+    digits = digits.lstrip("0") or "0"
+    if len(digits) > 64 or (value := int(digits, base)) > _PPI_MASK:
+        raise ValueError("integer literal exceeds 64 bits in #if")
+    return value, value >= (1 << 63) or "u" in (match[2] or "").lower()
+
+
+def _ppi_char(token):
+    wide = token.startswith("L")
+    body = token[2 if wide else 1:-1]
+    if len(body) == 1 and (wide or body.isascii()):
+        value = ord(body)
+    elif len(body) == 2 and body[0] == "\\" and body[1] in _PPI_ESCAPES:
+        value = _PPI_ESCAPES[body[1]]
+    elif re.fullmatch(r"\\x[0-9a-fA-F]+", body):
+        value = int(body[2:], 16)
+    else:
+        raise ValueError(f"invalid character constant in #if: {token[:40]!r}")
+    if value > (65535 if wide else 255):
+        raise ValueError("character constant out of range in #if")
+    return value - 256 if not wide and value >= 128 else value, False
+
+
+def _ppi_wrap(value, unsigned):
+    value &= _PPI_MASK
+    if not unsigned and value >= (1 << 63):
+        value -= 1 << 64
+    return value, unsigned
+
+
+def _ppi_apply(op, left, right, live):
+    b, ub = right
+    # Untaken arms still contribute signedness to the result of '?:'.
+    if op == ":":
+        condition, (a, ua) = left
+        return _ppi_wrap(a if condition else b, ua or ub)
+    if left is None:
+        if op == "!":
+            return int(not b), False
+        return _ppi_wrap(-b if op == "-" else ~b if op == "~" else b, ub)
+    a, ua = left
+    # Shifts keep the left operand's type; the count never promotes it.
+    if op in ("<<", ">>"):
+        if not live:
+            return 0, ua
+        if not 0 <= b <= 63:
+            raise ValueError("shift count outside 0..63 in #if")
+        return _ppi_wrap(a << b if op == "<<" else a >> b, ua)
+    unsigned = ua or ub
+    if not live:
+        return 0, unsigned and op not in ("&&", "||", "==", "!=", "<", "<=", ">", ">=")
+    if unsigned:
+        a, b = a & _PPI_MASK, b & _PPI_MASK
+    match op:
+        case "&&": return int(bool(a and b)), False
+        case "||": return int(bool(a or b)), False
+        case "==": return int(a == b), False
+        case "!=": return int(a != b), False
+        case "<": return int(a < b), False
+        case "<=": return int(a <= b), False
+        case ">": return int(a > b), False
+        case ">=": return int(a >= b), False
+        case "+": value = a + b
+        case "-": value = a - b
+        case "*": value = a * b
+        case "&": value = a & b
+        case "|": value = a | b
+        case "^": value = a ^ b
+        case "/" | "%":
+            if not b:
+                raise ValueError("division by zero in #if" if op == "/" else "modulo by zero in #if")
+            quotient = abs(a) // abs(b)
+            if (a < 0) != (b < 0):
+                quotient = -quotient
+            value = quotient if op == "/" else a - quotient * b
+        case _:
+            raise ValueError(f"invalid #if operator: {op!r}")
+    return _ppi_wrap(value, unsigned)
+
+
+def _pp_condition(expr, macros, filename, line) -> bool:
+    if len(expr) > _PPI_MAX_CHARS:
+        raise ValueError(f"#if expression exceeds {_PPI_MAX_CHARS} characters")
+    text = macros.expand(_ppi_defined(expr, macros), filename, line)
+    if len(text) > _PPI_MAX_CHARS:
+        raise ValueError(f"expanded #if expression exceeds {_PPI_MAX_CHARS} characters")
+    # Each pending operator saves the active branch and its left operand.
+    # Use an explicit stack: the #if nesting limit exceeds Python's recursion limit.
+    pending, depth, live, current = [], 0, True, None
+    tokens = _ppi_tokens(_ppi_defined(text, macros))
+    while True:
+        pos, token = next(tokens, (len(text), ""))
+        if current is None:
+            if not token:
+                raise ValueError("expected operand at end of #if expression")
+            if token in ("(", "+", "-", "!", "~"):
+                pending.append((token, live, None))
+                depth += 1
+            elif token.startswith(("'", "L'")):
+                current = _ppi_char(token)
+            elif token[0] in "0123456789.":
+                current = _ppi_number(token)
+            elif token.isascii() and token.isidentifier():
+                current = int(token == "true"), False
+            else:
+                raise ValueError(f"expected #if operand at column {pos + 1}, got {token[:40]!r}")
+        else:
+            if token == "(" or (token not in _PPI_PRIORITY and token not in ("", ")")):
+                raise ValueError(f"unexpected token in #if at column {pos + 1}: {token[:40]!r}")
+            # '?' associates to the right; ')' and ':' reduce to the nearest opener.
+            priority = 2 if token == "?" else _PPI_PRIORITY.get(token, 1)
+            while pending:
+                op, outer, left = pending[-1]
+                if op in ("(", "?") or (left is not None and _PPI_PRIORITY[op] < priority):
+                    break
+                pending.pop()
+                if left is None or op == ":":
+                    depth -= 1
+                live = outer
+                current = _ppi_apply(op, left, current, live)
+            if not token:
+                if pending:
+                    raise ValueError("missing ')' in #if" if pending[-1][0] == "(" else "missing ':' in #if")
+                return bool(current[0])
+            if token == ")":
+                if not pending or pending[-1][0] != "(":
+                    raise ValueError("unexpected ')' in #if")
+                pending.pop()
+                depth -= 1
+            elif token == ":":
+                if not pending or pending[-1][0] != "?":
+                    raise ValueError("unexpected ':' in #if")
+                _, outer, condition = pending.pop()
+                pending.append((":", outer, (condition[0], current)))
+                live, current = outer and not condition[0], None
+            else:
+                pending.append((token, live, current))
+                if token == "?":
+                    depth += 1
+                if token in ("?", "&&"):
+                    live = live and bool(current[0])
+                elif token == "||":
+                    live = live and not current[0]
+                current = None
+        if depth > _PPI_MAX_DEPTH:
+            raise ValueError(f"#if expression nesting exceeds {_PPI_MAX_DEPTH} levels")
+
+# ---- source preprocessing ---------------------------------------------------
+
+# Deep input: the next include depends on all preceding expansions, not just on file text.
+_pps_space = " \t\v\f"
+_pps_id = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*")
+_pps_event = re.compile(
+    r'''//|/\*|(?<!\w)(?:u8|[LuU])?R"|["']|(?<!\w)[0-9][\w.]*(?:'[\w][\w.]*)*'''
+    r'''|\b_Pragma\b|[<()#$`@\\]''')
+_pps_raw = re.compile(r'([^\s()\\"]{0,16})\(')
+_pps_pragma = re.compile(r'\s*\(\s*"((?:[^"\\\n]|\\.)*)"\s*\)', re.ASCII)
+_pps_input_limit = 32 * 1024 * 1024
+_pps_output_limit = 16 * 1024 * 1024
+_pps_line_limit = 500000
+_pps_include_limit = 16384
+
+
+def _pps_splice(raw):
+    """Keep the physical span for diagnostics; a splice adds no token separator."""
+    start = at = 0
+    cuts = []
+    while at < len(raw):
+        end = raw.find("\n", at)
+        if end == -1:
+            yield raw[start:].replace("\\\n", ""), cuts
+            return
+        splice = end > at and raw[end - 1] == "\\"
+        if splice and end + 1 < len(raw):
+            cuts.append(end - 1 - start - 2 * len(cuts))
+        else:
+            content = raw[start:end - 1] if splice else raw[start:end]
+            yield content.replace("\\\n", ""), cuts
+            cuts = []
+            start = end + 1
+        at = end + 1
+
+
+def _pps_quote_end(text, match):
+    token = match[0]
+    at = match.end()
+    if token.endswith('R"'):
+        head = _pps_raw.match(text, at)
+        if not head:
+            raise ValueError("malformed raw string literal")
+        close = ')' + head[1] + '"'
+        end = text.find(close, head.end())
+        if end < 0:
+            return None, close
+        return end + len(close), None
+    while at < len(text) and text[at] != "\n":
+        if text[at] == token:
+            return at + 1, None
+        at += 2 if text[at] == "\\" else 1
+    what = "string" if token == '"' else "char"
+    raise ValueError(f"unterminated {what} literal")
+
+
+def _pps_lines(raw):
+    """Mask comments before directive lookup. Defer ordinary quote errors in skipped groups."""
+    block = close = issue = None
+    parts, splices = [], []
+    span = balance = size = 0
+
+    def fragment(end):
+        nonlocal cursor, size
+        # Cuts inside a removed comment move to the next surviving fragment.
+        while cursor < len(cuts) and cuts[cursor] <= end:
+            splices.append(size + max(0, cuts[cursor] - left))
+            cursor += 1
+        parts.append(text[left:end])
+        size += end - left
+
+    for text, cuts in _pps_splice(raw):
+        check_header = not span and "#" in text
+        left = at = cursor = 0
+        while at < len(text):
+            if block is not None:
+                end = text.find("*/", at)
+                if end == -1:
+                    left = len(text)
+                    break
+                block = None
+                left = at = end + 2
+                continue
+            if close:
+                end = text.find(close, at)
+                if end == -1:
+                    break
+                at = end + len(close)
+                close = None
+                continue
+            match = _pps_event.search(text, at)
+            if not match:
+                break
+            token = match[0]
+            at = match.end()
+            if token == "<" and check_header:
+                # In a direct <header> spelling, repeated slashes are not a comment.
+                check_header = False
+                prefix = "".join(parts) + text[left:match.start()]
+                if re.fullmatch(r"\s*#\s*include\s*", prefix, re.ASCII):
+                    end = text.find(">", at)
+                    if end >= 0:
+                        at = end + 1
+            elif token in ("//", "/*"):
+                fragment(match.start())
+                parts.append(" ")
+                size += 1
+                if token == "//":
+                    left = len(text)
+                    break
+                block = span + cursor
+                left = at
+            elif token.endswith(('"', "'")):
+                try:
+                    at, close = _pps_quote_end(text, match)
+                except ValueError as error:
+                    issue = span + bisect.bisect_right(cuts, match.start()), str(error)
+                    break
+                if close:
+                    raw_start = span + bisect.bisect_right(cuts, match.start())
+                    break
+            elif token in ("(", ")"):
+                balance += 1 if token == "(" else -1
+        fragment(len(text))
+        span += len(cuts) + 1
+        if close:
+            parts.append("\n")
+            size += 1
+            continue
+        yield "".join(parts), span, balance, issue, block, splices
+        parts.clear()
+        splices = []
+        span = balance = size = 0
+        issue = None
+        if block is not None:
+            block = -1  # continues from the preceding logical line
+    if close:
+        yield "", span, balance, (raw_start, "unterminated raw string literal"), None, []
+
+
+def _pps_identifier(text, directive):
+    if not _pps_id.fullmatch(text):
+        raise ValueError(f"#{directive} expects one macro name")
+    return text
+
+
+def _pps_seed(defines):
+    macros = _PPMacros()
+    try:
+        for key, value in _pp_predefines().items():
+            macros.define(f"{key} {value}")
+        if isinstance(defines, str):
+            defines = (defines,)
+        size = 0
+        for index, definition in enumerate(defines, 1):
+            if not isinstance(definition, str) or any(c in definition for c in "\r\n\0"):
+                raise ValueError("expected -DNAME[=VALUE]")
+            size += len(definition.encode("utf-8"))
+            if index > 4096 or size > 1048576:
+                raise ValueError("command-line definition limit exceeded")
+            key, sep, value = definition.partition("=")
+            if not _pps_id.fullmatch(key):
+                raise ValueError("expected -DNAME[=VALUE]")
+            macros.define(key + " " + (value if sep else "1"))
+    except (TypeError, ValueError, RecursionError) as error:
+        raise LintInputError("<defines>:1", str(error)) from None
+    return macros
+
+
+def _pps_location(text, current):
+    m = re.fullmatch(r'([0-9]+)(?:[ \t\v\f]+"([^"\r\n]+)")?', text)
+    if m:
+        digits = m[1].lstrip("0")
+        if digits and len(digits) <= 10 and int(digits) <= 2147483647:
+            name = m[2] or current
+            if len(name) > 4096 or name.endswith("\\"):
+                raise ValueError("unsupported #line filename")
+            return name, int(digits)
+    raise ValueError('expected #line N ["file"] with decimal N in 1..2147483647')
+
+
+class _pps_if_macros:
+    """Keep token origins when #if replaces defined(...) before macro expansion."""
+    def __init__(self, macros, expr, splices):
+        self.defined = macros.defined
+        self.macros = macros
+        self.expr = expr
+        self.splices = splices
+
+    def expand(self, text, filename, line):
+        cuts = self.splices
+        if text != self.expr:
+            old = _ppi_tokens(self.expr)
+            cuts = []
+            try:
+                for pos, _ in _ppi_tokens(text):
+                    start, word = next(old)
+                    while len(cuts) < len(self.splices) and self.splices[len(cuts)] <= start:
+                        cuts.append(pos)
+                    if word == 'defined' and next(old)[1] == '(':
+                        next(old)
+                        next(old)
+            except StopIteration:
+                raise ValueError('cannot map spliced #if tokens') from None
+        return self.macros.expand(text, filename, line, splices=cuts)
+
+
+def _pps_condition(stack, active, op, arg, macros, name, line, warn):
+    if op in ("if", "ifdef", "ifndef"):
+        if len(stack) >= 4096:
+            raise ValueError("conditional nesting limit exceeded")
+        if not active:
+            take = False
+        elif op == "if":
+            take = _pp_condition(arg, macros, name, line)
+        else:
+            take = macros.defined(_pps_identifier(arg, op)) == (op == "ifdef")
+        stack.append((active, take, False, name, line))
+        return take
+    if not stack:
+        raise ValueError(f"unmatched #{op}")
+    parent, taken, saw_else, origin, start = stack[-1]
+    if parent and op in ("else", "endif") and arg:
+        warn(name, line, f"extra tokens at end of #{op} directive")
+    if op == "endif":
+        stack.pop()
+        return parent
+    if saw_else:
+        raise ValueError(f"#{op} after #else")
+    take = parent and not taken and (op == "else" or _pp_condition(arg, macros, name, line))
+    stack[-1] = (parent, taken or take, op == "else", origin, start)
+    return take
+
+
+@dataclass
+class _pps_snapshot:
+    name: str
+    raw: str
+    lines: int
+    include_count: int = 0
+
+
+class _pps_session:
+    def __init__(self, root, macros, warnings):
+        self.root = root
+        self.macros = macros
+        self.warnings = warnings
+        self.files = {}
+        self.once = set()
+        self.output = []
+        self.remaining = _pps_output_limit
+        self.work = _pps_input_limit
+        self.lines = _pps_line_limit
+        self.includes = 0
+
+    def emit(self, text):
+        self.remaining -= len(text)
+        if self.remaining < 0:
+            raise ValueError("preprocessor output limit exceeded")
+        self.output.append(text)
+
+    def warn(self, name, line, message):
+        if self.warnings is not None:
+            if len(self.warnings) >= 4096:
+                raise ValueError("preprocessor warning limit exceeded")
+            self.warnings.append(f"{name}:{line}: {message}")
+
+    def pragma(self, arg, key, name, line):
+        if arg.strip(_pps_space) == "once":
+            self.once.add(key)
+        elif re.match(r"once\b", arg.lstrip(_pps_space)):
+            _input_error(name, line, "malformed #pragma once")
+        else:
+            self.warn(name, line, "ignored unsupported #pragma " + arg)
+
+    def code(self, text, splices, key, name, line, include_line=None):
+        try:
+            expanded = self.macros.expand(text, name, line, splices=splices)
+        except (ValueError, RecursionError) as error:
+            if include_line is not None and "unterminated call to macro" in str(error):
+                _input_error(name, include_line, "#include inside macro arguments")
+            _input_error(name, getattr(error, "line", None) or line, str(error))
+        if len(expanded) > self.remaining:
+            _input_error(name, line, "preprocessor output limit exceeded")
+        # Only expanded code is checked: even a stray backslash may have been stringized.
+        at = left = 0
+        here = line
+        while match := _pps_event.search(expanded, at):
+            token = match[0]
+            at = match.end()
+            if token.endswith(('"', "'")):
+                try:
+                    at, close = _pps_quote_end(expanded, match)
+                    if close:
+                        raise ValueError("unterminated raw string literal")
+                except ValueError as error:
+                    _input_error(name, here + expanded.count("\n", left, match.start()), str(error))
+            elif len(token) > 4096 and "'" in token:
+                # The lint lexer looks back to the first digit at every separator.
+                _input_error(name, here + expanded.count("\n", left, match.start()),
+                             "digit-separated number exceeds token size limit")
+            elif token == "_Pragma":
+                here += expanded.count("\n", left, match.start())
+                operand = _pps_pragma.match(expanded, at)
+                if not operand:
+                    _input_error(name, here, 'expected _Pragma("text")')
+                self.pragma(re.sub(r'\\(["\\])', r'\1', operand[1]), key, name, here)
+                self.emit(expanded[left:match.start()])
+                breaks = operand[0].count("\n")
+                self.emit(" " + "\n" * breaks)
+                here += breaks
+                left = at = operand.end()
+            elif token in ("#", "$", "`", "@", "\\", "//", "/*"):
+                _input_error(name, here + expanded.count("\n", left, match.start()),
+                             f"unexpected token {token!r} after macro expansion")
+        self.emit(expanded[left:])
+        if not expanded.endswith("\n"):
+            self.emit("\n")
+        span = text.count("\n") + len(splices)
+        delta = span - expanded.count("\n") - int(not expanded.endswith("\n"))
+        if delta > 0:
+            self.emit("\n" * delta)
+        elif delta < 0:
+            self.emit(_input_line(line + span, name))
+
+    def include(self, arg, path, name, line, splices):
+        if self.root is None:
+            raise ValueError("standalone input contains a live #include directive")
+        if not arg.startswith(('"', '<')):
+            arg = self.macros.expand(arg, name, line, header=True, splices=splices).strip(_pps_space)
+        header = re.match(r'"([^"\n]+)"|<([^>\n]+)>', arg)
+        if not header:
+            raise ValueError('expected #include "file" or <file> after macro expansion')
+        if arg[header.end():].strip(_pps_space):
+            self.warn(name, line, "extra tokens at end of #include directive")
+        target = (header[1] or header[2]).replace("\\", "/")
+        if target.startswith("/") or ":" in target or len(target) > 4096:
+            raise ValueError("#include path must be relative and at most 4096 characters")
+        self.includes += 1
+        if self.includes > _pps_include_limit:
+            raise ValueError("include count limit exceeded")
+        parent = path if header[1] else self.root / "_"
+        return _input_resolve(target, parent, self.root, name, line)
+
+    def process(self, key, source, path, raw):
+        """Suspend this file at each include. Macro state is shared, conditionals are not."""
+        name, line = source, 1
+        active = True
+        stack = []
+        pending, offsets = [], []
+        start = depth = size = 0
+        block_start = None
+        try:
+            for text, span, balance, issue, block, splices in _pps_lines(raw):
+                if block is None:
+                    block_start = None
+                elif block >= 0:
+                    block_start = name, line + block
+                view = text.strip(_pps_space)
+                if not view.startswith("#"):
+                    if active:
+                        if issue:
+                            _input_error(name, line + issue[0], issue[1])
+                        if not pending:
+                            start = line
+                        if splices:
+                            offsets.extend(size + pos for pos in splices)
+                        pending.append(text + "\n")
+                        depth = max(0, depth + balance)
+                        size += len(pending[-1])
+                        # A function-like macro may take its '(' on the following line.
+                        if size >= 16384 and not depth and view.endswith((";", "{", "}")):
+                            self.code("".join(pending), offsets, key, name, start)
+                            pending.clear()
+                            offsets.clear()
+                            size = 0
+                    else:
+                        self.emit("\n" * span)
+                    line += span
+                    continue
+                body = view[1:].lstrip(_pps_space)
+                head = _pps_id.match(body)
+                op = head[0] if head else ""
+                arg = body[len(op):].lstrip(_pps_space)
+                lead = bisect.bisect_right(splices, len(text) - len(text.lstrip(_pps_space))) if splices else 0
+                if pending:
+                    include_line = line + lead if op == "include" else None
+                    self.code("".join(pending), offsets, key, name, start, include_line)
+                    pending.clear()
+                    offsets.clear()
+                    depth = size = 0
+                if lead:
+                    self.emit("\n" * lead)
+                    line += lead
+                    span -= lead
+                    if issue:
+                        issue = issue[0] - lead, issue[1]
+                if splices:
+                    skip = len(text.rstrip(_pps_space)) - len(arg)
+                    splices = [max(0, pos - skip) for pos in splices[lead:]]
+                if op in ("if", "ifdef", "ifndef", "elif", "else", "endif"):
+                    macros = self.macros
+                    if splices and op in ("if", "elif"):
+                        macros = _pps_if_macros(macros, arg, splices)
+                    active = _pps_condition(stack, active, op, arg, macros, name, line, self.warn)
+                elif active and body:
+                    if issue and op not in ("warning", "error", "include"):
+                        _input_error(name, line + issue[0], issue[1])
+                    if op == "define":
+                        self.macros.define(arg, line=line, splices=splices)
+                    elif op == "undef":
+                        self.macros.undef(_pps_identifier(arg, op))
+                    elif op == "include":
+                        child = self.include(arg, path, name, line, splices)
+                        yield child, name, line
+                        line += span
+                        self.emit(_input_line(line, name))
+                        continue
+                    elif op == "line":
+                        payload = self.macros.expand(arg, name, line, header=True, splices=splices).strip(_pps_space)
+                        name, line = _pps_location(payload, name)
+                        self.emit(_input_line(line, name))
+                        continue
+                    elif op == "pragma":
+                        self.pragma(arg, key, name, line)
+                    elif op == "warning":
+                        self.warn(name, line, "#warning " + arg)
+                    elif op == "error":
+                        raise ValueError("#error " + arg)
+                    else:
+                        raise ValueError(f"unknown preprocessor directive #{op or body[:32]}")
+                self.emit("\n" * span)
+                line += span
+            if block_start:
+                _input_error(*block_start, "unterminated block comment")
+            if pending:
+                self.code("".join(pending), offsets, key, name, start)
+            if stack:
+                _input_error(*stack[-1][-2:], "unterminated conditional; expected #endif")
+        except LintInputError:
+            raise
+        except (ValueError, RecursionError, OSError) as error:
+            _input_error(name, getattr(error, "line", None) or line, str(error))
+
+    def run(self, path, name, text, what):
+        frames = []
+        active = {}
+
+        def push(path, name, text, what, origin, line):
+            key = _input_key(path) if path is not None else None
+            if key not in self.files:
+                if name is None:
+                    name = _input_name(path, self.root)
+                if not name or len(name) > 4096 or any(c in name for c in '\r\n"\0') or name.endswith("\\"):
+                    raise ValueError("path cannot be represented in a #line directive")
+                if text is None:
+                    if path.is_file() and path.stat().st_size > _pps_input_limit:
+                        raise ValueError(f"{what} exceeds input size limit")
+                    try:
+                        text = _input_read(path, what)
+                    except LintInputError as error:
+                        _input_error(name, 1, error.reason)
+                self.files[key] = _pps_snapshot(name, text, text.count("\n") + 1)
+            snap = self.files[key]
+            if frames:
+                snap.include_count += 1
+            if key in self.once:
+                return
+            if active.get(key, 0) >= 2:
+                _input_error(origin, line, f"include cycle: {snap.name!r} is already being included")
+            if len(frames) >= 2048:
+                _input_error(origin, line, "include depth limit exceeded")
+            self.work -= len(snap.raw)
+            self.lines -= snap.lines
+            if self.work < 0 or self.lines < 0:
+                _input_error(origin, line, "preprocessor input work limit exceeded")
+            active[key] = active.get(key, 0) + 1
+            frames.append((key, self.process(key, snap.name, path, snap.raw)))
+            self.emit(_input_line(1, snap.name))
+
+        origin, line = name, 1
+        try:
+            push(path, name, text, what, origin, line)
+            while frames:
+                key, frame = frames[-1]
+                child = next(frame, None)
+                if child is None:
+                    frames.pop()
+                    active[key] -= 1
+                else:
+                    target, origin, line = child
+                    push(target, None, None, "included source", origin, line)
+        except LintInputError:
+            raise
+        except (OSError, ValueError, RecursionError) as error:
+            _input_error(origin, line, str(error))
+        flags = tuple((snap.name, i == 0, key in self.once, snap.include_count)
+                      for i, (key, snap) in enumerate(self.files.items()))
+        return "".join(self.output), name, flags
+
+
+def _pp_source(bundle=None, entry=None, root=None, text=None, defines=(), *, warnings=None):
+    """Return expanded source, entry name and include flags, even for a definitions-only unit."""
+    if bundle is not None and (text is not None or entry is not None):
+        raise LintInputError("<input>", "bundle is mutually exclusive with text and entry")
+    macros = _pps_seed(defines)
+    if text is not None:
+        if not isinstance(text, str):
+            raise LintInputError("<text>", "text must be a string")
+        name = Path(entry).name if entry is not None else "<text>"
+        if len(text) > _pps_input_limit:
+            _input_error(name, 1, "text input exceeds input size limit")
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError as error:
+            _input_error(name, 1, f"text input is not valid UTF-8: {error.reason}")
+        raw = _input_normalize(text.removeprefix("\ufeff"), f"{name}:1", "text input")
+        return _pps_session(None, macros, warnings).run(None, name, raw, "text input")
+    if bundle is not None:
+        path = _input_path(bundle)
+        return _pps_session(None, macros, warnings).run(path, path.name, None, "bundle")
+    if entry is None:
+        raise LintInputError("<input>", "entry, bundle or text is required")
+    path = _input_path(entry)
+    search = path.parent if root is None else _input_path(root)
+    if not search.exists():
+        raise LintInputError(search, "root does not exist")
+    if not search.is_dir():
+        raise LintInputError(search, "root is not a directory")
+    return _pps_session(search, macros, warnings).run(path, _input_name(path, search), None, "entry")
+
+# ---- portable input assembly ------------------------------------------------
 
 # Portable input assembly for the standalone linter.
 _INPUT_INCLUDE_HEAD = re.compile(r"^[^\S\r\n]*#[^\S\r\n]*include(?!\w)")
@@ -4056,7 +5432,7 @@ def _input_unit(raw, name, source):
     return unit
 
 
-def build(bundle=None, entry=None, root=None, text=None):
+def build(bundle=None, entry=None, root=None, text=None, deep=False, defines=()):
     """Return ``(Unit, state)`` for a source closure or a standalone flattened input."""
     if text is not None and bundle is not None:
         raise LintInputError("<input>", "text and bundle are mutually exclusive")
@@ -4064,7 +5440,14 @@ def build(bundle=None, entry=None, root=None, text=None):
         raise LintInputError("<input>", "entry and bundle are mutually exclusive")
 
     errors = []
-    if text is not None:
+    if deep:
+        warnings = []
+        raw, name, flags = _pp_source(bundle, entry, root, text, defines, warnings=warnings)
+        if text is not None:
+            source = str(entry) if entry is not None else "<text>"
+        else:
+            source = str(_input_path(bundle if bundle is not None else entry))
+    elif text is not None:
         if not isinstance(text, str):
             raise LintInputError("<text>", "text must be a string")
         raw = text[1:] if text.startswith("\ufeff") else text
@@ -4095,6 +5478,8 @@ def build(bundle=None, entry=None, root=None, text=None):
     unit = _input_unit(raw, name, source)
     state = {"entry": name, "source": source, "api": set(HOST_NAMES), "api_path": None,
              "bundle_errors": errors, "include_snapshot": flags}
+    if deep:
+        state.update(expanded=raw, pp_warnings=warnings)
     state["known"] = declared_names(unit)
     state["file_scope"] = file_scope(unit)
     return unit, state
@@ -4114,7 +5499,2376 @@ def rule_cycle(unit, state):
     return [Finding("cycle", state.get("entry", "<input>"), 1, str(error))
             for error in state.get("bundle_errors", ())]
 
-# ---- command-line interface ------------------------------------------------
+# ---- semantic model and analysis --------------------------------------------
+
+# ---- optional deep analysis: local declarations, scopes and call graph ----
+
+@dataclass(frozen=True)
+class _DValue:
+    kind: str = ''
+    lvalue: bool = False
+    const: bool = False
+    decl_ref: str | None = ''  # Only bare-name decltype observes a binding's reference.
+
+
+@dataclass(frozen=True)
+class _DFunction:
+    name: str
+    params: tuple
+    names: tuple
+    result: str
+    minimum: int
+    variadic: bool = False
+    templates: tuple = ()
+    defaults: tuple = ()
+    body: str = ''
+    offset: int = 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class _DSLambda(_DValue):
+    # A local binding, not a type usable for conversions or a free overload.
+    fn: _DFunction
+
+
+@dataclass(frozen=True)
+class _DMatch:
+    fn: _DFunction
+    params: tuple
+    result: str
+    bindings: tuple = ()
+
+
+# Preserve diagnosed failures through the body cache without inventing a result type.
+_DS_REJECTED = _DValue()
+_DS_ALIASES = {'int': 'int32', 'float': 'float32', 'double': 'float64', 'wchar_t': 'wchar',
+               'size_t': 'uint64', 'ptrdiff_t': 'int64', 'intptr_t': 'int64', 'uintptr_t': 'uint64',
+               **{t + '_t': t for t in _calls_NUMERIC if 'int' in t}}
+_DS_PRELUDE = _calls_NUMERIC | {'void', 'std::string', 'std::wstring', 'std::string_view', 'std::nullptr_t'}
+_DS_GENERIC = frozenset('vector list deque map unordered_map set unordered_set pair optional stack queue'.split())
+_DS_NAME = r'[A-Za-z_]\w*'
+_DS_LAST = re.compile(r'\b(' + _DS_NAME + r')\s*$')
+_DS_TYPE = re.compile(r'(const )?((?:std::)?\w+)(?:<(.*)>)?( const)?(\**)(&&?|)$')
+_DS_UNSAFE_BODY = re.compile(r'\b(?:requires|if\s+!?\s*const(?:expr|eval)|class|struct|enum|union)\b|=>|\]\s*(?:\{|mutable\b)')
+_DS_LAMBDA_EXPR = re.compile(r'\]\s*(?:\(|<\s*typename\b)')
+_DS_LAMBDA = re.compile(r'\[\s*\]\s*(?P<types><\s*typename\s+\w+\s*>)?\s*\((?P<args>[^(){};=]+)\)\s*'
+                        r'(?:->\s*(?P<result>[^{};()]+))?\{(?P<body>\s*return\b\s*(?P<root>\w+)'
+                        r'(?:\s*(?:\.|->)\s*\w+|\s*\[\s*\d+\s*\])?\s*;\s*)\}')
+_DS_CONTROL = re.compile(r'(if|while|for|switch|catch)\s*\(')
+_DS_LABEL = re.compile(r'(?:case\s+(?:[+-]?\s*\d\w*|[\w:]+)|[A-Za-z_]\w*)\s*:(?!:)')
+_DS_MEMBER = re.compile(r'\s*(\.|->)\s*(' + _DS_NAME + r')')
+_DS_OPERATOR = re.compile(r'\boperator\s*([+*/%&|^-])\s*$')
+_DS_BINARY = re.compile(r'(\w+(?:\.\d+)?)\s*([+*/%&|^-])\s*(\w+(?:\.\d+)?)')
+
+
+def _ds_type(raw, aliases, known, depth=0):
+    """Only promote a type to a positive fact if its entire spelling is understood."""
+    if not raw or depth > 8 or len(raw) > 512:
+        return ''
+    text = re.sub(r'\s*(::|[<>,*&])\s*', r'\1', ' '.join(raw.split()))
+    m = _DS_TYPE.fullmatch(text)
+    if not m:
+        return ''
+    before, name, inner, after, stars, ref = m.groups()
+    if inner is not None:
+        if name.removeprefix('std::') not in _DS_GENERIC or not name.startswith('std::'):
+            return ''
+        items = _deep_split(inner)
+        if not items or len(items) != (2 if name in ('std::pair', 'std::map', 'std::unordered_map') else 1):
+            return ''
+        kinds = [_ds_type(item, aliases, known, depth + 1) for item in items]
+        if not all(kinds):
+            return ''
+        name += '<' + ','.join(kinds) + '>'
+    else:
+        name = aliases.get(name, name if name in known or name == 'auto' else '')
+        if not name:
+            return ''
+    if name.endswith('&'):
+        if stars:
+            return ''
+        if ref and (ref == '&' or not name.endswith('&&')):
+            name = name.rstrip('&') + '&'
+        return name
+    if (before or after) and name.endswith('*'):
+        return ''  # top-level const on a pointer alias is not pointee const
+    prefix = 'const ' if (before or after) and not name.startswith('const ') else ''
+    result = prefix + name + stars + ref
+    return result if len(result) <= 512 else ''
+
+
+def _ds_value(kind, named=False):
+    if not kind:
+        return _DValue()
+    lv = named or (kind.endswith('&') and not kind.endswith('&&'))
+    ref = kind[len(kind.rstrip('&')):] if named else ''
+    kind = kind.rstrip('&')
+    const = kind.startswith('const ') and not kind.endswith('*')
+    if const:
+        kind = kind[6:]
+    return _DValue(kind, lv, const and (lv or kind not in _calls_NUMERIC), ref)
+
+
+def _ds_bad_return(dest, src, expr, functions):
+    if dest in _calls_NUMERIC and dest != 'bool':
+        return src.endswith('*') or src in ('std::string', 'std::wstring', 'std::string_view')
+    if not dest.endswith('*') or src not in _dexpr_integers:
+        return False
+    # A resolved integer call isn't a null pointer constant. Don't guess the
+    # value of identifiers, casts or arithmetic that might fold to zero.
+    try:
+        tokens, _, ends = _dexpr_tokens(expr)
+    except _dexpr_skip:
+        return False
+    start, end = 0, len(tokens) - 2
+    while start < end:
+        if tokens[start] == '(' and ends[start] == end - 1:
+            start += 1
+            end -= 1
+        elif tokens[start] in ('+', '-'):
+            start += 1
+        else:
+            break
+    if start + 1 == end:
+        token = tokens[start].lower().replace("'", '')
+        return bool(_dexpr_int.fullmatch(token) and not _dexpr_zero.fullmatch(token))
+    if tokens[start] not in functions:
+        return False
+    opening = start + 1
+    if tokens[opening] == '<':
+        opening = next((i for i in range(opening + 1, end) if tokens[i] == '('), end)
+    return tokens[opening] == '(' and ends.get(opening) == end - 1
+
+
+def _ds_decl(text, aliases, known, unnamed=False):
+    text = re.sub(r'\b(?:extern|inline|static|consteval|constinit)\b', '', text).strip()
+    if unnamed and (kind := _ds_type(text, aliases, known)):
+        return kind, ''
+    name = _DS_LAST.search(text)
+    if not name or not name.start() or text[:name.start()].rstrip().endswith('::'):
+        return '', ''
+    kind = _ds_type(text[:name.start()], aliases, known)
+    return kind, name[1]
+
+
+def _ds_alias(text, aliases, known):
+    m = _calls_USING_ALIAS.fullmatch(text)
+    if m:
+        aliases[m[1]] = _ds_type(m[2], aliases, known)
+        return True
+    if text.startswith('typedef '):
+        kind, name = _ds_decl(text[8:], aliases, known)
+        if name:
+            aliases[name] = kind
+        return True
+    return False
+
+
+def _ds_fields(body, aliases, known):
+    # An unparsed declaration could be the very member we are about to reject.
+    fields = {}
+    if re.search(r'\b(?:operator|friend|property|static|mutable)\b|[(){}\[\]]', body):
+        return None
+    for statement in body.split(';'):
+        statement = re.sub(r'^\s*(?:public|protected|private)\s*:', '', statement).strip()
+        if not statement:
+            continue
+        parts = _deep_split(statement)
+        if not parts:
+            return None
+        kind, name = _ds_decl(parts[0].partition('=')[0], aliases, known)
+        if not name or not kind or 'auto' == kind:
+            return None
+        fields[name] = kind
+        for part in parts[1:]:
+            name = part.partition('=')[0].strip()
+            if kind.endswith(('*', '&')) or not IDENT.fullmatch(name):
+                return None
+            fields[name] = kind
+    return fields
+
+
+def _ds_signature(head, args, aliases, known, body, offset):
+    templates, defaults = [], []
+    prefix = re.match(r'template\s*<', head)
+    if prefix:
+        stop = matching_bracket(head, prefix.end() - 1, '<', '>')
+        items = _deep_split(head[prefix.end():stop])
+        if not items or len(items) > 32:
+            return None
+        aliases = aliases.copy()
+        for item in items:
+            param, sep, default = item.partition('=')
+            m = re.fullmatch(r'(?:class|typename)\s+(' + _DS_NAME + r')', param.strip())
+            if not m or m[1] in templates:
+                return None
+            default = _ds_type(default, aliases, known) if sep else ''
+            if sep and not default:
+                return None
+            templates.append(m[1])
+            defaults.append(default)
+            aliases[m[1]] = m[1]
+        head = head[stop + 1:].lstrip()
+    operator = _DS_OPERATOR.search(head)
+    if operator:
+        head = head[:operator.start(1)]
+    result, name = _ds_decl(re.sub(r'\bconstexpr\b', '', head), aliases, known)
+    if not result or not name:
+        return None
+    if operator:
+        name += operator[1]
+    parts = _deep_split(args) if args.strip() else ()
+    if parts is None or len(parts) > 128:
+        return None
+    variadic = bool(parts and parts[-1] == '...')
+    params, names, minimum = [], [], 0
+    for item in (parts[:-1] if variadic else parts):
+        declaration, sep, _ = item.partition('=')
+        out = re.match(r'out\s+', declaration.strip())
+        if out:
+            declaration = declaration.strip()[out.end():]
+        kind, param = _ds_decl(declaration, aliases, known, True)
+        if not kind or kind == 'void':
+            return None
+        if re.search(r'\bauto\b', kind):
+            invented = f'__auto_{len(params)}'
+            if invented in templates:
+                return None
+            templates.append(invented)
+            defaults.append('')
+            kind = re.sub(r'\bauto\b', invented, kind)
+        if not sep:
+            minimum = len(params) + 1
+        names.append(param)
+        params.append(kind + ('&' if out and not kind.endswith('&') else ''))
+    return _DFunction(name, tuple(params), tuple(names), result, minimum, variadic,
+                      tuple(templates), tuple(defaults), body, offset)
+
+
+def _ds_identity(fn):
+    positions = {name: f'@{i}' for i, name in enumerate(fn.templates)}
+    types = tuple(IDENT.sub(lambda m: positions.get(m[0], m[0]),
+                            p if p.endswith(('*', '&')) else p.removeprefix('const ')) for p in fn.params)
+    return types, fn.variadic, len(fn.templates)
+
+
+class _DSemantics:
+    def __init__(self, unit, state):
+        self.unit = unit
+        self.text = unit.text
+        self.raw = unit.source_text
+        self.known = set(_DS_PRELUDE)
+        self.aliases = dict(_DS_ALIASES)
+        self.structs, self.functions, self.starts = {}, {}, {}
+        self.globals, self.initializers, self.constants = {}, [], {}
+        self.specializations, self.operators = {}, set()
+        self.binary, self.open_operators = set(), False
+        self.in_template = False
+        self.api = set(state.get('api') or ()) | api_bare_names(unit)
+        self.api_ranges, self.blocked, self.invalid = {}, set(), set()
+        self.declared = state.get('known', ())
+        self.bare = {}
+        self.closed = (bool(state.get('api')) and not state.get('bundle_errors') and len(unit.files) == 1 and
+                       not re.search(r'\b(?:import|namespace|using|enum)\b|#(?!line\b)', self.text))
+        self.calls, self.results, self.active = {}, {}, set()
+        self.findings, self.skipped = {}, set()
+        self.report = dict(inferred=0, instantiated=0, resolved=0, unresolved=0, reasons=[])
+        self.work = 200000
+        self.body_budget = 4000000
+
+    def skip(self, pos, reason):
+        if pos not in self.skipped:
+            self.skipped.add(pos)
+            self.report['unresolved'] += 1
+        reasons = self.report['reasons']
+        if len(reasons) < 12 and reason not in reasons:
+            reasons.append(reason)
+        return _DValue()
+
+    def emit(self, pos, rule, message):
+        if self.in_template and rule == 'inference':
+            rule = 'template'
+        file, line = self.unit.at(self.unit.line_of(pos))
+        key = file, line, rule, message
+        self.findings[key] = Finding(rule, file, line, message)
+
+    def index(self):
+        operator_count = 0
+        for pos, statement in self.unit.statements():
+            head = statement.strip()
+            if not head:
+                continue
+            pos += len(statement) - len(statement.lstrip())
+            if word_here(head, 0, 'static_assert'):
+                self.initializers.append((pos, pos + len(head)))
+                continue
+            if _ds_alias(head, self.aliases, self.known):
+                continue
+            if m := TYPE_BODY.match(head):
+                if ':' not in head[:m.end()] and head.endswith('}'):
+                    fields = _ds_fields(head[m.end():-1], self.aliases, self.known | {m[1]})
+                    if fields is not None:
+                        self.structs[m[1]] = fields
+                        self.known.add(m[1])
+                continue
+            if re.match(r'(?:inline\s+)?namespace\b', head):
+                self.blocked.update(_calls_namespace_functions(head))
+                if re.search(r'\boperator\b', head):
+                    self.operators.add('*')
+                self.skip(pos, 'namespace scope')
+                continue
+            if re.match(r'using\b', head):
+                self.skip(pos, 'using directive')
+                if '::' in head:
+                    self.blocked.add(head.rsplit('::', 1)[-1].strip())
+                continue
+            prefix = re.match(r'template\s*<', head)
+            start = matching_bracket(head, prefix.end() - 1, '<', '>') + 1 if prefix else 0
+            opening = head.find('(', start)
+            if prefix and re.match(r'\s*requires\b', head[start:]):
+                self.blocked.update(CALL_HEAD.findall(head[start:].split('{', 1)[0]))
+                self.skip(pos, 'constrained overload')
+                continue
+            if opening < 0 or ('=' in head[start:opening] and 'operator' not in head[start:opening]):
+                if prefix:
+                    self.skip(pos, 'non-function template')
+                elif not TYPE_DECL.match(head):
+                    self.initializers.append((pos, pos + len(head)))
+                continue
+            operator = _DS_OPERATOR.search(head[:opening])
+            if not operator and re.search(r'\boperator\b', head[:opening]):
+                self.skip(pos, 'unsupported user operator')
+                continue
+            specialization = re.fullmatch(r'template\s*<\s*>\s*(.+?\b(\w+))\s*<(.+)>\s*', head[:opening], re.S)
+            if specialization:
+                stop = matching_bracket(head, opening, '(', ')')
+                tail = skip_space(head, stop + 1, len(head))
+                fn = _ds_signature(specialization[1], head[opening + 1:stop], self.aliases,
+                                   self.known, self.raw[pos + tail + 1:pos + len(head) - 1], pos + specialization.start(2))
+                items = _deep_split(specialization[3])
+                types = tuple(_ds_type(t, self.aliases, self.known) for t in items or ())
+                if fn and types and all(types) and head[tail:tail + 1] == '{' and head.endswith('}'):
+                    self.specializations[fn.name, types] = fn
+                    self.starts[fn.offset] = pos + tail + 1
+                else:
+                    self.blocked.add(specialization[2])
+                    self.skip(pos, 'unsupported specialization')
+                continue
+            name = operator or _DS_LAST.search(head[:opening])
+            if not name or not name.start():
+                if prefix or head.endswith('}'):
+                    self.skip(pos, 'unsupported declarator')
+                    if m := re.search(r'\b(\w+)\s*<[^()]*>\s*\(', head[start:]):
+                        self.blocked.add(m[1])
+                else:
+                    self.initializers.append((pos, pos + len(head)))
+                continue
+            closing = matching_bracket(head, opening, '(', ')')
+            tail = skip_space(head, closing + 1, len(head))
+            if word_here(head, tail, 'noexcept'):
+                tail = skip_space(head, tail + 8, len(head))
+            defined = head[tail:tail + 1] == '{' and head.endswith('}')
+            fn = None
+            if defined or tail == len(head):
+                body = self.raw[pos + tail + 1:pos + len(head) - 1] if defined else ''
+                fn = _ds_signature(head[:opening], head[opening + 1:closing], self.aliases,
+                                   self.known, body, pos + name.start())
+            if operator:
+                if not fn or len(fn.params) != 2 or fn.minimum != 2 or fn.variadic:
+                    self.skip(pos, 'unsupported binary operator')
+                    continue
+                self.binary.add(operator[1])
+                operator_count += 1
+                if fn.templates:
+                    self.operators.add('*')
+                else:
+                    self.operators.update(_ds_value(t).kind for t in fn.params)
+            if fn is None:
+                self.blocked.add(name[1])
+                self.skip(pos, 'unsupported function signature')
+                continue
+            if defined:
+                self.starts[fn.offset] = pos + tail + 1
+            group = self.functions.setdefault(fn.name, {})
+            group.setdefault(_ds_identity(fn), []).append(fn)
+        # A hidden friend, member, import or unsupported overload makes the free set incomplete.
+        self.open_operators = (operator_count != len(re.findall(r'\boperator\b', self.text)) or
+                               bool(re.search(r'\b(?:import|using\s+namespace)\b', self.text)))
+        self.validation_types = {} if self.open_operators or '*' in self.operators else {
+            k: fields for k, fields in self.structs.items() if k not in self.operators}
+        self.blocked.update(self.known)
+        self.known.update(k for k, v in self.aliases.items() if v)
+        # Bare library names can coexist with local overloads of a different arity.
+        collisions = self.api.intersection(self.functions)
+        if collisions:
+            catalog = _api_load_arities()
+            namespaces, named = _api_global_imports(self.unit, catalog)
+            for name in collisions:
+                resolved = _api_resolve(name, name, catalog, namespaces, named, ())
+                if resolved:
+                    self.api_ranges[name] = resolved[1]
+                else:
+                    self.blocked.add(name)
+        for groups in self.functions.values():
+            for group in groups.values():
+                if len(group) > 1:
+                    self.redeclarations(group)
+
+    def redeclarations(self, group):
+        first = group[0]
+        defined = first.offset in self.starts
+        for fn in group[1:]:
+            if fn.templates:
+                if fn.minimum < first.minimum:
+                    self.emit(fn.offset, 'template', f'default argument for `{fn.name}` added after its first declaration')
+                    self.invalid.add(fn.name)
+                    return
+            elif fn.offset in self.starts:
+                if defined:
+                    self.emit(fn.offset, 'overload', f'duplicate definition of `{fn.name}` with the same parameter types')
+                    return
+                defined = True
+
+    def candidates(self, name, pos):
+        # Prefer declarations visible here. A call without a viable arity gets a second lookup below.
+        groups = self.functions[name].values()
+        earlier = any(group[0].offset <= pos for group in groups)
+        for group in groups:
+            visible = [fn for fn in group if not earlier or fn.offset <= pos]
+            if not visible:
+                continue
+            fn = next((item for item in group if item.offset in self.starts), visible[0])
+            minimum = min(item.minimum for item in visible)
+            defaults = visible[0].defaults
+            if fn.minimum != minimum or fn.defaults != defaults:
+                fn = _DFunction(fn.name, fn.params, fn.names, fn.result, minimum, fn.variadic,
+                                fn.templates, defaults, fn.body, fn.offset)
+            yield fn
+
+    def impossible(self, match, args):
+        # Ranking has no class graph; here we know exactly which aggregates have no user conversions.
+        for arg, param in zip(args, match.params):
+            lhs, rhs = _ds_value(param).kind, arg.kind
+            if lhs == rhs:
+                continue
+            if lhs in self.structs or rhs in self.structs:
+                if '<' not in lhs and '<' not in rhs:
+                    return True
+            if lhs in ('std::string', 'std::string_view', 'std::wstring') and rhs in _calls_NUMERIC:
+                # A literal zero could also initialize a character pointer.
+                if arg.lvalue or rhs not in ('int32', 'uint32', 'int64', 'uint64'):
+                    return True
+        return False
+
+    def resolve(self, pos, name, args, explicit, only_templates=False):
+        if name in self.invalid:
+            return _DS_REJECTED  # the redeclaration itself was diagnosed
+        if (name not in self.functions or name in self.blocked or
+                any(_api_range_intersects(len(args), len(args), lo, hi) for lo, hi in self.api_ranges.get(name, ()))):
+            return self.skip(pos, 'external or incomplete overload set')
+        if len(args) > 128 or len(explicit) > 32 or len(self.functions[name]) > 64 or self.work <= 0:
+            return self.skip(pos, 'call budget')
+        if not all(explicit) or any(not a.kind or a.kind == 'void' for a in args):
+            return self.skip(pos, 'unknown argument')
+        group = tuple(fn for fn in self.candidates(name, pos) if fn.templates or not (explicit or only_templates))
+        if not group:
+            return self.skip(pos, 'no visible template')
+        if not (explicit or only_templates) and not any(
+                fn.minimum <= len(args) and (fn.variadic or len(args) <= len(fn.params)) for fn in group):
+            # A later ordinary overload or merged parameter default can supply the missing arity.
+            later = tuple(fn for fn in self.candidates(name, len(self.text)) if not fn.templates)
+            group = tuple(fn for fn in group if fn.templates) + later
+        return self.select(pos, name, args, explicit, group)
+
+    def select(self, pos, name, args, explicit, group, local=False):
+        key = group, args, explicit
+        if key not in self.calls:
+            self.work -= 1 + len(group) * max(1, len(args))
+            matches, reason = [], ''
+            for fn in group:
+                if len(args) < fn.minimum or (not fn.variadic and len(args) > len(fn.params)):
+                    continue
+                if not fn.templates:
+                    matches.append(_DMatch(fn, fn.params, fn.result))
+                    continue
+                status, match, why = _deep_instantiate(fn, args, explicit)
+                if status == 'unknown':
+                    return self.skip(pos, 'unsupported deduction')
+                if status == 'ok':
+                    matches.append(match)
+                elif not reason:
+                    reason = why
+            matches = tuple(m for m in matches if not self.impossible(m, args))
+            status, match = _deep_rank(matches, args) if matches else ('no-match', None)
+            self.calls[key] = status, match, reason if not matches else ''
+            if status == 'ok':
+                self.report['resolved'] += 1
+        status, match, reason = self.calls[key]
+        if status == 'unknown':
+            return self.skip(pos, 'uncertain conversions or ranking')
+        if status != 'ok':
+            if not local and status == 'no-match' and any(
+                    fn.offset > pos and fn.minimum <= len(args) and (fn.variadic or len(args) <= len(fn.params))
+                    for group in self.functions[name].values() for fn in group):
+                return self.skip(pos, 'possible later overload')
+            types = ', '.join(a.kind for a in args)
+            if status == 'ambiguous':
+                self.emit(pos, 'overload', f'ambiguous call to `{name}({types})`: equally ranked candidates')
+            elif all(fn.templates for fn in group):
+                detail = ': ' + reason if reason else ''
+                self.emit(pos, 'template', f'no matching function template for `{name}({types})`{detail}')
+            else:
+                self.emit(pos, 'overload', f'no matching overload for `{name}({types})`')
+            return _DS_REJECTED
+        specialization = None if local else self.specializations.get((name, tuple(t for _, t in match.bindings)))
+        if specialization:
+            if specialization.params != match.params or specialization.result != match.result:
+                return self.skip(pos, 'specialization mismatch')
+            return self.body(_DMatch(specialization, specialization.params, specialization.result), pos)
+        if not match.fn.templates and 'auto' not in match.result:
+            return _ds_value(match.result)
+        return self.body(match, pos)
+
+    def member(self, pos, value, op, field):
+        kind = value.kind
+        if not kind:
+            return value
+        if op == '->' and kind.endswith('*'):
+            value = _ds_value(kind[:-1], True)
+            kind = value.kind
+        elif kind.endswith('*') or op == '->':
+            if kind.endswith('*') or kind in self.structs or kind in _calls_NUMERIC:
+                self.emit(pos, 'inference', f'cannot use `{op}{field}` on `{kind}`')
+                return _DValue()
+            return self.skip(pos, 'unsupported member operator')
+        if kind in self.structs and field in self.structs[kind]:
+            typ = self.structs[kind][field]
+            result = _ds_value(typ, value.lvalue)
+            if value.const and not typ.endswith('&'):
+                return _DValue(result.kind, result.lvalue, True)
+            return result
+        if kind in self.structs or kind in _calls_NUMERIC or kind == 'std::nullptr_t':
+            self.emit(pos, 'inference', f'no member `{field}` on type `{kind}`')
+            return _DValue()
+        return self.skip(pos, 'unmodelled member')
+
+    def expr(self, start, end, env, aliases, depth=0):
+        """Reduce local calls and field reads in place of primary expressions, never their surrounding operators."""
+        text = self.text
+        start = skip_space(text, start, end)
+        if depth > 16 or end - start > 8192 or self.work <= 0:
+            return self.skip(start, 'expression budget')
+        self.work -= 1
+        if start >= end:
+            return _DValue()
+        if (_DS_UNSAFE_BODY.search(text, start, end) or _DS_LAMBDA_EXPR.search(text, start, end)
+                or '#' in text[start:end]):
+            return self.skip(start, 'unsupported expression')
+        expr_env = env
+        fragments, last, at = [], start, start
+        while m := IDENT.search(text, at, end):
+            name, at = m[0], m.end()
+            if m.start() > start and (text[m.start() - 1].isalnum() or text[m.start() - 1] == '_'):
+                continue
+            if not own_name(text, m.start(), at):
+                continue
+            pos = skip_space(text, at, end)
+            value = env.get(name)
+            local = isinstance(value, _DSLambda)
+            if local or (name in self.functions and value is None):
+                if local and (pos >= end or text[pos] != '('):
+                    return self.skip(m.start(), 'indirect lambda use')
+                explicit = ()
+                template_id = pos < end and text[pos] == '<'
+                if template_id:
+                    stop = _api_angle_end(text[start:end], pos - start)
+                    if stop is None:
+                        return self.skip(m.start(), 'unsupported template-id')
+                    stop += start
+                    inner = text[pos + 1:stop]
+                    items = _deep_split(inner) if inner.strip() else ()
+                    if items is None:
+                        return self.skip(m.start(), 'unsupported template arguments')
+                    explicit = tuple(_ds_type(item, aliases, self.known) for item in items)
+                    pos = skip_space(text, stop + 1, end)
+                if pos >= end or text[pos] != '(':
+                    return self.skip(m.start(), 'function as value')
+                stop = matching_bracket(text, pos, '(', ')', end)
+                if stop == end:
+                    return self.skip(m.start(), 'incomplete call')
+                raw = self.raw[pos + 1:stop]
+                items = _deep_split(raw) if raw.strip() else ()
+                if items is None or len(items) > 128:
+                    return self.skip(m.start(), 'unsupported argument list')
+                args, cursor = [], pos + 1
+                for item in items:
+                    where = self.raw.find(item, cursor, stop)
+                    if where < 0:
+                        return self.skip(m.start(), 'unmapped argument')
+                    cursor = where + len(item)
+                    args.append(self.expr(where, cursor, env, aliases, depth + 1))
+                if local:
+                    if self.work <= 0 or any(not a.kind or a.kind == 'void' for a in args):
+                        return self.skip(m.start(), 'unknown lambda argument')
+                    value = self.select(m.start(), name, tuple(args), (), (value.fn,), local=True)
+                else:
+                    value = self.resolve(m.start(), name, tuple(args), explicit, template_id)
+                at = stop + 1
+            elif value is None or not _DS_MEMBER.match(text, at, end):
+                continue
+            while member := _DS_MEMBER.match(text, at, end):
+                if value.kind.startswith('std::') and value.kind != 'std::nullptr_t':
+                    break  # the expression parser knows prelude methods and subscripts
+                if member[2] in ('operator', 'template', 'to_bytes', 'from_bytes') or member[2].startswith('__'):
+                    return self.skip(m.start(), 'special member')
+                if member[1] == '.' and text[member.start(1) - 1:member.start(1)] == '.':
+                    break
+                value = self.member(member.start(2), value, member[1], member[2])
+                at = member.end()
+            if expr_env is env:
+                expr_env = env.copy()
+            key = f'__deep_{m.start()}'
+            while key in expr_env or key in text[start:end]:
+                key += '_'
+            expr_env[key] = value
+            fragments.extend((self.raw[last:m.start()], key))
+            last = at
+        fragments.append(self.raw[last:end])
+        rendered = ''.join(fragments).strip()
+        if rendered in expr_env:
+            value = expr_env[rendered]
+            return _DValue(value.kind, value.lvalue, value.const) if value.decl_ref else value
+
+        external = False
+
+        def resolve(name, args, explicit=()):
+            nonlocal external
+            if name in env or name not in self.functions:
+                external = True
+                return _DValue()
+            kinds = tuple(_ds_type(t, aliases, self.known) for t in explicit)
+            return self.resolve(start, name, tuple(args), kinds)
+
+        known = self.known if aliases is self.aliases else self.known.union(aliases)
+        if self.binary and (op := _DS_BINARY.fullmatch(rendered)) and op[2] in self.binary:
+            args = tuple(_deep_infer(t, expr_env, resolve, known) for t in (op[1], op[3]))
+            if any(a.kind in self.structs for a in args):
+                if self.open_operators or not all(a.kind in self.structs or a.kind in _calls_NUMERIC for a in args):
+                    return self.skip(start, 'incomplete binary operator set')
+                return self.resolve(start, 'operator' + op[2], args, ())
+        inferred = _deep_infer(rendered, expr_env, resolve, known)
+        kind = _ds_type(inferred.kind, aliases, self.known)
+        if not kind:
+            return self.skip(start, 'unmodelled call') if external else _DValue()
+        value = _ds_value(kind, inferred.lvalue)
+        return _DValue(value.kind, value.lvalue, inferred.const or value.const)
+
+    def assign(self, pos, name, dest, src, initializing, rhs_text):
+        if not dest.kind:
+            return
+        if dest.const and not initializing:
+            self.emit(pos, 'inference', f'cannot assign to const `{name}`')
+            return
+        if not src.kind or dest.kind == src.kind:
+            return
+        lhs, rhs = dest.kind, src.kind
+        if lhs in _calls_NUMERIC and rhs in _calls_NUMERIC:
+            return
+        if lhs in ('std::string', 'std::wstring', 'std::string_view'):
+            char = 'wchar' if lhs == 'std::wstring' else 'char'
+            if rhs in (char + '*', 'const ' + char + '*') or (rhs in _calls_NUMERIC and not initializing):
+                return
+            if {lhs, rhs} == {'std::string', 'std::string_view'}:
+                return
+        if '<' in lhs or '<' in rhs:
+            self.skip(pos, 'unmodelled assignment')
+            return
+        if lhs.endswith('*') or lhs == 'std::nullptr_t':
+            if rhs == 'std::nullptr_t':
+                return
+            if rhs.endswith('*'):
+                self.skip(pos, 'pointer conversion')
+                return
+            if rhs in ('int32', 'uint32', 'int64', 'uint64') and not src.lvalue:
+                if not re.fullmatch(r'[1-9]\d*[uUlL]*', rhs_text.strip()):
+                    self.skip(pos, 'possible null pointer constant')
+                    return
+        if lhs == 'bool' and rhs.endswith('*'):
+            return
+        self.emit(pos, 'inference', f'cannot assign `{rhs}` to `{name}` of type `{lhs}`')
+
+    def local_lambda(self, start, end, name, aliases, returns):
+        m = _DS_LAMBDA.fullmatch(self.text, start, end)
+        if not m or self.in_template:
+            return self.skip(start, 'unsupported local lambda')
+        prefix = 'template' + m['types'] + ' ' if m['types'] else ''
+        head = prefix + (m['result'] or 'auto') + ' ' + name
+        body, stop = m.span('body')
+        fn = _ds_signature(head, m['args'], aliases, self.known, self.raw[body:stop], start)
+        root = m['root']
+        if (not fn or not fn.templates or fn.variadic or not all(fn.names) or len(set(fn.names)) != len(fn.names)
+                or (root not in fn.names and not root.isdigit() and root not in ('true', 'false'))):
+            return self.skip(start, 'unsupported local lambda signature or return')
+        self.starts[start] = body
+        returns.append(None)  # account for the nested return, not a return type of the enclosing function
+        return _DSLambda(fn=fn)
+
+    def statement(self, start, end, env, aliases, returns, prefix=''):
+        text = self.text
+        if end - start > 8192:
+            self.skip(start, 'statement budget')
+            returns.append((_DValue(), ''))
+            return
+        source = text[start:end].rstrip()
+        if word_here(text, start, 'static_assert'):
+            ok = _deep_static_assert(self.raw[start:end], env, aliases, self.known,
+                                     constants=self.constants if env is self.globals else {})
+            if ok is False:
+                self.emit(start, 'inference', 'static assertion failed')
+            elif ok is None:
+                self.skip(start, 'unsupported static assertion')
+            return
+        if not source:
+            return
+        if _ds_alias(source, aliases, self.known):
+            bound = _DS_LAST.search(source.partition('=')[0])
+            if bound and isinstance(env.get(bound[1]), _DSLambda):
+                env[bound[1]] = self.skip(start, 'lambda hidden by local type')
+            return
+        if word_here(text, start, 'using'):
+            env[source.rsplit('::', 1)[-1].strip()] = self.skip(start, 'local using declaration')
+            return
+        if word_here(text, start, 'return'):
+            at = skip_space(text, start + 6, end)
+            value = self.expr(at, end, env, aliases) if at < end else _DValue('void')
+            if not value.kind and self.closed and not self.in_template:
+                name = text[at:end].strip()
+                if (re.fullmatch(r'[a-z]\w*', name) and name not in env and name not in aliases and
+                        name not in self.api and name not in self.declared and name not in self.known and
+                        name not in KEYWORDS and name not in self.functions and name not in self.blocked):
+                    self.bare[name] = at
+            returns.append((value, self.raw[at:end]))
+            return
+        if not prefix and ',' in source:
+            pieces = _deep_split(source)
+            if pieces and len(pieces) > 1:
+                first = re.split(r'[=({\[]', pieces[0], maxsplit=1)[0].strip()
+                base, first_name = _ds_decl(first, aliases, self.known)
+                if first_name and base:
+                    shared = first[:-len(first_name)].rstrip(' *&\t\n') + ' '
+                    cursor = start
+                    for index, piece in enumerate(pieces):
+                        where = text.find(piece, cursor, end)
+                        if where < 0:
+                            self.skip(start, 'unmapped declaration')
+                            return
+                        cursor = where + len(piece)
+                        self.statement(where, cursor, env, aliases, returns, shared if index else ' ')
+                    return
+        lhs = re.split(r'(?<![!<>=])=(?!=|>)', source, maxsplit=1)[0]
+        declaration = re.split(r'[{(\[]', lhs, maxsplit=1)[0].rstrip()
+        kind, name = _ds_decl(re.sub(r'\bconstexpr\b', 'const', prefix + declaration), aliases, self.known)
+        if name and kind:
+            rest = source[len(declaration):].lstrip()
+            if env is self.globals:
+                self.constants.pop(name, None)
+                integer = re.fullmatch(r'const (u?)int(8|16|32|64)', kind)
+                literal = self.raw[start + len(declaration):end].strip()
+                if integer and re.fullmatch(r'=\s*-?(?:0|[1-9][0-9]{0,18})', literal):
+                    n = int(literal[1:])
+                    limit = 1 << (int(integer[2]) - (not integer[1]))
+                    if (0 if integer[1] else -limit) <= n < min(limit, 1 << 63):
+                        self.constants[name] = n
+            if rest.startswith('['):
+                env[name] = self.skip(start, 'array declarator')
+                return
+            if rest.startswith('(') and (name in self.functions or isinstance(env.get(name), _DSLambda)):
+                env[name] = self.skip(start, 'block function declaration')
+                return
+            env[name] = _DValue()  # a name already shadows inside its own initializer
+            value = _DValue()
+            if rest.startswith('='):
+                at = skip_space(text, start + len(source) - len(rest) + 1, end)
+                if kind == 'auto' and env is not self.globals and text[at:at + 1] == '[':
+                    env[name] = self.local_lambda(at, start + len(source), name, aliases, returns)
+                    return
+                value = self.expr(at, end, env, aliases)
+            elif rest.startswith(('(', '{')):
+                at = start + len(source) - len(rest)
+                value = self.expr(at, end, env, aliases)
+            if re.search(r'\bauto\b', kind):
+                if not value.kind:
+                    if value is not _DS_REJECTED:
+                        self.skip(start, 'undeduced initializer')
+                    return
+                if value.kind == 'void':
+                    self.emit(start, 'inference', f'cannot initialize `{name}` from void')
+                    return
+                if '*' in kind and not value.kind.endswith('*'):
+                    self.skip(start, 'auto pointer deduction')
+                    return
+                const = kind.startswith('const ') and '*' not in kind or kind.endswith('&') and value.const
+                if kind.startswith('const auto*') and not value.kind.startswith('const '):
+                    value = _DValue('const ' + value.kind)
+                ref = kind[len(kind.rstrip('&')):]
+                if kind == 'auto&&' and value.lvalue:
+                    ref = '&'
+                if ref and not value.lvalue and value.kind.endswith('*') and '"' in self.raw[at:end]:
+                    ref = None  # A decayed literal lost its array extent.
+                env[name] = _DValue(value.kind, True, const, ref)
+                self.report['inferred'] += 1
+            else:
+                env[name] = _ds_value(kind, True)
+                if rest.startswith('='):
+                    self.assign(start, name, env[name], value, True, rest[1:])
+            return
+        if first_word(source) not in env and first_word(source) not in NOT_A_STATEMENT_HEAD:
+            pointer = re.search(r'\(\s*[*&]+\s*(\w+)\s*\)', lhs)
+            if pointer and isinstance(env.get(pointer[1]), _DSLambda):
+                env[pointer[1]] = self.skip(start, 'unsupported local declarator')
+                return
+            if name and (isinstance(env.get(name), _DSLambda) or
+                         re.match(r'(?:const\s+)?[\w:]+(?:<[^;()]*>)?(?:\s+|\s*&{1,2}\s*)\w+$', declaration)):
+                env[name] = self.skip(start, 'unsupported local type')
+                return
+        if len(lhs) < len(source) and re.fullmatch(r'\w+(?:\s*(?:\.|->)\s*\w+)*\s*', lhs):
+            dest = self.expr(start, start + len(lhs), env, aliases)
+            value = self.expr(start + len(lhs) + 1, end, env, aliases)
+            self.assign(start, lhs.strip(), dest, value, False, source[len(lhs) + 1:])
+        else:
+            self.expr(start, end, env, aliases)
+
+    def walk(self, start, end, env, aliases, returns, depth=0, single=False):
+        text = self.text
+        at = skip_space(text, start, end)
+        while at < end:
+            self.work -= 1
+            if depth > 32 or self.work <= 0:
+                returns.append((self.skip(at, 'statement nesting or work budget'), ''))
+                return end
+            if label := _DS_LABEL.match(text, at, end):
+                at = skip_space(text, label.end(), end)
+                continue
+            if word_here(text, at, 'case'):
+                returns.append((self.skip(at, 'complex case label'), ''))
+                return end
+            if text[at] == '{':
+                close = matching_bracket(text, at, '{', '}', end)
+                self.walk(at + 1, close, env.copy(), aliases.copy(), returns, depth + 1)
+                at = close + 1
+            elif control := _DS_CONTROL.match(text, at, end):
+                close = matching_bracket(text, control.end() - 1, '(', ')', end)
+                scope, types = env.copy(), aliases.copy()
+                part = skip_space(text, control.end(), close)
+                while part < close:
+                    tail = statement_tail(text, part, close)
+                    stop = tail - 1 if text[tail - 1] == ';' else tail
+                    if control[1] == 'for' and re.search(r'(?<!:):(?!:)', text[part:stop]):
+                        # Range elements need the range's iterator type; never inherit a shadowed outer value.
+                        for ident in IDENT.findall(text[part:stop].split(':', 1)[0]):
+                            scope[ident] = _DValue()
+                        self.skip(part, 'range loop')
+                    else:
+                        self.statement(part, stop, scope, types, returns)
+                    part = skip_space(text, tail, close)
+                at = self.walk(close + 1, end, scope.copy(), types.copy(), returns, depth + 1, True)
+                at = skip_space(text, at, end)
+                if control[1] == 'if' and word_here(text, at, 'else'):
+                    at = self.walk(at + 4, end, scope, types, returns, depth + 1, True)
+            elif first_word(text[at:min(end, at + 12)]) in ('defer', 'try', 'do'):
+                at = self.walk(IDENT.match(text, at).end(), end, env.copy(), aliases.copy(), returns, depth + 1, True)
+            else:
+                tail = statement_tail(text, at, end)
+                self.statement(at, tail - 1 if text[tail - 1] == ';' else tail, env, aliases, returns)
+                at = tail
+            if single:
+                return at
+            at = skip_space(text, at, end)
+        return at
+
+    def body(self, match, pos):
+        fn = match.fn
+        key = fn.offset, match.bindings
+        if key in self.results:
+            return self.results[key]
+        if key in self.active or len(self.active) >= 16:
+            return self.skip(pos, 'recursive or deep instantiation')
+        if fn.offset not in self.starts:
+            return self.skip(pos, 'body unavailable')
+        self.body_budget -= len(fn.body)
+        if self.body_budget < 0 or self.work <= 0 or (fn.templates and self.report['instantiated'] >= 1024):
+            return self.skip(pos, 'body or instantiation budget')
+        self.active.add(key)
+        outer, self.in_template = self.in_template, bool(fn.templates)
+        try:
+            result = self.check_body(match, pos)
+            self.results[key] = result
+            return result
+        finally:
+            self.in_template = outer
+            self.active.remove(key)
+
+    def check_body(self, match, pos):
+        fn = match.fn
+        start = self.starts[fn.offset]
+        end = start + len(fn.body)
+        result = _ds_value(match.result) if 'auto' not in match.result else _DValue()
+        if fn.templates:
+            self.report['instantiated'] += 1
+        if (_DS_UNSAFE_BODY.search(self.text, start, end) or '#' in self.text[start:end] or
+                re.search(r'\busing\s+namespace\b|\bauto\s*&*\s*[\[(]', self.text[start:end])):
+            self.skip(start, 'unsupported body or discarded branch')
+            return result
+        env, aliases = self.globals.copy(), self.aliases.copy()
+        aliases.update(match.bindings)
+        for name, kind in zip(fn.names, match.params):
+            if name:
+                env[name] = _ds_value(kind, True)
+        if fn.templates:
+            def resolve(name, args, explicit=()):
+                if name not in self.functions or name in env:
+                    return _DValue()
+                kinds = tuple(_ds_type(t, aliases, self.known) for t in explicit)
+                return self.resolve(start, name, tuple(args), kinds)
+
+            errors = _deep_validate_instance(match, self.validation_types, resolve)
+            if errors:
+                types = ', '.join(t for _, t in match.bindings)
+                for reason in errors:
+                    self.emit(pos, 'template', f'in `{fn.name}<{types}>`: {reason}')
+                return _DS_REJECTED
+        returns = []
+        self.walk(start, end, env, aliases, returns)
+        if result.kind:
+            if fn.templates and not match.result.endswith('&'):
+                for value, expr in returns:
+                    if _ds_bad_return(result.kind, value.kind, expr, self.functions):
+                        types = ', '.join(t for _, t in match.bindings)
+                        self.emit(pos, 'template', f'in `{fn.name}<{types}>`: cannot return `{value.kind}` as `{result.kind}`')
+                        return _DS_REJECTED
+            return result
+        # An unparsed statement can hide a return. Absence in the walk alone never proves void.
+        if len(returns) != len(re.findall(r'\breturn\b', self.text[start:end])):
+            return self.skip(start, 'unparsed return')
+        returns = [item[0] for item in returns if item is not None]
+        if match.result != 'auto' or any(not value.kind for value in returns):
+            return self.skip(start, 'undeduced return')
+        kinds = sorted({v.kind for v in returns})
+        if len(kinds) > 1:
+            self.emit(fn.offset, 'template' if fn.templates else 'inference',
+                      f'inconsistent auto return types for `{fn.name}`: ' + ', '.join(kinds))
+            return _DS_REJECTED
+        self.report['inferred'] += 1
+        return _DValue(kinds[0] if kinds else 'void')
+
+    def run(self):
+        self.index()
+        for start, end in self.initializers:
+            self.statement(start, end, self.globals, self.aliases, [])
+        for groups in self.functions.values():
+            for group in groups.values():
+                for fn in group:
+                    if not fn.templates and fn.offset in self.starts:
+                        self.body(_DMatch(fn, fn.params, fn.result), fn.offset)
+        if self.bare:
+            # Any second occurrence could be a declaration outside our grammar.
+            for m in IDENT.finditer(self.text):
+                if m[0] in self.bare and self.bare[m[0]] != m.start():
+                    del self.bare[m[0]]
+            for name, at in self.bare.items():
+                self.emit(at, 'inference', f'undeclared identifier `{name}` in return expression')
+
+
+def _ds_duplicate(finding, existing):
+    for item in existing:
+        if item.rule == 'redeclared' and finding.message.startswith('duplicate definition of '):
+            if item.message.startswith('`' + finding.message.split('`')[1] + '` is already declared'):
+                return True
+        elif item.rule in ('call-type', 'arity'):
+            name = item.message.partition('(')[0]
+            if f'`{name}(' in finding.message and 'no matching' in finding.message:
+                return True
+        elif item.rule == 'member':
+            field = item.message.partition('`')[2].partition('`')[0].removesuffix('()')
+            if f'no member `{field}`' in finding.message:
+                return True
+        elif item.rule == 'type-literal' and finding.message.startswith('cannot assign'):
+            if any(f'`{name}`' in finding.message for name in re.findall(r'`(\w+)` is declared', item.message)):
+                return True
+    return False
+
+
+def deep_analyze(unit, state):
+    """Return mapped semantic findings and per-unit counters, without mutating ordinary lint state."""
+    analysis = _DSemantics(unit, state)
+    try:
+        analysis.run()
+    except RecursionError:
+        analysis.skip(0, 'analysis recursion budget')
+    prior = {}
+    for item in state.get('deep_existing', ()):
+        prior.setdefault((item.file, item.line), []).append(item)
+    findings = [item for key, item in sorted(analysis.findings.items())
+                if not _ds_duplicate(item, prior.get(key[:2], ()))]
+    return findings, analysis.report
+
+# ---- expression analysis ----------------------------------------------------
+
+# ---- deep checks: expression types ----------------------------------------
+
+_dexpr_integers = frozenset("bool char wchar int8 int16 int32 int64 uint8 uint16 uint32 uint64".split())
+_dexpr_numbers = _dexpr_integers | {"float32", "float64"}
+_dexpr_types = _dexpr_numbers | {
+    "void", "aint8", "aint16", "aint32", "aint64", "std::nullptr_t",
+    "std::string", "std::wstring", "std::string_view", "std::any",
+}
+_dexpr_containers = frozenset("std::" + n for n in
+    "vector array deque list stack queue map unordered_map set unordered_set".split())
+_dexpr_templates = _dexpr_containers | {
+    "std::optional", "std::pair", "std::tuple", "std::variant", "std::unique_ptr",
+    "std::shared_ptr", "std::weak_ptr", "std::initializer_list",
+}
+_dexpr_alias = {"int": "int32", "float": "float32", "double": "float64", "wchar_t": "wchar"}
+_dexpr_casts = {"static_cast", "reinterpret_cast", "const_cast", "dynamic_cast", "std::bit_cast", "__bit_cast"}
+_dexpr_math = {
+    1: frozenset("sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh sqrt cbrt exp log log2 log10 "
+                 "floor ceil round fabs".split()),
+    2: frozenset("atan2 pow hypot fmod fmin fmax copysign nextafter".split()),
+    3: {"lerp"},
+}
+_dexpr_prec = {op: level for level, group in enumerate((
+    "||", "&&", "|", "^", "&", "== !=", "< > <= >=", "<=>", "<< >>", "+ -", "* / %",
+), 1) for op in group.split()}
+_dexpr_name = re.compile(r"[a-zA-Z_]\w*")
+# Keep a pp-number whole (even malformed 0xe+1), but leave adjacent '>'s
+# separate until the parser knows whether it is closing template arguments.
+_dexpr_token = re.compile(
+    r"[a-zA-Z_]\w*|(?:[0-9]|\.[0-9])(?:[eEpP][+-]|[\w.'])*|"
+    r"<=>|<<=|>>=|::|->|\+\+|--|&&|\|\||<<|[<>!=+*/%&^|-]=|\S")
+_dexpr_int = re.compile(r"(0x[\da-f]+|0b[01]+|0[0-7]*|[1-9]\d*)(u(?:ll?)?|ll?u?)?", re.ASCII)
+_dexpr_float = re.compile(
+    r"(?:(?:\d+\.\d*|\.\d+)(?:e[+-]?\d+)?|\d+e[+-]?\d+|"
+    r"0x(?:[\da-f]+(?:\.[\da-f]*)?|\.[\da-f]+)p[+-]?\d+)f?", re.ASCII)
+_dexpr_zero = re.compile(r"0(?:[xXbB]0)?(?:'?0)*(?:[uU](?:[lL]{1,2})?|[lL]{1,2}[uU]?)?")
+
+
+class _dexpr_skip(Exception):
+    """Not in the bounded expression grammar; never infer from a prefix."""
+
+
+def _dexpr_number(token):
+    s = token.lower()
+    if "'" in s:
+        digits = "0123456789abcdef" if s.startswith("0x") else "0123456789"
+        for i, c in enumerate(s):
+            if c == "'" and (not i or i+1 == len(s) or s[i-1] not in digits or s[i+1] not in digits):
+                raise _dexpr_skip
+        s = s.replace("'", "")
+    if _dexpr_float.fullmatch(s):
+        literal = s.removesuffix("f")
+        try:
+            magnitude = float.fromhex(literal) if s.startswith("0x") else float(literal)
+        except (ValueError, OverflowError):
+            raise _dexpr_skip from None
+        if magnitude == float("inf") or (s.endswith("f") and magnitude >= 2**128 - 2**103):
+            raise _dexpr_skip
+        return "float32" if s.endswith("f") else "float64"
+    match = _dexpr_int.fullmatch(s)
+    if not match:
+        raise _dexpr_skip
+    digits, suffix = match.groups("")
+    radix = 16 if s.startswith("0x") else 2 if s.startswith("0b") else 8 if s.startswith("0") else 10
+    if len(digits) > 66:
+        raise _dexpr_skip
+    value = int(digits, radix)
+    # LLP64: L alone does not force 64 bits. A nondecimal can also fit
+    # the unsigned type of the same width before it needs a wider type.
+    for width in (32, 64):
+        if width == 32 and "ll" in suffix:
+            continue
+        if "u" not in suffix and value < 1 << (width - 1):
+            return f"int{width}"
+        if ("u" in suffix or radix != 10) and value < 1 << width:
+            return f"uint{width}"
+    raise _dexpr_skip
+
+
+def _dexpr_tokens(text):
+    if len(text) > 16384 or text.count("'") > 256:
+        raise _dexpr_skip
+    tokens, starts, ends, stack = [], [], {}, []
+    try:
+        for kind, a, b in lex(text):
+            if kind == "literal":
+                if tokens and tokens[-1] in ("L", "R", "LR") and starts[-1] + len(tokens[-1]) == a:
+                    tokens.pop()
+                    a = starts.pop()
+                starts.append(a)
+                tokens.append(text[a:b])
+            elif kind == "code":
+                for m in _dexpr_token.finditer(text, a, b):
+                    starts.append(m.start())
+                    tokens.append(m[0])
+            if len(tokens) > 1024:
+                raise _dexpr_skip
+    except ValueError:  # lexical errors belong to the input layer
+        raise _dexpr_skip from None
+    for i, t in enumerate(tokens):
+        if t in ("(", "[", "{"):
+            stack.append(i)
+        elif t in (")", "]", "}"):
+            if not stack or tokens[stack[-1]] != {")": "(", "]": "[", "}": "{"}[t]:
+                raise _dexpr_skip
+            ends[stack.pop()] = i
+    if stack:
+        raise _dexpr_skip
+    return tokens + ["", ""], starts, ends
+
+
+def _dexpr_common(a, b):
+    if a not in _dexpr_numbers or b not in _dexpr_numbers:
+        return ""
+    for kind in ("float64", "float32", "uint64", "int64", "uint32"):
+        if kind in (a, b):
+            return kind
+    return "int32"
+
+
+def _dexpr_ref(kind):
+    """Separate the object's const from any const below a pointer."""
+    if kind.endswith("* const"):
+        return _DValue(kind[:-6], True, True)
+    if kind.startswith("const ") and not kind.endswith("*"):
+        return _DValue(kind[6:], True, True)
+    return _DValue(kind, True)
+
+
+def _dexpr_cast(kind):
+    value = _dexpr_ref(kind.rstrip("&"))
+    if kind.endswith("&&"):
+        return _DValue(value.kind, False, value.const)
+    if kind.endswith("&"):
+        return value
+    scalar = value.kind in _dexpr_numbers or value.kind.endswith("*")
+    return _DValue(value.kind, False, value.const and not scalar)
+
+
+def _dexpr_qualify(kind, const):
+    if not const or kind.endswith(("&", "* const")):
+        return kind
+    if kind.endswith("*"):
+        return kind + " const"
+    return kind if kind.startswith("const ") else "const " + kind
+
+
+def _dexpr_address(value):
+    if not value.kind or not value.lvalue or value.kind.endswith("]"):
+        return _DValue()
+    return _DValue(_dexpr_qualify(value.kind, value.const) + "*")
+
+
+def _dexpr_unary(op, value):
+    kind = value.kind
+    if not kind:
+        return _DValue()
+    if op == "&":
+        return _dexpr_address(value)
+    if op == "*" and kind.endswith("*") and kind not in ("void*", "const void*"):
+        return _dexpr_ref(kind[:-1])
+    if kind in _dexpr_numbers or kind.endswith("*") or kind == "std::nullptr_t":
+        if op == "!":
+            return _DValue("bool")
+        if op == "+" and kind.endswith("*"):
+            return _DValue(kind)
+        if op in ("+", "-") or (op == "~" and kind in _dexpr_integers):
+            return _DValue(_dexpr_common(kind, kind))
+        if op in ("++", "--") and value.lvalue and not value.const and kind not in ("bool", "std::nullptr_t"):
+            return value
+    return _DValue()
+
+
+def _dexpr_binary(op, left, right):
+    a, b = left.kind, right.kind
+    if not a or not b:
+        return _DValue()
+    if op == "?:" and a == b:
+        both = left.lvalue and right.lvalue
+        return _DValue(a, both, both and (left.const or right.const))
+    comparison = op in ("==", "!=", "<", ">", "<=", ">=")
+    common = _dexpr_common(a, b)
+    if common:
+        if op == "<=>":
+            return _DValue("std::partial_ordering" if common.startswith("float") else "std::strong_ordering")
+        if comparison or op in ("&&", "||"):
+            return _DValue("bool")
+        if op in ("%", "&", "|", "^", "<<", ">>") and common.startswith("float"):
+            return _DValue()
+        if op in ("<<", ">>"):
+            return _DValue(_dexpr_common(a, a))
+        return _DValue(common)
+    for string, char in (("std::string", "char"), ("std::wstring", "wchar")):
+        if string in (a, b):
+            other = a if b == string else b
+            if other in (string, "const " + char + "*", char + "*"):
+                if comparison:
+                    return _DValue("bool")
+                if op in ("+", "?:"):
+                    return _DValue(string)
+            if op == "+" and other == char:
+                return _DValue(string)
+    if op in ("&&", "||") and all(k in _dexpr_numbers or k.endswith("*") or k == "std::nullptr_t" for k in (a, b)):
+        return _DValue("bool")
+    if a.endswith("*") and b.endswith("*"):
+        if comparison:
+            return _DValue("bool")
+        if op == "-" and a == b and a not in ("void*", "const void*"):
+            return _DValue("int64")
+        if op == "?:" and not (a.endswith("**") or b.endswith("**")):
+            x, y = a.removeprefix("const "), b.removeprefix("const ")
+            if x == y or "void*" in (x, y):
+                return _DValue(("const " if x != a or y != b else "") + (x if x == y else "void*"))
+    if "std::nullptr_t" in (a, b):
+        other = a if b == "std::nullptr_t" else b
+        if other.endswith("*") or other == "std::nullptr_t":
+            if op == "?:":
+                return _DValue(other)
+            if op in ("==", "!="):
+                return _DValue("bool")
+    if op == "+" and a in _dexpr_integers:
+        a, b = b, a
+    if op in ("+", "-") and a.endswith("*") and a not in ("void*", "const void*") and b in _dexpr_integers:
+        return _DValue(a)
+    return _DValue()
+
+
+def _dexpr_builtin(name, args, explicit):
+    n = len(args)
+    first = args[0] if n else _DValue()
+    if name in _dexpr_casts and len(explicit) == n == 1:
+        return _dexpr_cast(explicit[0])
+    if name in ("std::min", "std::max", "std::clamp") and n == (3 if name == "std::clamp" else 2):
+        if len(explicit) == 1 and not explicit[0].endswith("&"):
+            return _DValue(_dexpr_ref(explicit[0]).kind, True, True)
+        if (not explicit and (first.kind in _dexpr_numbers or first.kind in ("std::string", "std::wstring"))
+                and all(a.kind == first.kind for a in args)):
+            return _DValue(first.kind, True, True)
+    if explicit:
+        return _DValue()
+    if name.startswith("std::") and n in _dexpr_math and all(a.kind in _dexpr_numbers for a in args):
+        if name[5:] in _dexpr_math[n]:
+            return _DValue("float64")
+        if n == 1 and name in ("std::isnan", "std::isfinite", "std::isinf"):
+            return _DValue("bool")
+        if n == 1 and name == "std::abs" and first.kind in ("int32", "int64", "float64"):
+            return _DValue(first.kind)
+    if first.kind in ("aint8", "aint16", "aint32", "aint64") and first.lvalue:
+        arity = {"__atomic_load": 1, "__atomic_xchg": 2, "__atomic_xadd": 2, "__atomic_cmpxchg": 3}
+        if arity.get(name) == n:
+            return _DValue(first.kind[1:])
+    if name == "std::move" and n == 1:
+        return _DValue(first.kind, False, first.const)
+    if name == "std::as_const" and n == 1 and first.lvalue and first.kind:
+        return _DValue(first.kind, True, True)
+    if name == "std::addressof" and n == 1:
+        return _dexpr_address(first)
+    if name == "std::format" and n and first.kind in ("std::string", "std::string_view", "const char*", "char*"):
+        return _DValue("std::string")
+    if n == 1:
+        if name == "std::to_string" and (first.kind in _dexpr_numbers or first.kind in ("std::string", "char*", "const char*")):
+            return _DValue("std::string")
+        if name == "std::to_wstring" and first.kind in _dexpr_numbers:
+            return _DValue("std::wstring")
+        if name == "std::size" and _dexpr_sized(first.kind):
+            return _DValue("int64")
+        if name in ("__va_arg", "__is_class", "noexcept"):
+            return _DValue("int64" if name == "__va_arg" else "bool")
+    if n == 2 and name == "__is_base_of":
+        return _DValue("bool")
+    if n == 0 and name in ("__asm_rdtsc", "__simd_has_avx", "__simd_has_avx2", "__simd_has_avx512", "__simd_has_avx512bw"):
+        return _DValue("int64")
+    if n in (1, 2, 3) and first.kind in ("std::string", "std::wstring", "const char*", "const wchar*", "char*", "wchar*"):
+        kinds = {"std::stoi": "int32", "std::stol": "int32", "std::stoll": "int64",
+                 "std::stoul": "uint32", "std::stoull": "uint64", "std::stof": "float32", "std::stod": "float64"}
+        if name in kinds and not (n == 3 and kinds[name].startswith("float")):
+            return _DValue(kinds[name])
+    return _DValue()
+
+
+def _dexpr_sized(kind):
+    return (kind in ("std::string", "std::wstring", "std::string_view") or
+            (kind.endswith(">") and kind.partition("<")[0] in _dexpr_containers))
+
+
+def _dexpr_member(value, name, args):
+    kind = value.kind
+    if not args and _dexpr_sized(kind):
+        if name == "size":
+            return _DValue("int64")
+        if name == "empty":
+            return _DValue("bool")
+    if kind in ("std::string", "std::wstring", "std::string_view"):
+        char = "wchar" if kind == "std::wstring" else "char"
+        if not args and name == "length":
+            return _DValue("int64")
+        if not args and name == "c_str" and kind != "std::string_view":
+            return _DValue("const " + char + "*")
+        if name == "substr" and len(args) in (1, 2):
+            return _DValue(kind)
+        if name == "[]" and len(args) == 1:
+            return _DValue(char, True, value.const or kind == "std::string_view")
+    if kind.startswith("std::vector<") and kind.endswith(">"):
+        if ((name in ("[]", "at") and len(args) == 1 and args[0].kind in _dexpr_integers) or
+                (name in ("front", "back") and not args)):
+            return _DValue(kind[len("std::vector<"):-1], True, value.const)
+    if name == "[]" and kind.endswith("*") and len(args) == 1 and args[0].kind in _dexpr_integers:
+        return _dexpr_unary("*", value)
+    return _DValue()
+
+
+class _dexpr_parser:
+    def __init__(self, text, env, resolve, known):
+        self.t, self.starts, self.ends = _dexpr_tokens(text)
+        self.env, self.resolve, self.known = env, resolve, known
+        self.aliases = {}
+        self.i = 0
+
+    def name(self, i):
+        t = self.t
+        start = i
+        if t[i] == "::":
+            i += 1
+        if not _dexpr_name.fullmatch(t[i]):
+            raise _dexpr_skip
+        i += 1
+        while t[i] == "::" and _dexpr_name.fullmatch(t[i+1]):
+            i += 2
+        return "".join(t[start:i]), i
+
+    def is_type(self, name, full):
+        if name in self.env:
+            return False
+        if self.known is None:  # splitter: test shape, not visibility
+            return True
+        return (name in self.known or full in self.known or
+                (name in _dexpr_types if name == full else name in _dexpr_templates))
+
+    def type_at(self, i, depth):
+        t = self.t
+        const = t[i] == "const"
+        name, i = self.name(i + const)
+        full = name = _dexpr_alias.get(name, name)
+        if t[i] == "<":
+            args, i = self.angles(i, depth + 1)
+            full += "<" + ",".join(args) + ">"
+        if name in self.aliases and name not in self.env:
+            if full != name or not self.aliases[name]:
+                raise _dexpr_skip
+            full = self.aliases[name]
+            if full.endswith("&") and t[i] in ("*", "&", "&&"):
+                raise _dexpr_skip
+        elif not self.is_type(name, full):
+            raise _dexpr_skip
+        if t[i] == "const":
+            const = True
+            i += 1
+        parts = [_dexpr_qualify(full, const)]
+        while t[i] == "*":
+            parts.append("*")
+            i += 1
+            if t[i] == "const":
+                parts.append(" const")
+                i += 1
+        if t[i] in ("&", "&&"):
+            parts.append(t[i])
+            i += 1
+        return "".join(parts), i
+
+    def angles(self, i, depth=0):
+        if depth > 24:
+            raise _dexpr_skip
+        args = []
+        while True:
+            i += 1
+            if (depth or self.known is None) and self.t[i].isascii() and self.t[i].isdigit():
+                arg = self.t[i]  # e.g. std::array<T, 3>
+                i += 1
+            else:
+                arg, i = self.type_at(i, depth)
+            args.append(arg)
+            if self.t[i] == ">":
+                return tuple(args), i + 1
+            if self.t[i] != ",":
+                raise _dexpr_skip
+
+    def arguments(self, depth):
+        end = self.ends[self.i]
+        self.i += 1
+        args = []
+        if self.i != end:
+            while True:
+                args.append(self.expr(depth + 1))
+                if self.i == end:
+                    break
+                if self.t[self.i] != ",":
+                    raise _dexpr_skip
+                self.i += 1
+        self.i += 1
+        return tuple(args)
+
+    def call_or_name(self, depth):
+        t = self.t
+        name, self.i = self.name(self.i)
+        full = _dexpr_alias.get(name, name)
+        explicit = ()
+        if t[self.i] == "<" and name not in self.env:
+            try:
+                types, end = self.angles(self.i, 1 if name in _dexpr_templates else 0)
+            except _dexpr_skip:
+                pass  # '<' can instead be a comparison
+            else:
+                if t[end] in ("(", "{"):
+                    explicit, self.i = types, end
+                    full += "<" + ",".join(types) + ">"
+        if t[self.i] not in ("(", "{"):
+            if name in self.env:
+                value = self.env[name]
+                if value.kind in self.aliases:
+                    kind = self.aliases[value.kind]
+                    if not kind or kind.endswith("&"):
+                        raise _dexpr_skip
+                    obj = _dexpr_ref(kind)
+                    return _DValue(obj.kind, value.lvalue, value.const or obj.const)
+                return value
+            if name in ("true", "false"):
+                return _DValue("bool")
+            if name in ("null", "nullptr"):
+                return _DValue("std::nullptr_t")
+            if name == "__va_count":
+                return _DValue("int64")
+            return _DValue()
+        brace = t[self.i] == "{"
+        if brace:
+            # An aggregate may contain designators and untyped nested lists.
+            self.i = self.ends[self.i] + 1
+        else:
+            args = self.arguments(depth)
+        if name in self.env:
+            return _DValue()  # local callable; not the free function of that name
+        if name in self.aliases:
+            kind = self.aliases[name]
+            if brace or not kind or explicit or kind.endswith("&&") or len(args) > 1:
+                raise _dexpr_skip
+            return _dexpr_cast(kind)
+        if self.is_type(_dexpr_alias.get(name, name), full):
+            if not brace and full in _dexpr_numbers and len(args) > 1:
+                return _DValue()
+            return _DValue(full)
+        if brace:
+            return _DValue()
+        if name in _dexpr_casts or name in ("noexcept", "__is_class", "__is_base_of", "__va_arg"):
+            return _dexpr_builtin(name, args, explicit)
+        tail = t[self.i]
+        if tail not in _dexpr_prec and tail not in ("", ",", ")", "]", ".", "->", "[", "++", "--", "?", ":"):
+            raise _dexpr_skip
+        if self.resolve is None:  # assertion context has no overload or xvalue facts
+            raise _dexpr_skip
+        result = self.resolve(name, args, explicit)
+        return result if result.kind else _dexpr_builtin(name, args, explicit)
+
+    def layout(self, depth):
+        op = self.t[self.i]
+        self.i += 1
+        if self.t[self.i] == "(":
+            end = self.ends[self.i]
+            try:
+                kind, pos = self.type_at(self.i + 1, 0)
+            except _dexpr_skip:
+                pos = -1
+            if pos == end:
+                self.i = end + 1
+                if _dexpr_ref(kind.rstrip("&")).kind == "void":
+                    raise _dexpr_skip
+                return _DValue("uint64")
+        if op == "alignof":
+            raise _dexpr_skip
+        operand = self.expr(depth + 1, 12)  # sizeof also accepts one unary expression
+        return _DValue("uint64") if operand.kind and operand.kind != "void" else _DValue()
+
+    def primary(self, depth):
+        t, i = self.t, self.i
+        tok = t[i]
+        if tok in ("sizeof", "alignof"):
+            return self.layout(depth)
+        if tok == "(":
+            end = self.ends[i]
+            try:
+                kind, pos = self.type_at(i+1, 0)
+            except _dexpr_skip:
+                pos = -1
+            self.i += 1
+            if pos == end:
+                self.i = end + 1
+                self.expr(depth + 1, 12)  # one cast operand, not the following binary expression
+                return _dexpr_cast(kind)
+            value = self.expr(depth + 1)
+            if self.i != end:
+                raise _dexpr_skip
+            self.i += 1
+            return value
+        if tok in ("+", "-", "!", "~", "*", "&", "++", "--"):
+            self.i += 1
+            return _dexpr_unary(tok, self.expr(depth + 1, 12))
+        if tok.endswith('"'):
+            wide = tok.startswith("L")
+            while t[self.i].endswith('"'):
+                if t[self.i].startswith("L") != wide:
+                    raise _dexpr_skip
+                self.i += 1
+            # By-value decay. Whole-array reference deduction needs the extent.
+            return _DValue("const wchar*" if wide else "const char*")
+        if tok.startswith(("'", "L'")):
+            if not re.fullmatch(r"L?'(?:[^'\\]|\\(?:[abfnrtv0?'\"\\]|x[0-9a-fA-F]+))'", tok):
+                raise _dexpr_skip
+            self.i += 1
+            return _DValue("wchar" if tok.startswith("L") else "char")
+        if tok and (tok[0].isdigit() or tok.startswith(".")):
+            self.i += 1
+            return _DValue(_dexpr_number(tok))
+        if tok == "{":
+            self.i = self.ends[i] + 1
+            return _DValue()
+        return self.call_or_name(depth)
+
+    def pointer_zero(self, value, other, start, end):
+        # Only a literal zero bridges integers and pointers, never an
+        # integer variable or even an expression known to yield zero.
+        if value.kind in _dexpr_integers and (other.kind.endswith("*") or other.kind == "std::nullptr_t"):
+            while self.ends.get(start) == end - 1 and self.t[start] == "(":
+                start += 1
+                end -= 1
+            if end == start + 1 and _dexpr_zero.fullmatch(self.t[start]):
+                return _DValue("std::nullptr_t")
+        return value
+
+    def expr(self, depth=0, minimum=0):
+        if depth > 48:
+            raise _dexpr_skip
+        t, start = self.t, self.i
+        value = self.primary(depth)
+        while True:
+            op = t[self.i]
+            if op in (".", "->"):
+                if op == "->":
+                    value = _dexpr_unary("*", value)
+                member, self.i = self.name(self.i + 1)
+                if t[self.i] == "(":
+                    value = _dexpr_member(value, member, self.arguments(depth))
+                else:
+                    value = _DValue()
+            elif op == "[":
+                value = _dexpr_member(value, "[]", self.arguments(depth))
+            elif op in ("++", "--"):
+                self.i += 1
+                value = _DValue(_dexpr_unary(op, value).kind)
+            else:
+                break
+        while True:
+            op = t[self.i]
+            if op == ">" and t[self.i+1] == ">" and self.starts[self.i+1] == self.starts[self.i] + 1:
+                op = ">>"
+            level = _dexpr_prec.get(op, -1)
+            if level < max(1, minimum):
+                break
+            pos = self.i
+            self.i += 2 if op == ">>" else 1
+            right = self.expr(depth + 1, level + 1)
+            if op in ("==", "!="):
+                value = self.pointer_zero(value, right, start, pos)
+                right = self.pointer_zero(right, value, pos + 1, self.i)
+            value = _dexpr_binary(op, value, right)
+        if minimum == 0 and t[self.i] == "?":
+            self.i += 1
+            arm = self.i
+            left = self.expr(depth + 1)
+            if t[self.i] != ":":
+                raise _dexpr_skip
+            colon = self.i
+            self.i += 1
+            right = self.expr(depth + 1)
+            left = self.pointer_zero(left, right, arm, colon)
+            right = self.pointer_zero(right, left, colon + 1, self.i)
+            value = _dexpr_binary("?:", left, right)
+        return value
+
+
+def _deep_infer(expr, env, resolve, known):
+    """Infer one complete expression; no value evaluation or general overload guesses."""
+    try:
+        parser = _dexpr_parser(expr, env, resolve, known)
+        value = parser.expr()
+        if not parser.t[parser.i]:
+            return value
+    except _dexpr_skip:
+        pass
+    return _DValue()
+
+
+def _dexpr_same(p, start, end):
+    t = p.t
+    if t[start:start+6] != ["std", "::", "is_same_v", "<", "decltype", "("] or t[end-1] != ">":
+        raise _dexpr_skip
+    close = p.ends[start + 5]
+    if t[close+1] != ",":
+        raise _dexpr_skip
+    target, pos = p.type_at(close + 2, 0)
+    if pos != end - 1 or target == "auto":
+        raise _dexpr_skip
+    p.i = start + 6
+    items = t[p.i:close]
+    # Decay and xvalue conversion lose information that decltype preserves.
+    if any(tok in ("&&", "?", ".", "->", "{") or p.aliases.get(tok, "").endswith("&&") for tok in items):
+        raise _dexpr_skip
+    if items[:1] != ["sizeof"] and any(tok.endswith('"') for tok in items):
+        raise _dexpr_skip
+    value = p.expr()
+    if p.i != close or not value.kind or value.kind.endswith("]"):
+        raise _dexpr_skip
+    kind = _dexpr_qualify(value.kind, value.const)
+    name = "".join(items)
+    if name in p.env:
+        ref = p.env[name].decl_ref
+        if ref is None:
+            raise _dexpr_skip
+        kind += ref
+    elif value.lvalue:
+        kind = kind.rstrip("&") + "&"
+    return kind == target
+
+
+def _dexpr_sizeof(p, start, end):
+    t = p.t
+    if end < start + 4 or t[start+1] != "(" or p.ends[start+1] != end - 1:
+        raise _dexpr_skip
+    token = t[start+2]
+    if end == start + 4 and token.isascii():
+        if token.startswith('"') and token.isprintable() and "\\" not in token:
+            return len(token) - 1  # one unescaped ASCII literal, including the terminator
+        raw = re.fullmatch(r'R"([^\s()\\"]{0,16})\((.*)\)\1"', token, re.S)
+        if raw and raw[1].isprintable():
+            return len(raw[2]) + 1  # raw backslashes and line breaks are literal bytes
+    kind, pos = p.type_at(start + 2, 0)
+    if pos != end - 1:
+        raise _dexpr_skip
+    kind = _dexpr_ref(kind).kind
+    if kind.endswith("*"):
+        return 8
+    if kind in ("bool", "char", "wchar"):
+        return 2 if kind == "wchar" else 1
+    if m := re.fullmatch(r"(?:u?int|float)(8|16|32|64)", kind):
+        return int(m[1]) // 8
+    raise _dexpr_skip
+
+
+def _dexpr_atom(p, start, end, constants):
+    while start < end and p.t[start] == "(" and p.ends[start] == end - 1:
+        start += 1
+        end -= 1
+    if start >= end:
+        raise _dexpr_skip
+    token = p.t[start]
+    if token == "sizeof":
+        return _dexpr_sizeof(p, start, end), True
+    if end == start + 1:
+        if token in ("true", "false"):
+            return token == "true", False
+        if _dexpr_name.fullmatch(token):
+            value = constants.get(token)
+            if type(value) is int and -(1 << 63) <= value < 1 << 64:
+                return value, p.env.get(token, _DValue()).kind.startswith("uint") or value >= 1 << 63
+    negative = token == "-"
+    if end == start + 1 + negative:
+        token = p.t[start + negative].lower()
+        if match := _dexpr_int.fullmatch(token):
+            unsigned = _dexpr_number(token).startswith("uint")
+            if negative and unsigned:
+                raise _dexpr_skip
+            digits = match[1]
+            value = int(digits, 8 if re.fullmatch(r"0[0-7]+", digits) else 0)
+            return (-value if negative else value), unsigned
+    raise _dexpr_skip
+
+
+def _dexpr_condition(p, start, end, constants):
+    t = p.t
+    negate, allow_comparison = False, True
+    while start < end:
+        if t[start] == "(" and p.ends[start] == end - 1:
+            start += 1
+            end -= 1
+            allow_comparison = True
+        elif t[start] == "!":
+            negate = not negate
+            start += 1
+            allow_comparison = False  # !a == b is not !(a == b)
+        else:
+            break
+    if start >= end:
+        raise _dexpr_skip
+    if t[start] == "std":
+        return negate != _dexpr_same(p, start, end)
+    i = start
+    while allow_comparison and i < end:
+        if t[i] in ("==", "!=", "<", ">", "<=", ">="):
+            a, ua = _dexpr_atom(p, start, i, constants)
+            b, ub = _dexpr_atom(p, i + 1, end, constants)
+            if (a < 0 and ub) or (b < 0 and ua):
+                raise _dexpr_skip  # signed/unsigned conversion needs both widths
+            return negate != {"==": a == b, "!=": a != b, "<": a < b, ">": a > b,
+                              "<=": a <= b, ">=": a >= b}[t[i]]
+        i = p.ends.get(i, i) + 1
+    return negate != bool(_dexpr_atom(p, start, end, constants)[0])
+
+
+def _deep_static_assert(source, env, aliases, known, constants=None):
+    """Return a proven assertion result or None; env contains types, not values."""
+    try:
+        p = _dexpr_parser(source, env, None, known)
+        p.aliases = aliases
+        t = p.t
+        if t[:2] != ["static_assert", "("] or p.ends[1] != len(t) - 3:
+            return None
+        end = p.ends[1]
+        if t[end - 2] == "," and t[end - 1].endswith('"'):
+            end -= 2
+        return _dexpr_condition(p, 2, end, constants or {})
+    except _dexpr_skip:
+        return None
+
+
+def _deep_split(text):
+    """Original argument slices, or None when the boundaries are uncertain."""
+    try:
+        p = _dexpr_parser(text, {}, None, None)
+        t = p.t
+        if not t[0]:
+            return ()
+        args, start, i, middle = [], 0, 0, 0
+        while t[i]:
+            if i in p.ends:
+                i = p.ends[i] + 1
+                continue
+            if t[i] == "<" and i and _dexpr_name.fullmatch(t[i-1]):
+                standard = i >= 3 and t[i-3:i-1] == ["std", "::"] and "std::" + t[i-1] in _dexpr_templates
+                try:
+                    types, end = p.angles(i)
+                except _dexpr_skip:
+                    if standard or (t[i+1] in _dexpr_types and t[i+2] not in ("(", "{")):
+                        return None
+                else:
+                    # Without a symbol table a < b, c > (d) has two readings.
+                    strong = standard or any(x in _dexpr_types or x.startswith("const ") or
+                                             x.endswith(("*", "&", ">")) for x in types)
+                    if strong or t[end] in ("", ",", "::", "{"):
+                        i = end
+                        continue
+                    if len(types) > 1 and t[end] in ("(", "*", "&"):
+                        return None
+            if t[i] == "?":
+                middle += 1
+            elif t[i] == ":":
+                middle -= 1
+                if middle < 0:
+                    return None
+            elif t[i] == "," and not middle:
+                if i == start:
+                    return None
+                args.append(text[p.starts[start]:p.starts[i]].strip())
+                start = i + 1
+            i += 1
+        if start == i or middle:
+            return None
+        args.append(text[p.starts[start]:].strip())
+        return tuple(args)
+    except _dexpr_skip:
+        return None
+
+# ---- template deduction -----------------------------------------------------
+
+# ---- function template deduction and selected bodies -----------------------
+
+# Analysis budgets, not compiler limits. Check the expanded spelling too:
+# successive defaults such as U = Pair<T,T> can double it at each step.
+_dtpl_limit = 2048
+_dtpl_depth = 20
+_dtpl_ident = re.compile(r'[A-Za-z_]\w*')
+_dtpl_number = re.compile(r'(?:[au]?int(?:8|16|32|64)|float(?:32|64)|bool|w?char)')
+_dtpl_alias = {'int': 'int32', 'float': 'float32', 'double': 'float64', 'wchar_t': 'wchar',
+               'size_t': 'uint64', 'ptrdiff_t': 'int64', 'intptr_t': 'int64', 'uintptr_t': 'uint64'}
+
+
+class _dtpl_unknown(Exception):
+    pass
+
+
+class _dtpl_mismatch(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class _dtpl_type:
+    name: str
+    parts: tuple = ()
+    const: bool = False
+    ref: str = ''
+
+    def outer(self, const=False, ref=''):
+        return _dtpl_type(self.name, self.parts, const, ref)
+
+    def spell(self):
+        if self.name == '*':
+            return self.parts[0].spell() + ('* const' if self.const else '*') + self.ref
+        args = '<' + ','.join(p.spell() for p in self.parts) + '>' if self.parts else ''
+        return ('const ' if self.const else '') + self.name + args + self.ref
+
+    def depends(self, names):
+        return self.name in names or any(p.depends(names) for p in self.parts)
+
+
+def _dtpl_parse(text, names=()):
+    """A type-only grammar. Keep const at each level; never split an expression as a type."""
+    if not text or len(text) > _dtpl_limit:
+        raise _dtpl_unknown('unknown or oversized template type')
+    if text.count('*') > _dtpl_depth:
+        raise _dtpl_unknown('pointer nesting budget')
+    tokens = re.findall(r'[A-Za-z_]\w*|::|&&|\S', text) + ['']
+    i = 0
+
+    def take(token):
+        nonlocal i
+        if tokens[i] != token:
+            return False
+        i += 1
+        return True
+
+    def parse(depth):
+        nonlocal i
+        if depth > _dtpl_depth:
+            raise _dtpl_unknown('template type nesting budget')
+        const = take('const')
+        start = i
+        while True:
+            if not _dtpl_ident.fullmatch(tokens[i]) or tokens[i] in (
+                    'const', 'volatile', 'typename', 'decltype', 'auto', 'true', 'false', 'nullptr'):
+                raise _dtpl_unknown('unsupported template type')
+            i += 1
+            if not take('::'):
+                break
+            if tokens[start] in names:
+                raise _dtpl_unknown('dependent qualified name')
+        name = ''.join(tokens[start:i])
+        parts = []
+        if take('<'):
+            if name in names or (name.startswith('std::') and name.endswith(('_t', '_v'))):
+                raise _dtpl_unknown('template-template or trait argument')
+            while True:
+                parts.append(parse(depth + 1))
+                if take('>'):
+                    break
+                if not take(',') or len(parts) >= 32:
+                    raise _dtpl_unknown('unsupported template argument list')
+        elif name not in names:
+            name = _dtpl_alias.get(name, name)
+            if re.fullmatch(r'u?int(?:8|16|32|64)_t', name):
+                name = name[:-2]
+        node = _dtpl_type(name, tuple(parts), const or take('const'))
+        while take('*'):
+            node = _dtpl_type('*', (node,), take('const'))
+        if take('&') or take('&&'):
+            node = node.outer(node.const, tokens[i - 1])
+        return node
+
+    result = parse(0)
+    if tokens[i]:
+        raise _dtpl_unknown('unsupported declarator')
+    return result
+
+
+def _dtpl_apply(pattern, bound):
+    """Substitute whole types, not words. Const over a reference is ignored."""
+    if pattern.name in bound:
+        value = bound[pattern.name]
+        ref = value.ref or pattern.ref
+        if '&' in (value.ref, pattern.ref):
+            ref = '&'
+        node = value.outer(value.const or (pattern.const and not value.ref), ref)
+    else:
+        parts = tuple(_dtpl_apply(p, bound) for p in pattern.parts)
+        if pattern.name == '*' and parts[0].ref:
+            raise _dtpl_mismatch('substitution forms a pointer to a reference')
+        node = _dtpl_type(pattern.name, parts, pattern.const, pattern.ref)
+    if node.name == 'void' and node.ref:
+        raise _dtpl_mismatch('substitution forms a reference to void')
+    return node
+
+
+def _dtpl_expand(pattern, bound):
+    # Reparse to bound composed depth as well as width before reusing a default.
+    return _dtpl_parse(_dtpl_apply(pattern, bound).spell())
+
+
+def _dtpl_deduce(pattern, actual, infer, bound, exact=False):
+    """Match a type-id structurally. Inside <...> even outer qualifiers count."""
+    if not pattern.depends(infer):
+        if exact and _dtpl_apply(pattern, bound) != actual:
+            raise _dtpl_mismatch('fixed type differs inside template argument')
+        return
+    if pattern.ref:
+        if pattern.ref != actual.ref:
+            raise _dtpl_mismatch('reference type differs inside template argument')
+        actual = actual.outer(actual.const)
+    if exact and pattern.const and not actual.const:
+        raise _dtpl_mismatch('expected const inside template argument')
+    if pattern.name in infer:
+        name = pattern.name
+        value = actual.outer(actual.const and not pattern.const, actual.ref)
+        if name in bound and bound[name] != value:
+            raise _dtpl_mismatch(f'{name} deduced as both {bound[name].spell()} and {value.spell()}')
+        bound[name] = value
+        return
+    if pattern.name != actual.name:
+        # A nominal class can derive from Box<T>. There is no base graph here.
+        if (pattern.name == '*' or actual.name == '*' or _dtpl_number.fullmatch(actual.name)
+                or (pattern.name.startswith('std::') and actual.name.startswith('std::'))):
+            raise _dtpl_mismatch(f'{actual.spell()} does not match {pattern.spell()}')
+        raise _dtpl_unknown('possible base or alias template')
+    if len(pattern.parts) != len(actual.parts):
+        raise _dtpl_unknown('class template defaults unavailable')
+    if actual.ref or (actual.const and not pattern.const):
+        raise _dtpl_mismatch('incompatible template argument qualifiers')
+    for p, a in zip(pattern.parts, actual.parts):
+        _dtpl_deduce(p, a, infer, bound, exact or pattern.name != '*')
+
+
+def _deep_instantiate(fn, args, explicit):
+    """Complete one candidate. Ordinary conversions and ranking follow substitution."""
+    names = fn.templates
+    if max(len(names), len(explicit), len(fn.params), len(args)) > 64:
+        return 'unknown', None, 'template argument budget'
+    if (len(set(names)) != len(names) or any(not _dtpl_ident.fullmatch(n) for n in names)
+            or (fn.defaults and len(fn.defaults) != len(names)) or any('...' in p for p in fn.params)):
+        return 'unknown', None, 'unsupported template parameters'
+    if len(explicit) > len(names):
+        return 'no-match', None, 'too many explicit template arguments'
+    if len(args) < fn.minimum or (not fn.variadic and len(args) > len(fn.params)):
+        return 'no-match', None, 'argument count outside parameter range'
+    try:
+        bound = {n: _dtpl_parse(t) for n, t in zip(names, explicit)}
+        infer = set(names[len(explicit):])
+        patterns = tuple(_dtpl_parse(p, names) for p in fn.params)
+        for pattern, arg in zip(patterns, args):
+            if not pattern.depends(infer):
+                continue
+            # A literal is an array lvalue for T& and T&&. Inference can
+            # represent it only as a decayed pointer, without the extent.
+            if pattern.ref and not arg.lvalue and arg.kind in ('const char*', 'const wchar*'):
+                raise _dtpl_unknown('possible array literal at a reference')
+            actual = _dtpl_parse(arg.kind)
+            if actual.ref or actual.name == 'void':
+                raise _dtpl_unknown('unsupported argument type')
+            actual = actual.outer(bool(pattern.ref) and (actual.const or arg.const))
+            forwarding = pattern.ref == '&&' and not pattern.const and pattern.name in infer
+            if forwarding and arg.lvalue:
+                actual = actual.outer(actual.const, '&')
+            elif pattern.ref == '&&' and arg.lvalue:
+                raise _dtpl_mismatch(f'{pattern.spell()} cannot deduce from an lvalue')
+            elif pattern.ref == '&' and not pattern.const and not arg.lvalue:
+                raise _dtpl_mismatch(f'{pattern.spell()} needs an lvalue')
+            _dtpl_deduce(pattern.outer(pattern.const), actual, infer, bound)
+        for i, name in enumerate(names):
+            if name in bound:
+                continue
+            if not fn.defaults or not fn.defaults[i]:
+                raise _dtpl_mismatch(f'cannot deduce template parameter {name}')
+            default = _dtpl_parse(fn.defaults[i], names)
+            if default.depends(names[i:]):
+                raise _dtpl_unknown('unresolved template default')
+            bound[name] = _dtpl_expand(default, bound)
+        params = tuple(_dtpl_expand(p, bound) for p in patterns)
+        if any(p.name == 'void' for p in params):
+            raise _dtpl_mismatch('parameter has type void after substitution')
+        result = fn.result if fn.result == 'auto' else _dtpl_expand(_dtpl_parse(fn.result, names), bound).spell()
+        bindings = tuple((name, bound[name].spell()) for name in names)
+        return 'ok', _DMatch(fn, tuple(p.spell() for p in params), result, bindings), ''
+    except _dtpl_mismatch as exc:
+        return 'no-match', None, str(exc)
+    except _dtpl_unknown as exc:
+        return 'unknown', None, str(exc)
+
+_dtpl_member = re.compile(r'\s*(\.|->)\s*([A-Za-z_]\w*)')
+_dtpl_binary = re.compile(r'[+*/%&|^-]')
+
+
+def _dtpl_variable(kind):
+    # Even a named rvalue reference is an lvalue in the body.
+    node = _dtpl_parse(kind)
+    return _DValue(node.outer().spell(), True, node.const)
+
+
+def _dtpl_operand(text, env, structs, resolve):
+    """Prove fields on a closed receiver, never on an arbitrary identifier suffix."""
+    text = text.strip()
+    root = _dtpl_ident.match(text)
+    if not root or root[0] not in env:
+        # Calls are resolved by the source walk at their actual offsets. A
+        # speculative call here would also diagnose at the start of the body.
+        if '(' in text:
+            return _DValue()
+        return _deep_infer(text, env, resolve, structs)
+    value, i = env[root[0]], root.end()
+    while member := _dtpl_member.match(text, i):
+        op, field = member.groups()
+        kind = value.kind
+        if op == '->':
+            if not kind.endswith('*'):
+                return _DValue()  # possibly operator->
+            kind = kind[:-1].removeprefix('const ')
+        if field in ('operator', 'template', 'to_bytes', 'from_bytes') or field.startswith('__'):
+            return _DValue()
+        if text[member.end():].lstrip().startswith('::'):
+            return _DValue()
+        if _dtpl_number.fullmatch(kind) or (kind in structs and field not in structs[kind]):
+            raise _dtpl_mismatch(f'no member `{field}` on type `{kind}`')
+        if kind not in structs:
+            return _DValue()
+        value = _dtpl_variable(structs[kind][field])
+        i = member.end()
+    return value if i == len(text) else _DValue()
+
+
+def _dtpl_expression(expr, env, structs, resolve):
+    # Only split a *single* outer arithmetic operation. Never treat an operator
+    # in a call argument, literal, cast or subscript as the outer operator.
+    if len(expr) > _dtpl_limit:
+        return _DValue()
+    masked = mask_literals(expr)
+    if masked.startswith('(') and masked.endswith(')') and masked.count('(') == 1:
+        expr = expr[1:-1].strip()
+        masked = mask_literals(expr)
+    if not re.search(r'[()\[\]?:,=<>!~]', masked):
+        ops = list(_dtpl_binary.finditer(masked))
+        if len(ops) == 1 and ops[0].start():
+            op = ops[0]
+            a = _dtpl_operand(expr[:op.start()], env, structs, resolve).kind
+            b = _dtpl_operand(expr[op.end():], env, structs, resolve).kind
+            if ((a in structs or b in structs)
+                    and all(k in structs or _dtpl_number.fullmatch(k) for k in (a, b))):
+                raise _dtpl_mismatch(f'operator `{op[0]}` is not defined for `{a}` and `{b}`')
+            return _DValue()
+    return _dtpl_operand(expr, env, structs, resolve)
+
+
+def _deep_validate_instance(match, structs, resolve):
+    """Check dependent expressions only in the body selected by the caller."""
+    fn = match.fn
+    if not fn.templates or not fn.body or len(fn.body) > 16384 or fn.body.count("'") > 256:
+        return ()
+    try:
+        body = strip_comments(fn.body).strip()
+        if body.startswith('{') and body.endswith('}'):
+            body = body[1:-1]
+        masked = mask_literals(body)
+    except ValueError:
+        return ()
+    # Outside the straight-line subset, shadowing and discarded statements
+    # need a scope/branch decision that cannot be made from a text match.
+    if re.search(r'[{}#]|=>|\b(?:if|else|requires|for|while|switch|using|typedef|extern)\b', masked):
+        return ()
+    env, dependent, reasons = {}, set(fn.templates), []
+    for name, param, raw in zip(fn.names, match.params, fn.params):
+        if not name:
+            continue
+        try:
+            env[name] = _dtpl_variable(param)
+            if _dtpl_parse(raw, fn.templates).depends(fn.templates):
+                dependent.add(name)
+        except _dtpl_unknown:
+            return ()
+
+    start = 0
+    for end in re.finditer(';', masked):
+        text = body[start:end.start()].strip()
+        code = masked[start:end.start()].strip()
+        start = end.end()
+        if not dependent.intersection(_dtpl_ident.findall(code)):
+            continue
+        head = re.match(r'return\b\s*|(?:const\s+)?auto\s+([A-Za-z_]\w*)\s*=\s*', code)
+        local = head[1] if head else None
+        expr = text[head.end():] if head else text
+        try:
+            result = _dtpl_expression(expr, env, structs, resolve)
+            if local and result.kind:
+                env[local] = _DValue(result.kind, True, code.startswith('const'))
+                dependent.add(local)
+        except _dtpl_unknown:
+            continue
+        except _dtpl_mismatch as exc:
+            reasons.append(str(exc))
+            if len(reasons) == 8:
+                break
+    return tuple(dict.fromkeys(reasons))
+
+# ---- overload ranking -------------------------------------------------------
+
+# Overload resolution after deduction. Defaults and lookup belong to declarations;
+# only conversions for written arguments participate here.
+_drank_small = frozenset(('bool', 'char', 'wchar', 'int8', 'uint8', 'int16', 'uint16'))
+_drank_numbers = _drank_small.union(('int32', 'uint32', 'int64', 'uint64', 'float32', 'float64'))
+_drank_strings = {'std::string': 'char', 'std::string_view': 'char', 'std::wstring': 'wchar'}
+_drank_null = 'std::nullptr_t'
+_drank_exact, _drank_qual, _drank_promo, _drank_standard, _drank_bool, _drank_user, _drank_dots = range(7)
+_drank_reject = object()
+
+
+def _drank_parse(text):
+    # One outer pointer level. Keep nested template arguments opaque for identity.
+    if not text or len(text) > 512:
+        return None
+    text = text.strip()
+    ref = '&&' if text.endswith('&&') else '&' if text.endswith('&') else ''
+    if ref:
+        text = text[:-len(ref)].rstrip()
+    if text.startswith('out '):
+        ref, text = '&', text[4:].lstrip()
+    const = text.endswith(' const') or text.endswith('*const')
+    if const:
+        text = text[:-5].rstrip()
+    ptr = text.endswith('*')
+    if ptr:
+        text = text[:-1].rstrip()
+    qualified = text.startswith('const ') or text.endswith(' const')
+    if text.startswith('const '):
+        text = text[6:].lstrip()
+    elif text.endswith(' const'):
+        text = text[:-6].rstrip()
+    if not ptr:
+        const = const or qualified
+    if (text in ('', 'auto', 'const', 'volatile') or (text == 'void' and not ptr)
+            or not re.fullmatch(r'(?:[a-zA-Z_]\w*::)*[a-zA-Z_]\w*(?:<[^()\[\]]+>)?', text)):
+        return None
+    return text, qualified if ptr else None, const, ref
+
+
+def _drank_conversion(src, sp, dst, dp, arg):
+    # None means unmodelled, not nonviable. In particular we have no class
+    # hierarchy, enum underlying types or user conversion declarations here.
+    if src == dst and sp == dp:
+        return _drank_exact
+    if sp is not None:
+        if dp is not None:
+            if sp and not dp:
+                return _drank_reject
+            if src == dst:
+                return _drank_qual
+            if dst == 'void':
+                return _drank_standard
+            if src == 'void' or (src in _drank_numbers and dst in _drank_numbers):
+                return _drank_reject
+            return None
+        if dst == 'bool':
+            return _drank_bool
+        if dst in _drank_numbers or dst == _drank_null:
+            return _drank_reject
+        if _drank_strings.get(dst) == src:
+            return _drank_user
+        return None
+    if src == _drank_null:
+        if dp is not None:
+            return _drank_standard
+        return _drank_reject if dst in _drank_numbers else None
+    if src in _drank_numbers:
+        if dp is not None or dst == _drank_null:
+            # A zero integer literal is a null pointer constant; kind alone
+            # does not distinguish it from any other integer prvalue.
+            if not arg.lvalue and src in ('int32', 'uint32', 'int64', 'uint64'):
+                return None
+            return _drank_reject
+        if dst in _drank_numbers:
+            if (src in _drank_small and dst == 'int32') or (src == 'float32' and dst == 'float64'):
+                return _drank_promo
+            return _drank_standard
+    if src in _drank_strings:
+        if dp is None and src == 'std::string' and dst == 'std::string_view':
+            return _drank_user
+        if dp is not None or dst in _drank_numbers or dst in _drank_strings:
+            return _drank_reject
+    return None
+
+
+def _drank_argument(arg, source, target):
+    if source is None or target is None:
+        return None
+    src, sp, const, _ = source
+    dst, dp, readonly, ref = target
+    rank = _drank_conversion(src, sp, dst, dp, arg)
+    if rank is None or rank is _drank_reject:
+        return rank
+    if ref:
+        # Even an lvalue can bind U&& through a converted temporary.
+        if rank == _drank_exact:
+            if (const or arg.const) and not readonly:
+                return _drank_reject
+            if ref == '&&' and arg.lvalue:
+                return _drank_reject
+        if ref == '&' and not readonly and (not arg.lvalue or rank != _drank_exact):
+            return _drank_reject
+    return rank, ref, readonly
+
+
+def _drank_compare(a, b):
+    # By-value ties with either reference; cv and category only order two refs.
+    if a[0] != b[0]:
+        return a[0] - b[0]
+    if not a[1] or not b[1]:
+        return 0
+    if a[1] != b[1]:
+        return -1 if a[1] == '&&' else 1
+    return a[2] - b[2]
+
+
+def _drank_pattern(text, names, depth=0):
+    # Type-only patterns. Packs, dependent aliases, constraints and non-type
+    # parameters need information outside this subset.
+    parsed = _drank_parse(text)
+    if parsed is None or depth >= 8:
+        return None
+    base, pointee, const, ref = parsed
+    if '<' in base:
+        head, inner = base[:-1].split('<', 1)
+        if head in names:
+            return None
+        parts = []
+        start = level = 0
+        for i, ch in enumerate(inner + ','):
+            if ch == ',' and not level:
+                part = _drank_pattern(inner[start:i], names, depth + 1)
+                if part is None or len(parts) >= 32:
+                    return None
+                parts.append(part)
+                start = i + 1
+            elif ch == '<':
+                level += 1
+            elif ch == '>':
+                level -= 1
+        if level:
+            return None
+        shape = (head, *parts)
+    else:
+        shape = ('?', base) if base in names else (base,)
+    if pointee is not None:
+        shape = ('*', ('const', shape) if pointee else shape)
+    if not depth:
+        return ref, const, shape
+    if ref:
+        return None
+    return ('const', shape) if const else shape
+
+
+def _drank_accepts(general, specific):
+    # Deduce each pattern from the other, sharing bindings across positions.
+    bound = {}
+
+    def accepts(g, s):
+        if g[0] == '?':
+            return bound.setdefault(g[1], s) == s
+        return g[0] == s[0] and len(g) == len(s) and all(
+            accepts(x, y) for x, y in zip(g[1:], s[1:]))
+
+    for (gr, gc, g), (sr, sc, s) in zip(general, specific):
+        if not accepts(g, s):
+            return False
+        if gr and sr and g[0] == s[0]:
+            if gc and not sc:
+                return False
+            if gr == '&' and sr == '&&' and s[0] == '?' and not sc:
+                return False
+    return True
+
+
+def _drank_better(left, right):
+    a, av, ap = left
+    b, bv, bp = right
+    if a.fn is b.fn and a.fn.templates:
+        return None  # conflicting deductions of one declaration
+    strict = False
+    for x, y in zip(av, bv):
+        order = _drank_compare(x, y)
+        if order > 0:
+            return False
+        strict |= order < 0
+    if strict:
+        return True
+    if not a.fn.templates or not b.fn.templates:
+        return bool(b.fn.templates)
+    if None in ap or None in bp or len(ap) != len(bp):
+        return None
+    return _drank_accepts(bp, ap) and not _drank_accepts(ap, bp)
+
+
+def _deep_rank(matches, args):
+    """Return the original unique best _DMatch, never a declaration-order guess."""
+    count = len(args)
+    if count > 128:
+        return 'unknown', None
+    sources = tuple(_drank_parse(arg.kind) for arg in args)
+    viable = []
+    for index, match in enumerate(matches):
+        if index >= 128:
+            return 'unknown', None
+        fn, params = match.fn, match.params
+        if count < fn.minimum or (count > len(params) and not fn.variadic):
+            continue
+        if None in sources:
+            return 'unknown', None
+        ranks = []
+        for i, arg in enumerate(args):
+            if i >= len(params):
+                ranks.append((_drank_dots, '', False))
+            else:
+                ranks.append(_drank_argument(arg, sources[i], _drank_parse(params[i])))
+        if _drank_reject in ranks:
+            continue
+        if None in ranks:
+            return 'unknown', None
+        patterns = ()
+        if fn.templates:
+            if len(fn.templates) > 128:
+                return 'unknown', None
+            patterns = tuple(_drank_pattern(p, fn.templates) for p in fn.params[:count])
+        viable.append((match, ranks, patterns))
+    if not viable:
+        return 'no-match', None
+
+    # A winner must beat every rival directly. Reference-vs-value ties need
+    # not be transitive, so discarding a beaten candidate early is unsound.
+    if len(viable) ** 2 * max(1, count) > 262144:
+        return 'unknown', None
+    uncertain = False
+    for candidate in viable:
+        unresolved = False
+        for other in viable:
+            if candidate is other:
+                continue
+            better = _drank_better(candidate, other)
+            if better is False:
+                break
+            unresolved |= better is None
+        else:
+            if not unresolved:
+                return 'ok', candidate[0]
+            uncertain = True
+    return ('unknown' if uncertain else 'ambiguous'), None
+
+# ---- command-line interface -------------------------------------------------
 
 _RULE_DESCRIPTIONS = {
     "pragma": "require #pragma once in included source files",
@@ -4139,6 +7893,13 @@ _RULE_DESCRIPTIONS = {
     "api-arity": "find host API calls with an undocumented argument count",
 }
 
+_DEEP_RULE_DESCRIPTIONS = {
+    "inference": "check inferred types for incompatible uses",
+    "template": "check supported template instantiations",
+    "overload": "check calls against known overloads",
+}
+_ANALYSIS_COUNTS = ("inferred", "instantiated", "resolved", "unresolved")
+_ANALYSIS_NOTICE = "Unresolved cases are unknown; a clean result does not certify compilation or runtime success."
 _CLOSURE_RULES = frozenset(("pragma", "cycle"))
 _API_RULES = frozenset(("undeclared", "arity", "scope", "call-type", "api-arity"))
 _BARE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -4200,7 +7961,13 @@ def _parser():
         metavar="NAME",
         help="allow one additional bare host symbol; repeat as needed",
     )
-    parser.add_argument("--rules", metavar="LIST", help="run only these comma-separated rules")
+    parser.add_argument("--deep", action="store_true", help="preprocess and enable optional semantic checks")
+    parser.add_argument("-D", dest="defines", action="append", default=[], metavar="NAME[=VALUE]",
+                        help="predefine a macro; repeat as needed (implies --deep for lint)")
+    parser.add_argument("-E", "--expand", action="store_true",
+                        help="write only UTF-8 preprocessed source with #line markers (no checks; accepts -D)")
+    parser.add_argument("--rules", metavar="LIST",
+                        help="run only these comma-separated rules (optional rules imply --deep)")
     parser.add_argument("--skip", metavar="LIST", help="skip these comma-separated rules")
     parser.add_argument("--quiet", action="store_true", help="print findings but no completion summary")
     parser.add_argument("--json", action="store_true", help="write one machine-readable result to stdout")
@@ -4213,14 +7980,19 @@ def _elapsed_ms(start):
     return (time.perf_counter() - start) * 1000.0
 
 
-def _write_json(findings, rules, unit, ms, status, problems=(), skipped=()):
+def _write_json(findings, rules, unit, ms, status, problems=(), skipped=(), *,
+                deep=False, analysis=None, warnings=()):
     payload = result_payload(findings, rules, unit, ms, status, problems, skipped)
+    if deep:
+        payload["analysis"] = analysis
+    if warnings:
+        payload["warnings"] = list(warnings)
     sys.stdout.write(json.dumps(payload, indent=2, ensure_ascii=True) + "\n")
 
 
-def _incomplete(message, start, json_mode=False, rules=(), unit=None, skipped=()):
+def _incomplete(message, start, json_mode=False, rules=(), unit=None, skipped=(), *, deep=False):
     if json_mode:
-        _write_json([], rules, unit, _elapsed_ms(start), "incomplete", (str(message),), skipped)
+        _write_json([], rules, unit, _elapsed_ms(start), "incomplete", (str(message),), skipped, deep=deep)
     else:
         _human_print(f"error: {message}", file=sys.stderr)
     return 2
@@ -4247,7 +8019,23 @@ def _list_rules():
     width = max(len(name) for name in RULES)
     for name in RULES:
         _human_print(f"{name:<{width}}  {_RULE_DESCRIPTIONS[name]}")
+    for name, description in _DEEP_RULE_DESCRIPTIONS.items():
+        _human_print(f"{name:<{width}}  (--deep) {description}")
     return 0
+
+
+def _cli_rules(raw, option, default=()):
+    # The library parser deliberately accepts only the original RULES.
+    if raw is None:
+        return list(default)
+    parts = [name.strip() for name in raw.split(",")]
+    if not all(parts):
+        raise ValueError(f"{option} must name at least one rule and may not contain an empty item")
+    known = (*RULES, *_DEEP_RULE_DESCRIPTIONS)
+    unknown = [name for name in parts if name not in known]
+    if unknown:
+        raise ValueError(f"unknown rule(s): {' '.join(unknown)} in {option}; known: {' '.join(known)}")
+    return list(dict.fromkeys(parts))
 
 
 def _read_stdin():
@@ -4314,11 +8102,33 @@ def _self_test():
         ),
     )
 
+    deep_tests = (
+        (
+            "mapped macro expansion",
+            '#define PAIR 1 2\n#line 41 "expanded.em"\nconst int32 VALUES[] = {PAIR};\n',
+            ("separator",),
+            ("separator", "expanded.em", 41),
+        ),
+        (
+            "template call and local inference",
+            "template<typename T> T smoke_identity(T value) { return value; }\n"
+            "void smoke() { auto result = smoke_identity(42); }\n",
+            tuple(_DEEP_RULE_DESCRIPTIONS),
+            None,
+        ),
+    )
     failed = 0
-    for index, (name, source, rules, expected) in enumerate(tests, 1):
+    total = len(tests) + len(deep_tests)
+    for index, (name, source, rules, expected) in enumerate(tests + deep_tests, 1):
         try:
-            unit, state = build(entry=f"<self-test-{index}>", text=source)
-            findings = check(unit, state, rules)
+            deep = index > len(tests)
+            unit, state = build(entry=f"<self-test-{index}>", text=source, deep=deep)
+            if deep:
+                findings, report = _deep_check(unit, state, rules)
+                if report["performed"] and not all(report[k] for k in ("inferred", "instantiated", "resolved")):
+                    raise RuntimeError(f"missing semantic results: {report}")
+            else:
+                findings = check(unit, state, rules)
             if expected is None:
                 passed = not findings
             else:
@@ -4340,9 +8150,9 @@ def _self_test():
             _human_print(f"not ok {index} - {name}: {error}", file=sys.stderr)
 
     if failed:
-        _human_print(f"self-test: {failed} of {len(tests)} failed", file=sys.stderr)
+        _human_print(f"self-test: {failed} of {total} failed", file=sys.stderr)
         return 1
-    _human_print(f"self-test: {len(tests)} passed")
+    _human_print(f"self-test: {total} passed")
     return 0
 
 
@@ -4352,10 +8162,17 @@ def _mode_problem(args):
         return "choose one input: ENTRY.em, --bundle FILE, -, --self-test, or --list-rules"
     if modes > 1:
         return "choose exactly one of ENTRY.em, --bundle FILE, -, --self-test, or --list-rules"
-    if args.self_test or args.list_rules:
+    info = args.self_test or args.list_rules
+    if info or args.expand:
         extras = []
-        if args.root is not None:
+        if info and args.root is not None:
             extras.append("--root")
+        if info and args.defines:
+            extras.append("-D")
+        if info and args.expand:
+            extras.append("--expand")
+        if args.deep:
+            extras.append("--deep")
         if args.allow:
             extras.append("--allow")
         if args.rules is not None:
@@ -4367,16 +8184,62 @@ def _mode_problem(args):
         if args.json:
             extras.append("--json")
         if extras:
+            if not info:
+                return f"-E/--expand cannot be combined with {', '.join(extras)}"
             return f"{', '.join(extras)} may only be used for a lint input"
     return ""
 
 
-def _emit_lint(args, findings, rules, unit, state, start, status, problems=(), skipped=()):
+def _emit_warnings(warnings):
+    for warning in warnings:
+        _human_print(f"warning: {warning}", file=sys.stderr)
+
+
+def _expand_source(source, defines):
+    warnings = []
+    try:
+        raw, _, _ = _pp_source(**source, defines=defines, warnings=warnings)
+    finally:
+        _emit_warnings(warnings)
+    stream = getattr(sys.stdout, "buffer", None)
+    try:
+        if stream is None:
+            sys.stdout.write(raw)
+        else:
+            sys.stdout.flush()
+            stream.write(raw.encode("utf-8"))
+            stream.flush()
+    except (OSError, UnicodeError) as error:
+        raise LintInputError("<stdout>", f"cannot write expanded source: {error}") from None
+
+
+def _deep_check(unit, state, rules):
+    regular = [name for name in rules if name in RULES]
+    findings = check(unit, state, regular) if regular else []
+    if any(name in _DEEP_RULE_DESCRIPTIONS for name in rules):
+        extra, report = deep_analyze(unit, dict(state, deep_existing=findings))
+        if not isinstance(report, dict) or any(
+                type(report.get(key)) is not int or report[key] < 0 for key in _ANALYSIS_COUNTS):
+            raise RuntimeError("invalid semantic analysis counts")
+        findings = [*findings, *extra]
+        analysis = dict(report, performed=True, notice=_ANALYSIS_NOTICE)
+    else:
+        analysis = dict.fromkeys(_ANALYSIS_COUNTS, 0)
+        analysis.update(performed=False, notice=_ANALYSIS_NOTICE)
+    # Keep mapped locations and different messages or rules at the same location.
+    unique = {(f.file, f.line, f.rule, f.message): f for f in findings if f.rule in rules}
+    return [unique[key] for key in sorted(unique)], analysis
+
+
+def _emit_lint(args, findings, rules, unit, state, start, status, problems=(), skipped=(), analysis=None):
     ms = _elapsed_ms(start)
+    warnings = [str(w) for key in ("pp_warnings", "warnings") for w in state.get(key, ())]
     if args.json:
-        _write_json(findings, rules, unit, ms, status, problems, skipped)
+        _write_json(findings, rules, unit, ms, status, problems, skipped,
+                    deep=args.deep, analysis=analysis, warnings=warnings)
         return
 
+    _emit_warnings(warnings)
     for finding in findings:
         _human_print(finding)
     for problem in problems:
@@ -4388,6 +8251,11 @@ def _emit_lint(args, findings, rules, unit, state, start, status, problems=(), s
     lines = len(unit.lines) if unit else 0
     _human_print(f"{len(findings)} finding(s) in {files} file(s), {lines} lines ({ms:.0f} ms)")
     _human_print(f"  status: {status}; rules: {' '.join(rules)}")
+    if analysis is not None:
+        counts = ", ".join(f"{key}: {analysis[key]}" for key in _ANALYSIS_COUNTS)
+        detail = counts if analysis["performed"] else "skipped (no semantic rules selected)"
+        _human_print(f"  analysis: {detail}")
+        _human_print(f"  {_ANALYSIS_NOTICE}")
     if skipped:
         _human_print(f"  skipped for this input: {' '.join(skipped)}")
     allowed = len(args.allow)
@@ -4402,105 +8270,105 @@ def main(argv=None):
     try:
         args = _parser().parse_args(raw_argv)
     except _CliUsageError as error:
-        return _incomplete(f"{error}; use --help for usage", start, json_requested)
+        return _incomplete(f"{error}; use --help for usage", start, json_requested, deep="--deep" in raw_argv)
+
+    rules, skipped = [], []
+
+    def incomplete(message):
+        return _incomplete(message, start, args.json, rules, skipped=skipped, deep=args.deep)
 
     problem = _mode_problem(args)
     if problem:
-        return _incomplete(problem, start, args.json)
+        return incomplete(problem)
     if args.self_test:
         return _self_test()
     if args.list_rules:
         return _list_rules()
 
+    if args.defines and not args.expand:
+        args.deep = True
+    for define in args.defines:
+        if not _BARE_NAME.fullmatch(define.partition("=")[0]) or any(c in define for c in "\r\n\0"):
+            return incomplete(f"-D expects NAME[=VALUE] with a bare ASCII name and one line; invalid: {define!r}")
+
     try:
-        selected = parse_rule_option(args.rules, "--rules", RULES)
-        dropped = parse_rule_option(args.skip, "--skip")
+        defaults = (*RULES, *_DEEP_RULE_DESCRIPTIONS) if args.deep else RULES
+        selected = [] if args.expand else _cli_rules(args.rules, "--rules", defaults)
+        if any(name in _DEEP_RULE_DESCRIPTIONS for name in selected):
+            args.deep = True
+        dropped = _cli_rules(args.skip, "--skip")
+        rules = selected
     except ValueError as error:
-        return _incomplete(error, start, args.json)
+        return incomplete(error)
 
     invalid_allow = [name for name in args.allow if not _BARE_NAME.fullmatch(name)]
     if invalid_allow:
         shown = ", ".join(repr(name) for name in invalid_allow)
-        return _incomplete(
-            f"--allow expects one bare ASCII symbol per option; invalid: {shown}",
-            start,
-            args.json,
-            selected,
-        )
+        return incomplete(f"--allow expects one bare ASCII symbol per option; invalid: {shown}")
     args.allow = list(dict.fromkeys(args.allow))
 
     stdin_mode = args.entry == "-"
     disk_entry = args.entry is not None and not stdin_mode
     if args.bundle == "-":
-        return _incomplete(
-            "--bundle - is not supported; use positional - to lint UTF-8 stdin",
-            start,
-            args.json,
-            selected,
-        )
+        return incomplete("--bundle - is not supported; use positional - to lint UTF-8 stdin")
     if args.root is not None and not disk_entry:
-        return _incomplete("--root is only valid with a disk ENTRY.em", start, args.json, selected)
+        return incomplete("--root is only valid with a disk ENTRY.em")
     if disk_entry and Path(args.entry).suffix.lower() != ".em":
-        return _incomplete(
-            f"entry must be an .em file: {args.entry}", start, args.json, selected
-        )
+        return incomplete(f"entry must be an .em file: {args.entry}")
 
-    rules = [name for name in selected if name not in dropped]
-    skipped = [name for name in selected if name in dropped]
+    skipped = [name for name in rules if name in dropped]
+    rules = [name for name in rules if name not in dropped]
     if args.bundle is not None or stdin_mode:
         unavailable = [name for name in rules if name in _CLOSURE_RULES]
         rules = [name for name in rules if name not in _CLOSURE_RULES]
         skipped.extend(unavailable)
-    if not rules:
-        return _incomplete(
-            "no effective rules remain after --skip and input-specific filtering",
-            start,
-            args.json,
-            rules,
-            skipped=skipped,
-        )
+    if not rules and not args.expand:
+        return incomplete("no effective rules remain after --skip and input-specific filtering")
 
     root = None
     if args.root is not None:
         root = Path(args.root)
         try:
             if not root.exists():
-                return _incomplete(f"include root does not exist: {root}", start, args.json, rules, skipped=skipped)
+                return incomplete(f"include root does not exist: {root}")
             if not root.is_dir():
-                return _incomplete(f"include root is not a directory: {root}", start, args.json, rules, skipped=skipped)
+                return incomplete(f"include root is not a directory: {root}")
         except OSError as error:
             reason = getattr(error, "strerror", None) or str(error)
-            return _incomplete(f"cannot inspect include root {root}: {reason}", start, args.json, rules, skipped=skipped)
+            return incomplete(f"cannot inspect include root {root}: {reason}")
 
-    unit = None
     try:
         if stdin_mode:
-            unit, state = build(entry="<stdin>", text=_read_stdin())
+            source = dict(entry="<stdin>", text=_read_stdin())
         elif args.bundle is not None:
-            unit, state = build(bundle=args.bundle)
+            source = dict(bundle=args.bundle)
         elif root is not None:
             entry = Path(args.entry)
             if not entry.is_absolute() and not entry.exists():
                 fallback = root / entry
                 if fallback.exists():
                     entry = fallback
-            unit, state = build(entry=entry, root=root)
+            source = dict(entry=entry, root=root)
         else:
-            unit, state = build(entry=args.entry)
+            source = dict(entry=args.entry)
+        if args.expand:
+            _expand_source(source, args.defines)
+            return 0
+        if args.deep:
+            source.update(deep=True, defines=args.defines)
+        unit, state = build(**source)
     except (LintInputError, StripError) as error:
-        return _incomplete(error, start, args.json, rules, unit, skipped)
+        return incomplete(error)
     except RecursionError:
-        return _incomplete(
-            "input nesting is too deep to analyze safely", start, args.json, rules, unit, skipped
-        )
+        return incomplete("input nesting is too deep to analyze safely")
     except ValueError as error:
-        return _incomplete(
-            f"invalid source metadata: {error}", start, args.json, rules, unit, skipped
-        )
+        return incomplete(f"invalid source metadata: {error}")
+    except (RuntimeError, OverflowError) as error:
+        return incomplete(f"cannot prepare source: {error}")
     except (OSError, UnicodeError) as error:
         path = getattr(error, "filename", None) or args.bundle or args.entry or "<stdin>"
         reason = getattr(error, "strerror", None) or str(error)
-        return _incomplete(f"{path}: cannot read input: {reason}", start, args.json, rules, unit, skipped)
+        return incomplete(f"{path}: cannot read input: {reason}")
 
     problems = [str(problem) for problem in state.get("problems", ())]
     for error in state.get("bundle_errors", ()):
@@ -4517,24 +8385,27 @@ def main(argv=None):
     if need_api and not api_available:
         problems.append("host symbol inventory is empty; required by: " + " ".join(need_api))
 
-    findings = []
+    findings, analysis = [], None
     if not problems:
         try:
-            findings = check(unit, state, rules)
+            if args.deep:
+                findings, analysis = _deep_check(unit, state, rules)
+            else:
+                findings = check(unit, state, rules)
         except (LintInputError, StripError) as error:
             problems.append(str(error))
         except RecursionError:
             problems.append("input nesting is too deep to analyze safely")
         except ValueError as error:
             problems.append(f"invalid source metadata: {error}")
-        except RuntimeError as error:
+        except (RuntimeError, OverflowError) as error:
             problems.append(f"cannot complete check: {error}")
         except (OSError, UnicodeError) as error:
             reason = getattr(error, "strerror", None) or str(error)
             problems.append(f"cannot complete check: {reason}")
 
     status = "incomplete" if problems else "findings" if findings else "complete"
-    _emit_lint(args, findings, rules, unit, state, start, status, problems, skipped)
+    _emit_lint(args, findings, rules, unit, state, start, status, problems, skipped, analysis)
     if problems:
         return 2
     return 1 if findings else 0
