@@ -4,7 +4,9 @@
 
 ## Quick start
 
-Pass your entry file to [em_lint.py](em_lint.py). The default run uses the same 20 checks, skips deep analysis, and never executes EnmaScript.
+The standalone [em_lint.py](em_lint.py) requires Python 3.10+ and uses only the standard library. There are no external dependencies.
+
+Pass your entry file to run the default checks. Deep analysis is opt-in, and the linter never executes EnmaScript.
 
 ```console
 python em_lint.py main.em
@@ -39,14 +41,41 @@ python em_lint.py - < main.em
 
 The last form uses POSIX-shell redirection; `-` reads one flattened script from stdin. Use `python em_lint.py -`, not `--bundle -`.
 
-## Opt-in deep analysis
+## API coverage
+
+To check only API argument counts (arity), run:
+
+```console
+python em_lint.py --rules api-arity main.em
+```
+
+`api-arity` reports calls whose argument count falls outside every documented range for the matching API. For example, the declared type of `v` lets the linter tell that `push_back` expects one argument but got none:
+
+```cpp
+void example(std::vector<int32>& v) { v.push_back(); }
+```
+
+This static check skips ambiguous or unsupported calls. It doesn’t verify argument types or runtime availability.
+
+List the built-in inventory as text or JSON:
+
+```console
+python em_lint.py --list-api
+python em_lint.py --list-api --json
+```
+
+The inventory covers free functions, qualified names and methods, but it isn’t exhaustive. Ranges include both endpoints. Only arguments inside the call’s parentheses count, not template arguments or the receiver.
+
+## Preprocessing and deep analysis
+
+Both default lint and `--deep` expand macros, select active conditional branches, and honor include guards.
 
 ```console
 python em_lint.py --deep main.em
 python em_lint.py -DDEBUG=1 -E main.em
 ```
 
-`--deep` preprocesses the source before linting and adds checks for type inference, template instantiation, and overload resolution. When linting, `-D` implies `--deep`. Repeat `-D` to define more macros.
+`--deep` adds semantic checks for type inference, template instantiation, and overload resolution. When linting, `-D` implies `--deep`. Repeat `-D` to define more macros.
 
 `-E` only prints expanded source with `#line` markers. The second command defines `DEBUG` as `1` without running checks.
 
@@ -64,9 +93,18 @@ python em_lint.py [OPTIONS] [ENTRY]
 - Quoted includes resolve beside the including file first, then from the fallback root: the entry directory by default, or `--root DIR` when supplied. Put `#pragma once` in included modules.
 - `--bundle FILE` and stdin (`-`) check already-flattened input. Both reject live includes and skip the closure-only `pragma` and `cycle` rules.
 - `--rules LIST` selects rules; `--skip LIST` removes rules. Both accept comma-separated names. `--list-rules` prints the available names.
-- Repeat `--allow NAME` to permit extra bare host functions. `--quiet` hides the clean summary; `--json` emits machine-readable output; `--self-test` runs smoke checks.
+- Repeat `--allow NAME` to permit extra bare host names. This doesn’t add a signature for `api-arity`.
+- `--quiet` hides the clean summary; `--json` emits machine-readable output; `--self-test` runs smoke checks.
 
-Exit status `0` means a complete, clean check; `1` means findings; `2` means invalid input or an incomplete check. Unreadable source, an invalid include, and an empty effective rule selection all exit `2`.
+## Warnings and exit status
+
+`pragma`, `const-order`, `delegate-ref`, and `tuple-param` give advice without failing lint. Review warnings on stderr in text mode or in the `warnings` array with `--json`.
+
+Unknown external names also produce warnings in normal mode. Use `--rules undeclared` for stricter name checking.
+
+- `0`: Selected checks completed without blocking findings. Warnings may remain.
+- `1`: One or more checks reported errors.
+- `2`: Invalid input or an incomplete check, such as unreadable source, an invalid include, or an empty rule selection.
 
 ## Scope
 

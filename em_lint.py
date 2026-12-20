@@ -425,9 +425,11 @@ HOST_NAMES = frozenset((
 # ---- Enma API arities ------------------------------------------------------
 
 _ENMA_API_ARITIES = {}
+_ENMA_API_MEMBER_ARITIES = {}
+_ENMA_API_RESULT_TYPES = {}
 
 
-def _enma_api_add(ranges, names):
+def _enma_api__add(ranges, names):
     """Register whitespace-separated exact names sharing accepted ranges."""
     for name in names.split():
         if name in _ENMA_API_ARITIES:
@@ -435,161 +437,394 @@ def _enma_api_add(ranges, names):
         _ENMA_API_ARITIES[name] = ranges
 
 
-EXACT_0 = ((0, 0),)
-EXACT_1 = ((1, 1),)
-EXACT_2 = ((2, 2),)
-EXACT_3 = ((3, 3),)
+def _enma_api__enma_members(owners, ranges, methods):
+    for owner in owners.split():
+        for method in methods.split():
+            key = owner + "." + method
+            if key in _ENMA_API_MEMBER_ARITIES:
+                raise ValueError("duplicate Enma member arity entry: " + key)
+            _ENMA_API_MEMBER_ARITIES[key] = ranges
+
+
+def _enma_api__enma_results(owner, names):
+    for name in names.split():
+        if name not in _ENMA_API_ARITIES or name in _ENMA_API_RESULT_TYPES:
+            raise ValueError("unknown or duplicate Enma result entry: " + name)
+        _ENMA_API_RESULT_TYPES[name] = owner
+
+
+_enma_api_EXACT_0 = ((0, 0),)
+_enma_api_EXACT_1 = ((1, 1),)
+_enma_api_EXACT_2 = ((2, 2),)
+_enma_api_EXACT_3 = ((3, 3),)
 
 # Core > Output, Tracked heap, Raw memory, Engine builtins.
-_enma_api_add(EXACT_0, "heap_count time_ms cpu_features")
-_enma_api_add(EXACT_1, "print println malloc strmalloc free set_budget set_memory_budget")
-_enma_api_add(EXACT_2, "aligned_alloc realloc assert")
-_enma_api_add(EXACT_3, "memcpy memmove memset memcmp")
+_enma_api__add(_enma_api_EXACT_0, "heap_count time_ms cpu_features")
+_enma_api__add(_enma_api_EXACT_1, "print println malloc strmalloc free set_budget set_memory_budget")
+_enma_api__add(_enma_api_EXACT_2, "aligned_alloc realloc assert")
+_enma_api__add(_enma_api_EXACT_3, "memcpy memmove memset memcmp")
+
+# Builtin Instructions > Atomics (named slots), varargs, bit cast, reflection.
+_enma_api__add(_enma_api_EXACT_1, "__atomic_load __bit_cast __is_class")
+_enma_api__add(_enma_api_EXACT_2, "__atomic_store __atomic_xchg __atomic_xadd __is_base_of")
+_enma_api__add(_enma_api_EXACT_3, "__atomic_cmpxchg")
+_enma_api__add(((1, 2),), "__va_arg")
 
 # Exceptions > termination and exception_ptr free functions.
-_enma_api_add(EXACT_0, "std::get_terminate std::terminate std::current_exception")
-_enma_api_add(EXACT_1, "std::set_terminate std::rethrow_exception std::make_exception_ptr")
+_enma_api__add(_enma_api_EXACT_0, "std::get_terminate std::terminate std::current_exception")
+_enma_api__add(_enma_api_EXACT_1, "std::set_terminate std::rethrow_exception std::make_exception_ptr")
 
 # STD Library > pair, tuple, variant, any, smart pointers, and error codes.
-_enma_api_add(EXACT_0, "std::generic_category std::system_category std::declval")
-_enma_api_add(EXACT_1, "std::get std::get_if std::holds_alternative std::make_from_tuple "
+_enma_api__add(_enma_api_EXACT_0, "std::generic_category std::system_category std::declval")
+_enma_api__add(_enma_api_EXACT_1, "std::get std::get_if std::holds_alternative std::make_from_tuple "
               "std::make_any std::any_cast std::static_pointer_cast "
               "std::dynamic_pointer_cast std::const_pointer_cast "
               "std::reinterpret_pointer_cast std::get_deleter "
               "std::make_error_code std::make_error_condition")
-_enma_api_add(EXACT_2, "std::make_pair std::apply")
-_enma_api_add(((0, None),), "std::make_tuple std::tie std::forward_as_tuple "
-                        "std::make_unique std::make_shared")
+_enma_api__add(_enma_api_EXACT_2, "std::make_pair std::apply")
+# The packs form a tuple with one element per argument, zero to ten.
+_enma_api__add(((0, 10),), "std::make_tuple std::tie std::forward_as_tuple")
+_enma_api__add(((0, None),), "std::make_unique std::make_shared")
 # The reference documents one- and two-variant forms only: visit(f, v) and
 # visit(f, v, w).  It does not publish an open runtime-argument pack.
-_enma_api_add(((2, 3),), "std::visit")
+_enma_api__add(((2, 3),), "std::visit")
 
-# STD Library > Memory algorithms.
-_enma_api_add(EXACT_1, "std::destroy_at")
-_enma_api_add(EXACT_2, "std::destroy std::destroy_n std::uninitialized_default_construct "
+# STD Library > Memory algorithms on owned objects and iterator ranges.
+_enma_api__add(_enma_api_EXACT_1, "std::destroy_at")
+_enma_api__add(_enma_api_EXACT_2, "std::destroy std::destroy_n std::uninitialized_default_construct "
               "std::uninitialized_default_construct_n std::uninitialized_value_construct "
               "std::uninitialized_value_construct_n")
-_enma_api_add(EXACT_3, "std::uninitialized_copy std::uninitialized_copy_n "
+_enma_api__add(_enma_api_EXACT_3, "std::uninitialized_copy std::uninitialized_copy_n "
               "std::uninitialized_move std::uninitialized_move_n "
               "std::uninitialized_fill std::uninitialized_fill_n")
-_enma_api_add(((1, None),), "std::construct_at")
+_enma_api__add(((1, None),), "std::construct_at")
 
 # STD Library > String algorithms.
-_enma_api_add(EXACT_1, "std::to_upper std::to_lower std::reverse std::trim std::trim_left "
+_enma_api__add(_enma_api_EXACT_1, "std::to_upper std::to_lower std::reverse std::trim std::trim_left "
               "std::trim_right std::chars")
-_enma_api_add(EXACT_2, "std::split std::repeat std::starts_with_i std::ends_with_i")
-_enma_api_add(EXACT_3, "std::pad_left std::pad_right")
+_enma_api__add(_enma_api_EXACT_2, "std::split std::repeat std::starts_with_i std::ends_with_i")
+_enma_api__add(_enma_api_EXACT_3, "std::pad_left std::pad_right")
 
 # STD Library > Numeric limits and character classification (free functions).
-_enma_api_add(EXACT_1, "std::isdigit std::isalpha std::isalnum std::isspace std::islower "
+_enma_api__add(_enma_api_EXACT_1, "std::isdigit std::isalpha std::isalnum std::isspace std::islower "
               "std::isupper std::isxdigit std::isblank std::iscntrl std::isprint "
               "std::isgraph std::ispunct std::tolower std::toupper")
 
 # STD Library > Conversion and formatting.  Defaults and the two documented
 # std::format overloads are represented as accepted call counts.
-_enma_api_add(((1, 3),), "std::stoi std::stol std::stoll std::stoul std::stoull")
-_enma_api_add(((1, 2),), "std::stof std::stod")
-_enma_api_add(EXACT_1, "std::to_string std::to_wstring")
-_enma_api_add(EXACT_2, "std::join")
-_enma_api_add(EXACT_3, "std::replace_all std::replace_first")
-_enma_api_add(((1, None),), "std::format")
+_enma_api__add(((1, 3),), "std::stoi std::stol std::stoll std::stoul std::stoull")
+_enma_api__add(((1, 2),), "std::stof std::stod")
+_enma_api__add(_enma_api_EXACT_1, "std::to_string std::to_wstring")
+_enma_api__add(_enma_api_EXACT_2, "std::join")
+_enma_api__add(_enma_api_EXACT_3, "std::replace_all std::replace_first")
+_enma_api__add(((1, None),), "std::format")
 
 # STD Library > Container algorithms and comparison-category predicates.
-_enma_api_add(EXACT_1, "std::is_eq std::is_neq std::is_lt std::is_lteq std::is_gt std::is_gteq")
-_enma_api_add(((1, 3),), "std::sort std::min std::max std::minmax")
-_enma_api_add(((3, 4),), "std::clamp")
-_enma_api_add(EXACT_1, "std::sum std::min_of std::max_of std::min_idx std::max_idx "
+_enma_api__add(_enma_api_EXACT_1, "std::is_eq std::is_neq std::is_lt std::is_lteq std::is_gt std::is_gteq")
+_enma_api__add(((1, 3),), "std::sort std::min std::max std::minmax")
+_enma_api__add(((3, 4),), "std::clamp")
+_enma_api__add(_enma_api_EXACT_1, "std::sum std::min_of std::max_of std::min_idx std::max_idx "
               "std::size std::begin std::end std::cbegin std::cend std::move "
               "std::forward std::as_const std::addressof std::bit_cast")
-_enma_api_add(((1, 2),), "std::next std::prev")
-_enma_api_add(EXACT_2, "std::transform std::filter std::any_of std::all_of std::find_if "
+_enma_api__add(((1, 2),), "std::next std::prev")
+_enma_api__add(_enma_api_EXACT_2, "std::transform std::filter std::any_of std::all_of std::find_if "
               "std::distance std::advance std::swap std::exchange")
-_enma_api_add(EXACT_3, "std::reduce std::find std::binary_search std::copy std::fill "
+_enma_api__add(_enma_api_EXACT_3, "std::reduce std::find std::binary_search std::copy std::fill "
               "std::accumulate std::count_if")
 
 # STD Library > Threads (namespace free functions only).
-_enma_api_add(EXACT_0, "std::this_thread::get_id std::this_thread::yield")
-_enma_api_add(EXACT_1, "std::this_thread::sleep_for std::this_thread::sleep_until")
+_enma_api__add(_enma_api_EXACT_0, "std::this_thread::get_id std::this_thread::yield")
+_enma_api__add(_enma_api_EXACT_1, "std::this_thread::sleep_for std::this_thread::sleep_until")
 
 # STD Library > Global helpers (explicitly documented at global scope).
-_enma_api_add(EXACT_1, "int_to_str float_to_str bool_to_str char_to_str chr ord hex_decode "
+_enma_api__add(_enma_api_EXACT_1, "int_to_str float_to_str bool_to_str char_to_str chr ord hex_decode "
               "hex_to_int base64_encode base64_decode url_encode url_decode "
               "wstring_from_str wstring_to_str wstring_from_wchar_ptr "
               "wstring_from_utf8_ptr")
 # hex_encode has documented string and integer overloads, both unary.
-_enma_api_add(EXACT_1, "hex_encode")
+_enma_api__add(_enma_api_EXACT_1, "hex_encode")
 
 # Math > scalar functions.  The reference explicitly grants the std:: spelling
 # only to the listed aliases; Enma-only helpers remain bare.
-_enma_api_MATH_STD_1 = (
+_enma_api__MATH_STD_1 = (
     "sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh sqrt cbrt "
     "exp log log2 log10 floor ceil round abs fabs"
 )
-_enma_api_MATH_STD_2 = "atan2 pow hypot fmod copysign nextafter fmin fmax"
-_enma_api_add(EXACT_1, _enma_api_MATH_STD_1)
-_enma_api_add(EXACT_1, " ".join("std::" + name for name in _enma_api_MATH_STD_1.split()))
-_enma_api_add(EXACT_2, _enma_api_MATH_STD_2)
-_enma_api_add(EXACT_2, " ".join("std::" + name for name in _enma_api_MATH_STD_2.split()))
-_enma_api_add(EXACT_3, "lerp std::lerp")
-_enma_api_add(EXACT_1, "deg_to_rad rad_to_deg fract sign saturate ease_in ease_out "
+_enma_api__MATH_STD_2 = "atan2 pow hypot fmod copysign nextafter fmin fmax"
+_enma_api__add(_enma_api_EXACT_1, _enma_api__MATH_STD_1)
+_enma_api__add(_enma_api_EXACT_1, " ".join("std::" + name for name in _enma_api__MATH_STD_1.split()))
+_enma_api__add(_enma_api_EXACT_2, _enma_api__MATH_STD_2)
+_enma_api__add(_enma_api_EXACT_2, " ".join("std::" + name for name in _enma_api__MATH_STD_2.split()))
+_enma_api__add(_enma_api_EXACT_3, "lerp std::lerp")
+_enma_api__add(_enma_api_EXACT_1, "deg_to_rad rad_to_deg fract sign saturate ease_in ease_out "
               "ease_in_out is_nan is_inf is_finite std::isnan std::isinf "
               "std::isfinite random_seed")
-_enma_api_add(EXACT_2, "log_base min max step rand_int random_gaussian")
-_enma_api_add(EXACT_3, "clamp inverse_lerp smoothstep lerp_angle move_toward wrap approx_eq")
-_enma_api_add(((5, 5),), "remap")
-_enma_api_add(EXACT_0, "random_double random_bool")
+_enma_api__add(_enma_api_EXACT_2, "log_base min max step rand_int random_gaussian")
+_enma_api__add(_enma_api_EXACT_3, "clamp inverse_lerp smoothstep lerp_angle move_toward wrap approx_eq")
+_enma_api__add(((5, 5),), "remap")
+_enma_api__add(_enma_api_EXACT_0, "random_double random_bool")
 
-# 3D Math > documented global quaternion and matrix factories.  Value-type
-# constructors and member methods remain outside this free-function catalog.
-_enma_api_add(EXACT_0, "quat_identity mat4_identity")
-_enma_api_add(EXACT_1, "mat4_translation mat4_scale mat4_rotation_x mat4_rotation_y "
+# 3D Math > global quaternion and matrix factories.
+_enma_api__add(_enma_api_EXACT_0, "quat_identity mat4_identity")
+_enma_api__add(_enma_api_EXACT_1, "mat4_translation mat4_scale mat4_rotation_x mat4_rotation_y "
               "mat4_rotation_z mat4_from_quat")
-_enma_api_add(EXACT_2, "quat_from_axis_angle mat4_rotation_axis")
-_enma_api_add(EXACT_3, "quat_from_euler mat4_look_at")
-_enma_api_add(((4, 4),), "mat4_perspective")
-_enma_api_add(((6, 6),), "mat4_orthographic")
+_enma_api__add(_enma_api_EXACT_2, "quat_from_axis_angle mat4_rotation_axis")
+_enma_api__add(_enma_api_EXACT_3, "quat_from_euler mat4_look_at")
+_enma_api__add(((4, 4),), "mat4_perspective")
+_enma_api__add(((6, 6),), "mat4_orthographic")
+
+# SIMD addon > typed vector arithmetic, reductions, comparisons and bitwise.
+_enma_api__add(_enma_api_EXACT_1, "simd_sum_f64 simd_min_reduce_f64 simd_max_reduce_f64 simd_sum_f32 "
+              "simd_sum_i64 simd_movemask_i8")
+_enma_api__add(_enma_api_EXACT_2, "simd_abs_f64 simd_sqrt_f64 simd_dot_f64 simd_abs_f32 simd_sqrt_f32 simd_dot_f32")
+_enma_api__add(_enma_api_EXACT_3, "simd_add_f64 simd_sub_f64 simd_mul_f64 simd_div_f64 simd_min_f64 simd_max_f64 "
+              "simd_scale_f64 simd_cmp_eq_f64 simd_cmp_lt_f64 "
+              "simd_add_f32 simd_sub_f32 simd_mul_f32 simd_div_f32 simd_min_f32 simd_max_f32 "
+              "simd_add_i64 simd_sub_i64 simd_mul_i64 simd_add_i32 simd_sub_i32 simd_mul_i32 "
+              "simd_add_i16 simd_sub_i16 simd_mul_i16 simd_add_i8 simd_sub_i8 simd_cmp_eq_i8 "
+              "simd_shuffle_i8 simd_and simd_or simd_xor")
+_enma_api__add(((4, 4),), "simd_fma_f64")
+
+# Builtin Instructions > CPU gates and SIMD registers. Only the common
+# value operations repeat across widths; lane reads are 128-bit only.
+_enma_api__add(_enma_api_EXACT_0, "__simd_has_avx __simd_has_avx2 __simd_has_avx512 __simd_has_avx512bw")
+
+
+def _enma_api__enma_registers(types, ranges, suffixes):
+    _enma_api__add(ranges, " ".join(t + "_" + s for t in types.split() for s in suffixes.split()))
+
+
+_enma_api__enma_float_regs = "__m128 __m128d __m256 __m256d __m512 __m512d"
+_enma_api__enma_int_regs = "__m128i __m256i __m512i"
+_enma_api__enma_registers(_enma_api__enma_float_regs, _enma_api_EXACT_1, "set1 sqrt abs hsum")
+_enma_api__enma_registers(_enma_api__enma_float_regs, _enma_api_EXACT_2, "min max")
+_enma_api__enma_registers(_enma_api__enma_int_regs, _enma_api_EXACT_1, "set1 set1_epi64")
+_enma_api__enma_registers(_enma_api__enma_int_regs, _enma_api_EXACT_2, "and or xor add_epi8 add_epi16 add_epi32 add_epi64 "
+                "sub_epi8 sub_epi16 sub_epi32 sub_epi64 mul_epi16 mullo_epi32")
+_enma_api__enma_registers("__m128 __m128i", _enma_api_EXACT_1, "lane0 lane1 lane2 lane3")
+_enma_api__enma_registers("__m128d", _enma_api_EXACT_1, "lane0 lane1 movemask")
+_enma_api__enma_registers("__m128d", _enma_api_EXACT_2, "cmp_eq cmp_ne cmp_lt cmp_le cmp_gt cmp_ge")
+_enma_api__enma_registers("__m256d", _enma_api_EXACT_1, "min_reduce max_reduce")
+_enma_api__enma_registers("__m256d", _enma_api_EXACT_2, "cmp_eq cmp_lt")
+_enma_api__enma_registers("__m128i", _enma_api_EXACT_1, "set1_epi8 set1_epi16")
+_enma_api__enma_registers("__m128i", _enma_api_EXACT_2, "set_epi64x lane_epi8 lane_epi16 lane_epi64")
+_enma_api__enma_registers("__m128i __m256i", _enma_api_EXACT_1, "movemask_epi8")
+_enma_api__enma_registers("__m128i __m256i", _enma_api_EXACT_2, "cmp_eq_epi8 shuffle_epi8")
 
 # Bits addon > documented global bit operations.
-_enma_api_add(EXACT_1, "popcount popcount_i32 clz clz_i32 ctz ctz_i32 bswap bswap_i32 "
+_enma_api__add(_enma_api_EXACT_1, "popcount popcount_i32 clz clz_i32 ctz ctz_i32 bswap bswap_i32 "
               "parity parity_i32 bit_reverse bit_reverse_i32 is_pow2 next_pow2 prev_pow2")
-_enma_api_add(EXACT_2, "rotl rotl_i32 rotr rotr_i32 set_bit clear_bit toggle_bit test_bit "
+_enma_api__add(_enma_api_EXACT_2, "rotl rotl_i32 rotr rotr_i32 set_bit clear_bit toggle_bit test_bit "
               "align_up align_down")
-_enma_api_add(EXACT_3, "extract_bits")
-_enma_api_add(((4, 4),), "insert_bits")
+_enma_api__add(_enma_api_EXACT_3, "extract_bits")
+_enma_api__add(((4, 4),), "insert_bits")
 
-# JSON addon > free construction/parsing functions (json_value members omitted).
-_enma_api_add(EXACT_0, "json_object json_array")
-_enma_api_add(EXACT_1, "json_parse")
+# JSON addon > free construction/parsing functions.
+_enma_api__add(_enma_api_EXACT_0, "json_object json_array")
+_enma_api__add(_enma_api_EXACT_1, "json_parse")
 
 # Atomic and Thread addons > free functions only.
-_enma_api_add(EXACT_0, "memory_barrier read_barrier write_barrier yield_cpu hardware_threads")
-_enma_api_add(EXACT_1, "sleep_us usleep sleep_ms Sleep")
+_enma_api__add(_enma_api_EXACT_0, "memory_barrier read_barrier write_barrier yield_cpu hardware_threads")
+_enma_api__add(_enma_api_EXACT_1, "sleep_us usleep sleep_ms Sleep")
 
 # Time addon > clock, calendar, ISO, local-zone, and arithmetic free functions.
-_enma_api_add(EXACT_0, "now_us now_ms now_ns unix_seconds mono_us local_now_us uptime_ms timezone_name")
-_enma_api_add(((0, 1),), "utc_offset_seconds")
-_enma_api_add(EXACT_1, "year month day hour minute second day_of_week day_of_year is_leap "
+_enma_api__add(_enma_api_EXACT_0, "now_us now_ms now_ns unix_seconds mono_us local_now_us uptime_ms timezone_name")
+_enma_api__add(((0, 1),), "utc_offset_seconds")
+_enma_api__add(_enma_api_EXACT_1, "year month day hour minute second day_of_week day_of_year is_leap "
               "iso_format iso_parse iso_format_local")
-_enma_api_add(EXACT_2, "days_in_month add_seconds add_days diff_us diff_ms diff_s")
-_enma_api_add(EXACT_3, "from_ymd")
-_enma_api_add(((6, 6),), "from_ymdhms")
+_enma_api__add(_enma_api_EXACT_2, "days_in_month add_seconds add_days diff_us diff_ms diff_s")
+_enma_api__add(_enma_api_EXACT_3, "from_ymd")
+_enma_api__add(((6, 6),), "from_ymdhms")
 
 # System addon > read-only language-library queries.
-_enma_api_add(EXACT_0, "windows_version_major windows_version_minor windows_build_number windows_ubr "
+_enma_api__add(_enma_api_EXACT_0, "windows_version_major windows_version_minor windows_build_number windows_ubr "
               "windows_version_string cpu_vendor cpu_brand locale_name")
-_enma_api_add(EXACT_1, "cpu_has")
+_enma_api__add(_enma_api_EXACT_1, "cpu_has")
 
 # File addon.  The page states that every entry lives in std::filesystem;
 # signatures are printed unqualified only because its examples open that namespace.
-_enma_api_add(EXACT_1, "std::filesystem::file_read std::filesystem::file_read_bytes "
+_enma_api__add(_enma_api_EXACT_1, "std::filesystem::file_read std::filesystem::file_read_bytes "
               "std::filesystem::exists std::filesystem::remove "
               "std::filesystem::remove_all std::filesystem::file_size "
               "std::filesystem::last_write_time std::filesystem::is_directory "
               "std::filesystem::create_directory std::filesystem::create_directories "
               "std::filesystem::dir_list std::filesystem::dir_walk")
-_enma_api_add(EXACT_2, "std::filesystem::file_open std::filesystem::file_write "
+_enma_api__add(_enma_api_EXACT_2, "std::filesystem::file_open std::filesystem::file_write "
               "std::filesystem::file_write_bytes std::filesystem::rename "
               "std::filesystem::copy_file")
+
+# STD Library > strings. The wide twin omits the string_view overloads.
+_enma_api__enma_strings = "std::string std::wstring"
+_enma_api__enma_members(_enma_api__enma_strings, _enma_api_EXACT_0, "size length max_size empty front back pop_back capacity "
+              "c_str data shrink_to_fit clear begin end cbegin cend")
+_enma_api__enma_members(_enma_api__enma_strings, _enma_api_EXACT_1, "at reserve swap contains starts_with ends_with push_back")
+_enma_api__enma_members(_enma_api__enma_strings, ((1, 2),), "find rfind substr resize find_last_of "
+              "find_first_not_of find_last_not_of")
+_enma_api__enma_members(_enma_api__enma_strings, ((1, 3),), "find_first_of")
+_enma_api__enma_members(_enma_api__enma_strings, ((0, 2),), "erase")
+_enma_api__enma_members(_enma_api__enma_strings, ((3, 5),), "replace")
+_enma_api__enma_members(_enma_api__enma_strings, ((1, 1), (3, 5)), "compare")
+_enma_api__enma_members("std::string", ((1, 3),), "append")
+_enma_api__enma_members("std::string", ((2, 3),), "assign")
+_enma_api__enma_members("std::string", ((2, 4),), "insert")
+_enma_api__enma_members("std::wstring", ((1, 2),), "append")
+_enma_api__enma_members("std::wstring", ((2, 3),), "insert")
+
+_enma_api__enma_members("std::string_view", _enma_api_EXACT_0, "size length empty data begin end front back")
+_enma_api__enma_members("std::string_view", _enma_api_EXACT_1, "at remove_prefix remove_suffix swap starts_with ends_with contains")
+_enma_api__enma_members("std::string_view", ((0, 2),), "substr")
+_enma_api__enma_members("std::string_view", ((2, 3),), "copy")
+_enma_api__enma_members("std::string_view", ((1, 2),), "find rfind find_first_of find_last_of "
+              "find_first_not_of find_last_not_of")
+# The view lists (other) and (pos, n, other[, pos2, n2]) as distinct forms.
+_enma_api__enma_members("std::string_view", ((1, 1), (3, 3), (5, 5)), "compare")
+
+# STD Library > sequences and adaptors. Only positional emplace needs a prefix.
+_enma_api__enma_seq = "std::vector std::deque std::list"
+_enma_api__enma_members(_enma_api__enma_seq + " std::array", _enma_api_EXACT_0, "size empty front back begin end cbegin cend")
+_enma_api__enma_members(_enma_api__enma_seq + " std::array", _enma_api_EXACT_1, "swap")
+_enma_api__enma_members("std::array std::vector std::deque", _enma_api_EXACT_0, "max_size")
+_enma_api__enma_members("std::array std::vector std::deque", _enma_api_EXACT_1, "at")
+_enma_api__enma_members("std::array std::vector", _enma_api_EXACT_0, "data")
+_enma_api__enma_members("std::array", _enma_api_EXACT_1, "fill")
+_enma_api__enma_members(_enma_api__enma_seq, _enma_api_EXACT_0, "pop_back clear")
+_enma_api__enma_members(_enma_api__enma_seq, _enma_api_EXACT_1, "push_back")
+_enma_api__enma_members(_enma_api__enma_seq, ((1, 2),), "assign")
+_enma_api__enma_members(_enma_api__enma_seq, ((0, None),), "emplace_back")
+_enma_api__enma_members(_enma_api__enma_seq, ((1, None),), "emplace")
+_enma_api__enma_members("std::vector std::deque", ((1, 2),), "resize")
+_enma_api__enma_members("std::vector", _enma_api_EXACT_0, "capacity shrink_to_fit")
+_enma_api__enma_members("std::vector", _enma_api_EXACT_1, "reserve")
+_enma_api__enma_members("std::vector", _enma_api_EXACT_2, "insert")
+_enma_api__enma_members("std::vector", ((1, 2),), "erase")
+_enma_api__enma_members("std::deque std::list", _enma_api_EXACT_0, "pop_front")
+_enma_api__enma_members("std::deque std::list", _enma_api_EXACT_1, "push_front")
+_enma_api__enma_members("std::deque std::list", ((0, None),), "emplace_front")
+_enma_api__enma_members("std::deque std::list", ((2, 3),), "insert")
+_enma_api__enma_members("std::list", _enma_api_EXACT_0, "reverse")
+_enma_api__enma_members("std::list", _enma_api_EXACT_1, "erase")
+_enma_api__enma_members("std::list", ((2, 4),), "splice")
+_enma_api__enma_members("std::stack std::queue", _enma_api_EXACT_0, "size empty pop")
+_enma_api__enma_members("std::stack std::queue", _enma_api_EXACT_1, "push")
+_enma_api__enma_members("std::stack std::queue", ((0, None),), "emplace")
+_enma_api__enma_members("std::stack", _enma_api_EXACT_0, "top")
+_enma_api__enma_members("std::queue", _enma_api_EXACT_0, "front back")
+_enma_api__enma_members("std::initializer_list", _enma_api_EXACT_0, "begin end size")
+
+# STD Library > maps and sets. Bounds are listed for map only.
+_enma_api__enma_maps = "std::map std::unordered_map"
+_enma_api__enma_assoc = _enma_api__enma_maps + " std::set std::unordered_set"
+_enma_api__enma_members(_enma_api__enma_assoc, _enma_api_EXACT_0, "size empty clear begin end cbegin cend")
+_enma_api__enma_members(_enma_api__enma_assoc, _enma_api_EXACT_1, "swap contains count find erase")
+_enma_api__enma_members(_enma_api__enma_assoc, ((1, 2),), "insert")
+_enma_api__enma_members(_enma_api__enma_assoc, ((0, None),), "emplace")
+_enma_api__enma_members(_enma_api__enma_assoc, ((1, None),), "emplace_hint")
+_enma_api__enma_members(_enma_api__enma_maps, _enma_api_EXACT_1, "at")
+_enma_api__enma_members(_enma_api__enma_maps, ((1, None),), "try_emplace")
+_enma_api__enma_members(_enma_api__enma_maps, ((2, 3),), "insert_or_assign")
+_enma_api__enma_members("std::map", _enma_api_EXACT_1, "lower_bound upper_bound")
+_enma_api__enma_members("std::unordered_map std::unordered_set", _enma_api_EXACT_0, "bucket_count")
+_enma_api__enma_members("std::unordered_map std::unordered_set", _enma_api_EXACT_1, "reserve")
+
+# STD Library > tuple, variant, any, optional and smart pointers.
+_enma_api__enma_members("std::tuple std::variant std::any std::optional", _enma_api_EXACT_1, "swap")
+_enma_api__enma_members("std::variant", _enma_api_EXACT_0, "index valueless_by_exception")
+_enma_api__enma_members("std::variant std::optional", ((0, None),), "emplace")
+_enma_api__enma_members("std::any std::optional", _enma_api_EXACT_0, "has_value reset")
+_enma_api__enma_members("std::any", _enma_api_EXACT_0, "type")
+_enma_api__enma_members("std::any", _enma_api_EXACT_1, "emplace")
+_enma_api__enma_members("std::optional", _enma_api_EXACT_0, "value")
+_enma_api__enma_members("std::optional", _enma_api_EXACT_1, "value_or")
+_enma_api__enma_members("std::unique_ptr std::shared_ptr std::weak_ptr", _enma_api_EXACT_1, "swap")
+_enma_api__enma_members("std::unique_ptr", _enma_api_EXACT_0, "get release get_deleter")
+_enma_api__enma_members("std::unique_ptr", ((0, 1),), "reset")
+_enma_api__enma_members("std::shared_ptr", _enma_api_EXACT_0, "get")
+_enma_api__enma_members("std::shared_ptr", ((0, 2),), "reset")
+_enma_api__enma_members("std::shared_ptr std::weak_ptr", _enma_api_EXACT_0, "use_count")
+_enma_api__enma_members("std::shared_ptr std::weak_ptr", _enma_api_EXACT_1, "owner_before")
+_enma_api__enma_members("std::weak_ptr", _enma_api_EXACT_0, "expired lock reset")
+_enma_api__enma_members("std::enable_shared_from_this", _enma_api_EXACT_0, "shared_from_this weak_from_this")
+
+# Exceptions > virtual what(); STD Library > error codes and system_error.
+_enma_api__enma_members("std::exception std::bad_alloc std::bad_array_new_length std::bad_optional_access "
+              "std::bad_cast std::bad_any_cast std::bad_exception std::bad_weak_ptr "
+              "std::logic_error std::length_error std::out_of_range std::domain_error "
+              "std::invalid_argument std::runtime_error std::range_error std::overflow_error "
+              "std::underflow_error std::format_error std::system_error", _enma_api_EXACT_0, "what")
+_enma_api__enma_members("std::system_error", _enma_api_EXACT_0, "code")
+_enma_api__enma_members("std::error_code std::error_condition", _enma_api_EXACT_0,
+              "value category message default_error_condition clear")
+_enma_api__enma_members("std::error_code std::error_condition", _enma_api_EXACT_2, "assign")
+
+# STD Library > Threads, stop tokens; Thread and Atomic addons.
+_enma_api__enma_members("std::thread std::jthread", _enma_api_EXACT_0, "joinable join detach get_id")
+_enma_api__enma_members("std::thread std::jthread", _enma_api_EXACT_1, "swap")
+_enma_api__enma_members("std::thread", _enma_api_EXACT_0, "hardware_concurrency")
+_enma_api__enma_members("std::jthread", _enma_api_EXACT_0, "request_stop get_stop_source get_stop_token")
+_enma_api__enma_members("std::stop_source", _enma_api_EXACT_0, "get_token request_stop")
+_enma_api__enma_members("std::stop_source std::stop_token", _enma_api_EXACT_0, "stop_requested stop_possible")
+_enma_api__enma_members("mutex spinlock", _enma_api_EXACT_0, "lock unlock try_lock")
+_enma_api__enma_members("mutex", _enma_api_EXACT_0, "lock_shared unlock_shared try_lock_shared")
+_enma_api__enma_members("cond_var", _enma_api_EXACT_0, "notify_one notify_all")
+_enma_api__enma_members("cond_var", _enma_api_EXACT_1, "wait")
+_enma_api__enma_members("atomic_int32 atomic_int64", _enma_api_EXACT_0, "load inc dec")
+_enma_api__enma_members("atomic_int32 atomic_int64", _enma_api_EXACT_1, "store exchange add sub bit_and bit_or bit_xor")
+_enma_api__enma_members("atomic_int32 atomic_int64", _enma_api_EXACT_2, "compare_exchange")
+
+# 3D Math > Vector methods, quat and mat4. Components are fields, not calls.
+_enma_api__enma_members("vec2 vec3 vec4 quat mat4", _enma_api_EXACT_0, "neg")
+_enma_api__enma_members("vec2 vec3 vec4 quat mat4", _enma_api_EXACT_1, "add sub scale")
+_enma_api__enma_members("vec2 vec3 vec4 quat", _enma_api_EXACT_0, "length length_sq normalize")
+_enma_api__enma_members("vec2 vec3 vec4 quat", _enma_api_EXACT_1, "dot")
+_enma_api__enma_members("vec2 vec3 vec4", _enma_api_EXACT_1, "distance")
+_enma_api__enma_members("vec2 vec3 vec4", _enma_api_EXACT_2, "lerp")
+_enma_api__enma_members("vec2", _enma_api_EXACT_1, "rotate")
+_enma_api__enma_members("vec3", _enma_api_EXACT_1, "cross reflect project angle")
+_enma_api__enma_members("vec3", _enma_api_EXACT_2, "rotate_around")
+_enma_api__enma_members("quat mat4", _enma_api_EXACT_0, "inverse")
+_enma_api__enma_members("quat mat4", _enma_api_EXACT_1, "mul")
+_enma_api__enma_members("quat", _enma_api_EXACT_0, "conjugate to_euler")
+_enma_api__enma_members("quat", _enma_api_EXACT_1, "rotate")
+_enma_api__enma_members("quat", _enma_api_EXACT_2, "slerp")
+_enma_api__enma_members("mat4", _enma_api_EXACT_0, "transpose determinant")
+_enma_api__enma_members("mat4", _enma_api_EXACT_1, "transform_point transform_vec3 transform_vec4")
+_enma_api__enma_members("mat4", _enma_api_EXACT_2, "get")
+_enma_api__enma_members("mat4", _enma_api_EXACT_3, "set")
+
+# JSON > queries, navigation, mutation and output; Regex > Methods.
+_enma_api__enma_members("json_value", _enma_api_EXACT_0, "is_valid is_null is_bool is_num is_str is_array is_obj kind_id "
+              "as_bool as_num as_int as_str size keys stringify pretty")
+_enma_api__enma_members("json_value", _enma_api_EXACT_1, "has_key get_key get_at remove_key push_value")
+_enma_api__enma_members("json_value", _enma_api_EXACT_2, "set_key")
+_enma_api__enma_members("regex", _enma_api_EXACT_1, "matches has_match first find_all split groups")
+_enma_api__enma_members("regex", _enma_api_EXACT_2, "replace")
+
+# File > Streams. The namespace applies to file_t too.
+_enma_api__enma_members("std::filesystem::file_t", _enma_api_EXACT_0, "is_open is_eof read_all read_line size tell flush close")
+_enma_api__enma_members("std::filesystem::file_t", _enma_api_EXACT_1, "write seek")
+
+# Free results with one documented receiver family across all overloads.
+# Narrow/wide pairs like trim and join have no single string owner.
+_enma_api__enma_results("std::string", "std::format std::to_string int_to_str float_to_str bool_to_str char_to_str "
+              "chr hex_encode hex_decode base64_encode base64_decode url_encode url_decode wstring_to_str "
+              "iso_format iso_format_local timezone_name windows_version_string cpu_vendor cpu_brand "
+              "locale_name std::filesystem::file_read")
+_enma_api__enma_results("std::wstring", "std::to_wstring wstring_from_str")
+_enma_api__enma_results("std::vector", "std::split std::chars std::filter std::transform std::filesystem::dir_list "
+              "std::filesystem::dir_walk std::filesystem::file_read_bytes")
+_enma_api__enma_results("std::filesystem::file_t", "std::filesystem::file_open")
+_enma_api__enma_results("std::any", "std::make_any")
+_enma_api__enma_results("std::tuple", "std::make_tuple std::forward_as_tuple std::tie")
+_enma_api__enma_results("std::unique_ptr", "std::make_unique")
+_enma_api__enma_results("std::shared_ptr", "std::make_shared std::static_pointer_cast std::dynamic_pointer_cast "
+              "std::const_pointer_cast std::reinterpret_pointer_cast")
+_enma_api__enma_results("std::error_code", "std::make_error_code")
+_enma_api__enma_results("std::error_condition", "std::make_error_condition")
+_enma_api__enma_results("json_value", "json_parse json_object json_array")
+_enma_api__enma_results("quat", "quat_identity quat_from_euler quat_from_axis_angle")
+_enma_api__enma_results("mat4", "mat4_identity mat4_translation mat4_scale mat4_rotation_x mat4_rotation_y "
+              "mat4_rotation_z mat4_rotation_axis mat4_from_quat mat4_perspective "
+              "mat4_orthographic mat4_look_at")
 
 # Keep only the public contract and avoid leaking grouping conveniences into
 # wildcard imports used by small offline tools.
@@ -597,120 +832,267 @@ _enma_api_add(EXACT_2, "std::filesystem::file_open std::filesystem::file_write "
 # ---- Perception API arities ------------------------------------------------
 
 _PERCEPTION_API_ARITIES = {}
+_PERCEPTION_API_MEMBER_ARITIES = {}
+_PERCEPTION_API_RESULT_TYPES = {}
 
 
-def _perception_api_add(names, *ranges):
+def _perception_api__add(names, *ranges, result=None):
     for name in names.split():
         if name in _PERCEPTION_API_ARITIES:
             raise ValueError("duplicate Perception API callable: " + name)
-        _PERCEPTION_API_ARITIES[name] = tuple(ranges)
+        _PERCEPTION_API_ARITIES[name] = ranges
+        if result is not None:
+            _PERCEPTION_API_RESULT_TYPES[name] = result
 
 
-# perception api - lifecycle and routines: Output; Host information.
-# Recurring-routine and unload control is deliberately excluded.
-_perception_api_add("print println print_console", (1, 1))
-_perception_api_add("get_username", (0, 0))
+def _perception_api__members(receivers, methods, count):
+    for receiver in receivers.split():
+        for method in methods.split():
+            key = receiver + "." + method
+            if key in _PERCEPTION_API_MEMBER_ARITIES:
+                raise ValueError("duplicate Perception API method: " + key)
+            _PERCEPTION_API_MEMBER_ARITIES[key] = ((count, count),)
 
-# perception api - input api: Mouse state; Keyboard state; Convenience queries.
-_perception_api_add("""get_mouse_pos get_mouse_pos_desktop get_mouse_delta
+
+# Console output and host information.
+_perception_api__add("print println print_console", (1, 1))
+_perception_api__add("get_username", (0, 0))
+
+# Existing UI input queries and per-key state.
+_perception_api__add("""get_mouse_pos get_mouse_pos_desktop get_mouse_delta
      get_mouse_delta_desktop mouse_movement_received get_scroll_delta
      scrolled_up scrolled_down""", (0, 0))
-_perception_api_add("is_hovered", (2, 2))
-_perception_api_add("key_down key_raw_down key_fired key_toggle key_singlepress key_prev_down", (1, 1))
-_perception_api_add("get_key_state get_key_name", (1, 1))
-_perception_api_add("get_keys_down get_recent_key_input", (0, 0))
-_perception_api_add("shift_down ctrl_down alt_down keys_down_count any_key_down", (0, 0))
-_perception_api_add("key_combo contains_key", (2, 2))
+_perception_api__add("is_hovered", (2, 2))
+_perception_api__add("key_down key_raw_down key_fired key_toggle key_singlepress key_prev_down", (1, 1))
+_perception_api__add("get_key_state", (1, 1), result="key_state_t")
+_perception_api__add("get_key_name", (1, 1))
+_perception_api__add("get_keys_down get_recent_key_input", (0, 0))
+_perception_api__add("shift_down ctrl_down alt_down keys_down_count any_key_down", (0, 0))
+_perception_api__add("key_combo contains_key", (2, 2))
 
-# perception api - cpu api: CPU identification; Timing; Datetime helpers.
-# set_thread_priority is a host-runtime mutation and is deliberately excluded.
-_perception_api_add("""cpu_vendor cpu_brand rdtsc perf_time perf_frequency get_tickcount64
+_perception_api__members("key_state_t", "raw_down down fired toggle singlepress prev_down pressed_edge released_edge", 0)
+
+# Window geometry and focus queries for a known handle.
+_perception_api__add("get_window_width get_window_height get_window_pos get_window_size", (1, 1))
+_perception_api__add("is_foreground_window is_window_active", (1, 1))
+
+# CPU, timing and calendar helpers.
+_perception_api__add("""cpu_vendor cpu_brand rdtsc perf_time perf_frequency get_tickcount64
      now_millisecond""", (0, 0))
-_perception_api_add("day_name month_name hour12 ampm", (1, 1))
+_perception_api__add("day_name month_name hour12 ampm", (1, 1))
 
-# perception api - render api: Colors; 2D drawing; Batch drawing; Sprites;
-# Drawing textures; 2D render targets.  Pointer overloads account for the
-# wider batch/create ranges.  Render calls are documented in namespace render.
-_perception_api_add("color", (0, 0), (4, 4))
-_perception_api_add("render::color_from_rgba32", (1, 1))
-_perception_api_add("render::draw_rect render::draw_rect_corners", (6, 6))
-_perception_api_add("render::draw_rect_filled render::draw_rect_filled_corners", (5, 5))
-_perception_api_add("render::draw_rect_outline_lines render::draw_line", (4, 4))
-_perception_api_add("render::draw_circle", (5, 5))
-_perception_api_add("render::draw_arc render::draw_four_corner_gradient", (7, 7))
-_perception_api_add("render::draw_triangle", (6, 6))
-_perception_api_add("render::draw_gradient_line", (4, 4))
-_perception_api_add("render::draw_gradient_rect", (5, 5))
-_perception_api_add("render::draw_polygon", (4, 5))
-_perception_api_add("render::create_bitmap", (1, 2))
-_perception_api_add("render::draw_bitmap", (5, 5))
-_perception_api_add("render::draw_rects", (5, 7))
-_perception_api_add("render::draw_rects_filled", (4, 6))
-_perception_api_add("render::draw_lines", (3, 5))
-_perception_api_add("render::draw_circles", (4, 6))
-_perception_api_add("render::draw_sprite", (9, 10), (13, 13))
-_perception_api_add("render::draw_texture", (5, 5), (8, 8), (10, 10))
-_perception_api_add("render::set_2d_target", (1, 1))
-_perception_api_add("render::reset_2d_target", (0, 0))
+# Colors and 2D drawing. The color type itself is global.
+_perception_api__add("color", (0, 0), (4, 4), result="color")
+_perception_api__add("render::color_from_rgba32", (1, 1), result="color")
+_perception_api__members("color", "with_alpha scale_rgb", 1)
+_perception_api__members("color", "lerp", 2)
+_perception_api__add("render::get_last_render_error", (0, 0))
+_perception_api__add("render::draw_rect render::draw_rect_corners", (6, 6))
+_perception_api__add("render::draw_rect_filled render::draw_rect_filled_corners", (5, 5))
+_perception_api__add("render::draw_rect_outline_lines render::draw_line", (4, 4))
+_perception_api__add("render::draw_circle", (5, 5))
+_perception_api__add("render::draw_arc render::draw_four_corner_gradient", (7, 7))
+_perception_api__add("render::draw_triangle", (6, 6))
+_perception_api__add("render::draw_gradient_line", (4, 4))
+_perception_api__add("render::draw_gradient_rect", (5, 5))
+_perception_api__add("render::draw_polygon", (4, 5))
+_perception_api__add("render::create_bitmap", (1, 2))
+_perception_api__add("render::draw_bitmap", (5, 5))
+_perception_api__add("render::draw_rects", (5, 7))
+_perception_api__add("render::draw_rects_filled", (4, 6))
+_perception_api__add("render::draw_lines", (3, 5))
+_perception_api__add("render::draw_circles", (4, 6))
+_perception_api__add("render::draw_sprite", (9, 10), (13, 13))
+_perception_api__add("render::draw_texture", (5, 5), (8, 8), (10, 10))
+_perception_api__add("render::set_2d_target", (1, 1))
+_perception_api__add("render::reset_2d_target", (0, 0))
 
-# perception api - render api: Text and fonts; Clipping and viewport.
-_perception_api_add("render::draw_text", (7, 8))
-_perception_api_add("render::get_text_size", (2, 5))
-_perception_api_add("render::get_text_width render::get_text_height", (2, 2), (4, 4))
-_perception_api_add("render::get_char_advance", (2, 2))
-_perception_api_add("render::get_max_text_length", (3, 3))
-_perception_api_add("render::create_font", (5, 5))
-_perception_api_add("render::create_font_mem", (6, 7))
-_perception_api_add("render::get_font18 render::get_font20 render::get_font24 render::get_font28", (0, 0))
-_perception_api_add("render::clip_push", (2, 2))
-_perception_api_add("render::clip_pop", (0, 0))
-_perception_api_add("""render::get_view_size render::get_view_width render::get_view_height
+# Text, fonts, clipping and viewport.
+_perception_api__add("render::draw_text", (7, 8))
+_perception_api__add("render::get_text_size", (2, 5))
+_perception_api__add("render::get_text_width render::get_text_height", (2, 2), (4, 4))
+_perception_api__add("render::get_char_advance", (2, 2))
+_perception_api__add("render::get_max_text_length", (3, 3))
+_perception_api__add("render::create_font", (5, 5))
+_perception_api__add("render::create_font_mem", (6, 7))
+_perception_api__add("render::get_font18 render::get_font20 render::get_font24 render::get_font28", (0, 0))
+_perception_api__add("render::clip_push", (2, 2))
+_perception_api__add("render::clip_pop", (0, 0))
+_perception_api__add("""render::get_view_size render::get_view_width render::get_view_height
      render::get_view_scale""", (0, 0))
 
-# perception api - render api: Timing and info.
-_perception_api_add("""render::get_fps render::get_frame_index render::get_gpu_name
+# Shader and geometry resources. Pointer overloads add one count per
+# data array together; there are no documented mixed vector/pointer forms.
+_perception_api__add("render::create_shader", (3, 3))
+_perception_api__add("render::create_shader_ex", (4, 4))
+_perception_api__add("render::create_shader_from_bytecode", (3, 3), (5, 5))
+_perception_api__add("render::create_compute_shader render::destroy_shader render::destroy_compute_shader", (1, 1))
+_perception_api__add("render::get_last_shader_error render::clear_shader_includes", (0, 0))
+_perception_api__add("render::set_shader_include", (2, 2))
+_perception_api__add("render::create_vertex_buffer render::create_index_buffer", (3, 3))
+_perception_api__add("render::create_constant_buffer", (1, 1))
+_perception_api__add("render::create_structured_buffer", (4, 4))
+_perception_api__add("""render::destroy_vertex_buffer render::destroy_index_buffer
+     render::destroy_constant_buffer render::destroy_structured_buffer""", (1, 1))
+_perception_api__add("render::update_vertex_buffer render::update_index_buffer", (3, 4))
+_perception_api__add("render::bind_vertex_buffers render::buffer_cpu_size", (2, 2))
+_perception_api__add("render::update_buffer_range", (4, 4))
+_perception_api__add("render::copy_buffer", (7, 7))
+
+# Meshes.
+_perception_api__add("render::create_mesh_raw", (6, 6), (8, 8))
+_perception_api__add("render::load_mesh_mem", (1, 2))
+_perception_api__add("""render::load_mesh render::destroy_mesh render::get_mesh_vert_count
+     render::get_mesh_index_count render::get_mesh_stride render::get_mesh_bounds_min
+     render::get_mesh_bounds_max render::get_mesh_bounds_size render::get_mesh_bounds_center
+     render::get_mesh_bounds_min_x render::get_mesh_bounds_min_y render::get_mesh_bounds_min_z
+     render::get_mesh_bounds_max_x render::get_mesh_bounds_max_y render::get_mesh_bounds_max_z""", (1, 1))
+
+# Pipeline state. Optional handles still occupy argument slots.
+_perception_api__add("render::create_blend_state", (6, 6), (8, 8))
+_perception_api__add("render::create_blend_state_per_target", (1, 2))
+_perception_api__add("render::create_sampler", (3, 3), (10, 10))
+_perception_api__add("render::create_depth_stencil_state", (3, 3), (14, 14))
+_perception_api__add("render::create_rasterizer_state", (3, 3), (8, 9))
+_perception_api__add("render::create_pipeline_state", (6, 6))
+_perception_api__add("""render::destroy_blend_state render::destroy_sampler render::destroy_depth_stencil_state
+     render::destroy_rasterizer_state render::destroy_pipeline_state render::set_pipeline_state""", (1, 1))
+
+# Textures, render targets, depth buffers and multisampling.
+_perception_api__add("render::create_texture render::create_texture_mipped", (3, 4))
+_perception_api__add("render::create_texture_ex", (5, 6))
+_perception_api__add("render::generate_texture_mips render::load_texture render::destroy_texture", (1, 1))
+_perception_api__add("render::load_texture_mem", (1, 2))
+_perception_api__add("render::load_texture_ex", (3, 3))
+_perception_api__add("render::load_texture_mem_ex render::update_texture_layer", (3, 4))
+_perception_api__add("render::create_texture_array", (4, 4))
+_perception_api__add("render::get_texture_size render::get_texture_width render::get_texture_height", (1, 1))
+_perception_api__add("render::create_render_target render::create_depth_buffer render::resolve_render_target", (2, 2))
+_perception_api__add("render::create_render_target_ex render::bind_depth_texture render::create_depth_buffer_msaa", (3, 3))
+_perception_api__add("render::create_depth_buffer_ex", (3, 4))
+_perception_api__add("render::create_render_target_msaa", (4, 4))
+_perception_api__add("render::destroy_render_target render::destroy_depth_buffer", (1, 1))
+_perception_api__add("render::copy_texture", (10, 10))
+
+# Compute and custom drawing.
+_perception_api__add("render::dispatch_compute", (4, 4))
+_perception_api__add("render::bind_structured_buffer render::create_texture_rw", (3, 3))
+_perception_api__add("render::bind_texture_uav render::clear_texture_rw render::clear_structured_buffer", (2, 2))
+_perception_api__add("render::custom_draw", (12, 12), (14, 14))
+_perception_api__add("render::custom_draw_indexed", (15, 15), (18, 18))
+_perception_api__add("render::draw_mesh", (10, 11))
+_perception_api__add("render::custom_draw_buffer", (12, 13))
+_perception_api__add("render::custom_draw_buffer_indexed render::custom_draw_buffer_instanced", (14, 15))
+_perception_api__add("render::custom_draw_buffer_indexed_instanced", (16, 17))
+_perception_api__add("render::draw_procedural", (4, 4), (11, 12))
+
+# Custom state and resource updates.
+_perception_api__add("render::custom_reset_render_target render::custom_restore_state render::custom_reset_viewport", (0, 0))
+_perception_api__add("""render::custom_set_render_target render::custom_set_rasterizer_state
+     render::custom_clear_depth_buffer""", (1, 1))
+_perception_api__add("""render::custom_set_render_target_ext render::set_render_targets
+     render::custom_bind_rt_as_texture render::clear_render_target""", (2, 2))
+_perception_api__add("render::custom_set_depth_stencil_state", (1, 2))
+_perception_api__add("render::custom_set_viewport render::custom_set_scissor", (4, 4))
+_perception_api__add("render::custom_set_viewport_depth", (6, 6))
+_perception_api__add("""render::custom_bind_texture render::bind_textures render::bind_samplers
+     render::bind_constant_buffers""", (3, 3))
+_perception_api__add("render::custom_bind_constant_buffer", (4, 5))
+_perception_api__add("render::custom_clear_render_target render::clear_depth_stencil", (5, 5))
+_perception_api__add("render::custom_update_texture", (6, 7))
+_perception_api__add("render::update_structured_buffer", (2, 4))
+
+# Timing and diagnostics.
+_perception_api__add("""render::get_fps render::get_frame_index render::get_gpu_name
      render::get_gpu_frame_ms render::get_render_thread_frame_ms
      render::create_gpu_timer""", (0, 0))
-_perception_api_add("""render::destroy_gpu_timer render::gpu_timer_begin render::gpu_timer_end
+_perception_api__add("""render::destroy_gpu_timer render::gpu_timer_begin render::gpu_timer_end
      render::get_gpu_timer_ms""", (1, 1))
-_perception_api_add("render::set_debug_name", (3, 3))
+_perception_api__add("render::set_debug_name", (3, 3))
 
-# perception api - gui api: Sidebar sections and vector-backed widgets.
-# Handle methods are excluded; these are the documented bare free functions.
-_perception_api_add("create_sidebar_section", (2, 2))
-_perception_api_add("create_sidebar_separator", (0, 0))
-_perception_api_add("create_options create_multi_options create_dropdown create_multi_dropdown", (4, 4))
-_perception_api_add("create_list", (8, 8))
-_perception_api_add("create_tabs", (3, 3))
-_perception_api_add("create_table", (5, 5))
+# Sidebar sections. Vector-backed widget factories are free functions.
+_perception_api__add("create_sidebar_section", (2, 2), result="sidebar_section_t")
+_perception_api__add("create_sidebar_separator", (0, 0))
+_perception_api__members("sidebar_section_t", "create_separator", 0)
+_perception_api__members("sidebar_section_t", "set_active create_keybind create_spinner", 1)
+_perception_api__members("sidebar_section_t", "create_label create_button create_checkbox create_colorpicker", 2)
+_perception_api__members("sidebar_section_t", "create_inline_button create_inline_text_input create_text_input", 3)
+_perception_api__members("sidebar_section_t", "create_text_editor", 4)
+_perception_api__members("sidebar_section_t", "create_slider create_slider_icon create_value_input create_progress_bar", 5)
+_perception_api__members("sidebar_section_t", "create_range_slider", 6)
+_perception_api__add("create_options", (4, 4), result="options_t")
+_perception_api__add("create_multi_options", (4, 4), result="multi_options_t")
+_perception_api__add("create_dropdown", (4, 4), result="dropdown_t")
+_perception_api__add("create_multi_dropdown", (4, 4), result="multi_dropdown_t")
+_perception_api__add("create_list", (8, 8), result="list_t")
+_perception_api__add("create_tabs", (3, 3), result="tabs_t")
+_perception_api__add("create_table", (5, 5), result="table_t")
 
-# perception api - gui api: Free widget value/vector operations.
-_perception_api_add("get", (1, 1))
-_perception_api_add("set", (2, 2))
-_perception_api_add("set_items", (3, 3))
-_perception_api_add("add_row", (2, 2))
+# The editor lacks set_active; custom widget_t has its own interface.
+_perception_api__members("""label_t button_t checkbox_t slider_t slider_icon_t value_input_t
+         inline_button_t inline_text_input_t keybind_t progress_bar_t spinner_t
+         range_slider_t text_input_t colorpicker_t options_t multi_options_t
+         dropdown_t multi_dropdown_t list_t tabs_t table_t""", "set_active set_tooltip on_change", 1)
+_perception_api__members("text_editor_t", "set_tooltip on_change", 1)
+_perception_api__members("label_t", "set_text", 1)
+_perception_api__members("button_t colorpicker_t", "attach_to", 1)
+_perception_api__value_widgets = "checkbox_t slider_t slider_icon_t value_input_t options_t dropdown_t tabs_t colorpicker_t"
+_perception_api__members(_perception_api__value_widgets, "get", 0)
+_perception_api__members(_perception_api__value_widgets, "set", 1)
+_perception_api__members("multi_options_t multi_dropdown_t", "get_mask", 0)
+_perception_api__members("multi_options_t multi_dropdown_t", "set_mask", 1)
+_perception_api__members("list_t", "get_selected size", 0)
+_perception_api__members("list_t", "set_selected", 1)
+_perception_api__members("keybind_t", "bind", 5)
+_perception_api__members("keybind_t", "is_active binding_count", 0)
+_perception_api__members("progress_bar_t", "set", 1)
+_perception_api__members("range_slider_t", "get_lo get_hi", 0)
+_perception_api__members("range_slider_t", "set", 2)
+_perception_api__members("table_t", "clear size", 0)
 
-# perception api - gui api: Frames; Layers; Custom widgets; Context menus.
-_perception_api_add("create_frame create_default_frame create_draggable_frame create_popup", (4, 4))
-_perception_api_add("get_focused_frame ui_is_focused", (0, 0))
-_perception_api_add("anchor_or", (2, 2))
-_perception_api_add("create_layer", (3, 3))
-_perception_api_add("get_default_layer layer_count", (0, 0))
-_perception_api_add("create_widget", (4, 4))
-_perception_api_add("create_menu", (0, 0))
+# Text and vector operations take the target as an explicit argument.
+_perception_api__add("get", (1, 1))
+_perception_api__add("set", (2, 2))
+_perception_api__add("set_items", (3, 3))
+_perception_api__add("add_row", (2, 2))
 
-# perception api - gui api: File picker; Theme, toasts, and queries.
-_perception_api_add("create_file_picker", (4, 4))
-_perception_api_add("get_selected", (1, 1))
-_perception_api_add("is_dark_theme gui_active", (0, 0))
-_perception_api_add("set_dark_theme get_theme_color", (1, 1))
-_perception_api_add("set_theme_color", (2, 2))
-_perception_api_add("show_toast", (3, 3))
+# Frames, layers, custom widgets and context menus.
+_perception_api__add("create_frame create_default_frame create_draggable_frame create_popup", (4, 4), result="frame_t")
+_perception_api__add("get_focused_frame", (0, 0), result="frame_t")
+_perception_api__add("ui_is_focused", (0, 0))
+_perception_api__add("anchor_or", (2, 2))
+_perception_api__add("create_layer", (3, 3), result="layer_t")
+_perception_api__add("get_default_layer", (0, 0), result="layer_t")
+_perception_api__add("layer_count", (0, 0))
+_perception_api__add("create_widget", (4, 4), result="widget_t")
+_perception_api__add("create_menu", (0, 0), result="menu_t")
+_perception_api__members("frame_t widget_t", "set_pos set_size set_anchors remove_hook", 1)
+_perception_api__members("frame_t widget_t", "set_float install_hook", 2)
+_perception_api__members("frame_t", "get_pos get_size is_visible set_focused", 0)
+_perception_api__members("frame_t", "set_visible attach", 1)
+_perception_api__members("layer_t", "promote_to_top frame_count", 0)
+_perception_api__members("layer_t", "set_visible", 1)
+_perception_api__members("widget_t", "set_active set_tooltip", 1)
+_perception_api__members("menu_t", "add_item", 4)
+_perception_api__members("menu_t", "add_separator", 0)
+_perception_api__members("menu_t", "attach_to", 1)
 
-# perception api - sound api: Loading sounds; Global control.
-# Move-only sound/playback member calls have no stable free-call spelling.
-_perception_api_add("load_sound", (1, 1))
-_perception_api_add("stop_all_sounds", (0, 0))
+# File picker, theme and notifications.
+_perception_api__add("create_file_picker", (4, 4), result="file_picker_t")
+_perception_api__members("file_picker_t", "open close", 0)
+_perception_api__add("get_selected", (1, 1))
+_perception_api__add("is_dark_theme gui_active", (0, 0))
+_perception_api__add("set_dark_theme", (1, 1))
+_perception_api__add("get_theme_color", (1, 1), result="color")
+_perception_api__add("set_theme_color", (2, 2))
+_perception_api__add("show_toast", (3, 3))
+
+# Sound resources and playback instances.
+_perception_api__add("load_sound", (1, 1), result="sound_t")
+_perception_api__add("stop_all_sounds", (0, 0))
+_perception_api__members("sound_t", "play", 3)
+_perception_api__members("sound_inst_t", "is_playing stop", 0)
+_perception_api__members("sound_inst_t", "set_volume set_pan", 1)
 
 # ---- lint rules and shared parser ------------------------------------------
 
@@ -815,8 +1197,9 @@ NEXT_DECL = re.compile(r"\s*[*&]*\s*([A-Za-z_]\w*)\s*(?=$|[(;,\[{]|=(?!=))")
 DECL_DELIMITER = re.compile(r"<[\w:,*&\s<>]*>|[,;(){}\[\]]")
 LOOP_OR_CATCH = re.compile(r"\b(?:for|catch)\s*\(")
 _LAMBDA_TYPE = r"(?:typename|class)\s+[A-Za-z_]\w*"
-LAMBDA_HEAD = re.compile(r"(?:(?<![\w)\]])|(?<=\breturn))\[(?!\s*\d)[\w\s&,=]*\]\s*"
-                         rf"(?:<\s*(?P<types>{_LAMBDA_TYPE}(?:\s*,\s*{_LAMBDA_TYPE})*)\s*>\s*)?\(")
+LAMBDA_HEAD = re.compile(r"(?:(?<![\w)\]])|(?<=\breturn))\[(?=\s*[&=\]A-Za-z_])")
+LAMBDA_CAPTURE = re.compile(r"\s*&?\s*(?P<name>[A-Za-z_]\w*)\s*(?:(?P<init>=(?!=))|\Z)")
+LAMBDA_TYPES = re.compile(rf"\s*<\s*(?P<types>{_LAMBDA_TYPE}(?:\s*,\s*{_LAMBDA_TYPE})*)\s*>")
 LAMBDA_BODY_TAIL = re.compile(r"\s*(?:mutable\s*)?(?:->\s*[\w:<>,*&\s]+)?\s*")
 # A whole, unqualified `&name` argument: not an infix &, &&, member or namespace access.
 ADDRESS_ARG = re.compile(r"[(,]\s*&\s*([A-Za-z_]\w*)\s*(?=[,)])")
@@ -1084,8 +1467,8 @@ def declared_names(unit):
                 names.add(d['name'])
                 if text[d.end():d.end() + 1] not in (':', ')'):
                     names.update(further_names(text, d.end()))
-    for head, close, _, _ in lambda_definitions(text, 0, len(text)):
-        names.update(name for name, _ in lambda_parameters(text, head, close))
+    for fn in lambda_definitions(text, 0, len(text)):
+        names.update(name for name, _, _, _ in fn.declarations())
     for start in param_starts:
         end = paren_end(text, start)
         if end == len(text):
@@ -1668,17 +2051,8 @@ def match_paren(text):
 
 def param_types(params):
     """A parameter list as a comparable tuple of types: the parameter names, the whitespace and any default dropped."""
-    out, depth, start = [], 0, 0
-    for i, ch in enumerate(params + ","):
-        if ch in OPEN or ch == "<":
-            depth += 1
-        elif ch in CLOSE or ch == ">":
-            depth = max(0, depth - 1)
-        elif ch == "," and depth == 0:
-            out.append(params[start:i])
-            start = i + 1
     types = []
-    for part in out:
+    for part in split_params(params):
         part = part.split("=")[0].strip()
         if not part:
             continue
@@ -1700,7 +2074,7 @@ def rule_stmt(unit, state):
             here, nxt = unit.lines[a].strip(), unit.lines[b].strip()
             if here.endswith(CONTINUES):
                 continue
-            if nxt.startswith(CONTINUES[:-1]) and not nxt.startswith("."):
+            if nxt.startswith("...") or (nxt.startswith(CONTINUES[:-1]) and not nxt.startswith(".")):
                 continue
             if unit.depth[a] < 1 or unit.depth[b] != unit.depth[a] or line_delta(unit.lines[a]) != 0:
                 continue
@@ -1740,25 +2114,69 @@ def head_params(head):
     return None, None
 
 
-def split_params(params):
-    """The top-level parameters of a declaration: a comma inside (), [], {} or <> belongs to the parameter it is in."""
-    out, depth, start = [], 0, 0
-    for i, ch in enumerate(params + ","):
-        if ch in OPEN or ch == "<":
+def outer_delimiters(text, start, stop):
+    """A comparison inside ()[]{} must never close or open an outer template."""
+    depth = 0
+    for i in range(start, stop):
+        ch = text[i]
+        if ch in OPEN:
             depth += 1
-        elif ch in CLOSE or ch == ">":
+        elif ch in CLOSE:
             depth = max(0, depth - 1)
-        elif ch == "," and depth == 0:
-            out.append(params[start:i])
+        elif not depth and ch in '<>,=':
+            yield i, ch
+
+
+def param_spans(text, start, stop, angles=True):
+    """Comma-separated slices, including the final part even with an unmatched comparison."""
+    generic = 0
+    for i, ch in outer_delimiters(text, start, stop):
+        if angles and ch == '<':
+            generic += 1
+        elif angles and ch == '>':
+            generic = max(0, generic - 1)
+        elif ch == ',' and not generic:
+            yield start, i
             start = i + 1
-    return [p for p in out if p.strip()]
+    yield start, stop
+
+
+def split_params(params, angles=True):
+    """Declarations nest <>; calls can also read them as comparisons."""
+    parts = (params[a:b] for a, b in param_spans(params, 0, len(params), angles))
+    return [p for p in parts if p.strip()]
+
+
+def ambiguous_defaults(defaults):
+    """Unclosed `<` or a second default inside apparent angles, as in `a=x<2, bool b=x>2`."""
+    generic = 0
+    for _, ch in outer_delimiters(defaults, 0, len(defaults)):
+        if ch == '<':
+            generic += 1
+        elif ch == '>':
+            generic = max(0, generic - 1)
+        elif generic and ch == '=':
+            return True
+    return bool(generic)
 
 
 def arity_of(params):
-    """(fewest, most) arguments a call may pass: Enma does have default arguments , so a declaration
-    covers a RANGE, and a call inside it is right."""
-    parts = split_params(params)
-    return len([p for p in parts if "=" not in p]), len(parts)
+    """(fewest, most) accepted arguments, with None for an unbounded maximum."""
+    head, _, defaults = params.partition("=")
+    if '<' in defaults and ambiguous_defaults(defaults):
+        # A comparison can swallow the rest of the list. Bound only the optional tail without <>.
+        parts = split_params(head)[:-1] + split_params("=" + defaults, angles=False)
+    else:
+        parts = split_params(params)
+    minimum, variadic, optional = 0, False, False
+    for part in parts:
+        optional = optional or "=" in part
+        # `Ts... xs` and `...` can be empty; `std::tuple<Ts...> row` is still one parameter.
+        if "..." in part and re.search(r"\.\.\.(?:\s*[A-Za-z_]\w*)?\s*\Z", part):
+            variadic = True
+        elif not optional:
+            minimum += 1
+    return minimum, None if variadic else len(parts)
 
 
 def count_args(text, angles):
@@ -1766,16 +2184,26 @@ def count_args(text, angles):
     neither reading is safe alone: `f(a < b, c)` is two arguments and `f(std::map<int, int>())` is one, and a rule that
     picks one reading invents a false positive on the other. A finding needs both readings to disagree with the
     declaration."""
-    n, depth, seen = 0, 0, False
-    for ch in text:
-        if ch in OPEN or (angles and ch == "<"):
-            depth += 1
-        elif ch in CLOSE or (angles and ch == ">"):
-            depth = max(0, depth - 1)
-        elif ch == "," and depth == 0:
-            n += 1
-        seen = seen or not ch.isspace()
-    return n + 1 if seen else 0
+    return sum(1 for _ in param_spans(text, 0, len(text), angles)) if text.strip() else 0
+
+
+def call_arity(args):
+    """Bound the possible counts without guessing the size of a dependent expansion."""
+    if "..." in args:
+        # Count fixed arguments separately per reading: a comma in <Ts..., T> may hide the pack.
+        parts = split_params(args, angles=False)
+        fixed = sum(not part.rstrip().endswith("...") for part in parts)
+        if fixed < len(parts):
+            nested = sum(not part.rstrip().endswith("...") for part in split_params(args))
+            return min(fixed, nested), None
+    plain, angled = count_args(args, False), count_args(args, True)
+    return min(plain, angled), max(plain, angled)
+
+
+def arity_text(lo, hi):
+    if hi is None:
+        return f"at least {lo}"
+    return str(lo) if lo == hi else f"{lo} to {hi}"
 
 
 def paren_end(text, i):
@@ -1877,10 +2305,10 @@ def tables(unit, state):
 def local_lambda_shadows(text, start, end):
     """Name -> visible intervals for direct lambda initializers in one named body."""
     initializers = {}
-    for head, _, _, stop in lambda_definitions(text, start + 1, end):
-        after = skip_space(text, stop + 1, end)
+    for fn in lambda_definitions(text, start + 1, end):
+        after = skip_space(text, fn.stop + 1, end)
         if after < end and text[after] in ';,':  # `auto n = [](){...}();` binds the result, not the lambda.
-            initializers[head.start()] = after
+            initializers[fn.start] = after
     if not initializers:
         return {}
 
@@ -1936,8 +2364,10 @@ def rule_arity(unit, state):
         if at < 0:
             continue
         args = text[at:paren_end(text, at)]
-        got = count_args(args, False)
-        if any(lo <= n <= hi for n in (got, count_args(args, True)) for lo, hi in counts):
+        fewest, most = call_arity(args)
+        if any((hi is None or fewest <= hi) and (most is None or most >= lo) for lo, hi in counts):
+            continue
+        if lambda_shadows(text, state, name, m.start()):
             continue
         scopes = [scope for scope in body_shadows if scope[0] < m.start() < scope[1]]
         if scopes:
@@ -1951,12 +2381,12 @@ def rule_arity(unit, state):
                 continue
         line = unit.line_of(m.start())
         file, where = unit.at(line)
+        got = arity_text(fewest, most)
         if (file, where, name, got) in seen:
             continue
         seen.add((file, where, name, got))
         if len(counts) == 1:
-            lo, hi = next(iter(counts))
-            wants = f"{lo}" if lo == hi else f"{lo} to {hi}"
+            wants = arity_text(*next(iter(counts)))
             what = f"{name}() expects {wants} argument(s), got {got}"
         else:
             what = f"{name}() has no overload matching {got} argument(s)"
@@ -2006,18 +2436,8 @@ def semantic_types(unit):
 
 def parameters_between(text, start, stop):
     """(name, offset) for one top-level parameter list, whose bounds exclude its parentheses."""
-    params, out, depth, part = text[start:stop], [], 0, 0
-    for i, ch in enumerate(params + ','):
-        if ch in OPEN or ch == '<':
-            depth += 1
-        elif ch in CLOSE or ch == '>':
-            depth = max(0, depth - 1)
-        elif ch == ',' and depth == 0:
-            piece = params[part:i]
-            if m := PARAM_DECL.match(piece):
-                out.append((m['name'], start + part + m.start('name')))
-            part = i + 1
-    return out
+    return [(m['name'], m.start('name')) for a, b in param_spans(text, start, stop)
+            if (m := PARAM_DECL.match(text, a, b))]
 
 
 def parameter_declarations(text, name_at, name):
@@ -2046,8 +2466,28 @@ def loop_scope_declarations(text, start, end, types):
     return out
 
 
+@dataclass(frozen=True)
+class LambdaDefinition:
+    start: int
+    body: int
+    stop: int
+    types: tuple
+    captures: tuple
+    params: tuple
+
+    def declarations(self):
+        """(name, declaration, scope-open, scope-close), matching loop_scope_declarations."""
+        for name, at in self.types:
+            yield name, at, self.start, self.stop + 1
+        for capture in self.captures:
+            if capture['init']:
+                yield capture['name'], capture.start('name'), self.body, self.stop + 1
+        for param in self.params:
+            yield param['name'], param.start('name'), self.start, self.stop + 1
+
+
 def lambda_definitions(text, start, end):
-    """Capture head, parameter close and both body braces, bounded by the enclosing scope."""
+    """An init-capture can itself contain subscripts or lambdas. Only the capture and body are mandatory."""
     for head in LAMBDA_HEAD.finditer(text, start, end):
         prev = head.start() - 1
         while prev >= 0 and text[prev].isspace():
@@ -2057,28 +2497,45 @@ def lambda_definitions(text, start, end):
             keyword = prev + 1 - len('return')
             if keyword < 0 or not word_here(text, keyword, 'return'):
                 continue
-        close = matching_bracket(text, head.end() - 1, '(', ')', end)
-        if close >= end:
+        cap_end = matching_bracket(text, head.start(), '[', ']', end)
+        if cap_end >= end:
             continue
-        body = LAMBDA_BODY_TAIL.match(text, close + 1, end).end()
+        types = LAMBDA_TYPES.match(text, cap_end + 1, end)
+        at = skip_space(text, types.end() if types else cap_end + 1, end)
+        params = ()
+        if at < end and text[at] == '(':
+            close = matching_bracket(text, at, '(', ')', end)
+            if close >= end:
+                continue
+            params = tuple(m for a, b in param_spans(text, at + 1, close) if (m := PARAM_DECL.match(text, a, b)))
+            at = close + 1
+        body = LAMBDA_BODY_TAIL.match(text, at, end).end()
         if body >= end or text[body] != '{':
             continue
         stop = matching_bracket(text, body, '{', '}', end)
         if stop < end:
-            yield head, close, body, stop
+            captures = tuple(m for a, b in param_spans(text, head.end(), cap_end, angles=False)
+                             if (m := LAMBDA_CAPTURE.match(text, a, b)) and m['name'] not in KEYWORDS)
+            generic = tuple(parameters_between(text, *types.span('types'))) if types else ()
+            yield LambdaDefinition(head.start(), body, stop, generic, captures, params)
 
 
-def lambda_parameters(text, head, close):
-    if head['types']:
-        yield from parameters_between(text, *head.span('types'))
-    yield from parameters_between(text, head.end(), close)
+def lambda_shadows(text, state, name, at, receiver=False):
+    """Look up only inside the body: the initializer in `[f=f()]` still calls the outer f."""
+    if 'lambda_bindings' not in state:
+        bindings = {}
+        for fn in lambda_definitions(text, 0, len(text)):
+            for capture in fn.captures:
+                bindings.setdefault(capture['name'], []).append((fn.body, fn.stop, bool(capture['init'])))
+            for param in fn.params:
+                bindings.setdefault(param['name'], []).append((fn.body, fn.stop, param['type'] == 'auto'))
+        state['lambda_bindings'] = bindings
+    return any(a < at < b and (not receiver or unknown)
+               for a, b, unknown in state['lambda_bindings'].get(name, ()))
 
 
 def lambda_scope_declarations(text, start, end):
-    """(name, declaration, scope-open, scope-close) for explicit lambda parameters."""
-    return [(name, at, head.start(), stop + 1)
-            for head, close, _, stop in lambda_definitions(text, start, end)
-            for name, at in lambda_parameters(text, head, close)]
+    return [decl for fn in lambda_definitions(text, start, end) for decl in fn.declarations()]
 
 
 def rule_scope(unit, state):
@@ -2115,13 +2572,16 @@ def rule_scope(unit, state):
         # The function body and its parameters are one scope. Every inner pair of braces is a child block; treating an
         # initializer's braces as an empty child is harmless because its declarator precedes the opener.
         events = []
-        for name, at in params:
-            events.append((at, 1, 'decl', name))
-        for name, _, opened, closed in scoped_decls:
+        # Init-captures bind at the body brace, not while evaluating their right-hand sides.
+        delayed = {}
+        for name, at, opened, closed in scoped_decls:
+            if opened > at:
+                delayed[at] = opened
+                continue
             events.append((opened, 0, 'open', ''))
             events.append((closed, 3, 'close', ''))
         for at, name in decl_at.items():
-            events.append((at, 1, 'decl', name))
+            events.append((delayed.get(at, at), 1, 'decl', (name, at)))
         for i in range(start + 1, end):
             if text[i] == '{':
                 events.append((i, 0, 'open', ''))
@@ -2135,7 +2595,7 @@ def rule_scope(unit, state):
         for name, at in params:
             root[name] = at
         scopes, expired, reported = [root], {}, set()
-        for at, _, kind, name in events:
+        for at, _, kind, payload in events:
             if kind == 'open':
                 scopes.append({})
                 continue
@@ -2147,9 +2607,7 @@ def rule_scope(unit, state):
                         expired[old] = (declared, close_file, close_line)
                 continue
             if kind == 'decl':
-                # Parameters were preloaded into the root so their own event is not a redeclaration.
-                if at in {p for p in scopes[-1].values()}:
-                    continue
+                name, at = payload
                 if name in scopes[-1]:
                     file, line = unit.at(unit.line_of(at))
                     first_file, first_line = unit.at(unit.line_of(scopes[-1][name]))
@@ -2158,6 +2616,7 @@ def rule_scope(unit, state):
                 else:
                     scopes[-1][name] = at
                 continue
+            name = payload
             if name in KEYWORDS or name in globals_ or at in decl_at:
                 continue
             if not own_name(text, at, at + len(name)) or any(name in scope for scope in reversed(scopes)):
@@ -2297,7 +2756,7 @@ def block_fallthrough(text, start, end, depth=0):
 
 def lambda_ranges(text, start, end):
     """Bodies whose returns belong to a lambda, not to the containing named function."""
-    return [(body, stop) for _, _, body, stop in lambda_definitions(text, start, end)]
+    return [(fn.body, fn.stop) for fn in lambda_definitions(text, start, end)]
 
 
 def rule_return(unit, state):
@@ -2353,6 +2812,8 @@ def rule_member(unit, state):
             kind = next(iter(kinds))
             if kind not in members or member in members[kind]:
                 continue
+            if lambda_shadows(text, state, name, m.start(), receiver=True):
+                continue
             line = unit.line_of(m.start())
             file, where = unit.at(line)
             what = (f"no method `{member}()` on type `{kind}`" if call_at(text, m.end()) > 0
@@ -2383,9 +2844,14 @@ def rule_type_literal(unit, state):
         numeric = ret in NUMERIC
         if not numeric and ret != "std::string":
             continue
+        nested = None
         for i in range(unit.line_of(start), unit.line_of(end) + 1):
             m = RET_STR.match(unit.src[i]) if numeric else RET_NUM.match(unit.src[i])
             if not m:
+                continue
+            if nested is None:
+                nested = lambda_ranges(unit.text, start, end)
+            if any(a < unit.starts[i] + m.start(1) < b for a, b in nested):
                 continue
             file, where = unit.at(i)
             got, want = ("std::string", ret) if numeric else ("int64", "std::string")
@@ -2838,21 +3304,12 @@ def _calls_lambda_events(text, start, end, aliases, known):
     """Lambda parameters/captures begin in the lambda body scope. Captures are
     unknown on purpose: resolving init-capture expression types is out of scope."""
     events = []
-    for match in LAMBDA_HEAD.finditer(text, start, end):
-        close = paren_end(text, match.end())
-        tail = LAMBDA_BODY_TAIL.match(text, close + 1).end()
-        if tail >= end or text[tail] != "{":
-            continue
-        capture_end = text.find("]", match.start(), match.end())
-        if capture_end >= 0:
-            for name in IDENT.findall(text[match.start() + 1:capture_end]):
-                if name not in KEYWORDS:
-                    events.append((tail, _calls_EVENT_DECL, "decl", name, None))
-        for part in split_params(text[match.end():close]):
-            param = PARAM_DECL.match(part)
-            if param:
-                kind = _calls_declared_kind(param["type"], param["indirect"], aliases, known)
-                events.append((tail, _calls_EVENT_DECL, "decl", param["name"], kind))
+    for fn in lambda_definitions(text, start, end):
+        for capture in fn.captures:
+            events.append((fn.body, _calls_EVENT_DECL, "decl", capture["name"], None))
+        for param in fn.params:
+            kind = _calls_declared_kind(param["type"], param["indirect"], aliases, known)
+            events.append((fn.body, _calls_EVENT_DECL, "decl", param["name"], kind))
     return events
 
 
@@ -3413,6 +3870,13 @@ def _api_load_arities():
             merged[name] = tuple(dict.fromkeys(merged.get(name, ()) + ranges))
     return merged
 
+
+def _api_load_members():
+    return _api_member_catalog((
+        ("Enma", _ENMA_API_MEMBER_ARITIES, _ENMA_API_RESULT_TYPES),
+        ("Perception", _PERCEPTION_API_MEMBER_ARITIES, _PERCEPTION_API_RESULT_TYPES),
+    ))
+
 _api_NAME = re.compile(r"[A-Za-z_]\w*")
 _api_CATALOG_NAME = re.compile(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*")
 _api_MACRO = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)\b", re.M)
@@ -3434,6 +3898,41 @@ _api_TEMPLATE_BUILTINS = frozenset((
     "uint8", "uint16", "uint32", "uint64", "float32", "float64",
     "string", "wstring", "void", "auto",
 ))
+
+
+def _api_checked_ranges(label, ranges):
+    if not isinstance(ranges, tuple) or not ranges:
+        raise ValueError(f"{label} must be a non-empty tuple of ranges")
+    for item in ranges:
+        if not isinstance(item, tuple) or len(item) != 2:
+            raise ValueError(f"{label} has invalid range {item!r}")
+        lo, hi = item
+        if (isinstance(lo, bool) or not isinstance(lo, int) or lo < 0 or
+                (hi is not None and (isinstance(hi, bool) or not isinstance(hi, int) or hi < lo))):
+            raise ValueError(f"{label} has invalid range {item!r}")
+    return tuple(dict.fromkeys(ranges))
+
+
+def _api_member_catalog(catalogs):
+    """Union member overloads, but retain only unanimous factory result types."""
+    members, results = {}, {}
+    for label, arities, factories in catalogs:
+        if not isinstance(arities, dict):
+            raise ValueError(f"{label}.MEMBER_ARITIES must be a dict")
+        if not isinstance(factories, dict):
+            raise ValueError(f"{label}.RESULT_TYPES must be a dict")
+        for key, ranges in arities.items():
+            owner, _, method = key.partition('.') if isinstance(key, str) else ('', '', '')
+            if not _api_CATALOG_NAME.fullmatch(owner) or not _api_NAME.fullmatch(method):
+                raise ValueError(f"{label}.MEMBER_ARITIES has invalid member name {key!r}")
+            clean = _api_checked_ranges(f"{label}.MEMBER_ARITIES[{key!r}]", ranges)
+            members[key] = tuple(dict.fromkeys(members.get(key, ()) + clean))
+        for name, owner in factories.items():
+            if (not isinstance(name, str) or not _api_CATALOG_NAME.fullmatch(name) or
+                    not isinstance(owner, str) or not _api_CATALOG_NAME.fullmatch(owner)):
+                raise ValueError(f"{label}.RESULT_TYPES has invalid mapping {name!r}: {owner!r}")
+            results.setdefault(name, set()).add(owner)
+    return members, {name: next(iter(types)) for name, types in results.items() if len(types) == 1}
 
 
 def api_bare_names(unit=None):
@@ -3463,7 +3962,7 @@ def _api_own_api_name(text, start, end):
     the generic undeclared-name ownership predicate is deliberately too strict.
     """
     cursor = start - 1
-    while cursor >= 0 and text[cursor] in " \t\n":
+    while cursor >= 0 and text[cursor].isspace():
         cursor -= 1
     if cursor >= 0 and (text[cursor] in ".]>" or text[cursor - 1:cursor + 1] in ("->", "::")):
         return False
@@ -3643,11 +4142,23 @@ def _api_argument_bounds(body):
         return None
     plain = count_args(body, False)
     angled = count_args(body, True)
+    if '...' in body:
+        # A top-level expansion may supply zero or more arguments. Packs inside
+        # nested calls and sizeof...(Ts) don't change this call's count.
+        depth = packs = 0
+        for token in re.finditer(r'[][(){}]|\.\.\.(?=\s*(?:,|$))', body):
+            if token[0] == '...':
+                if not depth:
+                    packs += 1
+            else:
+                depth += 1 if token[0] in '([{' else -1
+        if packs:
+            return max(0, min(plain, angled) - packs), None
     return min(plain, angled), max(plain, angled)
 
 
 def _api_range_intersects(got_lo, got_hi, want_lo, want_hi):
-    return max(got_lo, want_lo) <= min(got_hi, got_hi if want_hi is None else want_hi)
+    return (want_hi is None or got_lo <= want_hi) and (got_hi is None or want_lo <= got_hi)
 
 
 def _api_render_range(lo, hi):
@@ -3657,7 +4168,9 @@ def _api_render_range(lo, hi):
 
 
 def _api_message(name, ranges, got_lo, got_hi):
-    got = str(got_lo) if got_lo == got_hi else f"{got_lo} to {got_hi} possible"
+    got = _api_render_range(got_lo, got_hi)
+    if got_hi is not None and got_lo != got_hi:
+        got += ' possible'
     if len(ranges) == 1:
         lo, hi = ranges[0]
         return f"{name}() expects {_api_render_range(lo, hi)} argument(s), got {got}"
@@ -3792,12 +4305,251 @@ def _api_resolve(spelling, terminal, catalog, namespaces, named, qualified_shado
     return terminal, tuple(dict.fromkeys(ranges))
 
 
+_api_MEMBER_CALL = re.compile(r"\b([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(")
+_api_QUALIFIED = r"[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*"
+_api_DECL_PREFIX = r"\s*(?:(?:const|constexpr|static|mutable|volatile)\s+)*"
+_api_TYPE_ARGS = r"(?P<args>\s*<[\w:,*&\s<>]+>)?"
+_api_DECL_NAME = r"(?P<name>[A-Za-z_]\w*)\s*(?=$|[()=;,\[{:])"
+_api_RECEIVER_DECL = re.compile(_api_DECL_PREFIX + r"(?P<type>" + _api_QUALIFIED + r")" + _api_TYPE_ARGS +
+                            r"(?:\s+const)?(?:(?P<ref>\s*[*&]+\s*)|\s+)" + _api_DECL_NAME)
+_api_DECLTYPE_HEAD = re.compile(_api_DECL_PREFIX + r"decltype\s*\(")
+_api_DECLTYPE_NAME = re.compile(r"(?:\s*const\b)?\s*[*&]*\s*" + _api_DECL_NAME)
+_api_CAPTURE_END = re.compile(r"\]\s*(?:<[\w,\s.]+>\s*)?")
+_api_FACTORY = re.compile(r"=\s*(" + _api_QUALIFIED + r")\s*\(")
+_api_TYPE_ALIAS = re.compile(r"\s*using\s+([A-Za-z_]\w*)\s*=\s*(" + _api_QUALIFIED + r")" + _api_TYPE_ARGS + r"\s*;?\s*")
+_api_TYPE_SHADOW = re.compile(r"\b(?:struct|class|enum|union|typename)\s+([A-Za-z_]\w*)"
+                          r"|\bnamespace\s+([A-Za-z_]\w*)\s*(?=[={]|::)"
+                          r"|\busing\s+([A-Za-z_]\w*)\s*=|\btypedef\s+[^;{}]*?\b([A-Za-z_]\w*)\s*;")
+_api_LOCAL_IMPORT = re.compile(r"\busing\s+(?:[A-Za-z_]\w*\s*::\s*)+([A-Za-z_]\w*)\s*;")
+_api_CONTROL_DECL = re.compile(r"\b(?:for|catch|if|while|switch)\s*\(")
+_api_BINDINGS = re.compile(r"\bauto\s*&*\s*(?:\(([^)]*)\)|\[([^\]]*)\])")
+_api_EMPTY_ARG = re.compile(r"^\s*,|,\s*(?:,|$)")
+
+
+def _api_clear_receiver_args(args):
+    return not args or (args.count('<') <= 32 and _api_clear_template_arguments(args.strip()[1:-1]))
+
+
+def _api_receiver_catalog(unit, bodies, owners, catalog, results, macros, bare_shadows):
+    """Spelling -> canonical key. Never choose between competing imports."""
+    blocked = {}
+    for match in _api_TYPE_SHADOW.finditer(unit.text):
+        name = next(filter(None, match.groups()))
+        blocked[name] = blocked.get(name, 0) + 1
+    namespaces, named, aliases, count = set(), {}, {}, 0
+    terminals = {key.rsplit('::', 1)[-1] for key in results}
+    defined = {_api_qualified_name(unit.text, head, name)[0] for _, name, head, _, _ in bodies if name in terminals}
+    for _, statement in unit.statements():
+        if match := _api_USING_NAMESPACE.fullmatch(statement):
+            namespaces.add('::'.join(_api_NAME.findall(match[1])))
+        elif match := _api_USING_NAME.fullmatch(statement):
+            named.setdefault(match[2], set()).add('::'.join(_api_NAME.findall(match[1])))
+        elif match := _api_TYPE_ALIAS.fullmatch(statement):
+            if _api_clear_receiver_args(match['args']):
+                aliases[match[1]] = '::'.join(_api_NAME.findall(match[2]))
+            continue
+        else:
+            # Qualified prototypes have no body and are absent from the bare-name table.
+            if statement.rstrip().endswith(')') and (call := _api_CALL_HEAD.search(statement)):
+                if call[1] in terminals:
+                    defined.add(_api_qualified_name(statement, call.start(), call[1])[0])
+            continue
+        count += 1
+    # A local directive or multiple wildcard imports can hide an otherwise unique name.
+    # Even an opaque alias only shadows its own name, already tracked in blocked.
+    imports = re.findall(r'\busing\b(?!\s+[A-Za-z_]\w*\s*=)', unit.text)
+    safe_imports = len(namespaces) <= 1 and count == len(imports)
+    if not safe_imports:
+        for name in _api_LOCAL_IMPORT.findall(unit.text):
+            blocked[name] = blocked.get(name, 0) + 1
+
+    def visible(keys, shadows):
+        out = {}
+        for key in keys:
+            namespace, _, tail = key.rpartition('::')
+            parts = key.split('::')
+            if parts[0] in blocked or macros.intersection(parts):
+                continue
+            if namespace or (key not in shadows and key not in named and
+                             not any(ns + '::' + key in keys for ns in namespaces)):
+                out[key] = key
+            if not safe_imports or not namespace or tail in blocked or tail in shadows or tail in keys:
+                continue
+            choices = set(named.get(tail, ()))
+            choices.update(ns + '::' + tail for ns in namespaces)
+            if choices == {key}:
+                out[tail] = key
+        return out
+
+    types = visible(owners, ())
+    for alias, spelling in aliases.items():
+        key = types.get(spelling)
+        if (key in owners and spelling not in aliases and blocked.get(alias) == 1 and alias not in macros
+                and alias not in named and alias not in owners):
+            types[alias] = key
+    factories = {name: (results[key], catalog[key]) for name, key in visible(catalog, bare_shadows).items()
+                 if key in results and key not in defined and results[key] in types}
+    return types, factories
+
+
+def _api_member_bounds(body, macros):
+    if ';' in body or '#' in body or _api_EMPTY_ARG.search(body) or (macros and macros.intersection(_api_NAME.findall(body))):
+        return None
+    return _api_argument_bounds(body)
+
+
+def _api_local_decl(text, start, end):
+    decl = _api_RECEIVER_DECL.match(text, start, end)
+    if decl and (decl['type'] == 'auto' or decl['type'] not in NOT_A_TYPE):
+        return decl
+    if head := _api_DECLTYPE_HEAD.match(text, start, end):
+        close = matching_bracket(text, head.end() - 1, '(', ')', end)
+        if close < end:
+            return _api_DECLTYPE_NAME.match(text, close + 1, end)
+    return None
+
+
+def _api_receiver_type(decl, text, end, types, factories, macros):
+    if decl.re is _api_DECLTYPE_NAME:
+        return None
+    if '*' in (decl['ref'] or '') or text[decl.end():decl.end() + 1] in ('[', '('):
+        return None
+    args = decl['args']
+    if not _api_clear_receiver_args(args):
+        return None
+    kind = '::'.join(_api_NAME.findall(decl['type']))
+    if kind != 'auto':
+        return types.get(kind)
+    # The complete initializer must be one catalogued free call, not a prefix
+    # of a conditional, a method chain or another expression.
+    call = _api_FACTORY.match(text, decl.end(), end)
+    if not call or args or 'auto' in macros:
+        return None
+    factory = factories.get('::'.join(_api_NAME.findall(call[1])))
+    if not factory:
+        return None
+    close = paren_end(text, call.end())
+    if close >= end or not text.startswith(';', skip_space(text, close + 1, end)):
+        return None
+    owner, ranges = factory
+    bounds = _api_member_bounds(text[call.end():close], macros)
+    if bounds and any(_api_range_intersects(*bounds, lo, hi) for lo, hi in ranges):
+        return owner
+    return None
+
+
+def _api_member_text(unit):
+    """Keep offsets, but never bind a declaration in a directive or its continuation."""
+    if '#' not in unit.text:
+        return unit.text
+    lines, continued = [], False
+    for line in unit.lines:
+        directive = continued or line.lstrip().startswith('#')
+        lines.append(' ' * len(line) if directive else line)
+        continued = directive and line.rstrip().endswith('\\')
+    return '\n'.join(lines)
+
+
+def _api_member_sites(unit, bodies, members, results, catalog, macros, bare_shadows):
+    """Resolve direct local/parameter receivers, keyed by the member's source offset."""
+    if not members:
+        return {}
+    owners, methods = zip(*(key.split('.') for key in members))
+    methods = set(methods) - macros
+    types, factories = _api_receiver_catalog(unit, bodies, set(owners), catalog, results, macros, bare_shadows)
+    text, sites = _api_member_text(unit), {}
+    for _, _, head, start, end in bodies:
+        calls = [m for m in _api_MEMBER_CALL.finditer(text, start + 1, end)
+                 if m[2] in methods and m[1] not in macros and _api_own_api_name(text, m.start(), m.end(1))
+                 and not _api_looks_like_declaration(text, unit.starts[unit.line_of(m.start())], m.start())]
+        if not calls or not _api_balanced_arguments(text[start:end + 1]):
+            continue
+        targets = {m[1] for m in calls}
+        parameters = {}
+        opening = text.find('(', head, start) + 1
+        if not opening:
+            continue
+        for part in split_params(text[opening:paren_end(text, opening)]):
+            decl = _api_RECEIVER_DECL.match(part)
+            if decl and decl['name'] in targets:
+                name = decl['name']
+                kind = _api_receiver_type(decl, part, len(part), types, {}, macros)
+                parameters[name] = None if name in parameters else kind
+
+        # Synthetic scopes can close on the first character of the next call.
+        leave, enter, bind, invoke = range(4)
+        events = [(m.start(), invoke, m[1], m) for m in calls]
+        for token in SEPARATOR_BRACE_OR_SEMICOLON.finditer(text, start, end):
+            if token.start() != start and token[0] != ';':
+                events.append((token.start(), enter if token[0] == '{' else leave, '', None))
+            decl = _api_local_decl(text, token.end(), end)
+            if not decl:
+                continue
+            name = decl['name']
+            if name in targets:
+                kind = _api_receiver_type(decl, text, end, types, factories, macros)
+                events.append((decl.start('name'), bind, name, kind))
+            if text[decl.end()] != ';':
+                for extra, at in further_declarations(text, decl.end()):
+                    if extra in targets and at < end:
+                        events.append((at, bind, extra, None))
+        for binding in _api_BINDINGS.finditer(text, start, end):
+            for name in targets.intersection(_api_NAME.findall(binding[1] or binding[2] or '')):
+                events.append((binding.start(), bind, name, None))
+        for control in _api_CONTROL_DECL.finditer(text, start, end):
+            decl = _api_local_decl(text, control.end(), end)
+            if not decl:
+                continue
+            close = paren_end(text, control.end())
+            names = {decl['name']}
+            if decl.end() < close:
+                names.update(name for name, at in further_declarations(text, decl.end()) if at < close)
+            if names.intersection(targets):
+                flow = close + 1 if control[0].startswith('catch') else control.start()
+                stop, _ = parse_flow_statement(text, flow, end)
+                events.extend(((control.start(), enter, '', None), (stop, leave, '', None)))
+                events.extend((decl.start('name'), bind, name, None) for name in names)
+        # The empty binding stops lookup across captures and macro expansions.
+        # Start at the closing bracket: init-captures may contain expressions,
+        # and a lambda need not have a parameter list at all.
+        for capture in _api_CAPTURE_END.finditer(text, start + 1, end):
+            tail = capture.end()
+            if tail < end and text[tail] == '(':
+                tail = matching_bracket(text, tail, '(', ')', end) + 1
+            if tail < end:
+                left = LAMBDA_BODY_TAIL.match(text, tail, end).end()
+                if left < end and text[left] == '{':
+                    events.append((left, bind, '', None))
+        if macros:
+            for call in CALL_HEAD.finditer(text, start, end):
+                if call[1] in macros:
+                    events.extend(((call.start(), enter, '', None), (call.start(), bind, '', None),
+                                   (paren_end(text, call.end()), leave, '', None)))
+
+        scopes = [parameters]
+        for _, event, name, value in sorted(events, key=lambda item: item[:2]):
+            if event == leave:
+                if len(scopes) == 1:
+                    break
+                scopes.pop()
+            elif event == enter:
+                scopes.append({})
+            elif event == bind:
+                scope = scopes[-1]
+                scope[name] = None if name in scope else value
+            else:
+                owner = next((scope.get(name) for scope in reversed(scopes) if name in scope or '' in scope), None)
+                if owner and (key := owner + '.' + value[2]) in members:
+                    sites[value.start(2)] = key
+    return sites
+
+
 def check_api_arity(unit, state):
     """Yield provable catalogued API arity mismatches.
 
     Calls are checked only when their spelling resolves uniquely to a catalog
     entry. Bare names declared anywhere by user code, macro terminal names,
-    methods, unknown namespaces, declarations and malformed calls fail open.
+    unknown receivers, unknown namespaces, declarations and malformed calls fail open.
     """
 
     catalog = _api_load_arities()       # intentionally raises if either catalog is absent
@@ -3818,27 +4570,34 @@ def check_api_arity(unit, state):
     qualified_shadows = _api_qualified_shadows(unit, catalog, bodies)
     namespaces, named_imports = _api_global_imports(unit, catalog)
     body_heads = {head for _, _, head, _, _ in bodies}
+    members, results = _api_load_members()
+    sites = _api_member_sites(unit, bodies, members, results, catalog, macros, bare_shadows)
     seen = set()
 
     for match in _api_CALL_HEAD.finditer(text):
         terminal = match.group(1)
-        if terminal not in terminals:
-            continue
-        spelling, chain_start = _api_qualified_name(text, match.start(), terminal)
-        if "::" in spelling and spelling not in catalog:
-            continue                 # member or an unlisted namespace qualification
-        if not _api_own_api_name(text, chain_start, match.end()):
-            continue
-        resolved = _api_resolve(spelling, terminal, catalog, namespaces, named_imports, qualified_shadows)
-        if resolved is None or terminal in macros:
-            continue
-        display, ranges = resolved
-        if "::" not in spelling and terminal in bare_shadows:
-            continue                 # user overload, callback, local or member shadow
+        member = sites.get(match.start())
+        if member:
+            spelling = display = member
+            ranges = members[member]
+        else:
+            if terminal not in terminals:
+                continue
+            spelling, chain_start = _api_qualified_name(text, match.start(), terminal)
+            if "::" in spelling and spelling not in catalog:
+                continue                 # member or an unlisted namespace qualification
+            if not _api_own_api_name(text, chain_start, match.end()):
+                continue
+            resolved = _api_resolve(spelling, terminal, catalog, namespaces, named_imports, qualified_shadows)
+            if resolved is None or terminal in macros:
+                continue
+            display, ranges = resolved
+            if "::" not in spelling and terminal in bare_shadows:
+                continue                 # user overload, callback, local or member shadow
         line_index = unit.line_of(match.start())
         if _api_directive_line(unit, line_index) or match.start() in body_heads:
             continue
-        if _api_looks_like_declaration(text, unit.starts[line_index], chain_start):
+        if not member and _api_looks_like_declaration(text, unit.starts[line_index], chain_start):
             continue
         opening = _api_call_open(text, match.end(), spelling)
         if opening is None:
@@ -3846,7 +4605,8 @@ def check_api_arity(unit, state):
         close = paren_end(text, opening + 1)
         if close == len(text):
             continue
-        bounds = _api_argument_bounds(text[opening + 1:close])
+        body = text[opening + 1:close]
+        bounds = _api_member_bounds(body, macros) if member else _api_argument_bounds(body)
         if bounds is None:
             continue
         got_lo, got_hi = bounds
@@ -4650,7 +5410,7 @@ def _pp_condition(expr, macros, filename, line) -> bool:
 
 # ---- source preprocessing ---------------------------------------------------
 
-# Deep input: the next include depends on all preceding expansions, not just on file text.
+# The next include depends on all preceding expansions, not just on file text.
 _pps_space = " \t\v\f"
 _pps_id = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*")
 _pps_event = re.compile(
@@ -5151,13 +5911,18 @@ class _pps_session:
 
 def _pp_source(bundle=None, entry=None, root=None, text=None, defines=(), *, warnings=None):
     """Return expanded source, entry name and include flags, even for a definitions-only unit."""
-    if bundle is not None and (text is not None or entry is not None):
-        raise LintInputError("<input>", "bundle is mutually exclusive with text and entry")
+    if text is not None and bundle is not None:
+        raise LintInputError("<input>", "text and bundle are mutually exclusive")
+    if bundle is not None and entry is not None:
+        raise LintInputError("<input>", "entry and bundle are mutually exclusive")
     macros = _pps_seed(defines)
     if text is not None:
         if not isinstance(text, str):
             raise LintInputError("<text>", "text must be a string")
-        name = Path(entry).name if entry is not None else "<text>"
+        try:
+            name = Path(entry).name if entry is not None else "<text>"
+        except (OSError, TypeError, ValueError) as error:
+            raise LintInputError(entry, f"invalid path: {error}") from None
         if len(text) > _pps_input_limit:
             _input_error(name, 1, "text input exceeds input size limit")
         try:
@@ -5182,12 +5947,6 @@ def _pp_source(bundle=None, entry=None, root=None, text=None, defines=(), *, war
 # ---- portable input assembly ------------------------------------------------
 
 # Portable input assembly for the standalone linter.
-_INPUT_INCLUDE_HEAD = re.compile(r"^[^\S\r\n]*#[^\S\r\n]*include(?!\w)")
-_INPUT_INCLUDE = re.compile(r'^[^\S\r\n]*#[^\S\r\n]*include[^\S\r\n]+"([^"\r\n]+)"[^\S\r\n]*$')
-_INPUT_PRAGMA_HEAD = re.compile(r"^[^\S\r\n]*#[^\S\r\n]*pragma[^\S\r\n]+once(?!\w)")
-_INPUT_PRAGMA = re.compile(r"^[^\S\r\n]*#[^\S\r\n]*pragma[^\S\r\n]+once[^\S\r\n]*$")
-_INPUT_DRIVE_PATH = re.compile(r"^[A-Za-z]:[\\/]")
-
 
 def _input_error(path, line, message):
     where = f"{path}:{line}" if line else str(path)
@@ -5244,76 +6003,6 @@ def _input_read(path, what):
     return _input_normalize(raw, path, what)
 
 
-def _input_spans(raw, name):
-    try:
-        return list(lex(raw))
-    except StripError as error:
-        raise LintInputError(name, str(error)) from None
-
-
-def _input_is_code(spans, offset, cursor):
-    while cursor < len(spans) and spans[cursor][2] <= offset:
-        cursor += 1
-    if cursor < len(spans):
-        kind, start, stop = spans[cursor]
-        if start <= offset < stop:
-            return kind == "code", cursor
-    return True, cursor
-
-
-def _input_mask_comments(raw, spans):
-    """Mask comments once while retaining newlines and every non-comment byte."""
-    chars = list(raw)
-    for kind, left, right in spans:
-        if kind != "comment":
-            continue
-        for at in range(left, right):
-            if chars[at] not in "\r\n":
-                chars[at] = " "
-    return "".join(chars)
-
-
-def _input_snapshot(path, name, raw):
-    """Classify one already-read source. Directives in comments and raw literals stay inert."""
-    spans = _input_spans(raw, name)
-    masked = _input_mask_comments(raw, spans)
-    pieces, masked_pieces = raw.split("\n"), masked.split("\n")
-    if raw.endswith("\n"):
-        pieces.pop()
-        masked_pieces.pop()
-    lines, output_lines, includes, pragma_lines = [], [], {}, set()
-    offset = cursor = 0
-    for number, (piece, masked_piece) in enumerate(zip(pieces, masked_pieces), 1):
-        content = piece[:-1] if piece.endswith("\r") else piece
-        view = masked_piece[:-1] if masked_piece.endswith("\r") else masked_piece
-        lines.append(content)
-        output_lines.append(view)
-        hash_at = len(view) - len(view.lstrip())
-        if hash_at < len(view) and view[hash_at] == "#":
-            code, cursor = _input_is_code(spans, offset + hash_at, cursor)
-            if code:
-                if _INPUT_INCLUDE_HEAD.match(view):
-                    match = _INPUT_INCLUDE.fullmatch(view)
-                    if match is None:
-                        _input_error(name, number,
-                                     'unsupported #include directive; expected exactly #include "relative/path"')
-                    target = match.group(1)
-                    if (Path(target).is_absolute() or _INPUT_DRIVE_PATH.match(target) or
-                            target.startswith(("//", "\\\\")) or "\x00" in target):
-                        _input_error(name, number, "#include path must be relative")
-                    includes[number - 1] = target
-                if _INPUT_PRAGMA_HEAD.match(view):
-                    if _INPUT_PRAGMA.fullmatch(view) is None:
-                        _input_error(name, number,
-                                     "unsupported #pragma once directive; expected exactly #pragma once")
-                    pragma_lines.add(number - 1)
-        offset += len(piece) + 1
-    return {"path": path, "key": _input_key(path) if path is not None else None,
-            "name": name, "raw": raw, "lines": lines, "output_lines": output_lines,
-            "includes": includes, "pragma": bool(pragma_lines),
-            "pragma_lines": pragma_lines, "include_count": 0, "entry": False}
-
-
 def _input_resolve(target, parent, root, name, line):
     tried = set()
     for base in (parent.parent, root):
@@ -5337,82 +6026,6 @@ def _input_line(number, name):
     return f'#line {number} "{name}"\n'
 
 
-def _input_closure(entry, root):
-    """Flatten with an iterative DFS: each physical source is opened at most once."""
-    snapshots, by_key, done, active, out = [], {}, set(), [], []
-
-    def load(path, what):
-        key = _input_key(path)
-        if key in by_key:
-            return by_key[key]
-        name = _input_name(path, root)
-        snap = _input_snapshot(path, name, _input_read(path, what))
-        by_key[key] = snap
-        snapshots.append(snap)
-        return snap
-
-    first = load(entry, "entry")
-    first["entry"] = True
-    frames = [{"source": first, "next": 0, "resume": None}]
-    active.append(first["key"])
-    out.append(_input_line(1, first["name"]))
-
-    while frames:
-        frame, snap = frames[-1], frames[-1]["source"]
-        index = frame["next"]
-        if index >= len(snap["lines"]):
-            frames.pop()
-            active.pop()
-            done.add(snap["key"])
-            if frame["resume"] is not None:
-                out.append(frame["resume"])
-            continue
-
-        frame["next"] += 1
-        number = index + 1
-        if index not in snap["includes"]:
-            out.append("\n" if index in snap["pragma_lines"] else
-                       snap["output_lines"][index] + "\n")
-            continue
-
-        target = snap["includes"][index]
-        path = _input_resolve(target, snap["path"], root, snap["name"], number)
-        key = _input_key(path)
-        if key in active:
-            start = active.index(key)
-            chain = [by_key[one]["name"] for one in active[start:]]
-            chain.append(by_key[key]["name"])
-            _input_error(snap["name"], number, "include cycle: " + " -> ".join(chain))
-
-        child = by_key.get(key)
-        if child is None:
-            child = load(path, "included source")
-        child["include_count"] += 1
-        if key in done:
-            if not child["pragma"]:
-                _input_error(snap["name"], number,
-                             f"{child['name']}: included more than once and has no `#pragma once`")
-            out.append("\n")
-            continue
-
-        active.append(key)
-        frames.append({"source": child, "next": 0,
-                       "resume": _input_line(number + 1, snap["name"])})
-        out.append(_input_line(1, child["name"]))
-
-    flags = tuple((snap["name"], snap["entry"], snap["pragma"], snap["include_count"])
-                  for snap in snapshots)
-    return "".join(out), first["name"], flags
-
-
-def _input_standalone(raw, name):
-    snap = _input_snapshot(None, name, raw)
-    if snap["includes"]:
-        line = min(snap["includes"]) + 1
-        _input_error(name, line, "standalone input contains a live #include directive")
-    return ((name, True, snap["pragma"], 0),)
-
-
 def _input_has_code(unit):
     for line in unit.src:
         if not line.strip() or LINE_MARK.match(line) or PRAGMA_ONCE.match(line):
@@ -5433,53 +6046,21 @@ def _input_unit(raw, name, source):
 
 
 def build(bundle=None, entry=None, root=None, text=None, deep=False, defines=()):
-    """Return ``(Unit, state)`` for a source closure or a standalone flattened input."""
-    if text is not None and bundle is not None:
-        raise LintInputError("<input>", "text and bundle are mutually exclusive")
-    if bundle is not None and entry is not None:
-        raise LintInputError("<input>", "entry and bundle are mutually exclusive")
-
-    errors = []
-    if deep:
-        warnings = []
-        raw, name, flags = _pp_source(bundle, entry, root, text, defines, warnings=warnings)
-        if text is not None:
-            source = str(entry) if entry is not None else "<text>"
-        else:
-            source = str(_input_path(bundle if bundle is not None else entry))
-    elif text is not None:
-        if not isinstance(text, str):
-            raise LintInputError("<text>", "text must be a string")
-        raw = text[1:] if text.startswith("\ufeff") else text
+    """Preprocess once for all checks; deep mode also exposes the expanded source."""
+    warnings = []
+    raw, name, flags = _pp_source(bundle, entry, root, text, defines, warnings=warnings)
+    if text is not None:
         source = str(entry) if entry is not None else "<text>"
-        raw = _input_normalize(raw, source, "text input")
-        name = Path(source).name if source != "<text>" else source
-        flags = _input_standalone(raw, name)
-    elif bundle is not None:
-        path = _input_path(bundle)
-        raw = _input_read(path, "bundle")
-        source, name = str(path), path.name
-        flags = _input_standalone(raw, name)
     else:
-        if entry is None:
-            raise LintInputError("<input>", "entry, bundle or text is required")
-        path = _input_path(entry)
-        if root is None:
-            root_path = path.parent
-        else:
-            root_path = _input_path(root)
-            if not root_path.exists():
-                raise LintInputError(root_path, "root does not exist")
-            if not root_path.is_dir():
-                raise LintInputError(root_path, "root is not a directory")
-        raw, name, flags = _input_closure(path, root_path)
-        source = str(path)
-
+        source = str(_input_path(bundle if bundle is not None else entry))
+    if text is not None or bundle is not None:
+        # Unit already starts at (name, 1); only the standalone -E stream needs this frame.
+        raw = raw.removeprefix(_input_line(1, name))
     unit = _input_unit(raw, name, source)
     state = {"entry": name, "source": source, "api": set(HOST_NAMES), "api_path": None,
-             "bundle_errors": errors, "include_snapshot": flags}
+             "bundle_errors": [], "include_snapshot": flags, "pp_warnings": warnings}
     if deep:
-        state.update(expanded=raw, pp_warnings=warnings)
+        state["expanded"] = raw
     state["known"] = declared_names(unit)
     state["file_scope"] = file_scope(unit)
     return unit, state
@@ -7871,11 +8452,11 @@ def _deep_rank(matches, args):
 # ---- command-line interface -------------------------------------------------
 
 _RULE_DESCRIPTIONS = {
-    "pragma": "require #pragma once in included source files",
+    "pragma": "recommend #pragma once in included source files",
     "cycle": "report unresolved includes and include cycles",
     "balance": "find unbalanced braces, parentheses, and brackets",
     "separator": "find missing or empty separators and empty assignments",
-    "undeclared": "find unknown calls, constants, and bare function references",
+    "undeclared": "flag unknown names (advisory unless explicitly selected; possible imports always advisory)",
     "order": "find names used too early inside same-file templates",
     "const-order": "find file-scope constants initialized before their dependencies",
     "redeclared": "find duplicate file-scope declarations and definitions",
@@ -7901,6 +8482,7 @@ _DEEP_RULE_DESCRIPTIONS = {
 _ANALYSIS_COUNTS = ("inferred", "instantiated", "resolved", "unresolved")
 _ANALYSIS_NOTICE = "Unresolved cases are unknown; a clean result does not certify compilation or runtime success."
 _CLOSURE_RULES = frozenset(("pragma", "cycle"))
+_ADVISORY_RULES = frozenset(("pragma", "const-order", "delegate-ref", "tuple-param"))
 _API_RULES = frozenset(("undeclared", "arity", "scope", "call-type", "api-arity"))
 _BARE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _CONTROL_NAMES = {8: r"\b", 9: r"\t", 10: r"\n", 12: r"\f", 13: r"\r"}
@@ -7943,9 +8525,12 @@ class _CliParser(argparse.ArgumentParser):
 def _parser():
     parser = _CliParser(
         prog=_safe_text(Path(sys.argv[0]).name, getattr(sys.stdout, "encoding", None)),
-        usage="%(prog)s [OPTIONS] ENTRY.em | --bundle FILE | - | --self-test | --list-rules",
+        usage="%(prog)s [OPTIONS] ENTRY.em | --bundle FILE | - | --self-test | --list-rules | --list-api [--json]",
         description="Offline static checks for Perception EnmaScript source.",
-        epilog="Exit status: 0 clean, 1 findings, 2 invalid or incomplete check.",
+        epilog=("Exit status: 0 no findings, 1 findings, 2 invalid or incomplete check. "
+                "Nonfatal advisories: pragma, const-order, delegate-ref, tuple-param and "
+                "unknown host names. Explicit --rules undeclared makes unknown names findings "
+                "unless an import could supply them."),
     )
     parser.add_argument("entry", nargs="?", metavar="ENTRY.em", help="entry file, or - for UTF-8 stdin")
     parser.add_argument("--bundle", metavar="FILE", help="check one already-flattened bundle")
@@ -7961,7 +8546,7 @@ def _parser():
         metavar="NAME",
         help="allow one additional bare host symbol; repeat as needed",
     )
-    parser.add_argument("--deep", action="store_true", help="preprocess and enable optional semantic checks")
+    parser.add_argument("--deep", action="store_true", help="enable optional semantic checks after preprocessing")
     parser.add_argument("-D", dest="defines", action="append", default=[], metavar="NAME[=VALUE]",
                         help="predefine a macro; repeat as needed (implies --deep for lint)")
     parser.add_argument("-E", "--expand", action="store_true",
@@ -7969,10 +8554,12 @@ def _parser():
     parser.add_argument("--rules", metavar="LIST",
                         help="run only these comma-separated rules (optional rules imply --deep)")
     parser.add_argument("--skip", metavar="LIST", help="skip these comma-separated rules")
-    parser.add_argument("--quiet", action="store_true", help="print findings but no completion summary")
+    parser.add_argument("--quiet", action="store_true", help="print findings and warnings but no completion summary")
     parser.add_argument("--json", action="store_true", help="write one machine-readable result to stdout")
     parser.add_argument("--self-test", action="store_true", help="run built-in in-memory smoke tests and exit")
     parser.add_argument("--list-rules", action="store_true", help="list rule names and descriptions and exit")
+    parser.add_argument("--list-api", action="store_true",
+                        help="list documented API arity checks (partial coverage; accepts --json)")
     return parser
 
 
@@ -8018,9 +8605,52 @@ def _list_rules():
         return 2
     width = max(len(name) for name in RULES)
     for name in RULES:
-        _human_print(f"{name:<{width}}  {_RULE_DESCRIPTIONS[name]}")
+        label = "(advisory) " if name in _ADVISORY_RULES else ""
+        _human_print(f"{name:<{width}}  {label}{_RULE_DESCRIPTIONS[name]}")
     for name, description in _DEEP_RULE_DESCRIPTIONS.items():
         _human_print(f"{name:<{width}}  (--deep) {description}")
+    return 0
+
+
+def _api_listing_arities(catalog):
+    return {
+        name: sorted(catalog[name], key=lambda pair: (pair[0], pair[1] is None, pair[1]))
+        for name in sorted(catalog)
+    }
+
+
+def _list_api(json_mode, start):
+    try:
+        free = _api_load_arities()
+        members, _ = _api_load_members()
+    except (ValueError, RuntimeError):
+        return _incomplete("cannot load API arity catalogs", start, json_mode)
+
+    def source_counts(functions, methods):
+        # A name in both sources counts once in the merged totals.
+        return {"free": len(free.keys() & functions.keys()), "members": len(members.keys() & methods.keys())}
+
+    payload = {
+        "notice": ("Documented API arity checks only; coverage is not exhaustive. "
+                   "Member checks require a known receiver."),
+        "totals": {"free": len(free), "members": len(members)},
+        "by_source": {
+            "enma": source_counts(_ENMA_API_ARITIES, _ENMA_API_MEMBER_ARITIES),
+            "perception": source_counts(_PERCEPTION_API_ARITIES, _PERCEPTION_API_MEMBER_ARITIES),
+        },
+        "free": _api_listing_arities(free),
+        "members": _api_listing_arities(members),
+    }
+    if json_mode:
+        sys.stdout.write(json.dumps(payload, ensure_ascii=True, separators=(",", ":")) + "\n")
+        return 0
+    _human_print(payload["notice"])
+    counts = payload["by_source"]
+    for key, label in (("free", "Free functions"), ("members", "Members")):
+        _human_print(f"{label}: {payload['totals'][key]} "
+                     f"(Enma: {counts['enma'][key]}, Perception: {counts['perception'][key]})")
+        for name, ranges in payload[key].items():
+            _human_print(f"  {name}: " + ", ".join(_api_render_range(lo, hi) for lo, hi in ranges))
     return 0
 
 
@@ -8158,11 +8788,13 @@ def _self_test():
 
 def _mode_problem(args):
     modes = int(args.entry is not None) + int(args.bundle is not None) + int(args.self_test) + int(args.list_rules)
-    if modes == 0:
+    if args.list_api and modes:
+        return "--list-api cannot be combined with ENTRY.em, --bundle, -, --self-test, or --list-rules"
+    if modes == 0 and not args.list_api:
         return "choose one input: ENTRY.em, --bundle FILE, -, --self-test, or --list-rules"
     if modes > 1:
         return "choose exactly one of ENTRY.em, --bundle FILE, -, --self-test, or --list-rules"
-    info = args.self_test or args.list_rules
+    info = args.self_test or args.list_rules or args.list_api
     if info or args.expand:
         extras = []
         if info and args.root is not None:
@@ -8181,13 +8813,77 @@ def _mode_problem(args):
             extras.append("--skip")
         if args.quiet:
             extras.append("--quiet")
-        if args.json:
+        if args.json and not args.list_api:
             extras.append("--json")
         if extras:
+            if args.list_api:
+                return f"--list-api cannot be combined with {', '.join(extras)}"
             if not info:
                 return f"-E/--expand cannot be combined with {', '.join(extras)}"
             return f"{', '.join(extras)} may only be used for a lint input"
     return ""
+
+
+_CLI_IMPORT_TOKEN = re.compile(
+    r"\b(?:import\s+(?:[\w.:]+|<[^;{}<>]+>)|using\s+(?P<wildcard>namespace\s+)?"
+    r"(?P<path>(?:::)?(?:[A-Za-z_]\w*\s*::\s*)*[A-Za-z_]\w*))\s*;"
+    r"|[{}]|[A-Za-z_]\w*"
+)
+
+
+def _cli_imported(unit, misses):
+    """Find explicit undeclared checks whose lookup reaches an unindexed import."""
+    if not misses or ("import" not in unit.text and "using" not in unit.text):
+        return set()
+    # rule_undeclared keys its diagnostics by mapped location and quoted name.
+    sites = {(f.file, f.line, f.message.partition("'")[2].rstrip("'")): f for f in misses}
+    names = {name for _, _, name in sites}
+    local = {tuple(IDENT.findall(m[1])) for m in _api_NAMESPACE_DEF.finditer(unit.text)}
+    imported, active, scopes = set(), set(), [set()]
+
+    def mark(word, start):
+        if word in names:
+            site = (*unit.at(unit.line_of(start)), word)
+            if site in sites:
+                imported.add(sites[site])
+
+    for token in _CLI_IMPORT_TOKEN.finditer(unit.text):
+        word = token[0]
+        if word == "{":
+            scopes.append(set())
+        elif word == "}":
+            if len(scopes) > 1:
+                active.difference_update(scopes.pop())
+        elif word.endswith(";"):
+            name = "*"
+            if token["path"]:
+                parts = tuple(IDENT.findall(token["path"]))
+                if not token["wildcard"]:
+                    parts, name = parts[:-1], parts[-1]
+                if not parts or parts in local:
+                    continue
+            # An uppercase package name may itself have triggered the symbol check.
+            for part in IDENT.finditer(word):
+                mark(part[0], token.start() + part.start())
+            if name not in active:
+                active.add(name)
+                scopes[-1].add(name)
+        elif "*" in active or word in active:
+            mark(word, token.start())
+    return imported
+
+
+def _cli_diagnostics(unit, findings, explicit):
+    # The host inventory is partial. Only an explicit rule selection opts into exact misses.
+    misses = [f for f in findings if f.rule == "undeclared"]
+    uncertain = _cli_imported(unit, misses) if explicit else set(misses)
+    blocking, warnings = [], []
+    for finding in findings:
+        if finding.rule in _ADVISORY_RULES or finding in uncertain:
+            warnings.append(str(finding))
+        else:
+            blocking.append(finding)
+    return blocking, warnings
 
 
 def _emit_warnings(warnings):
@@ -8284,6 +8980,8 @@ def main(argv=None):
         return _self_test()
     if args.list_rules:
         return _list_rules()
+    if args.list_api:
+        return _list_api(args.json, start)
 
     if args.defines and not args.expand:
         args.deep = True
@@ -8392,6 +9090,9 @@ def main(argv=None):
                 findings, analysis = _deep_check(unit, state, rules)
             else:
                 findings = check(unit, state, rules)
+            findings, advisories = _cli_diagnostics(unit, findings, args.rules is not None)
+            if advisories:
+                state = dict(state, warnings=[*state.get("warnings", ()), *advisories])
         except (LintInputError, StripError) as error:
             problems.append(str(error))
         except RecursionError:
