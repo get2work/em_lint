@@ -107,8 +107,9 @@ Warnings never block. Possible imports always warn.
 | `const-order` | advisory | advisory | yes | find file-scope constants initialized before their dependencies |
 | `redeclared` | error | error | yes | find duplicate file-scope declarations and definitions |
 | `stmt` | error | error | yes | find statements that are missing a terminating semicolon |
-| `arity` | error | error | yes | find free-function calls with an impossible argument count |
-| `member` | error | error | yes | find members absent from a known struct or class |
+| `switch` | error | error | yes | find duplicate case and default labels in one switch |
+| `arity` | error | error | yes | find free-function and known method calls with an impossible argument count |
+| `member` | error | error | yes | find missing members and calls to scalar fields on a known struct or class |
 | `type-literal` | error | error | yes | find string and numeric literals used with incompatible types |
 | `type-order` | error | error | yes | find types used above their same-file declarations |
 | `delegate-ref` | advisory | advisory | yes | find unsafe floating-point reference parameters in delegates |
@@ -203,6 +204,10 @@ Text mode sends warnings to stderr. `--quiet` hides all summaries but keeps find
 
 Checks cover selected syntax, lexical scope, returns, free-call arity, and some EnmaScript and Perception API calls. Neither mode covers the full language or reproduces the compiler’s behavior. A clean result does not replace compiling and testing.
 
+`u`, `U` and `u8` string prefixes, which Enma does not support, are not always reported.
+
+The linter checks `[[dll(...)]] extern` declarations for syntax and names only; the compiler also requires host FFI permission, which most scripts don’t have.
+
 ## Tests
 
 CI runs the optional standard-library CLI tests in `tests/`. To run them locally from the standalone repository root:
@@ -212,6 +217,8 @@ python -B -m unittest discover -s tests -p "test_*.py"
 ```
 
 Run `python em_lint.py --self-test` for the built-in smoke checks. After changing help or rule metadata, run `python tests/sync_readme.py` to regenerate the marked sections above. `python tests/sync_readme.py --check` checks for drift without writing; CI runs it through the test suite.
+
+Run `python tests/export_fixtures.py _scratch/fixtures` to export the test, README and self-test fixtures with a JSON manifest for compiler validation.
 
 ## License
 

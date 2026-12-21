@@ -12,7 +12,7 @@ import os
 import re
 import sys
 import time
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +22,8 @@ from pathlib import Path
 PRAGMA_ONCE = re.compile(r"^\s*#\s*pragma\s+once\b")
 
 RAW_PREFIXES = ("R", "LR", "uR", "UR", "u8R")
+# Enma has no u, U or u8 literals: U"a" is the name U followed by a string.
+LITERAL_PREFIXES = ("L", *RAW_PREFIXES)
 
 class StripError(ValueError):
     """Text the lexer will not guess about: an unterminated literal or comment, a continued // comment."""
@@ -854,7 +856,9 @@ def _perception_api__members(receivers, methods, count):
             _PERCEPTION_API_MEMBER_ARITIES[key] = ((count, count),)
 
 
-# Console output and host information.
+# Routines, console output and host information.
+_perception_api__add("register_routine", (2, 2))
+_perception_api__add("unregister_routine", (1, 1))
 _perception_api__add("print println print_console", (1, 1))
 _perception_api__add("get_username", (0, 0))
 
@@ -1106,6 +1110,7 @@ RULES = (
     'const-order',
     'redeclared',
     'stmt',
+    'switch',
     'arity',
     'member',
     'type-literal',
@@ -1146,7 +1151,8 @@ SYNTAX_NUMBER_BODY = (rf"(?:0[xX](?:(?:{_HEX_DIGITS}(?:\.(?:{_HEX_DIGITS})?)?|\.
 SYNTAX_TOKEN = re.compile(SYNTAX_NUMBER_BODY + r"|[A-Za-z_]\w*|"
                           r"::|->|=>|==|!=|<<=?|<=|>=|&&|\|\||[^\s]")
 SYNTAX_NUMBER = re.compile(SYNTAX_NUMBER_BODY + r"$")
-SYNTAX_NUMBER_TOKEN = re.compile(rf"(?<![\w'.]){SYNTAX_NUMBER_BODY}(?![\w'.])")
+_PP_NUMBER = r"(?:[0-9]|\.[0-9])(?:[eEpP][+-]|[\w.'])*"
+_IDENT_OR_NUMBER = re.compile(r"([A-Za-z_]\w*)|" + _PP_NUMBER)
 EMPTY_ASSIGNMENT = re.compile(
     r"(?<![=!<>])=(?!=)(?:\s|[+\-!~*&])*(?:(?P<end>[,;)\]}=])|(?P<eof>\Z))"
 )
@@ -1193,6 +1199,9 @@ _DECL_PAIR = (r"(?:(?:const|constexpr|static|inline|mutable|explicit|virtual)\s+
 PARAM_DECL = re.compile(r"\s*" + _DECL_PAIR + r"(?=$|[)\[;,]|=(?!=)|:(?!:))")
 STMT_DECL = re.compile(r"(?:^|(?<=[;{}]))[ \t]*(?:" + _TEMPLATE_PREFIX + r"\s*)?" + _DECL_PAIR
                        + r"(?=[(;,\[\{]|=(?!=))", re.M)
+ACCESS_LABEL = re.compile(r"(?:public|protected|private)\s*:\s*")
+ACCESS_METHOD = re.compile(r'\b' + ACCESS_LABEL.pattern + _DECL_PAIR + r'(?=\()')
+PLAIN_DECLARATORS = re.compile(r"(?:,\s*[A-Za-z_]\w*\s*)+;")
 NEXT_DECL = re.compile(r"\s*[*&]*\s*([A-Za-z_]\w*)\s*(?=$|[(;,\[{]|=(?!=))")
 # A closed template argument list can contain commas; an unmatched `<` may just be a comparison.
 DECL_DELIMITER = re.compile(r"<[\w:,*&\s<>]*>|[,;(){}\[\]]")
@@ -1282,23 +1291,24 @@ class Finding:
         return {"rule": self.rule, "file": self.file, "line": self.line, "message": self.message}
 
 
-def raw_literal_start(text, quote):
-    """Include a true raw introducer in the literal span returned by lex (which begins at its quote)."""
+def literal_start(text, quote):
+    """Include an exact encoding or raw prefix in the literal span returned by lex (which begins at its quote). The
+    whole word before the quote must be the prefix, so the tail of a longer name (xL"a") stays code."""
     start = quote
     while start and (text[start - 1].isalnum() or text[start - 1] == "_"):
         start -= 1
-    return start if text[start:quote] in RAW_PREFIXES else quote
+    return start if text[start:quote] in LITERAL_PREFIXES else quote
 
 
 def literal_ranges(text):
-    """Literal byte ranges, widened to include an exact raw-string introducer."""
-    return [(raw_literal_start(text, a), b) for kind, a, b in lex(text) if kind == "literal"]
+    """Literal byte ranges, widened to include an exact encoding or raw prefix."""
+    return [(literal_start(text, a), b) for kind, a, b in lex(text) if kind == "literal"]
 
 
 def mask_literals(text, ranges=None):
     """`text` with every string and char literal turned into digits, positions and newlines kept. Masking to digits
-    (not to spaces) leaves the line ending in a token, which is what `stmt` reads. For raw strings the lexer starts its
-    literal span at the quote, so include only the exact lexical raw prefix; an ordinary symbol such as R000 stays code."""
+    (not to spaces) leaves the line ending in a token, which is what `stmt` reads. The lexer starts its literal span at the
+    quote, so include only an exact lexical prefix (L"a" masks to 0000, not the symbol L000)."""
     out, last = [], 0
     for a, b in literal_ranges(text) if ranges is None else ranges:
         out.append(text[last:a])
@@ -1378,23 +1388,24 @@ class Unit:
         """(offset, text) for every file-scope statement: a `;` at bracket depth 0, or a `{...}` block that closes back
         to it (a function body, a struct, a namespace). Enough to find file-scope declarations without parsing."""
         if self.stmts is None:
-            self.stmts = list(self._split())
+            self.stmts = list(split_statements(self.text))
         return self.stmts
 
-    def _split(self):
-        depth, start = 0, 0
-        for m in BRACKETS.finditer(self.text):
-            ch, i = m.group(0), m.start()
-            if ch in OPEN:
-                depth += 1
-            elif ch in CLOSE:
-                depth -= 1
-                if depth == 0 and ch == "}":
-                    yield trim(start, self.text[start:i + 1])
-                    start = i + 1
-            elif depth == 0:
-                yield trim(start, self.text[start:i])
+
+def split_statements(text):
+    depth, start = 0, 0
+    for m in BRACKETS.finditer(text):
+        ch, i = m.group(0), m.start()
+        if ch in OPEN:
+            depth += 1
+        elif ch in CLOSE:
+            depth -= 1
+            if depth == 0 and ch == "}":
+                yield trim(start, text[start:i + 1])
                 start = i + 1
+        elif depth == 0:
+            yield trim(start, text[start:i])
+            start = i + 1
 
 
 def trim(start, text):
@@ -1407,14 +1418,18 @@ def trim(start, text):
         start, text = start + nl + 1, text[nl + 1:]
 
 
-def uses(line, numeric_source=None):
+def identifiers(text, start=0, end=None):
+    """Consume pp-numbers whole so neither exponents nor suffixes become names."""
+    for m in _IDENT_OR_NUMBER.finditer(text, start, len(text) if end is None else end):
+        if m[1]:
+            yield m
+
+
+def uses(line):
     """(name, offset, is_call) for every identifier in `line` that names something in this scope: a member (`x.f`), a
     qualified name (`std::format`, `vk::f1`) and a namespace qualifier are all skipped, so the rules never have to know
-    about them. When supplied, `numeric_source` has literals unmasked and excludes identifiers inside numeric tokens."""
-    numbers = list(SYNTAX_NUMBER_TOKEN.finditer(numeric_source)) if numeric_source is not None else ()
-    for m in IDENT.finditer(line):
-        if any(number.start() <= m.start() < number.end() for number in numbers):
-            continue
+    about them."""
+    for m in identifiers(line):
         i = m.start() - 1
         while i >= 0 and line[i] in " \t":
             i -= 1
@@ -1821,10 +1836,16 @@ def rule_undeclared(unit, state):
     if not state["api"] or state.get("bundle_errors"):
         return []  # Without the host catalog or the full include closure, a missing name proves nothing.
     known = state["known"] | state["api"]
+    # These prefixes are not part of the shared local-declaration grammar.
+    prototypes = re.compile(r'extern\s+' + _DECL_PAIR + r'(?=\()')
+    # A prototype in a namespace or a body is not visible to the rest of the file.
+    known.update(decl['name'] for _, statement in unit.statements()
+                 if (decl := prototypes.match(statement.lstrip())))
+    method_heads = {decl.start('name') for decl in ACCESS_METHOD.finditer(unit.text)}
     seen = {}
 
     def report(i, name, is_call, start):
-        if name in KEYWORDS or name in known or unit.lines[i].startswith("#"):
+        if name in KEYWORDS or name in known or start in method_heads or unit.lines[i].startswith("#"):
             return
         file, at = unit.at(i)
         key = file, at, name
@@ -1837,7 +1858,7 @@ def rule_undeclared(unit, state):
     for i, line in enumerate(unit.lines):
         if line.startswith("#"):
             continue
-        for name, offset, is_call in uses(line, unit.src[i]):
+        for name, offset, is_call in uses(line):
             if is_call or UPPER.fullmatch(name):
                 report(i, name, is_call, unit.starts[i] + offset)
     for m in ADDRESS_ARG.finditer(unit.text):
@@ -1851,14 +1872,17 @@ def template_params(head):
     m = TEMPLATE_HEAD.match(head)
     if not m:
         return set()
-    types = {IDENT.findall(part)[-1] for part in m.group(1).split(",") if IDENT.findall(part)}
+    types = set()
+    for part in m.group(1).split(','):
+        if words := list(identifiers(part)):
+            types.add(words[-1][0])
     rest = head[m.end():]
     if "(" not in rest:
         return types
     args = rest[rest.index("(") + 1:]
     names = set(types)
     for part in args[:match_paren(args)].split(","):
-        words = IDENT.findall(part)
+        words = [word[0] for word in identifiers(part)]
         if len(words) > 1 and types & set(words[:-1]):
             names.add(words[-1])
     return names
@@ -1881,7 +1905,7 @@ def dependent_call(text, name, deps):
     which is exactly what "does not depend on a template parameter" excludes, so it may sit above its declaration."""
     for m in re.finditer(rf"\b{re.escape(name)}\s*\(", text):
         args = text[m.end():]
-        if deps & set(IDENT.findall(args[:match_paren(args)])):
+        if any(word[0] in deps for word in identifiers(args, 0, match_paren(args))):
             return True
     return False
 
@@ -1930,7 +1954,8 @@ def rule_order(unit, state):
         start, stop = unit.line_of(offset), unit.line_of(offset + len(text))
         file = unit.at(start)[0]
         deps = template_params(head)
-        for name in sorted(set(IDENT.findall(text)) - KEYWORDS - deps - declared_inside(text)):
+        names = {word[0] for word in identifiers(text)}
+        for name in sorted(names - KEYWORDS - deps - declared_inside(text)):
             decls = [d for d in state["file_scope"].get(name, ()) if d[0] == file]
             # A declaration inside the template's own statement is the template itself, not a later name.
             if any(d[2] < offset + len(text) for d in decls):
@@ -2029,10 +2054,19 @@ def rule_redeclared(unit, state):
         name, kind, key = declaration_kind(head)
         if name is None or (kind == "func" and "{" not in head):
             continue                                   # a prototype is not a definition
-        file, at = unit.at(unit.line_of(offset))
-        first = seen.setdefault((kind, key), (file, at))
-        if first == (file, at):
-            continue                                   # the same file:line met again is not a second declaration
+        # Separate expansions can have the same mapped location but distinct flattened lines.
+        index = unit.line_of(offset)
+        file, at = unit.at(index)
+        first = seen.setdefault((kind, key), (file, at, index))
+        if first[2] == index:
+            continue
+        if first[:2] == (file, at):
+            # Prototypes fall through declaration_kind as variables; a default argument can even contain braces.
+            if kind == 'func':
+                if not head.endswith('}'):
+                    continue
+            elif kind == 'type' or FUNC_DEF.match(head) or first_word(head) in DECL_START | {'extern'}:
+                continue  # Only a variable definition remains, never a namespace or other declaration head.
         if kind == "func":
             what = (f"`{name}` is already declared at {first[0]}:{first[1]} with the same parameter types, so this "
                     f"declaration redeclares it")
@@ -2067,11 +2101,50 @@ def param_types(params):
     return tuple(types)
 
 
+TYPE_DEFINITION = re.compile(r"\b(?:struct|class)\s+([A-Za-z_]\w*)\s*(?::(?!:)[^;{}]*)?\{")
+TYPE_TAIL = re.compile(r"\s*(?:#line\b[^\n]*\s*)*")
+AFTER_TYPE = re.compile(r"(?:(?:const|volatile)\s+)*" + _DECL_PAIR + r"(?=[(;,\[\{]|=(?!=))")
+DECL_START = frozenset('struct class enum namespace template using typedef void return if for while'.split())
+WORD_OPERATORS = frozenset('and or not bitand bitor xor compl and_eq or_eq xor_eq not_eq'.split())
+PREFIX_WORDS = WORD_OPERATORS | {'sizeof', 'alignof', 'new', 'delete'}
+LITERAL_START = re.compile(r'''\s*L?R?["']''')
+
+
+def type_semicolons(unit):
+    out, text = [], unit.text
+    types = semantic_types(unit) | {'auto'} | set(TYPE_DEFINITION.findall(text))
+    for kind in TYPE_DEFINITION.finditer(text):
+        close = matching_bracket(text, kind.end() - 1, '{', '}')
+        if close == len(text):
+            continue
+        # unit.text blanks attributes, but an attribute cannot continue a type definition.
+        after = TYPE_TAIL.match(unit.source_text, close + 1).end()
+        if after < len(text) and not unit.source_text.startswith(('}', '[['), after):
+            word = IDENT.match(text, after)
+            if not word:
+                continue
+            if word[0] not in DECL_START:
+                decl = AFTER_TYPE.match(text, after)
+                if not decl or (decl['type'] not in types and not decl['type'].startswith('std::')):
+                    continue
+        file, line = unit.at(unit.line_of(close))
+        out.append(Finding('stmt', file, line, f"expected ; after definition of `{kind[1]}`"))
+    return out
+
+
+def brace_statement(here):
+    """Only trust a balanced initializer after the opening brace, never a possible cast or prefix."""
+    _, brace, tail = here.rpartition('{')
+    line = tail.lstrip()
+    decl = STMT_DECL.match(line)
+    return (brace and decl and line[decl.end()] == '=' and ';' not in line and not line_delta(line)
+            and first_word(line) not in NOT_A_STATEMENT_HEAD
+            and (last := re.search(r'\b\w+$', line)) and last[0] not in PREFIX_WORDS)
+
+
 def rule_stmt(unit, state):
-    """The `expected ; got .` / `expected ; got identifier` class: inside a body, a line whose statement ends without a
-    `;` and whose next line starts a new one at the same depth. Conservative by construction - a line that could be a
-    wrapped expression (it ends on an operator, a comma or an opener) or a control statement is never read as one."""
-    out = []
+    """Check type definitions and adjacent statements inside a body."""
+    out = type_semicolons(unit)
     for rel in unit.files:
         idx = [i for i in unit.file_lines[rel] if unit.lines[i].strip() and not unit.lines[i].startswith("#")]
         for a, b in zip(idx, idx[1:]):
@@ -2080,14 +2153,82 @@ def rule_stmt(unit, state):
                 continue
             if nxt.startswith("...") or (nxt.startswith(CONTINUES[:-1]) and not nxt.startswith(".")):
                 continue
-            if unit.depth[a] < 1 or unit.depth[b] != unit.depth[a] or line_delta(unit.lines[a]) != 0:
-                continue
-            if first_word(here) in NOT_A_STATEMENT_HEAD or first_word(nxt) in NOT_A_STATEMENT_HEAD:
+            if unit.depth[a] == unit.depth[b]:
+                if here.endswith(')') and re.match(r'\.\s*\w+\s*\(', nxt):
+                    decl = STMT_DECL.match(here)
+                    if decl and here[decl.end()] == '=':
+                        continue  # Chained call in an initializer, not a missing separator.
+                if unit.depth[a] < 1 or line_delta(unit.lines[a]) != 0 or first_word(here) in NOT_A_STATEMENT_HEAD:
+                    continue
+                if first_word(nxt) in NOT_A_STATEMENT_HEAD:
+                    decl = STMT_DECL.match(here)
+                    if not decl or here[decl.end()] != '=':
+                        continue
+                # A boolean literal can complete a scalar conversion, but not a parenthesized value.
+                if first_word(nxt) in ('true', 'false'):
+                    conversion = re.search(r'=\s*\(\s*(\w+)\s*\)$', here)
+                    if conversion and conversion[1] in NUMERIC:
+                        continue
+            elif (unit.depth[b] < 1 or unit.depth[a] + line_delta(here) != unit.depth[b]
+                  or nxt.startswith('.') or first_word(nxt) in WORD_OPERATORS or not brace_statement(here)
+                  or LITERAL_START.match(unit.src[b])):
                 continue
             if not (nxt.startswith(".") or IDENT.match(nxt)):
                 continue
             got = "." if nxt.startswith(".") else "identifier"
             out.append(Finding("stmt", rel, unit.at(b)[1], f"expected ; got {got}"))
+    return out
+
+
+SWITCH_HEAD = re.compile(r'\bswitch\s*\(')
+SWITCH_BINDING = re.compile(r'\b(?:const|constexpr|using|struct|class|enum|typedef)\b')
+SWITCH_LABEL = re.compile(r"[{}]|\bswitch\b|\b(?:default|case\b\s*((?:[+-]\s*)?[0-9][\w']*|[A-Za-z_]\w*(?:::\w+)*))\s*:(?!:)")
+
+
+def switch_rebound(text, start, stop, name):
+    for token in SWITCH_BINDING.finditer(text, start, stop):
+        decl = PARAM_DECL.match(text, token.start(), stop)
+        if decl and (decl['name'] == name or name in further_names(text, decl.end())):
+            return True
+    return False
+
+
+def discarded_possible(statement):
+    return (re.search(r'\bauto\b', statement.partition('{')[0])
+            or re.search(r'\btemplate\b|\bif\s+constexpr\b|[(,]\s*(?:const\s+)?auto\b', statement))
+
+
+def rule_switch(unit, state):
+    """Compare simple label spellings, not the values of arbitrary expressions."""
+    text, out = unit.text, []
+    starts = {skip_space(text, paren_end(text, head.end()) + 1, len(text))
+              for offset, statement in unit.statements() if 'switch' in statement and not discarded_possible(statement)
+              for head in SWITCH_HEAD.finditer(text, offset, offset + len(statement))}
+    if not starts:
+        return out
+    depth, active = 0, None
+    for token in SWITCH_LABEL.finditer(text, min(starts)):
+        if token[0] == 'switch':
+            active = None  # Discard the enclosing switch even if the nested body has no braces.
+        elif token[0] == '{':
+            depth += 1
+            if token.start() in starts:
+                active, start, seen, pending = depth, token.end(), set(), []
+        elif token[0] == '}':
+            if active == depth:
+                out.extend(pending)
+                active = None
+            depth -= 1
+        elif active is not None:
+            # Character literals of equal length are identical in the masked text.
+            label = 'default' if not token[1] else 'case ' + unit.source_text[token.start(1):token.end(1)]
+            if label in seen:
+                if token[1] and IDENT.match(token[1]) and switch_rebound(
+                        text, start, token.start(), token[1].split('::')[0]):
+                    continue  # Equal spellings can refer to different local constants.
+                file, line = unit.at(unit.line_of(token.start()))
+                pending.append(Finding('switch', file, line, f'duplicate `{label}` label'))
+            seen.add(label)
     return out
 
 
@@ -2356,6 +2497,13 @@ def local_lambda_shadows(text, start, end):
     return shadows
 
 
+def arity_message(name, counts, got):
+    if len(counts) == 1:
+        wants = arity_text(*next(iter(counts)))
+        return f"{name}() expects {wants} argument(s), got {got}"
+    return f"{name}() has no overload matching {got} argument(s)"
+
+
 def rule_arity(unit, state):
     """A call whose argument count matches no declaration of that name: Enma's "f() expects N argument(s), got M".
     Only a FREE function declared in the closure is checked. A name a type body also declares as a method is skipped
@@ -2363,6 +2511,15 @@ def rule_arity(unit, state):
     state = tables(unit, state)
     arity, text = state["arity"], unit.text
     host = state.get("api") or frozenset()
+    definitions = {head for _, _, head, _, _ in state['bodies']}
+    # A sole `void` denotes no parameters. Do not change the shared signature tables.
+    void_names = {name for name, sigs in state['sigs'].items() if sigs == [('void',)]}
+    if void_names:
+        # Apart from the declaration, allow only standalone calls. Other uses may bind a different callable.
+        uses = Counter(IDENT.findall(text))
+        uses.subtract(re.findall(r'(?<=[;{}])\s*([A-Za-z_]\w*)\s*\(', text))
+        void_names = {name for name in void_names if uses[name] == 1}
+        arity = arity | {name: {(0, 0)} for name in void_names}
     body_shadows, local_shadows = [], {}
     for _, _, name_at, body_start, body_end in state["bodies"]:
         params_at = text.find("(", name_at) + 1
@@ -2381,6 +2538,8 @@ def rule_arity(unit, state):
         if at < 0:
             continue
         args = text[at:paren_end(text, at)]
+        if m.start() in definitions or (name in void_names and args.strip() == 'void'):
+            continue
         fewest, most = call_arity(args)
         if any((hi is None or fewest <= hi) and (most is None or most >= lo) for lo, hi in counts):
             continue
@@ -2402,12 +2561,7 @@ def rule_arity(unit, state):
         if (file, where, name, got) in seen:
             continue
         seen.add((file, where, name, got))
-        if len(counts) == 1:
-            wants = arity_text(*next(iter(counts)))
-            what = f"{name}() expects {wants} argument(s), got {got}"
-        else:
-            what = f"{name}() has no overload matching {got} argument(s)"
-        out.append(Finding("arity", file, where, what))
+        out.append(Finding("arity", file, where, arity_message(name, counts, got)))
     return out
 
 
@@ -2604,7 +2758,7 @@ def rule_scope(unit, state):
                 events.append((i, 0, 'open', ''))
             elif text[i] == '}':
                 events.append((i, 0, 'close', ''))
-        for ident in IDENT.finditer(text, start + 1, end):
+        for ident in identifiers(text, start + 1, end):
             events.append((ident.start(), 2, 'use', ident.group(0)))
         events.sort()
 
@@ -2811,6 +2965,38 @@ def rule_call_type(unit, state):
     return [Finding('call-type', file, line, message) for file, line, message in check_calls(unit, state)]
 
 
+def inherited_names(unit):
+    """Prove simple inherited field reads and nullary calls, not arbitrary uses of base-class words. Only public members
+    of a public base count; private ones stay reported."""
+    declared, bases = {}, {}
+    counts = Counter(TYPE_DEFINITION.findall(unit.text))
+    for _, statement in unit.statements():
+        head = statement.lstrip()
+        kind = TYPE_BODY.match(head)
+        if not kind or counts[kind[1]] != 1:
+            continue
+        names = declared.setdefault(kind[1], set())
+        public = first_word(head) == 'struct'
+        if ':' in kind[0]:
+            base = re.fullmatch(r'(public\s+)?([A-Za-z_]\w*)', kind[0].partition(':')[2][:-1].strip())
+            if base and (public or base[1]):
+                bases[kind[1]] = base[2]
+        for _, part in split_statements(head[kind.end():-1]):
+            part = part.lstrip()
+            while access := ACCESS_LABEL.match(part):
+                public = access[0].startswith('public')
+                part = part[access.end():]
+            if not public:
+                continue
+            name, params = head_params(part)
+            if name:
+                if params.strip() in ('', 'void'):
+                    names.add((name, True))
+            elif (field := PARAM_DECL.match(part)) and field['type'] in _calls_NUMERIC:
+                names.add((field['name'], False))
+    return {name: declared[base] for name, base in bases.items() if base in declared}
+
+
 def rule_member(unit, state):
     """Find field or method access absent from an object's unambiguous declared struct type.
 
@@ -2818,7 +3004,7 @@ def rule_member(unit, state):
     """
     state = tables(unit, state)
     members, text = state["members"], unit.text
-    out = []
+    out, inherited = [], None
     for _, _, head, start, end in state["bodies"]:
         scope = scope_types(text[head:end])
         for m in MEMBER_ACCESS.finditer(text, start, end):
@@ -2829,11 +3015,17 @@ def rule_member(unit, state):
             kind = next(iter(kinds))
             if kind not in members or member in members[kind]:
                 continue
+            if inherited is None:
+                inherited = inherited_names(unit)
+            at = call_at(text, m.end())
+            if (member, at > 0) in inherited.get(kind, ()):
+                if at < 0 or text.startswith(')', skip_space(text, at, end)):
+                    continue
             if lambda_shadows(text, state, name, m.start(), receiver=True):
                 continue
             line = unit.line_of(m.start())
             file, where = unit.at(line)
-            what = (f"no method `{member}()` on type `{kind}`" if call_at(text, m.end()) > 0
+            what = (f"no method `{member}()` on type `{kind}`" if at > 0
                     else f"no field `{member}` on type `{kind}`")
             out.append(Finding("member", file, where, what))
     return out
@@ -3022,6 +3214,7 @@ def check(unit, state, rules):
         'const-order': rule_const_order,
         'redeclared': rule_redeclared,
         'stmt': rule_stmt,
+        'switch': rule_switch,
         'arity': rule_arity,
         'member': rule_member,
         'type-literal': rule_type_literal,
@@ -3040,6 +3233,8 @@ def check(unit, state, rules):
         if rule is None:
             raise ValueError(f"unknown rule: {name}")
         out.extend(rule(unit, state))
+    if 'arity' in rules or 'member' in rules:
+        out.extend(user_receiver_findings(unit, state, rules))
     out.sort(key=lambda finding: (finding.file, finding.line, finding.rule, finding.message))
     return out
 
@@ -4561,6 +4756,146 @@ def _api_member_sites(unit, bodies, members, results, catalog, macros, bare_shad
     return sites
 
 
+# Additional receiver checks never add names to the free-call or explicit API tables.
+RECEIVER_ACCESS = re.compile(r'\b' + MEMBER_ACCESS.pattern)
+RECEIVER_UNSAFE = re.compile(r'\b(?:namespace|using|struct|class|enum|union|typename|typedef|template)\b|\[|(?<!:):(?!:)')
+STD_CONSTRUCTOR = re.compile(r'=\s*(std\s*::\s*[A-Za-z_]\w*)' + _api_TYPE_ARGS + r'\s*\(')
+
+
+def direct_receiver(decl, text, end):
+    if decl['args'] or '*' in (decl['ref'] or '') or text[decl.end():decl.end() + 1] in ('[', '('):
+        return None
+    if decl['type'] != 'auto':
+        return decl['type'] if IDENT.fullmatch(decl['type']) else None
+    call = STD_CONSTRUCTOR.match(text, decl.end(), end)
+    if call and _api_clear_receiver_args(call['args']):
+        close = paren_end(text, call.end())
+        if close < end and text.startswith(';', skip_space(text, close + 1, end)):
+            return '::'.join(IDENT.findall(call[1]))
+    return None
+
+
+def local_member_sites(unit, bodies):
+    """Prove a unique binding in a simple function. Any non-dot occurrence might be a declaration."""
+    text = _api_member_text(unit)
+    macros = set(_api_MACRO.findall(unit.text))
+    functions = {body[2]: body for i, body in enumerate(bodies)
+                 if i + 1 == len(bodies) or bodies[i + 1][2] >= body[4]}
+    if any(first_word(statement.lstrip()) == 'using' for _, statement in unit.statements()):
+        return
+    for offset, statement in unit.statements():
+        # Only top-level functions: namespace, type and nested bodies have their own lookup rules.
+        head = statement.lstrip()
+        fn = FUNC_DEF.match(head)
+        if (not fn or RECEIVER_UNSAFE.search(statement) or _api_CONTROL_DECL.search(statement)
+                or discarded_possible(statement)):
+            continue
+        name_at = offset + len(statement) - len(head) + fn.start(2)
+        body = functions.get(name_at)
+        if not body:
+            continue
+        _, _, _, start, end = body
+        calls = [m for m in RECEIVER_ACCESS.finditer(text, start + 1, end)
+                 if m[1] not in macros and m[2] not in macros and _api_own_api_name(text, m.start(), m.end(1))]
+        if not calls:
+            continue
+        opening = text.find('(', name_at, start) + 1
+        close = paren_end(text, opening)
+        # Upper bound, not a scope simulation: this counts even unfamiliar declarations, before or after the use.
+        uses = {m.start() for m in calls}
+        unique = {}
+        for word in IDENT.finditer(text, opening, end):
+            if word.start() not in uses:
+                unique[word[0]] = word.start() if word[0] not in unique else None
+        owners = {}
+        for a, b in param_spans(text, opening, close):
+            if decl := _api_RECEIVER_DECL.match(text, a, b):
+                owners[decl.start('name')] = direct_receiver(decl, text, b)
+        depth = 0
+        for token in SEPARATOR_BRACE_OR_SEMICOLON.finditer(text, start, end):
+            depth += (token[0] == '{') - (token[0] == '}')
+            if depth != 1:
+                continue
+            decl = _api_RECEIVER_DECL.match(text, token.end(), end)
+            if not decl:
+                continue
+            owner = direct_receiver(decl, text, end)
+            owners[decl.start('name')] = owner
+            if PLAIN_DECLARATORS.match(text, decl.end(), end):
+                for _, at in further_declarations(text, decl.end()):
+                    owners[at] = owner
+        for m in calls:
+            at = unique.get(m[1])
+            if at is not None and at < m.start() and (owner := owners.get(at)) and owner not in macros:
+                if owner not in unique or unique[owner] is not None:
+                    yield m, owner
+
+
+def receiver_sites(unit, state):
+    if 'receiver_sites' not in state:
+        state['receiver_sites'] = list(local_member_sites(unit, tables(unit, state)['bodies']))
+    return state['receiver_sites']
+
+
+def user_receiver_findings(unit, state, rules):
+    """A separate inventory for method arities, scalar fields and names confined to method parameters."""
+    sites = [(m, owner) for m, owner in receiver_sites(unit, state) if owner in state['members']]
+    if not sites:
+        return
+    needed = {owner for _, owner in sites} - set(re.findall(r'\b(\w+)\s*::', unit.text))
+    numeric = _calls_NUMERIC - set(re.findall(r'\b(?:struct|class|enum|using)\s+(\w+)', unit.text))
+    for alias in re.findall(r'\b(?:delegate|typedef)\b[^;{}]*', unit.text):
+        numeric = numeric.difference(IDENT.findall(alias))
+    methods, opaque, fields, params, names = {}, set(), set(), set(), set()
+    for _, statement in unit.statements():
+        head = statement.lstrip()
+        kind = TYPE_DEFINITION.match(head)
+        if not kind or kind[1] not in needed or ':' in kind[0]:
+            continue
+        owner = kind[1]
+        if re.search(r'\)[^;{}]*,', head):
+            continue
+        for _, part in split_statements(head[kind.end():-1]):
+            part = part.lstrip()
+            if access := ACCESS_LABEL.match(part):
+                part = part[access.end():]
+            name, args = head_params(part)
+            if not name:
+                names.update((owner, word[0]) for word in identifiers(part))
+                opaque.update((owner, fn[1]) for fn in CALL_HEAD.finditer(part))
+                field = PARAM_DECL.match(part)
+                if field and not field['indirect'] and field['type'] in numeric:
+                    fields.add((owner, field['name']))
+                    fields.update((owner, extra) for extra in further_names(part, field.end()))
+                continue
+            key = owner, name
+            names.add(key)
+            params.update((owner, p['name']) for arg in split_params(args) if (p := PARAM_DECL.match(arg)))
+            if ambiguous_defaults(args):
+                opaque.add(key)
+            else:
+                methods.setdefault(key, set()).add((0, 0) if args.strip() == 'void' else arity_of(args))
+
+    text, seen = unit.text, set()
+    for m, owner in sites:
+        key = owner, m[2]
+        at = call_at(text, m.end())
+        file, line = unit.at(unit.line_of(m.start()))
+        if 'member' in rules and ((key in params and key not in names) or (key in fields and at > 0)):
+            what = f'method `{m[2]}()`' if at > 0 else f'field `{m[2]}`'
+            yield Finding('member', file, line, f'no {what} on type `{owner}`')
+        if 'arity' not in rules or at < 0 or key not in methods or key in opaque:
+            continue
+        fewest, most = call_arity(text[at:paren_end(text, at)])
+        counts = methods[key]
+        if any((hi is None or fewest <= hi) and (most is None or most >= lo) for lo, hi in counts):
+            continue
+        message = arity_message(owner + '.' + m[2], counts, arity_text(fewest, most))
+        if (file, line, message) not in seen:
+            seen.add((file, line, message))
+            yield Finding('arity', file, line, message)
+
+
 def check_api_arity(unit, state):
     """Yield provable catalogued API arity mismatches.
 
@@ -4584,16 +4919,24 @@ def check_api_arity(unit, state):
     bare_shadows.update(re.findall(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\(", text))
     macros = set(_api_MACRO.findall(text))
     bodies = tables(unit, state)["bodies"]
+    bare_shadows.update(name for _, name, _, _, _ in bodies)
+    bare_shadows.update(decl['name'] for decl in ACCESS_METHOD.finditer(text))
     qualified_shadows = _api_qualified_shadows(unit, catalog, bodies)
     namespaces, named_imports = _api_global_imports(unit, catalog)
     body_heads = {head for _, _, head, _, _ in bodies}
     members, results = _api_load_members()
     sites = _api_member_sites(unit, bodies, members, results, catalog, macros, bare_shadows)
+    auto_sites = {}
+    if not {'auto', 'std'}.intersection(macros) and not re.search(r'\bnamespace\s+std\b', text):
+        for m, owner in receiver_sites(unit, state):
+            key = owner + '.' + m[2]
+            if owner.startswith('std::') and key in members:
+                auto_sites[m.start(2)] = key
     seen = set()
 
     for match in _api_CALL_HEAD.finditer(text):
         terminal = match.group(1)
-        member = sites.get(match.start())
+        member = sites.get(match.start()) or auto_sites.get(match.start())
         if member:
             spelling = display = member
             ranges = members[member]
@@ -4816,6 +5159,7 @@ def _ppm_separator(left, right):
         return True
     if left[-1].isalnum() or left[-1] == '_':
         return (first.isalnum() or first == '_' or
+                # Wider than LITERAL_PREFIXES: an extra space never changes the tokens, so keep bfa4e30's spacing.
                 (first in "\"'" and left in ('L', 'u', 'U', 'u8', *RAW_PREFIXES)))
     return left[-1] in "\"'" and first == '_'
 
@@ -6328,7 +6672,7 @@ def _ds_signature(head, args, aliases, known, body, offset):
         return None
     if operator:
         name += operator[1]
-    parts = _deep_split(args) if args.strip() else ()
+    parts = _deep_split(args) if args.strip() not in ('', 'void') else ()
     if parts is None or len(parts) > 128:
         return None
     variadic = bool(parts and parts[-1] == '...')
@@ -7049,8 +7393,8 @@ class _DSemantics:
                     stop = tail - 1 if text[tail - 1] == ';' else tail
                     if control[1] == 'for' and (colon := re.search(r'(?<!:):(?!:)', text[part:stop])):
                         # Range elements need the range's iterator type; never inherit a shadowed outer value.
-                        for ident in IDENT.findall(text[part:part + colon.start()]):
-                            scope[ident] = _DValue()
+                        for ident in identifiers(text, part, part + colon.start()):
+                            scope[ident[0]] = _DValue()
                         self.skip(part, 'range loop')
                     else:
                         self.statement(part, stop, scope, types, returns)
@@ -7157,7 +7501,7 @@ class _DSemantics:
                         self.body(_DMatch(fn, fn.params, fn.result), fn.offset)
         if self.bare:
             # Any second occurrence could be a declaration outside our grammar.
-            for m in IDENT.finditer(self.text):
+            for m in identifiers(self.text):
                 if m[0] in self.bare and self.bare[m[0]] != m.start():
                     del self.bare[m[0]]
             for name, at in self.bare.items():
@@ -7228,7 +7572,7 @@ _dexpr_name = re.compile(r"[a-zA-Z_]\w*")
 # Keep a pp-number whole (even malformed 0xe+1), but leave adjacent '>'s
 # separate until the parser knows whether it is closing template arguments.
 _dexpr_token = re.compile(
-    r"[a-zA-Z_]\w*|(?:[0-9]|\.[0-9])(?:[eEpP][+-]|[\w.'])*|"
+    r"[a-zA-Z_]\w*|" + _PP_NUMBER + r"|"
     r"<=>|<<=|>>=|::|->|\+\+|--|&&|\|\||<<|[<>!=+*/%&^|-]=|\S")
 _dexpr_int = re.compile(r"(0x[\da-f]+|0b[01]+|0[0-7]*|[1-9]\d*)(u(?:ll?)?|ll?u?)?", re.ASCII)
 _dexpr_float = re.compile(
@@ -8596,8 +8940,9 @@ _RULE_DESCRIPTIONS = {
     "const-order": "find file-scope constants initialized before their dependencies",
     "redeclared": "find duplicate file-scope declarations and definitions",
     "stmt": "find statements that are missing a terminating semicolon",
-    "arity": "find free-function calls with an impossible argument count",
-    "member": "find members absent from a known struct or class",
+    "switch": "find duplicate case and default labels in one switch",
+    "arity": "find free-function and known method calls with an impossible argument count",
+    "member": "find missing members and calls to scalar fields on a known struct or class",
     "type-literal": "find string and numeric literals used with incompatible types",
     "type-order": "find types used above their same-file declarations",
     "delegate-ref": "find unsafe floating-point reference parameters in delegates",
@@ -8620,7 +8965,7 @@ _ANALYSIS_NOTICE = "Unresolved cases are unknown; a clean result does not certif
 _CLOSURE_RULES = frozenset(("pragma", "cycle"))
 _ADVISORY_RULES = frozenset(("pragma", "const-order", "delegate-ref", "tuple-param"))
 _AUTO_ADVISORY_RULES = _ADVISORY_RULES.union(("undeclared",), _DEEP_RULE_DESCRIPTIONS)
-_DIRECT_RULES = frozenset(("cycle", "balance", "separator", "redeclared", "stmt", "arity", "type-literal",
+_DIRECT_RULES = frozenset(("cycle", "balance", "separator", "redeclared", "stmt", "switch", "arity", "type-literal",
                            "intrinsics", "api-arity"))
 _API_RULES = frozenset(("undeclared", "arity", "scope", "call-type", "api-arity"))
 _BARE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")

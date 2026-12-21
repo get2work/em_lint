@@ -13,5 +13,16 @@ Changes since `5da1ca3`:
 - Argument counting now reads delimiter tokens, keeping commas inside nested generics separate from parameter separators. It distinguishes template brackets from operators such as `<=` and `<<` in default expressions.
 - Semantic analysis now infers field types in expressions like `rows[i].id` for vectors of known structs and uses captured locals to infer types inside simple `[&]()` lambdas.
 - Semantic analysis distinguishes supported container specializations when ranking overloads, including nested containers.
+- Name checks no longer mistake exponents, suffixes or hexadecimal digits in numeric literals for identifiers.
+- Name checks treat the wide-literal prefix `L` (and `LR`) as part of the string or char literal, so `L"a"` no longer reports `undefined symbol 'L000'`. Only `L` is recognised because Enma has no `u`, `U` or `u8` literals, so `U"a"` is still the name `U` followed by a string.
+- `undeclared` recognizes attributed `extern` prototypes such as `[[dll(...)]] extern uint32 ticks();`.
+- `redeclared` reports function definitions and initialized variable definitions repeated by repeated unguarded includes, even when both copies map to the same file and line. Prototypes, types, `extern`, `typedef` and `namespace` heads are not reported.
+- `stmt` reports a missing semicolon after a struct or class definition, including at end of file.
+- `stmt` catches a missing semicolon after an initialized declaration on the same line as the opening `{`.
+- `switch` reports repeated simple `case` labels and duplicate `default` labels within one switch.
+- `arity` checks user-defined methods on explicitly typed receivers, accounting for overloads, defaults and variadic parameters.
+- `member` flags calls to scalar fields and no longer treats method parameters as members.
+- `api-arity` and `--list-api` cover `register_routine` (two arguments) and `unregister_routine` (one).
+- `api-arity` recognizes `auto` receivers initialized by direct standard-library constructors such as `std::vector<int32>()`.
 - Optional standard-library CLI tests in `tests/` run in CI. Only `em_lint.py` is needed at runtime.
 - Added the [MIT license](LICENSE) for `em_lint`.
