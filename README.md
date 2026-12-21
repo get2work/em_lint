@@ -102,7 +102,7 @@ Warnings never block. Possible imports always warn.
 | `cycle` | error | error | no | report unresolved includes and include cycles |
 | `balance` | error | error | yes | find unbalanced braces, parentheses, and brackets |
 | `separator` | error | error | yes | find missing or empty separators and empty assignments |
-| `undeclared` | advisory | error | yes | flag unknown names (strict with --deep or explicit selection; possible imports always advisory) |
+| `undeclared` | advisory | error | yes | flag unknown names (strict with --deep or explicit selection; possible imports and prototypes never defined always advisory) |
 | `order` | error | error | yes | find names used too early inside same-file templates |
 | `const-order` | advisory | advisory | yes | find file-scope constants initialized before their dependencies |
 | `redeclared` | error | error | yes | find duplicate file-scope declarations and definitions |
@@ -196,15 +196,13 @@ Both modes report semantic counts under `analysis` with `--json`. A nonzero `unr
 
 ## Warnings and exit status
 
-`pragma`, `const-order`, `delegate-ref` and `tuple-param` never block. Semantic warnings in auto mode do not replace blocking errors. `--deep` makes semantic findings and unknown names blocking (exit 1). Selecting `undeclared` explicitly also makes unknown names blocking. A name that might come from an unindexed import still produces a warning.
+`pragma`, `const-order`, `delegate-ref` and `tuple-param` never block. Semantic warnings in auto mode do not replace blocking errors. `--deep` makes semantic findings and unknown names blocking (exit 1). Selecting `undeclared` explicitly also makes unknown names blocking. A name that might come from an unindexed import still produces a warning, and so does `function 'X' is declared but never defined`: the host may register natives the linter can't see.
 
 Text mode sends warnings to stderr. `--quiet` hides all summaries but keeps findings and warnings. `--diagnostics` still shows severity and confidence without changing strictness. See [For agents / CI](#for-agents--ci) for exit codes and JSON fields.
 
 ## Scope
 
 Checks cover selected syntax, lexical scope, returns, free-call arity, and some EnmaScript and Perception API calls. Neither mode covers the full language or reproduces the compiler’s behavior. A clean result does not replace compiling and testing.
-
-`u`, `U` and `u8` string prefixes, which Enma does not support, are not always reported.
 
 The linter checks `[[dll(...)]] extern` declarations for syntax and names only; the compiler also requires host FFI permission, which most scripts don’t have.
 
@@ -218,7 +216,7 @@ python -B -m unittest discover -s tests -p "test_*.py"
 
 Run `python em_lint.py --self-test` for the built-in smoke checks. After changing help or rule metadata, run `python tests/sync_readme.py` to regenerate the marked sections above. `python tests/sync_readme.py --check` checks for drift without writing; CI runs it through the test suite.
 
-Run `python tests/export_fixtures.py _scratch/fixtures` to export the test, README and self-test fixtures with a JSON manifest for compiler validation.
+Run `python tests/export_fixtures.py _scratch/fixtures` to export the test, README and self-test fixtures with a JSON manifest for compiler validation. Fixtures marked `ffi_gated` need host FFI permission to compile, so their `compile_proof` names control variants that carry the compile proof instead.
 
 ## License
 

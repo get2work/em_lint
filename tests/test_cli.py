@@ -83,9 +83,9 @@ ROUND5_ERRORS = {
     '10-dot': {'stmt': (3,)}, '11-local': {'member': (1,)}, '11-alias': {'member': (1,)},
     '12-access': {'undeclared': (2,)}, '13-class-base': {'member': (1,)}, '13-class-derived': {'member': (1,)},
     '14-extern-namespace': {'undeclared': (1, 2)}, '14-extern-local': {'undeclared': (1, 2)},
-    # Enma has only the L prefix: U"a" is the name U000 (masked) followed by a string. Lower-case u8000 is never checked.
-    '15-prefix-name': {'undeclared': (1,)}, '15-utf32': {'undeclared': (1,)},
-    '15-utf32-stmt': {'stmt': (3,), 'undeclared': (3,)}, '15-utf8-stmt': {'stmt': (2,)},
+    # Enma has only the L prefix: `stmt` reports U"a" once, instead of bfa4e30's `undeclared` U000 (the masked name).
+    '15-prefix-name': {'undeclared': (1,)}, '15-utf32': {'stmt': (1,)},
+    '15-utf32-stmt': {'stmt': (3,)}, '15-utf8-stmt': {'stmt': (2,)},
 }
 
 
@@ -120,8 +120,8 @@ class Fixtures:
         ffi = any("[[dll(" in text for text in files.values())
         self.entries[key] = dict(file=path.as_posix(), **call, ffi=ffi)
 
-    def write_manifest(self):
-        text = json.dumps(list(self.entries.values()), indent=2)
+    def write_manifest(self, notes=()):
+        text = json.dumps({"notes": list(notes), "fixtures": list(self.entries.values())}, indent=2)
         (self.out / "manifest.json").write_text(text + "\n", encoding="utf-8", newline="\n")
 
 
@@ -357,6 +357,49 @@ void f(){ int32 n = 1
         source = 'void f(int32 n){\n int32 x=(n)\n true; }'
         self.check_pair(source, source.replace('(n)\n', '(n);\n'), 'stmt', 3)
 
+    def test_statement_before_string_literal(self):
+        for literal, got in (("'y'", 'char'), ('"y"', 'string'), ('L"y"', 'string')):
+            for end in ('1', 'n', 'g(n)'):
+                with self.subTest(literal=literal, end=end):
+                    source = 'int32 g(int32 n){ return n; }\nvoid f(int32 n){\n    int32 a = ' + end + '\n    ' + literal + ';\n}'
+                    self.check_pair(source, source.replace(end + '\n', end + ';\n'), 'stmt', 4)
+                    finding, = self.lint(source=source, error='stmt')['findings']
+                    self.assertEqual(finding['message'], 'expected ; got ' + got)
+        for source in ('void f(){\n    std::string a = "x"\n    "y";\n}',
+                       'void f(){\n    std::wstring a = L"x"\n    L"y";\n}',
+                       "void f(){\n    std::string a = R\"(x\n\"y\")\";\n}",
+                       "void f(){\n    int32 a = (int32)\n    'y';\n}"):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    self.lint(*mode, source=source)
+        # Two expansions of one include are not adjacent lines.
+        (self.work / 'rows.em').write_text('"alpha", std::to_string(2)\n', encoding='utf-8')
+        (self.work / 'main.em').write_text('std::vector<std::string> a = {\n#include "rows.em"\n};\n'
+                                           'std::vector<std::string> b = {\n#include "rows.em"\n};\n', encoding='utf-8')
+        for mode in MODES:
+            with self.subTest(include=True, mode=mode):
+                self.lint(*mode, 'main.em')
+
+    def test_statement_member_chain(self):
+        for source in ('struct S{S& a(){return *this;}};\nvoid f(S s){\n    s.a()\n        .a()\n        .a();\n}',
+                       'struct S{S& a(){return *this;}};\nS n(){ S s; return s; }\nvoid f(){\n    S s = n()\n    .a();\n}',
+                       'struct S{S& a(){return *this;}};\nvoid f(std::vector<S> v){\n    v[0]\n      .a();\n}'):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    self.lint(*mode, source=source)
+        # Only an expression can continue; after a declarator the dot needs a `;` first.
+        for decl, receiver in (('S t', 't'), ('S t(1)', 't'), ('S t[2]', 't[0]'), ('S t1 = n(), t2(1)', 't2')):
+            with self.subTest(decl=decl):
+                source = ('struct S{ S(){ } S(int32 v){ } S& a(){return *this;}};\nS n(){ return S(); }\nvoid f(){\n    '
+                          + decl + '\n    .a();\n}')
+                self.check_pair(source, source.replace(decl + '\n    .a()', decl + ';\n    ' + receiver + '.a()'), 'stmt', 5)
+        source = 'void f(){\n    int32 k(1)\n    .a();\n}'
+        self.check_pair(source, source.replace('k(1)\n    .a()', 'k(1);\n    k++'), 'stmt', 3)
+        source = 'struct S{int32 x,y;}; void f(){ S s={\n.x=1\n.y=2\n}; }'
+        self.check_pair(source, source.replace('1\n', '1,\n'), 'stmt', 3)
+        finding, = self.lint(source=source, error='stmt')['findings']
+        self.assertEqual(finding['message'], 'expected , got .')
+
     def test_type_definition_continuations(self):
         source = 'struct S { int32 x; } [[maybe_unused]] s;'
         self.check_pair(source, source.replace('[[maybe_unused]] ', ''), 'stmt', 1)
@@ -500,6 +543,28 @@ const int32 e=1;
     def test_receiver_inherited_members(self):
         source = 'struct A{void f(){}}; struct S : A {}; void g(S s){s.bad();}'
         self.check_pair(source, source.replace('s.bad()', 's.f()'), 'member', 1)
+        for types in ('struct A{void f(){}}; struct B:A{}; struct C:B{};',
+                      'struct A{void f(){}}; class B:public A{}; struct C:B{};',
+                      'struct A{int32 f;}; struct B:A{}; struct C:B{};',
+                      'struct A{void f(){}}; struct D{void k(){}}; struct C:A,D{};',
+                      'struct D{void k(){}}; struct A{void f(){}}; struct B:A{}; struct C:D,public B{};'):
+            use = 'int32 x=c.f;' if 'int32 f' in types else 'c.f();'
+            with self.subTest(types=types):
+                self.check_pair(types + ' void g(C c){c.bad();}', types + ' void g(C c){' + use + '}', 'member', 1)
+        for types in ('struct A{void f(){}}; struct B:private A{}; struct C:B{};',
+                      'struct A{private: void f(){}}; struct B:A{}; struct C:B{};',
+                      'struct A{void f(){}}; class B:A{}; struct C:B{};',
+                      'template<typename T> struct A{void f(){}}; struct B:private A<int32>{}; struct C:B{};',
+                      'template<typename T> struct A{private: void f(){}}; struct B:A<int32>{}; struct C:B{};'):
+            for mode in MODES:
+                with self.subTest(types=types, mode=mode):
+                    self.lint(*mode, source=types + ' void g(C c){c.f();}', error='member')
+        template = 'template<typename T> struct A{void f(){} int32 n;}; '
+        for types, use in (('struct B:A<int32>{}; struct C:B{};', 'c.f();'), ('struct C:A<int32>{};', 'c.f();'),
+                           ('struct C:A<int32>{};', 'int32 x=c.n;'), ('struct B:A<std::vector<int32>>{}; struct C:B{};', 'c.f();')):
+            with self.subTest(types=types, use=use):
+                self.check_pair(template + types + ' void g(C c){c.bad();}', template + types + ' void g(C c){' + use + '}',
+                                'member', 1)
         for decl in ('void f(int32 n){}', 'int32 f;'):
             with self.subTest(decl=decl):
                 source = 'struct A {' + decl + '}; struct B : A {}; void g(B b){b.f();}'
@@ -588,13 +653,203 @@ void f(){ auto v=std::vector<int32>(); { Buffer v; v.size(1); } v.size(); }
             with self.subTest(mode=mode):
                 self.lint(*mode, source=other)
 
+    def undeclared(self, source, expected):
+        """--deep reports exactly `expected` [(line, message)] as undeclared errors, except the always advisory
+        'declared but never defined'; default mode reports every one as a warning."""
+        rules = ['undeclared'] if expected else []
+        deep = ['warning' if message.endswith('never defined') else 'error' for _, message in expected]
+        for mode, severities in (('--deep', deep), (None, ['warning'] * len(expected))):
+            code = int('error' in severities)
+            report = json.loads(self.cli('--json', *filter(None, [mode]), '-', stdin=source, code=code, rules=rules).stdout)
+            self.assertEqual([(d['rule'], d['line'], d['message'], d['severity']) for d in report['diagnostics']],
+                             [('undeclared', line, message, severity)
+                              for (line, message), severity in zip(expected, severities)], source)
+
     def test_attributed_extern(self):
-        source = '''[[dll("kernel32.dll", "GetTickCount")]] extern uint32 ticks();
+        source = """[[dll("kernel32.dll", "GetTickCount")]] extern uint32 ticks();
 void f(){ ticks(); }
-'''
+"""
+        no_attr = source.replace('[[dll("kernel32.dll", "GetTickCount")]] ', '')
+        defined = 'uint32 ticks() { return 0; }\nvoid f(){ ticks(); }\n'
         for mode in MODES:
             with self.subTest(mode=mode):
                 self.lint(*mode, source=source)
+                self.lint(*mode, source=defined)
+        # Without the attribute, bfa4e30's findings stay: the prototype line and every call line.
+        self.undeclared(no_attr, [(1, "undefined function 'ticks'"), (2, "undefined function 'ticks'")])
+        # Only `dll` binds the name; any other attribute keeps bfa4e30's findings.
+        self.undeclared('[[nodiscard]] extern uint32 ticks();\nvoid f(){ uint32 a = ticks(); }\n',
+                        [(1, "undefined function 'ticks'"), (2, "undefined function 'ticks'")])
+        # `dll(` inside a string argument is not the attribute (compiler-rejected, as bfa4e30 reported).
+        self.undeclared('[[deprecated("use dll(x)")]] extern uint32 ticks();\nvoid f(){ ticks(); }\n',
+                        [(1, "undefined function 'ticks'"), (2, "undefined function 'ticks'")])
+
+    def test_prototype_without_definition(self):
+        call = 'void f(){ ticks(); }\n'
+        base, never = "undefined function 'ticks'", "function 'ticks' is declared but never defined"
+        self.undeclared('uint32 ticks();\n' + call, [(2, never)])
+        # The host may register natives the linter cannot see, so never-defined only warns, even when selected.
+        for mode in (('--deep',), ('--rules', 'undeclared'), ('--deep', '--rules', 'undeclared')):
+            with self.subTest(advisory=mode):
+                self.lint(*mode, source='uint32 ticks();\n' + call, warning='declared but never defined')
+        self.lint('--deep', source='import timing;\nuint32 ticks();\n' + call, warning='declared but never defined')
+        # Every plain call reports on its own line; the prototype line never does.
+        for use, rest in (('void f(){ if (true) ticks(); }', ''),
+                          ('void f(){ uint32 x = 2 * ticks(); }', ''),
+                          ('void f(){ bool b = true && ticks(); }', ''),
+                          ('void f(){ bool b = 1 > ticks(); }', ''),
+                          ('void f(){ uint32 x = (uint32)ticks(); }', ''),
+                          ('void f(){ for (int32 i = 0; i < 2; i++) ticks(); }', ''),
+                          ('void f(){ bool b = !ticks(); }', ''),
+                          ('struct S { uint32 x = ticks(); };', ''),
+                          ('uint32 v = ticks();', ''),
+                          ('void f(){ auto l = [](auto x){ return ticks(); }; }', ''),
+                          ('template<typename T> void f(T t){ ticks(); }', 'void g(){ f(1); }'),
+                          ('void f(auto t){ ticks(); }', 'void g(){ f(1); }')):
+            with self.subTest(use=use):
+                self.undeclared('uint32 ticks();\n' + use + '\n' + rest, [(2, never)])
+        for proto, use in (('uint32* ticks();', 'void f(){ uint32 x = *ticks(); }'),
+                           ('uint32 ticks(int32, std::string);', 'void f(){ ticks(1, "a"); }')):
+            with self.subTest(proto=proto):
+                self.undeclared(proto + '\n' + use + '\n', [(proto.count('\n') + 2, never)])
+        # A non-`dll` extern keeps every bfa4e30 finding; plain calls it did not see are added.
+        S = 'struct S { S(uint32 v){ } int32 n; };\n'
+        for source, expected in (
+                (call, [(1, base), (2, base)]),
+                ('void f(){ if (true) ticks(); }\n', [(1, base), (2, base)]),
+                ('void f(){ auto p = &ticks; }\n', [(1, base)]),
+                ('void f(){ ::ticks(); }\n', [(1, base)]),
+                ('void f(){ run(ticks); }\nvoid run(auto cb){ }\n', [(1, base)]),
+                ('struct S { void m(auto x){ ticks(); } };\nvoid g(S s){ s.m(1); }\n', [(1, base), (2, base)]),
+                ('void f(){ uint32 x(ticks()); }\n', [(1, base), (2, base)]),
+                (S + 'void f(){ S s(ticks()); }\n', [(1, base), (3, base)]),
+                (S + 'S s(ticks());\nvoid f(){ ticks(); }\n', [(1, base), (3, base), (4, base)]),
+                ('struct Q { uint32 a; Q() : a(ticks()) { } };\nvoid f(){ Q q; }\n', [(1, base), (2, base)]),
+                ('void g(uint32 a = ticks()){ }\nvoid f(){ g(); }\n', [(1, base), (2, base)]),
+                ('void f(uint32 i, uint32 n, uint32 m){ if (i<n && m>ticks()) { } }\n', [(1, base), (2, base)])):
+            with self.subTest(source=source):
+                self.undeclared('extern uint32 ticks();\n' + source, expected)
+        with self.subTest(noexcept=True):
+            self.undeclared('extern uint32 ticks() noexcept;\n' + call, [(1, base), (2, base)])
+        # Known misses the compiler rejects: an address, a qualified call, a function argument or another definition
+        # is not a plain call, so the name is dropped. Not exported as clean fixtures.
+        for source in ('void f(){ auto p = &ticks; }\n', 'void f(){ ::ticks(); }\n',
+                       'void f(){ run(ticks); }\nvoid run(auto cb){ }\n', 'void f(){ ticks(); auto p = &ticks; }\n',
+                       'namespace N { uint32 ticks() { return 1; } }\n' + call):
+            with self.subTest(miss=source):
+                report = json.loads(self.cli('--json', '--deep', '-', stdin='uint32 ticks();\n' + source).stdout)
+                self.assertEqual(report['diagnostics'], [])
+        # An argument-dependent call reaches N::ticks; `arity` still misreads it against the prototype, as 0.1.x did.
+        self.lint('--deep', '--rules', 'undeclared', source='uint32 ticks();\nnamespace N { struct S { }; '
+                  'uint32 ticks(S s){ return 1; } }\nvoid f(){ N::S s; ticks(s); }\n')
+        with self.subTest(pointer_local=True):
+            self.undeclared('extern uint32 ticks();\nvoid f(){ uint8** ticks; }\n', [])
+        for source in ('uint32 ticks();\n' + call + 'uint32 ticks() { return 0; }\n',
+                       'extern void println(std::string s);\nvoid f(){ println("a"); }\n',
+                       'uint32 ticks();\n',
+                       'uint32 ticks();\ntemplate<typename T> void f(T t){ ticks(); }\n',
+                       'uint32 ticks();\ntemplate<typename T> void f(T t){ ticks(); }\n'
+                       'template<typename T> void g(T t){ f(t); }\n',
+                       'uint32 ticks();\ntemplate<typename T> struct A { void f(){ ticks(); } };\n',
+                       'uint32 ticks();\ntemplate<typename T> struct A { void f(){ ticks(); } };\n'
+                       'void g(){ A<int32> a; }\n',
+                       'uint32 ticks();\nstruct S { uint32 ticks() { return 1; } void g(){ ticks(); } };\n',
+                       'uint32 ticks();\nvoid f(){ decltype(ticks()) x = 0; }\n',
+                       'uint32 ticks();\nvoid f(){ uint64 n = sizeof(ticks()); }\n',
+                       # A discarded `if constexpr` branch is never compiled; a host native has no body here.
+                       'uint32 ticks();\nvoid f(){ if constexpr (false) { ticks(); } }\n',
+                       'uint32 ticks();\nvoid f(){ if constexpr (false) ticks(); }\n',
+                       'uint32 ticks();\nvoid f(){ if constexpr (true) { } else { ticks(); } }\n',
+                       'cpu_t cpu_create();\nvoid f(){ cpu_t cpu = cpu_create(); }\n',
+                       'uint32 ticks();\nvoid f(uint32 a = ticks()){ }\n',
+                       'uint32 ticks();\nvoid g(){ }\nvoid f(uint32 a = ticks()){ }\n',
+                       'uint32 ticks();\nstruct S { void m(){ } };\nvoid f(uint32 a = ticks()){ }\n',
+                       'uint32 ticks();\nnamespace N { void f(uint32 a = ticks()){ } }\n',
+                       'uint32 ticks();\nuint32 id(uint32 v){ return v; }\nvoid f(uint32 a = id(ticks())){ }\n',
+                       'uint32 ticks();\nvoid f(std::vector<int32> v){ for (int32 ticks : v) { int32 b = ticks; } }\n',
+                       'uint32 ticks();\n(int32, int32) pair(){ return (1, 2); }\nvoid f(){ auto (ticks, b) = pair(); }\n',
+                       'uint32 ticks();\nstruct S { void helper(int32 x){ } };\n'
+                       'template<typename T> void helper(T t){ ticks(); }\nvoid f(S s){ s.helper(1); }\n',
+                       'uint32 ticks();\nstruct S { void m(auto x){ ticks(); } };\n',
+                       'uint32 ticks();\nnamespace N { void f(auto t){ ticks(); } }\n',
+                       'uint32 ticks();\nvoid f(uint32 ticks){ uint32 y = ticks; }\n',
+                       'uint32 ticks();\nnamespace N { uint32 ticks() { return 1; } void g(){ ticks(); } }\n',
+                       'uint32 ticks();\nuint32 tock() { return 0; }\n#define ticks tock\n' + call,
+                       # Any declaration of the name, an out-of-line definition or decltype drops it.
+                       'uint32 ticks();\nvoid fill(std::vector<std::vector<int32>> v){ }\n'
+                       'void f(){ std::vector<std::vector<int32>> ticks; fill(ticks); }\n',
+                       'uint32 ticks();\nvoid f(){ std::array<uint8, 16> ticks; }\n',
+                       'uint32 ticks();\nvoid set(int32** p){ }\nvoid f(){ int32 *a, *ticks; set(&a); set(&ticks); }\n',
+                       'uint32 ticks();\nvoid f(){ std::vector<int32>* ticks; }\n',
+                       'uint32 ticks();\nvoid f(){ std::map<std::string, std::vector<int32>> ticks; }\n',
+                       'uint32 ticks();\nvoid f(){ for (uint32 a = 0, ticks; a < 2; a++) { } }\n',
+                       'uint32 ticks();\nnamespace N { uint32 ticks(){ return 1; } void g(); }\nvoid N::g(){ ticks(); }\n',
+                       'uint32 ticks();\nnamespace N { namespace K { uint32 ticks(){ return 1; } void g(); } }\n'
+                       'void N::K::g(){ ticks(); }\n',
+                       'uint32 ticks();\ntemplate<typename T> uint32 h(T t){ return ticks(); }\n'
+                       'void f(){ decltype(h(1)) x = 0; }\n'):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    self.lint(*mode, source=source)
+        (self.work / 'part.em').write_text('#pragma once\nuint32 ticks() { return 0; }\n', encoding='utf-8')
+        (self.work / 'main.em').write_text('extern uint32 ticks();\n#include "part.em"\n' + call, encoding='utf-8')
+        for mode in MODES:
+            with self.subTest(include=True, mode=mode):
+                self.lint(*mode, 'main.em')
+
+    def test_repeated_uninitialized_global(self):
+        (self.work / 'main.em').write_text('#include "part.em"\n' * 2, encoding='utf-8')
+        part = self.work / 'part.em'
+        for header, name in (('int32 counter;', 'counter'), ('std::vector<int32> items;', 'items'),
+                             ('namespace util {\n  int32 counter;\n}', 'counter'),
+                             ('struct S { int32 x; };', "struct/class 'S'"), ('class C {\n  int32 x;\n};', "struct/class 'C'"),
+                             ('enum E { A, B };', "struct/class 'E'")):
+            line = 2 if 'namespace' in header else 1
+            for mode in MODES:
+                with self.subTest(header=header, mode=mode):
+                    part.write_text(header + '\n', encoding='utf-8')
+                    finding, = self.lint(*mode, 'main.em', error='redeclared')['findings']
+                    self.assertEqual((finding['file'], finding['line'], finding['message']),
+                                     ('part.em', line, f'redefinition of {name} (first declared at part.em:{line})'))
+                    part.write_text('#pragma once\n' + header + '\n', encoding='utf-8')
+                    self.lint(*mode, 'main.em')
+        for header in ('extern int32 counter;', 'struct S;', 'typedef int32 Count;',
+                       'using Count = int32;', 'void f(int32 n);'):
+            for mode in MODES:
+                with self.subTest(header=header, mode=mode):
+                    part.write_text(header + '\n', encoding='utf-8')
+                    self.assertEqual(self.lint(*mode, 'main.em')['findings'], [])
+        # Copies in different namespaces are different variables and types.
+        for header in ('int32 x;', 'struct S { int32 x; };'):
+            part.write_text(header + '\n', encoding='utf-8')
+            for main in ('namespace A {\n#include "part.em"\n}\nnamespace B {\n#include "part.em"\n}\n',
+                         '#include "part.em"\nnamespace B {\n#include "part.em"\n}\n',
+                         'namespace A {\nnamespace B {\n#include "part.em"\n}\n}\nnamespace B {\n#include "part.em"\n}\n'):
+                (self.work / 'main.em').write_text(main, encoding='utf-8')
+                for mode in MODES:
+                    with self.subTest(header=header, main=main, mode=mode):
+                        self.lint(*mode, 'main.em')
+            (self.work / 'main.em').write_text('namespace A {\n#include "part.em"\n#include "part.em"\n}\n', encoding='utf-8')
+            with self.subTest(header=header, same_namespace=True):
+                self.lint('main.em', error='redeclared')
+
+    def test_unsupported_literal_prefixes(self):
+        for literal in ('u8"a"', 'U"a"', "u'a'", 'u8R"(a)"', 'UR"(a)"'):
+            prefix = literal[:literal.index(literal[-1])]
+            source = 'void f(){auto s=' + literal + ';}'
+            for mode in MODES:
+                with self.subTest(literal=literal, mode=mode):
+                    report = self.lint(*mode, source=source, error='stmt')
+                    self.assertEqual(len(report['diagnostics']), 1, report['diagnostics'])
+                    self.assertIn(f'`{prefix}`', report['findings'][0]['message'])
+                    self.assertIn('prefix is not supported', report['findings'][0]['message'])
+        for mode in MODES:
+            self.lint(*mode, source='void f(){auto s=L"a"; auto r=LR"(a)"; auto q=R"(a)"; auto c=L\'a\';}')
+            self.lint(*mode, source='#define u "pre"\nvoid f(){ std::string s = u"a"; }')
+        finding, = self.lint('--deep', '--skip', 'stmt', source='void f(){auto s=U"a";}', error='undeclared')['findings']
+        self.assertEqual(finding['message'], "undefined symbol 'U'")
+        finding, = self.lint('--deep', source='void f(){auto s=UTF"a";}', error='undeclared')['findings']
+        self.assertEqual(finding['message'], "undefined symbol 'UTF'")
 
     def test_unknown_name_is_advisory_unless_selected(self):
         source = "void demo() { chart_hook(); }\n"

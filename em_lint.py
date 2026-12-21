@@ -24,6 +24,7 @@ PRAGMA_ONCE = re.compile(r"^\s*#\s*pragma\s+once\b")
 RAW_PREFIXES = ("R", "LR", "uR", "UR", "u8R")
 # Enma has no u, U or u8 literals: U"a" is the name U followed by a string.
 LITERAL_PREFIXES = ("L", *RAW_PREFIXES)
+UNSUPPORTED_PREFIXES = frozenset(("u", "U", "u8", "uR", "UR", "u8R"))
 
 class StripError(ValueError):
     """Text the lexer will not guess about: an unterminated literal or comment, a continued // comment."""
@@ -148,7 +149,10 @@ HOST_NAMES = frozenset((
     'copy_from_clipboard',
     'copy_texture',
     'copy_to_clipboard',
+    'cpu_active',
     'cpu_brand',
+    'cpu_create',
+    'cpu_create_process',
     'cpu_vendor',
     'create_bitmap',
     'create_blend_state',
@@ -360,6 +364,7 @@ HOST_NAMES = frozenset((
     'println',
     'proc_t',
     'process_name',
+    'prot_or',
     'rdtsc',
     'readback_buffer_async',
     'readback_cancel',
@@ -420,6 +425,7 @@ HOST_NAMES = frozenset((
     'year',
     'yield_cpu',
     'zydis_builder_build',
+    'zydis_encode',
     'zydis_mnemonic_from_string',
     'zydis_register_from_string',
 ))
@@ -1280,9 +1286,9 @@ class LintInputError(ValueError):
 
 
 class Finding:
-    def __init__(self, rule, file, line, message, *, offsets=()):
+    def __init__(self, rule, file, line, message, *, offsets=(), advisory=False):
         self.rule, self.file, self.line, self.message = rule, file, line, message
-        self.offsets = offsets
+        self.offsets, self.advisory = offsets, advisory
 
     def __str__(self):
         return f"{self.file}:{self.line}: {self.rule}: {self.message}"
@@ -1830,23 +1836,402 @@ def rule_separator(unit, state):
     return out
 
 
+# A body-less function declaration at file scope: `[extern] uint32 ticks();`, `uint32 ticks(int32, std::string);`.
+PROTOTYPE = re.compile(r"(?:extern\s+)?" + _DECL_PAIR + r"\((?P<params>[^(){};]*)\)\s*")
+UNNAMED_PARAM = re.compile(r"\s*(?:const\s+)?(?P<type>[A-Za-z_][\w:]*)(?:\s*<[^;{}()]*>)?[\s*&]*")
+# Words after which a name starts an expression rather than being declared.
+EXPRESSION_WORDS = frozenset("return else do case throw defer co_return co_await co_yield new delete in and or not "
+                             "bitand bitor xor compl".split())
+UNEVALUATED = frozenset("decltype sizeof noexcept alignof typeid".split())
+CONTROL_WORDS = frozenset("if while switch for return".split())
+BODY_AFTER = re.compile(r"\s*(?:(?:const|noexcept|override|final|mutable)\b\s*)*(?:->[^{};=]*)?\{")
+AUTO_PARAM = re.compile(r"[(,]\s*(?:const\s+)?auto\b")
+SCOPE_NAMESPACE = re.compile(r"(?:^|[\s;])(inline\s+)?namespace(?:\s+([A-Za-z_][\w:]*))?\s*$")
+SCOPE_TYPE = re.compile(r"\b(?:struct|class|union|enum)\b")
+OPERAND_BEFORE = "=(,[{;}+-/%!~^|?:<>*&"
+# Words a plain call may follow: `return ticks()`, `else ticks();`, `a and ticks()`.
+CALL_AFTER_WORDS = frozenset("return else do case throw defer co_return co_await co_yield and or not".split())
+CAST = re.compile(r"\(\s*(?:const\s+)?[A-Za-z_][\w:]*[\s*&]*\)")
+OUT_OF_LINE = re.compile(r"(?<![\w:])[A-Za-z_]\w*\s*(?:<[^;{}()]*>)?\s*::\s*~?[A-Za-z_][\w:]*\s*\(")
+DLL_ATTRIBUTE = re.compile(r"(?:\[\[|,)\s*dll\s*\(")
+IF_CONSTEXPR = re.compile(r"\bif\s+constexpr\s*\(")
+
+
+def brace_scopes(text):
+    """[open, close, kind, name, parent] for every `{...}`. kind is namespace (name None when anonymous or inline),
+    type, enum or block."""
+    scopes, stack, last = [], [], 0
+    for m in re.finditer(r"[;{}]", text):
+        ch, i = m[0], m.start()
+        if ch == "{":
+            head = re.sub(r"(?m)^#.*$", "", text[last:i]).strip()
+            if ns := SCOPE_NAMESPACE.search(head):
+                kind, name = "namespace", None if ns[1] else ns[2]
+            elif SCOPE_TYPE.search(head) and "(" not in head and "=" not in head:
+                kind, name = "enum" if re.search(r"\benum\b", head) else "type", None
+            else:
+                kind, name = "block", None
+            scopes.append([i, len(text), kind, name, stack[-1] if stack else None])
+            stack.append(len(scopes) - 1)
+        elif ch == "}" and stack:
+            scopes[stack.pop()][1] = i
+        last = i + 1
+    return scopes
+
+
+def innermost(scopes, opens, offset):
+    k = bisect.bisect_left(opens, offset) - 1
+    while k >= 0 and scopes[k][1] < offset:
+        k = -1 if scopes[k][4] is None else scopes[k][4]
+    return k
+
+
+def word_before(text, i):
+    j = i
+    while j and (text[j - 1].isalnum() or text[j - 1] == "_"):
+        j -= 1
+    return text[j:i + 1], j
+
+
+def back_token(unit, at):
+    """Index of the last code character before `at`, skipping space and `#line` frames; -1 at the start."""
+    text, i = unit.text, at - 1
+    while i >= 0:
+        if text[i].isspace():
+            i -= 1
+        elif unit.lines[line := unit.line_of(i)].startswith("#"):
+            i = unit.starts[line] - 1
+        else:
+            break
+    return i
+
+
+def is_word(text, i):
+    return i >= 0 and (text[i].isalnum() or text[i] == "_")
+
+
+def statement_openers(text, start):
+    """(statement start, unclosed `(` and `[` offsets innermost first) around `start`. Any brace or `;` outside
+    brackets ends the scan, so a statement after a block or a lambda body starts there."""
+    openers, depth, i = [], 0, start - 1
+    while i >= 0:
+        ch = text[i]
+        if ch in ")]":
+            depth += 1
+        elif ch in "([":
+            if depth:
+                depth -= 1
+            else:
+                openers.append(i)
+        elif ch in ";{}" and not depth:
+            break
+        i -= 1
+    return i + 1, openers
+
+
+def top_level_assign(text, begin, end):
+    depth = 0
+    for i in range(begin, end):
+        ch = text[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "=" and not depth and text[i - 1] not in "=!<>" and text[i + 1:i + 2] != "=":
+            return True
+    return False
+
+
+def declares_before(unit, j, types):
+    """Whether the word ending at `j` is declared here (`S s(`, `auto (`) rather than called (`run(`)."""
+    text = unit.text
+    word, w = word_before(text, j)
+    if word in types or word in KEYWORDS and word not in CONTROL_WORDS:
+        return True
+    k = back_token(unit, w)
+    return (is_word(text, k) and word_before(text, k)[0] not in EXPRESSION_WORDS) or (k >= 0 and text[k] in "*&>"
+                                                                                    and text[k - 1:k + 1] != "->")
+
+
+def plain_call(unit, start, end, scopes, opens, types):
+    """Whether an occurrence of a prototyped name is an evaluated plain call `name(...)`: after `;` or a brace in a
+    body, `(`, `[`, an argument `,`, `=`, `!`, `?`, `:`, `return`, a control head, a cast or an operator after a
+    value, outside parameter lists, declarations and unevaluated operands. Anything else - a declaration, an address,
+    a member, a qualified name, a definition - is not, and drops the name."""
+    text = unit.text
+    after = skip_space(text, end, len(text))
+    if text[after:after + 1] != "(" or BODY_AFTER.match(text, matching_bracket(text, after, "(", ")") + 1):
+        return False
+    k = innermost(scopes, opens, start)
+    kind = scopes[k][2] if k >= 0 else "file"
+    begin, openers = statement_openers(text, start)
+    if kind == "enum" or kind != "block" and not top_level_assign(text, begin, openers[-1] if openers else start):
+        return False  # outside a body only an initializer is evaluated
+    for p in openers:
+        if text[p] == "[":
+            close = skip_space(text, matching_bracket(text, p, "[", "]") + 1, len(text))
+            if text[close:close + 1] in ("(", "{"):
+                return False  # a lambda capture
+            continue
+        j = back_token(unit, p)
+        word = word_before(text, j)[0] if is_word(text, j) else ""
+        if word in UNEVALUATED or (word not in CONTROL_WORDS and BODY_AFTER.match(
+                text, matching_bracket(text, p, "(", ")") + 1)):
+            return False  # a parameter list, a member init list, an unevaluated operand
+        if word and declares_before(unit, j, types):
+            return False
+        if not word and j >= 0 and text[j] not in OPERAND_BEFORE + ")]":
+            return False
+    i = back_token(unit, start)
+    while i >= 0:
+        ch = text[i]
+        if ch == "." or text[i - 1:i + 1] in ("::", "->"):
+            return False
+        if ch in ";{}":
+            return kind == "block"
+        if ch in "([=!?:+-/%^|~":
+            return True
+        if ch == ",":
+            return bool(openers)  # a top-level comma separates declarators
+        if is_word(text, i):
+            return word_before(text, i)[0] in CALL_AFTER_WORDS
+        if ch == ")":
+            q, depth = i, 0
+            while q >= 0:
+                depth += (text[q] == ")") - (text[q] == "(")
+                if depth == 0:
+                    break
+                q -= 1
+            j = back_token(unit, q)
+            if is_word(text, j):
+                return word_before(text, j)[0] in ("if", "while", "for", "switch")
+            if q < 0 or not CAST.fullmatch(text, q, i + 1):
+                return False
+            i = j
+            continue
+        if ch not in "*&<>":
+            return False
+        run = i
+        while run > 0 and text[run - 1] == ch:
+            run -= 1
+        if i - run == 1 and ch in "&<":
+            return True  # &&, <<
+        j = back_token(unit, run)
+        if text[j:j + 1] in (")", "]") or (is_word(text, j) and word_before(text, j)[0][0].isdigit()):
+            return i == run or ch in "*&"  # a binary operator after a value; `>>` may close a template
+        if ch in "<>" or text[j:j + 1] == ">":
+            return False  # `std::vector<S> *ticks(`, a template argument list
+        if is_word(text, j):
+            return word_before(text, j)[0] in CALL_AFTER_WORDS  # `S* ticks(` declares
+        i = j  # a unary `*` or `&`: place what it follows
+    return False
+
+
+def generic_bodies(unit):
+    """(open, close, name, head) of template and `auto`-parameter function bodies at any depth; head is the offset of
+    the function name. A class template is one span named None: its methods are reached through member calls."""
+    text, bodies = unit.text, {}
+    for m in re.finditer(r"\btemplate\s*<", text):
+        depth, i = 1, m.end()
+        while i < len(text) and depth:
+            depth += (text[i] == "<") - (text[i] == ">")
+            i += 1
+        params, j = 0, i
+        while j < len(text) and (params or text[j] not in "{;"):
+            params += (text[j] == "(") - (text[j] == ")")
+            j += 1
+        if j >= len(text) or text[j] != "{":
+            continue
+        head, close = text[i:j], matching_bracket(text, j, "{", "}")
+        call = re.search(r"([A-Za-z_]\w*)\s*\(", head)
+        if call and not SCOPE_TYPE.search(head[:call.start()]):
+            bodies[j] = (j, close, call[1], i + call.start(1))
+        else:
+            bodies[j] = (j, close, None, None)
+    for m in AUTO_PARAM.finditer(text):
+        p = m.start()
+        if text[p] != "(":
+            depth = 0
+            while p >= 0 and (depth or text[p] != "("):
+                depth += (text[p] == ")") - (text[p] == "(") if text[p] in "()" else 0
+                p -= 1
+            if p < 0:
+                continue
+        body = BODY_AFTER.match(text, matching_bracket(text, p, "(", ")") + 1)
+        j = back_token(unit, p)
+        # A generic lambda is compiled where it is written, so only a named function counts.
+        if body and is_word(text, j):
+            word, w = word_before(text, j)
+            bodies.setdefault(body.end() - 1, (body.end() - 1, matching_bracket(text, body.end() - 1, "{", "}"), word, w))
+    return list(bodies.values())
+
+
+def called_bodies(unit, bodies):
+    """Indexes of the generic bodies some code outside every uncalled one calls, and the names that are ambiguous:
+    used other than as one generic definition and plain `name(` calls (a method call, another definition, a
+    prototype). Uses inside a body with an ambiguous name cannot be placed."""
+    text, heads, calls, ambiguous = unit.text, {}, {}, set()
+    for k, (_, _, name, head) in enumerate(bodies):
+        if name:
+            heads.setdefault(name, []).append((k, head))
+    for name, defined in heads.items():
+        if len(defined) > 1:
+            ambiguous.add(name)
+            continue
+        found = []
+        for m in re.finditer(r"(?<!\w)" + name + r"(?!\w)", text):
+            s = m.start()
+            if s == defined[0][1]:
+                continue
+            i = back_token(unit, s)
+            plain = re.compile(r"\s*(?:<[^;{}()]*>)?\s*\(").match(text, m.end())
+            if (not plain or (i >= 0 and text[i] in ".:>" and text[i - 1:i + 1] != ">>")
+                    or (is_word(text, i) and word_before(text, i)[0] not in EXPRESSION_WORDS)
+                    or BODY_AFTER.match(text, matching_bracket(text, plain.end() - 1, "(", ")") + 1)):
+                ambiguous.add(name)
+                break
+            found.append(s)
+        calls[name] = found
+    called, changed = set(), True
+    while changed:
+        changed = False
+        for name, defined in heads.items():
+            k = defined[0][0]
+            if name in ambiguous or k in called:
+                continue
+            if any(not any(x <= s <= y for j, (x, y, _, _) in enumerate(bodies) if j not in called)
+                   for s in calls[name]):
+                called.add(k)
+                changed = True
+    return called, ambiguous
+
+
+def prototype_heads(unit):
+    """(name offset, PROTOTYPE match, attribute lines) of each file-scope prototype. unit.text blanks attributes, so the
+    source is searched, including the lines above the head."""
+    end = 0
+    for offset, statement in unit.statements():
+        head = statement.lstrip()
+        start, previous, end = offset + len(statement) - len(head), end, offset + len(statement)
+        if m := PROTOTYPE.fullmatch(head):
+            yield start + m.start('name'), m, '\n'.join(
+                line for line in unit.source_text[previous:end].split('\n')
+                if '[[' in line and not line.lstrip().startswith('#'))
+
+
+def head_is_extern(m):
+    return m.string[m.start():m.start('type')].lstrip().startswith('extern')
+
+
+def dll_attribute(attributes):
+    """Whether `dll(...)` is one of the attributes of a `[[...]]` list: right after `[[` or a `,` of the list, not
+    inside a string or another attribute's arguments."""
+    text, depth = mask_literals(attributes), 0
+    for i, ch in enumerate(text):
+        depth += (ch == "(") - (ch == ")")
+        if not depth and ch in "[," and DLL_ATTRIBUTE.match(text, i - (ch == "[")):
+            return True
+    return False
+
+
+def constexpr_spans(text):
+    """(start, end) of each `if constexpr` statement with its else branches: the compiler discards one of them."""
+    spans = []
+    for m in IF_CONSTEXPR.finditer(text):
+        i = matching_bracket(text, m.end() - 1, "(", ")") + 1
+        while True:
+            i = skip_space(text, i, len(text))
+            if text[i:i + 1] == "{":
+                i = matching_bracket(text, i, "{", "}") + 1
+            else:
+                depth = 0  # an unbraced branch ends at its `;` or the enclosing block's `}`
+                while i < len(text) and depth >= 0 and not (text[i] == ";" and not depth):
+                    depth += (text[i] in "([{") - (text[i] in ")]}")
+                    i += 1
+                i += 1
+            after = skip_space(text, i, len(text))
+            if not re.match(r"else\b", text[after:after + 5]):
+                break
+            i = after + 4
+        spans.append((m.start(), i))
+    return spans
+
+
+def prototype_calls(unit, state):
+    """(name, offset) of each evaluated call of a function whose only file-scope declarations are prototypes. The name
+    counts only when every other occurrence is a plain call (plain_call), there is no out-of-line `X::f() { }` body or
+    `decltype`, and each call inside a template or `auto`-parameter function is reached by plain calls. Anything
+    else - a declaration, a definition, an address, a member, a macro, an attribute - drops the name."""
+    api, heads, dropped = state["api"], {}, set(state.get("macros", ()))
+    types = None
+    for at, m, attributes in prototype_heads(unit):
+        if m['type'] in NOT_A_TYPE or m['name'] in KEYWORDS or m['name'] in api:
+            continue
+        if types is None:
+            types = semantic_types(unit) | {"auto"}
+        params = m['params'].strip()
+        # A parameter is a declaration or a bare type, never a value: `S s(x);` constructs a variable.
+        typed = params in ('', 'void') or all(
+            PARAM_DECL.match(part) or ((bare := UNNAMED_PARAM.fullmatch(part))
+                                       and (bare['type'] in types or bare['type'].startswith('std::')))
+            for part in split_params(params))
+        if not typed or attributes:
+            dropped.add(m['name'])
+        heads[at] = m['name']
+    names = set(heads.values()) - dropped
+    text = unit.text
+    # An out-of-line body resolves names in a scope this cannot see; decltype names calls it never evaluates.
+    if not names or re.search(r"\bdecltype\b", text) or any(
+            BODY_AFTER.match(text, matching_bracket(text, m.end() - 1, "(", ")") + 1) for m in OUT_OF_LINE.finditer(text)):
+        return []
+    scopes = brace_scopes(text)
+    opens = [s[0] for s in scopes]
+    discarded = constexpr_spans(text)
+    uses = []
+    for m in re.finditer(r"(?<!\w)(?:" + "|".join(sorted(names)) + r")(?!\w)", text):
+        name, start = m[0], m.start()
+        if start in heads or name in dropped:
+            continue
+        if (not unit.lines[unit.line_of(start)].startswith('#') and not any(a <= start < b for a, b in discarded)
+                and plain_call(unit, start, m.end(), scopes, opens, types)):
+            uses.append((name, start))
+        else:
+            dropped.add(name)
+    uses = [(name, start) for name, start in uses if name not in dropped]
+    if not uses:
+        return []
+    bodies = generic_bodies(unit)
+    if bodies and re.search(r"\b(?:sizeof|alignof|typeid)\b|\bnoexcept\s*\(", text):
+        return []  # a generic call in an unevaluated operand is not an instantiation
+    called, ambiguous = called_bodies(unit, bodies) if bodies else (set(), set())
+    out = []
+    for name, start in uses:
+        around = [(k, body) for k, body in enumerate(bodies) if body[0] <= start <= body[1]]
+        if any(body[2] is None or body[2] in ambiguous for _, body in around):
+            dropped.add(name)
+        if name not in dropped and all(k in called for k, _ in around):
+            out.append((name, start))
+    return [(name, start) for name, start in out if name not in dropped]
+
+
 def rule_undeclared(unit, state):
     """Check calls, UPPER_SNAKE names and bare address arguments, not arbitrary lower-case variables. This rule checks
     closure-wide name presence, not scope, target kind (function vs. data), or callback signature."""
     if not state["api"] or state.get("bundle_errors"):
         return []  # Without the host catalog or the full include closure, a missing name proves nothing.
     known = state["known"] | state["api"]
-    # These prefixes are not part of the shared local-declaration grammar.
-    prototypes = re.compile(r'extern\s+' + _DECL_PAIR + r'(?=\()')
-    # A prototype in a namespace or a body is not visible to the rest of the file.
-    known.update(decl['name'] for _, statement in unit.statements()
-                 if (decl := prototypes.match(statement.lstrip())))
+    # A `[[dll(...)]]` extern is bound by the host. Any other extern stays unknown, exactly as in 0.1.x, and
+    # prototype_calls adds the calls this misses.
+    known.update(m['name'] for _, m, attributes in prototype_heads(unit)
+                 if dll_attribute(attributes) and head_is_extern(m))
     method_heads = {decl.start('name') for decl in ACCESS_METHOD.finditer(unit.text)}
     seen = {}
 
     def report(i, name, is_call, start):
         if name in KEYWORDS or name in known or start in method_heads or unit.lines[i].startswith("#"):
             return
+        # Literal masking glues `U"a"` into U000; name only what was written.
+        name = next((name[:k] for k in range(1, len(name)) if unit.in_literal(start + k)), name)
         file, at = unit.at(i)
         key = file, at, name
         if key not in seen:
@@ -1863,6 +2248,12 @@ def rule_undeclared(unit, state):
                 report(i, name, is_call, unit.starts[i] + offset)
     for m in ADDRESS_ARG.finditer(unit.text):
         report(unit.line_of(m.start(1)), m.group(1), False, m.start(1))
+    for name, start in prototype_calls(unit, state):
+        file, at = unit.at(unit.line_of(start))
+        what = f"function '{name}' is declared but never defined"
+        # Always a warning: the host may register a native the inventory lacks. A 0.1.x finding on the line wins.
+        seen.setdefault((file, at, name), Finding("undeclared", file, at, what, offsets=[], advisory=True)
+                        ).offsets.append(start)
     return list(seen.values())
 
 
@@ -2046,7 +2437,17 @@ def rule_redeclared(unit, state):
     already declared at ... with the same parameter types"), or two consts / types / globals of one name ("redefinition
     of a constant"). An overload differs in its parameter types and does
     not count; templates are skipped, since telling two instantiations apart needs a compiler."""
-    out, seen = [], {}
+    out, seen, plain = [], {}, {}
+    for offset, head, path in namespace_statements(unit.text):
+        name = uninitialized_variable(head)
+        if not name and (body := DEFINED_TYPE.match(head)) and head.endswith("}"):
+            name = f"struct/class '{body[1]}'"
+        if name:
+            index = unit.line_of(offset)
+            file, at = unit.at(index)
+            # Only a second expansion of one source line (an unguarded include) into the same namespace.
+            if plain.setdefault((file, at, name, path), index) != index:
+                out.append(Finding("redeclared", file, at, f"redefinition of {name} (first declared at {file}:{at})"))
     for offset, text in unit.statements():
         head = text.lstrip()
         if head.startswith("template"):
@@ -2078,6 +2479,31 @@ def rule_redeclared(unit, state):
     return out
 
 
+NAMESPACE_BODY = re.compile(r"namespace\s+([A-Za-z_][\w:]*)\s*\{")
+DEFINED_TYPE = re.compile(r"(?:struct|class|enum(?:\s+class|\s+struct)?)\s+([A-Za-z_]\w*)[^;{}()=]*\{")
+
+
+def namespace_statements(text, base=0, path=()):
+    """(offset, head, namespace path) of every file-scope and named-namespace statement. Anonymous and inline
+    namespaces are not entered."""
+    for offset, statement in split_statements(text):
+        head = statement.lstrip()
+        start = base + offset + len(statement) - len(head)
+        body = NAMESPACE_BODY.match(head)
+        if body and head.endswith("}"):
+            yield from namespace_statements(head[body.end():-1], start + body.end(), path + tuple(body[1].split("::")))
+        elif head and not head.startswith("#"):
+            yield start, head, path
+
+
+def uninitialized_variable(head):
+    """The name a statement like `int32 counter` or `std::vector<int32> items` declares without an initializer."""
+    m = DECL.match(head + ";")
+    if m and m.end() == len(head) and first_word(head) not in NOT_A_VARIABLE and m.group(1) not in KEYWORDS:
+        return m.group(1)
+    return None
+
+
 def match_paren(text):
     depth = 1
     for i, ch in enumerate(text):
@@ -2105,9 +2531,38 @@ TYPE_DEFINITION = re.compile(r"\b(?:struct|class)\s+([A-Za-z_]\w*)\s*(?::(?!:)[^
 TYPE_TAIL = re.compile(r"\s*(?:#line\b[^\n]*\s*)*")
 AFTER_TYPE = re.compile(r"(?:(?:const|volatile)\s+)*" + _DECL_PAIR + r"(?=[(;,\[\{]|=(?!=))")
 DECL_START = frozenset('struct class enum namespace template using typedef void return if for while'.split())
+NOT_A_VARIABLE = DECL_START | NOT_A_STATEMENT_HEAD | {"extern", "const", "constexpr", "friend", "import", "export"}
 WORD_OPERATORS = frozenset('and or not bitand bitor xor compl and_eq or_eq xor_eq not_eq'.split())
 PREFIX_WORDS = WORD_OPERATORS | {'sizeof', 'alignof', 'new', 'delete'}
 LITERAL_START = re.compile(r'''\s*L?R?["']''')
+MEMBER_CHAIN = re.compile(r'(?:\.|->)\s*[A-Za-z_]\w*\s*\(')
+# `S t(1)`, `int32 k[2]`, `std::vector<S> v(3)`: a declarator, which a `.a()` line cannot continue.
+DECLARATOR_HEAD = re.compile(r'(?:const\s+)?[A-Za-z_][\w:]*(?:\s*<[^;{}()]*>)?[\s*&]+[A-Za-z_]\w*\s*[(\[]')
+PLAIN_CALL = re.compile(r'[A-Za-z_][\w:]*\s*(?:<[^;{}()]*>)?\s*[(\[]')
+
+
+def chain_operand(line):
+    """Whether a `.name(` line can continue this one: the last statement on it is an expression ending in a call or
+    subscript - an assignment, a `return`, a member access, a plain call, or a chain line itself. A top-level comma
+    (`S a = n(), b(1)`) may separate declarators, so it never qualifies."""
+    tail = re.split(r'[;{}]', line)[-1].strip()
+    if not tail.endswith((')', ']')):
+        return False
+    depth, expression = 0, False
+    for i, ch in enumerate(tail):
+        if ch in '([{':
+            depth += 1
+        elif ch in ')]}':
+            depth -= 1
+        elif depth == 0 and ch == ',':
+            return False
+        elif depth == 0 and ((ch == '=' and tail[i - 1:i] not in ('=', '!', '<', '>') and tail[i + 1:i + 2] != '=')
+                             or (ch == '.' and not tail[i - 1:i].isdigit()) or tail[i:i + 2] == '->'):
+            expression = True
+    if MEMBER_CHAIN.match(tail) or first_word(tail) == 'return':
+        return True
+    return not DECLARATOR_HEAD.match(tail) and (expression or bool(PLAIN_CALL.match(tail)))
+DESIGNATOR = re.compile(r'\.\s*[A-Za-z_]\w*\s*=(?!=)')
 
 
 def type_semicolons(unit):
@@ -2142,8 +2597,53 @@ def brace_statement(here):
             and (last := re.search(r'\b\w+$', line)) and last[0] not in PREFIX_WORDS)
 
 
+def unsupported_prefixes(unit, state):
+    """Offset -> (prefix, quote) for each literal written with a u, U or u8 prefix. After `#define u "pre"` the
+    compiler reads u"a" as the macro and a string, so a macro name is never a prefix."""
+    text, out, macros = unit.source_text, {}, state.get("macros", frozenset())
+    for start in unit.literal_starts:
+        quote = start
+        while text[quote] not in "\"'":
+            quote += 1
+        word = quote
+        while word and (text[word - 1].isalnum() or text[word - 1] == "_"):
+            word -= 1
+        if (text[word:quote] in UNSUPPORTED_PREFIXES - macros
+                and not unit.lines[unit.line_of(word)].startswith("#")):
+            out[word] = text[word:quote], text[quote]
+    return out
+
+
+def literal_after(unit, a, b):
+    """'char' or 'string' when line b opens a literal after line a ends in a number, a name or a call. A literal
+    before it is concatenation and a parenthesized type before it a cast."""
+    (file, first), (other, last) = unit.at(a), unit.at(b)
+    if file != other or last - first != b - a:
+        return None  # not consecutive lines of one expansion
+    line, here = unit.src[b], unit.lines[a].rstrip()
+    start = unit.starts[b] + len(line) - len(line.lstrip())
+    index = bisect.bisect_left(unit.literal_starts, start)
+    end = unit.starts[a] + len(here) - 1
+    if (not LITERAL_START.match(line) or index == len(unit.literal_starts) or unit.literal_starts[index] != start
+            or unit.in_literal(end) or not (here[-1].isalnum() or here[-1] in "_)")):
+        return None
+    if here.endswith(")"):
+        depth, i = 0, len(here) - 1
+        while i >= 0:
+            depth += (here[i] == ")") - (here[i] == "(")
+            if not depth:
+                break
+            i -= 1
+        before = here[:max(i, 0)].rstrip()
+        if i < 0 or not before or not (before[-1].isalnum() or before[-1] == "_"):
+            return None
+    elif (last := re.search(r"\w+$", here)[0]) in PREFIX_WORDS or last in KEYWORDS - {"true", "false", "nullptr", "this"}:
+        return None
+    return "char" if line.lstrip().lstrip("LR")[:1] == "'" else "string"
+
+
 def rule_stmt(unit, state):
-    """Check type definitions and adjacent statements inside a body."""
+    """Check type definitions, adjacent statements inside a body and literal prefixes Enma does not have."""
     out = type_semicolons(unit)
     for rel in unit.files:
         idx = [i for i in unit.file_lines[rel] if unit.lines[i].strip() and not unit.lines[i].startswith("#")]
@@ -2151,13 +2651,11 @@ def rule_stmt(unit, state):
             here, nxt = unit.lines[a].strip(), unit.lines[b].strip()
             if here.endswith(CONTINUES):
                 continue
-            if nxt.startswith("...") or (nxt.startswith(CONTINUES[:-1]) and not nxt.startswith(".")):
+            if (nxt.startswith("...") or (nxt.startswith(CONTINUES[:-1]) and not nxt.startswith("."))
+                    or (MEMBER_CHAIN.match(nxt) and chain_operand(here))):
                 continue
+            got = None
             if unit.depth[a] == unit.depth[b]:
-                if here.endswith(')') and re.match(r'\.\s*\w+\s*\(', nxt):
-                    decl = STMT_DECL.match(here)
-                    if decl and here[decl.end()] == '=':
-                        continue  # Chained call in an initializer, not a missing separator.
                 if unit.depth[a] < 1 or line_delta(unit.lines[a]) != 0 or first_word(here) in NOT_A_STATEMENT_HEAD:
                     continue
                 if first_word(nxt) in NOT_A_STATEMENT_HEAD:
@@ -2169,14 +2667,27 @@ def rule_stmt(unit, state):
                     conversion = re.search(r'=\s*\(\s*(\w+)\s*\)$', here)
                     if conversion and conversion[1] in NUMERIC:
                         continue
+                got = literal_after(unit, a, b)
             elif (unit.depth[b] < 1 or unit.depth[a] + line_delta(here) != unit.depth[b]
                   or nxt.startswith('.') or first_word(nxt) in WORD_OPERATORS or not brace_statement(here)
                   or LITERAL_START.match(unit.src[b])):
                 continue
-            if not (nxt.startswith(".") or IDENT.match(nxt)):
+            if nxt.startswith("."):
+                got = "."
+            elif IDENT.match(nxt):
+                got = "identifier"
+            elif not got:
                 continue
-            got = "." if nxt.startswith(".") else "identifier"
-            out.append(Finding("stmt", rel, unit.at(b)[1], f"expected ; got {got}"))
+            # A designator after a missing comma, as in `{ .x=1 .y=2 }`.
+            what = "expected , got ." if DESIGNATOR.match(nxt) else f"expected ; got {got}"
+            out.append(Finding("stmt", rel, unit.at(b)[1], what))
+    reported = {(f.file, f.line) for f in out}
+    for offset, (prefix, quote) in unsupported_prefixes(unit, state).items():
+        file, line = unit.at(unit.line_of(offset))
+        if (file, line) not in reported:
+            reported.add((file, line))
+            kind = "string" if quote == '"' else "char"
+            out.append(Finding("stmt", file, line, f"`{prefix}` {kind} prefix is not supported; Enma accepts only L and R"))
     return out
 
 
@@ -2968,19 +3479,26 @@ def rule_call_type(unit, state):
 def inherited_names(unit):
     """Prove simple inherited field reads and nullary calls, not arbitrary uses of base-class words. Only public members
     of a public base count; private ones stay reported."""
-    declared, bases = {}, {}
+    declared, bases, templates = {}, {}, set()
     counts = Counter(TYPE_DEFINITION.findall(unit.text))
     for _, statement in unit.statements():
         head = statement.lstrip()
+        # A class template only ever serves as a base here, as `A<int32>`.
+        if template := TEMPLATE_HEAD.match(head):
+            head = head[template.end():].lstrip()
         kind = TYPE_BODY.match(head)
         if not kind or counts[kind[1]] != 1:
             continue
         names = declared.setdefault(kind[1], set())
+        if template:
+            templates.add(kind[1])
         public = first_word(head) == 'struct'
-        if ':' in kind[0]:
-            base = re.fullmatch(r'(public\s+)?([A-Za-z_]\w*)', kind[0].partition(':')[2][:-1].strip())
-            if base and (public or base[1]):
-                bases[kind[1]] = base[2]
+        if ':' in kind[0] and not template:
+            # A qualified base, or a template argument list of an unknown template, contributes no names.
+            for part in split_params(kind[0].partition(':')[2][:-1]):
+                base = re.fullmatch(r'(public\s+)?([A-Za-z_]\w*)(\s*<.*>)?', part.strip(), re.S)
+                if base and (public or base[1]) and bool(base[3]) == (base[2] in templates):
+                    bases.setdefault(kind[1], []).append(base[2])
         for _, part in split_statements(head[kind.end():-1]):
             part = part.lstrip()
             while access := ACCESS_LABEL.match(part):
@@ -2994,7 +3512,15 @@ def inherited_names(unit):
                     names.add((name, True))
             elif (field := PARAM_DECL.match(part)) and field['type'] in _calls_NUMERIC:
                 names.add((field['name'], False))
-    return {name: declared[base] for name, base in bases.items() if base in declared}
+
+    def public_names(kind, met):
+        names = set()
+        for base in bases.get(kind, ()):
+            if base in declared and base not in met:
+                met.add(base)
+                names |= declared[base] | public_names(base, met)
+        return names
+    return {kind: public_names(kind, {kind}) for kind in bases}
 
 
 def rule_member(unit, state):
@@ -3235,6 +3761,10 @@ def check(unit, state, rules):
         out.extend(rule(unit, state))
     if 'arity' in rules or 'member' in rules:
         out.extend(user_receiver_findings(unit, state, rules))
+    if 'stmt' in rules and 'undeclared' in rules:
+        # `stmt` already reports U"a" as an unsupported prefix; the name U is not a second error.
+        prefixed = unsupported_prefixes(unit, state)
+        out = [f for f in out if f.rule != 'undeclared' or not f.offsets or not set(f.offsets) <= prefixed.keys()]
     out.sort(key=lambda finding: (finding.file, finding.line, finding.rule, finding.message))
     return out
 
@@ -6270,13 +6800,13 @@ class _pps_session:
         return "".join(self.output), name, flags
 
 
-def _pp_source(bundle=None, entry=None, root=None, text=None, defines=(), *, warnings=None):
+def _pp_source(bundle=None, entry=None, root=None, text=None, defines=(), *, warnings=None, macros=None):
     """Return expanded source, entry name and include flags, even for a definitions-only unit."""
     if text is not None and bundle is not None:
         raise LintInputError("<input>", "text and bundle are mutually exclusive")
     if bundle is not None and entry is not None:
         raise LintInputError("<input>", "entry and bundle are mutually exclusive")
-    macros = _pps_seed(defines)
+    macros = _pps_seed(defines) if macros is None else macros
     if text is not None:
         if not isinstance(text, str):
             raise LintInputError("<text>", "text must be a string")
@@ -6408,8 +6938,8 @@ def _input_unit(raw, name, source):
 
 def build(bundle=None, entry=None, root=None, text=None, deep=False, defines=()):
     """Preprocess once for all checks; deep mode also exposes the expanded source."""
-    warnings = []
-    raw, name, flags = _pp_source(bundle, entry, root, text, defines, warnings=warnings)
+    warnings, macros = [], _pps_seed(defines)
+    raw, name, flags = _pp_source(bundle, entry, root, text, defines, warnings=warnings, macros=macros)
     if text is not None:
         source = str(entry) if entry is not None else "<text>"
     else:
@@ -6424,6 +6954,7 @@ def build(bundle=None, entry=None, root=None, text=None, deep=False, defines=())
         state["expanded"] = raw
     state["known"] = declared_names(unit)
     state["file_scope"] = file_scope(unit)
+    state["macros"] = frozenset(macros._defs)
     return unit, state
 
 
@@ -8935,7 +9466,8 @@ _RULE_DESCRIPTIONS = {
     "cycle": "report unresolved includes and include cycles",
     "balance": "find unbalanced braces, parentheses, and brackets",
     "separator": "find missing or empty separators and empty assignments",
-    "undeclared": "flag unknown names (strict with --deep or explicit selection; possible imports always advisory)",
+    "undeclared": ("flag unknown names (strict with --deep or explicit selection; possible imports and prototypes "
+                   "never defined always advisory)"),
     "order": "find names used too early inside same-file templates",
     "const-order": "find file-scope constants initialized before their dependencies",
     "redeclared": "find duplicate file-scope declarations and definitions",
@@ -9380,9 +9912,9 @@ def _cli_diagnostics(unit, findings, strict, *, records=None):
     uncertain = _cli_imported(unit, [f for f in findings if f.rule == "undeclared"]) if strict else set()
     blocking, warnings = [], []
     for finding in findings:
-        levels = (finding.rule in advisory_rules,)
+        levels = (finding.advisory or finding.rule in advisory_rules,)
         if uncertain and finding.rule == "undeclared":
-            levels = sorted({start in uncertain for start in finding.offsets})
+            levels = sorted({finding.advisory or start in uncertain for start in finding.offsets})
         for advisory in levels:
             if advisory:
                 warnings.append(str(finding))
