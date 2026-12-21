@@ -11,6 +11,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+FFI_NOTE = ("An ffi_gated fixture uses [[dll(...)]] and cannot be compiled without host FFI permission; the fixtures in "
+            "its compile_proof are control variants from the same test that compile or are rejected without it.")
 
 
 def readme(fixtures):
@@ -43,6 +45,14 @@ def self_tests(fixtures):
                          ast.literal_eval(source), args, (finding[0],) if finding else ())
 
 
+def ffi_gated(fixtures):
+    for entry in fixtures.entries.values():
+        if entry["ffi"]:
+            entry["ffi_gated"] = True
+            entry["compile_proof"] = [other["file"] for other in fixtures.entries.values()
+                                      if other["test"] == entry["test"] and not other["ffi"]]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out_dir", metavar="OUT_DIR", type=Path)
@@ -56,7 +66,8 @@ def main():
     from test_cli import FIXTURES
     readme(FIXTURES)
     self_tests(FIXTURES)
-    FIXTURES.write_manifest()
+    ffi_gated(FIXTURES)
+    FIXTURES.write_manifest([FFI_NOTE])
     counts = Counter(entry["expect"] for entry in FIXTURES.entries.values())
     print(f"{len(FIXTURES.entries)} fixtures: {counts['clean']} clean, "
           f"{counts['broken']} broken, {counts['problem']} problem")
