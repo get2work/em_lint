@@ -4,14 +4,127 @@
 
 ## Quick start
 
-The standalone [em_lint.py](em_lint.py) requires Python 3.10+ and uses only the standard library. There are no external dependencies.
-
-Pass your entry file to run the default checks. Deep analysis is opt-in, and the linter never executes EnmaScript.
+With Python 3.10+, all you need is [em_lint.py](em_lint.py). It uses only the standard library and never executes EnmaScript.
 
 ```console
 python em_lint.py main.em
-python em_lint.py --self-test
+python em_lint.py --deep main.em
 ```
+
+Both commands run the same checks, including function and API argument counts. Omit the entry file to lint `main.em` in the current directory.
+
+| Check or output | Default (auto) | `--deep` |
+| --- | --- | --- |
+| Inference, template instantiation, overload resolution | Warnings | Errors |
+| Unknown names | Warnings | Errors unless possibly imported |
+| Text diagnostics | Location, rule, message | Also severity and confidence |
+
+## For agents / CI
+
+Use strict checks and parse a single JSON object from stdout:
+
+```console
+python em_lint.py --deep --json main.em
+```
+
+| Exit | `status` | `complete` | Meaning |
+| --- | --- | --- | --- |
+| 0 | `complete` | `true` | No blocking findings. Warnings may remain. |
+| 1 | `findings` | `true` | Checks finished and found errors. |
+| 2 | `incomplete` | `false` | Invalid input or incomplete check. Read `problems`. |
+
+**`complete: true` includes exit 1.** Use the exit code or `status` to decide whether lint passed.
+
+Lint report fields:
+
+- `schema`: integer `1`. `status` and `complete` are described above.
+- `findings`: blocking errors, each with `rule`, `file`, `line` and `message`.
+- `warnings` and `problems`: arrays of strings. Warnings are advisory; problems prevent completion.
+- `diagnostics`: errors and warnings, each with `severity` (`error` or `warning`), `confidence` (`low`, `medium` or `high`), `rule`, `file`, `line` and `message`. A warning without a known location can have `null` for `file` and `line`. Confidence is a rule-based estimate, not a guarantee.
+- `rules` and `skipped_rules`: arrays of effective and skipped rule names. `files` and `lines` are counts; `ms` is elapsed time in milliseconds.
+- `analysis`: `performed` (boolean), `mode` (`auto` or `deep`), counts `inferred`, `instantiated`, `resolved` and `unresolved`, a `notice` string and optional `reasons` (strings). `performed` is false if no semantic rules were selected. `analysis` can be `null` on incomplete runs.
+
+## Command reference
+
+<!-- generated: help -->
+
+```text
+usage: em_lint.py [OPTIONS] [ENTRY.em | --bundle FILE | -]
+       em_lint.py --list-rules [--json] | --list-api [--json]
+       em_lint.py --version [--json] | --self-test
+
+Offline EnmaScript checks. Semantic checks run automatically as warnings.
+
+common:
+  ENTRY.em         entry file (default: ./main.em), or - for UTF-8 stdin
+  --deep           treat inference, template, overload and undeclared findings as errors
+                   (except possible imports); show severity and confidence
+  --json           write one JSON result with diagnostics to stdout
+  --quiet          hide all text summaries, keep findings and warnings
+
+input:
+  --bundle FILE    check a flattened bundle
+  --root DIR       fallback include root for disk entries
+  -D NAME[=VALUE]  define a macro (repeatable)
+  -E, --expand     preprocess only, with #line markers (accepts -D)
+
+rule selection:
+  --rules LIST     run only comma-separated rules; semantic rules imply --deep
+  --skip LIST      skip comma-separated rules
+  --allow NAME     allow a bare host symbol (repeatable)
+
+info:
+  --list-rules     list rules and descriptions
+  --list-api       list documented API arity checks (partial coverage)
+  --version        show the linter version
+  --self-test      run built-in smoke tests
+  -h, --help       show this help message and exit
+
+Examples:
+  python em_lint.py main.em
+  python em_lint.py --deep --json main.em
+
+Exit: 0 no blocking findings, 1 blocking findings, 2 invalid or incomplete.
+Warnings never block. Possible imports always warn.
+```
+
+<!-- /generated: help -->
+
+## Rules
+
+`--list-rules --json` lists each rule’s name, description, default and deep severity, whether it runs by default or only with `--deep`, and whether it applies to stdin and bundles.
+
+<!-- generated: rules -->
+
+| Rule | Default | `--deep` | Stdin / bundle | Description |
+| --- | --- | --- | --- | --- |
+| `pragma` | advisory | advisory | no | recommend #pragma once in included source files |
+| `cycle` | error | error | no | report unresolved includes and include cycles |
+| `balance` | error | error | yes | find unbalanced braces, parentheses, and brackets |
+| `separator` | error | error | yes | find missing or empty separators and empty assignments |
+| `undeclared` | advisory | error | yes | flag unknown names (strict with --deep or explicit selection; possible imports always advisory) |
+| `order` | error | error | yes | find names used too early inside same-file templates |
+| `const-order` | advisory | advisory | yes | find file-scope constants initialized before their dependencies |
+| `redeclared` | error | error | yes | find duplicate file-scope declarations and definitions |
+| `stmt` | error | error | yes | find statements that are missing a terminating semicolon |
+| `arity` | error | error | yes | find free-function calls with an impossible argument count |
+| `member` | error | error | yes | find members absent from a known struct or class |
+| `type-literal` | error | error | yes | find string and numeric literals used with incompatible types |
+| `type-order` | error | error | yes | find types used above their same-file declarations |
+| `delegate-ref` | advisory | advisory | yes | find unsafe floating-point reference parameters in delegates |
+| `tuple-param` | advisory | advisory | yes | find unsafe string or reference parameters in tuple-returning functions |
+| `scope` | error | error | yes | find same-scope redeclarations and uses of expired locals |
+| `return` | error | error | yes | find incompatible returns and proven non-void fallthrough |
+| `call-type` | error | error | yes | find calls whose known argument types match no overload |
+| `intrinsics` | error | error | yes | find evidence-backed invalid intrinsic call shapes |
+| `api-arity` | error | error | yes | find host API calls with an undocumented argument count |
+| `inference` | advisory | error | yes | check inferred types for incompatible uses |
+| `template` | advisory | error | yes | check supported template instantiations |
+| `overload` | advisory | error | yes | check calls against known overloads |
+
+<!-- /generated: rules -->
+
+## Worked example
 
 For example, this self-contained initializer is missing a comma:
 
@@ -30,16 +143,6 @@ main.em:4: separator: expected `,` before `{` - this sibling braced initializer 
 ```
 
 Add a comma after the `Settings / Paramètres` entry on line 3.
-
-## Useful commands
-
-```console
-python em_lint.py main.em --json
-python em_lint.py --rules separator,api-arity main.em
-python em_lint.py - < main.em
-```
-
-The last form uses POSIX-shell redirection; `-` reads one flattened script from stdin. Use `python em_lint.py -`, not `--bundle -`.
 
 ## API coverage
 
@@ -71,41 +174,45 @@ The inventory covers free functions, qualified names and methods, but it isn’t
 Both default lint and `--deep` expand macros, select active conditional branches, and honor include guards.
 
 ```console
-python em_lint.py --deep main.em
+python em_lint.py -DDEBUG=1 main.em
 python em_lint.py -DDEBUG=1 -E main.em
 ```
 
-`--deep` adds semantic checks for type inference, template instantiation, and overload resolution. When linting, `-D` implies `--deep`. Repeat `-D` to define more macros.
-
-`-E` only prints expanded source with `#line` markers. The second command defines `DEBUG` as `1` without running checks.
+`-D` defines a macro without changing strictness. Repeat it for more macros. The first command lints the active branch. `-E` only prints expanded source with `#line` markers, without running checks.
 
 Analysis is static and bounded. It instantiates supported function templates only for concrete calls it can resolve, not every possible type or runtime value. Unknown conversions and unsupported constructs may remain unresolved.
 
-`--deep --json` reports `inferred`, `instantiated`, `resolved`, and `unresolved` counts under `analysis`. A nonzero `unresolved` count alone does not cause a failing exit status.
+Both modes report semantic counts under `analysis` with `--json`. A nonzero `unresolved` count alone does not cause a failing exit status.
 
-## Command reference
-
-```text
-python em_lint.py [OPTIONS] [ENTRY]
-```
+## Input and rule selection
 
 - A relative `ENTRY` is looked up in the current working directory first. With `--root DIR`, a missing relative entry then falls back to `DIR`.
 - Quoted includes resolve beside the including file first, then from the fallback root: the entry directory by default, or `--root DIR` when supplied. Put `#pragma once` in included modules.
-- `--bundle FILE` and stdin (`-`) check already-flattened input. Both reject live includes and skip the closure-only `pragma` and `cycle` rules.
-- `--rules LIST` selects rules; `--skip LIST` removes rules. Both accept comma-separated names. `--list-rules` prints the available names.
+- `--root` changes lookup only. It does not restrict file access to that directory.
+- `--bundle FILE` and stdin (`-`) check already-flattened input. Both reject live includes and skip the closure-only `pragma` and `cycle` rules. Use `python em_lint.py -` for stdin, not `--bundle -`.
+- `--rules LIST` selects only the named rules; `--skip LIST` removes rules. Both accept comma-separated names. Selecting `inference`, `template` or `overload` explicitly implies `--deep` for the selected rules.
 - Repeat `--allow NAME` to permit extra bare host names. This doesn’t add a signature for `api-arity`.
-- `--quiet` hides the clean summary; `--json` emits machine-readable output; `--self-test` runs smoke checks.
 
 ## Warnings and exit status
 
-`pragma`, `const-order`, `delegate-ref`, and `tuple-param` give advice without failing lint. Review warnings on stderr in text mode or in the `warnings` array with `--json`.
+`pragma`, `const-order`, `delegate-ref` and `tuple-param` never block. Semantic warnings in auto mode do not replace blocking errors. `--deep` makes semantic findings and unknown names blocking (exit 1). Selecting `undeclared` explicitly also makes unknown names blocking. A name that might come from an unindexed import still produces a warning.
 
-Unknown external names also produce warnings in normal mode. Use `--rules undeclared` for stricter name checking.
-
-- `0`: Selected checks completed without blocking findings. Warnings may remain.
-- `1`: One or more checks reported errors.
-- `2`: Invalid input or an incomplete check, such as unreadable source, an invalid include, or an empty rule selection.
+Text mode sends warnings to stderr. `--quiet` hides all summaries but keeps findings and warnings. `--diagnostics` still shows severity and confidence without changing strictness. See [For agents / CI](#for-agents--ci) for exit codes and JSON fields.
 
 ## Scope
 
 Checks cover selected syntax, lexical scope, returns, free-call arity, and some EnmaScript and Perception API calls. Neither mode covers the full language or reproduces the compiler’s behavior. A clean result does not replace compiling and testing.
+
+## Tests
+
+CI runs the optional standard-library CLI tests in `tests/`. To run them locally from the standalone repository root:
+
+```console
+python -B -m unittest discover -s tests -p "test_*.py"
+```
+
+Run `python em_lint.py --self-test` for the built-in smoke checks. After changing help or rule metadata, run `python tests/sync_readme.py` to regenerate the marked sections above. `python tests/sync_readme.py --check` checks for drift without writing; CI runs it through the test suite.
+
+## License
+
+`em_lint` is licensed under the [MIT license](LICENSE).

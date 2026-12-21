@@ -1142,8 +1142,9 @@ SYNTAX_NUMBER_BODY = (rf"(?:0[xX](?:(?:{_HEX_DIGITS}(?:\.(?:{_HEX_DIGITS})?)?|\.
                       rf"0[bB]{_BIN_DIGITS}{_NUM_SUFFIX}|"
                       rf"(?:{_DEC_DIGITS}(?:\.(?:{_DEC_DIGITS})?)?|\.{_DEC_DIGITS})"
                       rf"(?:[eE][+-]?{_DEC_DIGITS})?{_NUM_SUFFIX})")
+# Keep adjacent `>` closers separate; unlike `>>`, `<<` cannot close or open two nested types.
 SYNTAX_TOKEN = re.compile(SYNTAX_NUMBER_BODY + r"|[A-Za-z_]\w*|"
-                          r"::|->|=>|==|!=|<=|>=|&&|\|\||[^\s]")
+                          r"::|->|=>|==|!=|<<=?|<=|>=|&&|\|\||[^\s]")
 SYNTAX_NUMBER = re.compile(SYNTAX_NUMBER_BODY + r"$")
 SYNTAX_NUMBER_TOKEN = re.compile(rf"(?<![\w'.]){SYNTAX_NUMBER_BODY}(?![\w'.])")
 EMPTY_ASSIGNMENT = re.compile(
@@ -1270,8 +1271,9 @@ class LintInputError(ValueError):
 
 
 class Finding:
-    def __init__(self, rule, file, line, message):
+    def __init__(self, rule, file, line, message, *, offsets=()):
         self.rule, self.file, self.line, self.message = rule, file, line, message
+        self.offsets = offsets
 
     def __str__(self):
         return f"{self.file}:{self.line}: {self.rule}: {self.message}"
@@ -1819,26 +1821,28 @@ def rule_undeclared(unit, state):
     if not state["api"] or state.get("bundle_errors"):
         return []  # Without the host catalog or the full include closure, a missing name proves nothing.
     known = state["known"] | state["api"]
-    out, seen = [], set()
+    seen = {}
 
-    def report(i, name, is_call):
+    def report(i, name, is_call, start):
         if name in KEYWORDS or name in known or unit.lines[i].startswith("#"):
             return
         file, at = unit.at(i)
-        if (file, at, name) not in seen:
-            seen.add((file, at, name))
+        key = file, at, name
+        if key not in seen:
             what = f"undefined function '{name}'" if is_call else f"undefined symbol '{name}'"
-            out.append(Finding("undeclared", file, at, what))
+            seen[key] = Finding("undeclared", file, at, what, offsets=[])
+        # Uses on one mapped line can fall on opposite sides of an import.
+        seen[key].offsets.append(start)
 
     for i, line in enumerate(unit.lines):
         if line.startswith("#"):
             continue
-        for name, _, is_call in uses(line, unit.src[i]):
+        for name, offset, is_call in uses(line, unit.src[i]):
             if is_call or UPPER.fullmatch(name):
-                report(i, name, is_call)
+                report(i, name, is_call, unit.starts[i] + offset)
     for m in ADDRESS_ARG.finditer(unit.text):
-        report(unit.line_of(m.start(1)), m.group(1), False)
-    return out
+        report(unit.line_of(m.start(1)), m.group(1), False, m.start(1))
+    return list(seen.values())
 
 
 def template_params(head):
@@ -2115,59 +2119,71 @@ def head_params(head):
 
 
 def outer_delimiters(text, start, stop):
-    """A comparison inside ()[]{} must never close or open an outer template."""
-    depth = 0
-    for i in range(start, stop):
-        ch = text[i]
-        if ch in OPEN:
-            depth += 1
-        elif ch in CLOSE:
-            depth = max(0, depth - 1)
-        elif not depth and ch in '<>,=':
-            yield i, ch
+    """Absolute offsets in the masked source. A nested expression cannot close an outer template."""
+    stack = []
+    middle = 0
+    for token in SYNTAX_TOKEN.finditer(text, start, stop):
+        op = token[0]
+        if op in OPEN:
+            stack.append(CLOSE[OPEN.index(op)])
+        elif stack:
+            if op == stack[-1]:
+                stack.pop()
+        elif op == '?':
+            # Only the middle operand admits an unparenthesized comma expression.
+            middle += 1
+        elif middle:
+            if op == ':':
+                middle -= 1
+        elif op in ('<', '>', ',', '='):
+            yield token.start(), op
 
 
-def param_spans(text, start, stop, angles=True):
+def _list_commas(text, start, stop, angles, *, call=False):
+    """Comma offsets and whether a tentative `<` crossed a default or the end of the list."""
+    commas, pending = [], []
+    ambiguous = False
+    for pos, op in outer_delimiters(text, start, stop):
+        if op == ',':
+            commas.append(pos)
+        elif angles and op == '<':
+            pending.append(len(commas))
+        elif pending and op == '>':
+            # Commit only this pair. In `a = x < 2, pair<T,U> b = ...` the inner comma stays hidden.
+            del commas[pending.pop():]
+        elif pending and op == '=' and not call:
+            pending.clear()
+            ambiguous = True
+    if call and pending:
+        # Keep the conservative lower bound for ambiguous calls such as `f(a < b, c)`.
+        del commas[pending[0]:]
+    return commas, ambiguous or bool(pending)
+
+
+def param_spans(text, start, stop, angles=True, *, call=False):
     """Comma-separated slices, including the final part even with an unmatched comparison."""
-    generic = 0
-    for i, ch in outer_delimiters(text, start, stop):
-        if angles and ch == '<':
-            generic += 1
-        elif angles and ch == '>':
-            generic = max(0, generic - 1)
-        elif ch == ',' and not generic:
+    if text.find(',', start, stop) >= 0:
+        commas, _ = _list_commas(text, start, stop, angles, call=call)
+        for i in commas:
             yield start, i
             start = i + 1
     yield start, stop
 
 
-def split_params(params, angles=True):
-    """Declarations nest <>; calls can also read them as comparisons."""
-    parts = (params[a:b] for a, b in param_spans(params, 0, len(params), angles))
+def split_params(params, angles=True, *, call=False):
+    """Declarations nest paired <>; calls can also read them as comparisons."""
+    parts = (params[a:b] for a, b in param_spans(params, 0, len(params), angles, call=call))
     return [p for p in parts if p.strip()]
 
 
 def ambiguous_defaults(defaults):
     """Unclosed `<` or a second default inside apparent angles, as in `a=x<2, bool b=x>2`."""
-    generic = 0
-    for _, ch in outer_delimiters(defaults, 0, len(defaults)):
-        if ch == '<':
-            generic += 1
-        elif ch == '>':
-            generic = max(0, generic - 1)
-        elif generic and ch == '=':
-            return True
-    return bool(generic)
+    return _list_commas(defaults, 0, len(defaults), True)[1]
 
 
 def arity_of(params):
     """(fewest, most) accepted arguments, with None for an unbounded maximum."""
-    head, _, defaults = params.partition("=")
-    if '<' in defaults and ambiguous_defaults(defaults):
-        # A comparison can swallow the rest of the list. Bound only the optional tail without <>.
-        parts = split_params(head)[:-1] + split_params("=" + defaults, angles=False)
-    else:
-        parts = split_params(params)
+    parts = split_params(params)
     minimum, variadic, optional = 0, False, False
     for part in parts:
         optional = optional or "=" in part
@@ -2184,19 +2200,20 @@ def count_args(text, angles):
     neither reading is safe alone: `f(a < b, c)` is two arguments and `f(std::map<int, int>())` is one, and a rule that
     picks one reading invents a false positive on the other. A finding needs both readings to disagree with the
     declaration."""
-    return sum(1 for _ in param_spans(text, 0, len(text), angles)) if text.strip() else 0
+    return sum(1 for _ in param_spans(text, 0, len(text), angles, call=True)) if text.strip() else 0
 
 
 def call_arity(args):
     """Bound the possible counts without guessing the size of a dependent expansion."""
     if "..." in args:
         # Count fixed arguments separately per reading: a comma in <Ts..., T> may hide the pack.
-        parts = split_params(args, angles=False)
+        parts = split_params(args, angles=False, call=True)
         fixed = sum(not part.rstrip().endswith("...") for part in parts)
         if fixed < len(parts):
-            nested = sum(not part.rstrip().endswith("...") for part in split_params(args))
+            nested = sum(not part.rstrip().endswith("...") for part in split_params(args, call=True))
             return min(fixed, nested), None
-    plain, angled = count_args(args, False), count_args(args, True)
+    plain = count_args(args, False)
+    angled = count_args(args, True) if '<' in args else plain
     return min(plain, angled), max(plain, angled)
 
 
@@ -6082,7 +6099,7 @@ def rule_cycle(unit, state):
 
 # ---- semantic model and analysis --------------------------------------------
 
-# ---- optional deep analysis: local declarations, scopes and call graph ----
+# ---- semantic analysis: local declarations, scopes and call graph ----
 
 @dataclass(frozen=True)
 class _DValue:
@@ -6131,6 +6148,7 @@ _DS_NAME = r'[A-Za-z_]\w*'
 _DS_LAST = re.compile(r'\b(' + _DS_NAME + r')\s*$')
 _DS_TYPE = re.compile(r'(const )?((?:std::)?\w+)(?:<(.*)>)?( const)?(\**)(&&?|)$')
 _DS_UNSAFE_BODY = re.compile(r'\b(?:requires|if\s+!?\s*const(?:expr|eval)|class|struct|enum|union)\b|=>|\]\s*(?:\{|mutable\b)')
+_DS_REF_LAMBDA = re.compile(r'\[\s*&\s*\]\s*\(\s*\)\s*\{')
 _DS_LAMBDA_EXPR = re.compile(r'\]\s*(?:\(|<\s*typename\b)')
 _DS_LAMBDA = re.compile(r'\[\s*\]\s*(?P<types><\s*typename\s+\w+\s*>)?\s*\((?P<args>[^(){};=]+)\)\s*'
                         r'(?:->\s*(?P<result>[^{};()]+))?\{(?P<body>\s*return\b\s*(?P<root>\w+)'
@@ -6138,6 +6156,7 @@ _DS_LAMBDA = re.compile(r'\[\s*\]\s*(?P<types><\s*typename\s+\w+\s*>)?\s*\((?P<a
 _DS_CONTROL = re.compile(r'(if|while|for|switch|catch)\s*\(')
 _DS_LABEL = re.compile(r'(?:case\s+(?:[+-]?\s*\d\w*|[\w:]+)|[A-Za-z_]\w*)\s*:(?!:)')
 _DS_MEMBER = re.compile(r'\s*(\.|->)\s*(' + _DS_NAME + r')')
+_DS_VECTOR = re.compile(r'std::vector<(' + _DS_NAME + r')>')
 _DS_OPERATOR = re.compile(r'\boperator\s*([+*/%&|^-])\s*$')
 _DS_BINARY = re.compile(r'(\w+(?:\.\d+)?)\s*([+*/%&|^-])\s*(\w+(?:\.\d+)?)')
 
@@ -6230,6 +6249,17 @@ def _ds_decl(text, aliases, known, unnamed=False):
         return '', ''
     kind = _ds_type(text[:name.start()], aliases, known)
     return kind, name[1]
+
+
+def _ds_opaque_name(text):
+    # A declarator can hide a known receiver even when we cannot verify its type.
+    if m := re.match(r'(?:\w+\s+)*decltype\s*\(', text):
+        close = matching_bracket(text, m.end() - 1, '(', ')')
+        text = 'decltype ' + text[close + 1:]
+    head = re.split(r'[=({\[]', text, maxsplit=1)[0]
+    head = re.sub(r'\b(?:static|extern|constexpr|const|volatile)\b', ' ', head).strip()
+    m = re.fullmatch(r'[\w:]+(?:\s*<[^;()]*>[\s*&]*|[\s*&]+)(' + _DS_NAME + r')', head)
+    return m[1] if m else ''
 
 
 def _ds_alias(text, aliases, known):
@@ -6478,6 +6508,7 @@ class _DSemantics:
         self.validation_types = {} if self.open_operators or '*' in self.operators else {
             k: fields for k, fields in self.structs.items() if k not in self.operators}
         self.blocked.update(self.known)
+        self.canonical = self.known.copy()
         self.known.update(k for k, v in self.aliases.items() if v)
         # Bare library names can coexist with local overloads of a different arity.
         collisions = self.api.intersection(self.functions)
@@ -6633,6 +6664,35 @@ class _DSemantics:
             return _DValue()
         return self.skip(pos, 'unmodelled member')
 
+    def expr_scope(self, source, env, aliases):
+        # Only source tokens see a shadowing alias. Already bound kinds (including
+        # vector elements) must keep their identity through inference and decltype.
+        shadowed = self.canonical.intersection(aliases)
+        if not shadowed:
+            return source, aliases
+        scope = aliases.copy()
+        for name in shadowed:
+            del scope[name]
+        try:
+            tokens, starts, _ = _dexpr_tokens(source)
+        except _dexpr_skip:
+            return '', scope
+        keys, parts, last = {}, [], 0
+        for i, at in enumerate(starts):
+            name = tokens[i]
+            if name not in shadowed or name in env or (i and tokens[i - 1] in ('.', '->', '::')):
+                continue
+            if name not in keys:
+                key = f'__deep_type_{i}'
+                while key in env or key in scope or key in self.known or key in source:
+                    key += '_'
+                keys[name] = key
+                scope[key] = aliases[name]
+            parts.extend((source[last:at], keys[name]))
+            last = at + len(name)
+        parts.append(source[last:])
+        return ''.join(parts), scope
+
     def expr(self, start, end, env, aliases, depth=0):
         """Reduce local calls and field reads in place of primary expressions, never their surrounding operators."""
         text = self.text
@@ -6695,17 +6755,37 @@ class _DSemantics:
                 else:
                     value = self.resolve(m.start(), name, tuple(args), explicit, template_id)
                 at = stop + 1
-            elif value is None or not _DS_MEMBER.match(text, at, end):
+            elif value is None:
                 continue
-            while member := _DS_MEMBER.match(text, at, end):
+            while True:
+                member = _DS_MEMBER.match(text, at, end)
+                if not member:
+                    # Only bridge a subscript when the next field needs our local struct table.
+                    opening = skip_space(text, at, end)
+                    if (opening == end or text[opening] != '[' or not (vector := _DS_VECTOR.fullmatch(value.kind))
+                            or vector[1] not in self.structs):
+                        break
+                    stop = matching_bracket(text, opening, '[', ']', end)
+                    self.work -= 1 + (stop - opening) // 128
+                    if self.work <= 0:
+                        return self.skip(opening, 'expression budget')
+                    if stop == end or not (member := _DS_MEMBER.match(text, stop + 1, end)):
+                        break
+                    index = self.expr(opening + 1, stop, env, aliases, depth + 1)
+                    value = _dexpr_member(value, '[]', (index,))
+                    if not value.kind:
+                        value = self.skip(opening, 'unknown vector index')
                 if value.kind.startswith('std::') and value.kind != 'std::nullptr_t':
                     break  # the expression parser knows prelude methods and subscripts
-                if member[2] in ('operator', 'template', 'to_bytes', 'from_bytes') or member[2].startswith('__'):
+                if (member[2] in ('operator', 'template', 'to_bytes', 'from_bytes') or member[2].startswith('__')
+                        or text.startswith('::', skip_space(text, member.end(), end), end)):
                     return self.skip(m.start(), 'special member')
                 if member[1] == '.' and text[member.start(1) - 1:member.start(1)] == '.':
                     break
                 value = self.member(member.start(2), value, member[1], member[2])
                 at = member.end()
+            if at == m.end():
+                continue
             if expr_env is env:
                 expr_env = env.copy()
             key = f'__deep_{m.start()}'
@@ -6720,6 +6800,7 @@ class _DSemantics:
             value = expr_env[rendered]
             return _DValue(value.kind, value.lvalue, value.const) if value.decl_ref else value
 
+        rendered, aliases = self.expr_scope(rendered, expr_env, aliases)
         external = False
 
         def resolve(name, args, explicit=()):
@@ -6778,9 +6859,23 @@ class _DSemantics:
             return
         self.emit(pos, 'inference', f'cannot assign `{rhs}` to `{name}` of type `{lhs}`')
 
-    def local_lambda(self, start, end, name, aliases, returns):
+    def local_lambda(self, start, end, name, env, aliases, returns):
+        if self.in_template:
+            return self.skip(start, 'unsupported local lambda')
+        if capture := _DS_REF_LAMBDA.match(self.text, start, end):
+            body = capture.end()
+            if matching_bracket(self.text, body - 1, '{', '}', end) != end - 1:
+                return self.skip(start, 'unsupported lambda initializer')
+            # A concrete [&] body sees the declaration scope, even if it is never called.
+            fn = _DFunction(name, (), (), 'auto', 0, body=self.raw[body:end - 1], offset=start)
+            self.starts[start] = body
+            self.body(_DMatch(fn, (), 'auto'), start, (env, aliases))
+            if (start, ()) not in self.results:
+                return _DValue()  # budget skip: never retry in the global scope
+            returns.extend(None for _ in re.finditer(r'\breturn\b', self.text[body:end - 1]))
+            return _DSLambda(fn=fn)
         m = _DS_LAMBDA.fullmatch(self.text, start, end)
-        if not m or self.in_template:
+        if not m:
             return self.skip(start, 'unsupported local lambda')
         prefix = 'template' + m['types'] + ' ' if m['types'] else ''
         head = prefix + (m['result'] or 'auto') + ' ' + name
@@ -6802,7 +6897,8 @@ class _DSemantics:
             return
         source = text[start:end].rstrip()
         if word_here(text, start, 'static_assert'):
-            ok = _deep_static_assert(self.raw[start:end], env, aliases, self.known,
+            assertion, types = self.expr_scope(self.raw[start:end], env, aliases)
+            ok = _deep_static_assert(assertion, env, types, self.known,
                                      constants=self.constants if env is self.globals else {})
             if ok is False:
                 self.emit(start, 'inference', 'static assertion failed')
@@ -6830,22 +6926,21 @@ class _DSemantics:
                     self.bare[name] = at
             returns.append((value, self.raw[at:end]))
             return
-        if not prefix and ',' in source:
-            pieces = _deep_split(source)
-            if pieces and len(pieces) > 1:
-                first = re.split(r'[=({\[]', pieces[0], maxsplit=1)[0].strip()
-                base, first_name = _ds_decl(first, aliases, self.known)
-                if first_name and base:
-                    shared = first[:-len(first_name)].rstrip(' *&\t\n') + ' '
-                    cursor = start
-                    for index, piece in enumerate(pieces):
-                        where = text.find(piece, cursor, end)
-                        if where < 0:
-                            self.skip(start, 'unmapped declaration')
-                            return
-                        cursor = where + len(piece)
-                        self.statement(where, cursor, env, aliases, returns, shared if index else ' ')
-                    return
+        pieces = (_deep_split(source) or ()) if not prefix and ',' in source else ()
+        if len(pieces) > 1:
+            first = re.split(r'[=({\[]', pieces[0], maxsplit=1)[0].strip()
+            base, first_name = _ds_decl(first, aliases, self.known)
+            if first_name and base:
+                shared = first[:-len(first_name)].rstrip(' *&\t\n') + ' '
+                cursor = start
+                for index, piece in enumerate(pieces):
+                    where = text.find(piece, cursor, end)
+                    if where < 0:
+                        self.skip(start, 'unmapped declaration')
+                        return
+                    cursor = where + len(piece)
+                    self.statement(where, cursor, env, aliases, returns, shared if index else ' ')
+                return
         lhs = re.split(r'(?<![!<>=])=(?!=|>)', source, maxsplit=1)[0]
         declaration = re.split(r'[{(\[]', lhs, maxsplit=1)[0].rstrip()
         kind, name = _ds_decl(re.sub(r'\bconstexpr\b', 'const', prefix + declaration), aliases, self.known)
@@ -6871,7 +6966,7 @@ class _DSemantics:
             if rest.startswith('='):
                 at = skip_space(text, start + len(source) - len(rest) + 1, end)
                 if kind == 'auto' and env is not self.globals and text[at:at + 1] == '[':
-                    env[name] = self.local_lambda(at, start + len(source), name, aliases, returns)
+                    env[name] = self.local_lambda(at, start + len(source), name, env, aliases, returns)
                     return
                 value = self.expr(at, end, env, aliases)
             elif rest.startswith(('(', '{')):
@@ -6908,9 +7003,17 @@ class _DSemantics:
             if pointer and isinstance(env.get(pointer[1]), _DSLambda):
                 env[pointer[1]] = self.skip(start, 'unsupported local declarator')
                 return
-            if name and (isinstance(env.get(name), _DSLambda) or
-                         re.match(r'(?:const\s+)?[\w:]+(?:<[^;()]*>)?(?:\s+|\s*&{1,2}\s*)\w+$', declaration)):
-                env[name] = self.skip(start, 'unsupported local type')
+            hidden = _ds_opaque_name(pieces[0] if pieces else lhs)
+            if hidden or (name and isinstance(env.get(name), _DSLambda)):
+                env[hidden or name] = self.skip(start, 'unsupported local type')
+                for piece in pieces[1:]:
+                    if extra := _DS_LAST.search(re.split(r'[=({\[]', piece, maxsplit=1)[0]):
+                        env[extra[1]] = _DValue()
+                return
+            if (declaration not in self.functions and declaration not in self.api
+                    and declaration not in ('sizeof', 'alignof', 'noexcept', 'decltype')
+                    and (paren := re.fullmatch(r'\w+\s*\(\s*(\w+)\s*\)\s*', lhs)) and paren[1] in env):
+                env[paren[1]] = self.skip(start, 'possible parenthesized declaration')
                 return
         if len(lhs) < len(source) and re.fullmatch(r'\w+(?:\s*(?:\.|->)\s*\w+)*\s*', lhs):
             dest = self.expr(start, start + len(lhs), env, aliases)
@@ -6944,9 +7047,9 @@ class _DSemantics:
                 while part < close:
                     tail = statement_tail(text, part, close)
                     stop = tail - 1 if text[tail - 1] == ';' else tail
-                    if control[1] == 'for' and re.search(r'(?<!:):(?!:)', text[part:stop]):
+                    if control[1] == 'for' and (colon := re.search(r'(?<!:):(?!:)', text[part:stop])):
                         # Range elements need the range's iterator type; never inherit a shadowed outer value.
-                        for ident in IDENT.findall(text[part:stop].split(':', 1)[0]):
+                        for ident in IDENT.findall(text[part:part + colon.start()]):
                             scope[ident] = _DValue()
                         self.skip(part, 'range loop')
                     else:
@@ -6967,7 +7070,7 @@ class _DSemantics:
             at = skip_space(text, at, end)
         return at
 
-    def body(self, match, pos):
+    def body(self, match, pos, scope=None):
         fn = match.fn
         key = fn.offset, match.bindings
         if key in self.results:
@@ -6982,14 +7085,14 @@ class _DSemantics:
         self.active.add(key)
         outer, self.in_template = self.in_template, bool(fn.templates)
         try:
-            result = self.check_body(match, pos)
+            result = self.check_body(match, pos, scope)
             self.results[key] = result
             return result
         finally:
             self.in_template = outer
             self.active.remove(key)
 
-    def check_body(self, match, pos):
+    def check_body(self, match, pos, scope=None):
         fn = match.fn
         start = self.starts[fn.offset]
         end = start + len(fn.body)
@@ -7000,7 +7103,8 @@ class _DSemantics:
                 re.search(r'\busing\s+namespace\b|\bauto\s*&*\s*[\[(]', self.text[start:end])):
             self.skip(start, 'unsupported body or discarded branch')
             return result
-        env, aliases = self.globals.copy(), self.aliases.copy()
+        values, types = scope if scope is not None else (self.globals, self.aliases)
+        env, aliases = values.copy(), types.copy()
         aliases.update(match.bindings)
         for name, kind in zip(fn.names, match.params):
             if name:
@@ -8049,9 +8153,10 @@ def _deep_instantiate(fn, args, explicit):
         for pattern, arg in zip(patterns, args):
             if not pattern.depends(infer):
                 continue
-            # A literal is an array lvalue for T& and T&&. Inference can
-            # represent it only as a decayed pointer, without the extent.
-            if pattern.ref and not arg.lvalue and arg.kind in ('const char*', 'const wchar*'):
+            # T& and T&& need the literal's lost array extent. Neither an
+            # array nor its decayed pointer can deduce a container pattern.
+            if (pattern.ref and not arg.lvalue and arg.kind in ('const char*', 'const wchar*')
+                    and pattern.name not in _dexpr_containers):
                 raise _dtpl_unknown('possible array literal at a reference')
             actual = _dtpl_parse(arg.kind)
             if actual.ref or actual.name == 'void':
@@ -8206,6 +8311,10 @@ _drank_small = frozenset(('bool', 'char', 'wchar', 'int8', 'uint8', 'int16', 'ui
 _drank_numbers = _drank_small.union(('int32', 'uint32', 'int64', 'uint64', 'float32', 'float64'))
 _drank_strings = {'std::string': 'char', 'std::string_view': 'char', 'std::wstring': 'wchar'}
 _drank_null = 'std::nullptr_t'
+_drank_leaves = _drank_numbers.union(_drank_strings, (_drank_null,))
+_drank_invariant = {'std::vector': 1, 'std::deque': 1, 'std::list': 1, 'std::set': 1,
+                    'std::unordered_set': 1, 'std::map': 2, 'std::unordered_map': 2}
+_drank_nested = {**_drank_invariant, 'std::pair': 2, 'std::optional': 1, '*': 1, 'const': 1}
 _drank_exact, _drank_qual, _drank_promo, _drank_standard, _drank_bool, _drank_user, _drank_dots = range(7)
 _drank_reject = object()
 
@@ -8239,11 +8348,35 @@ def _drank_parse(text):
     return text, qualified if ptr else None, const, ref
 
 
+def _drank_container(text):
+    # These containers have no converting copy constructor. A pair or optional
+    # can convert on its own, but not across the enclosing container boundary.
+    if text.partition('<')[0] not in _drank_invariant:
+        return None
+
+    def known(shape):
+        name = shape[0]
+        if len(shape) == 1:
+            return name in _drank_leaves
+        return _drank_nested.get(name) == len(shape) - 1 and all(known(p) for p in shape[1:])
+
+    pattern = _drank_pattern(text, ())
+    return pattern[2] if pattern and known(pattern[2]) else None
+
+
 def _drank_conversion(src, sp, dst, dp, arg):
     # None means unmodelled, not nonviable. In particular we have no class
     # hierarchy, enum underlying types or user conversion declarations here.
     if src == dst and sp == dp:
         return _drank_exact
+    if '<' in src or '<' in dst:
+        left = _drank_container(src) if sp is None else None
+        right = _drank_container(dst) if dp is None else None
+        if left and right:
+            return _drank_exact if left == right else _drank_reject
+        # Sequence count constructors are explicit; unknown classes may convert.
+        if (left and dst in _drank_leaves) or (right and src in _drank_leaves):
+            return _drank_reject
     if sp is not None:
         if dp is not None:
             if sp and not dp:
@@ -8451,12 +8584,14 @@ def _deep_rank(matches, args):
 
 # ---- command-line interface -------------------------------------------------
 
+__version__ = "0.2.0"
+
 _RULE_DESCRIPTIONS = {
     "pragma": "recommend #pragma once in included source files",
     "cycle": "report unresolved includes and include cycles",
     "balance": "find unbalanced braces, parentheses, and brackets",
     "separator": "find missing or empty separators and empty assignments",
-    "undeclared": "flag unknown names (advisory unless explicitly selected; possible imports always advisory)",
+    "undeclared": "flag unknown names (strict with --deep or explicit selection; possible imports always advisory)",
     "order": "find names used too early inside same-file templates",
     "const-order": "find file-scope constants initialized before their dependencies",
     "redeclared": "find duplicate file-scope declarations and definitions",
@@ -8479,10 +8614,14 @@ _DEEP_RULE_DESCRIPTIONS = {
     "template": "check supported template instantiations",
     "overload": "check calls against known overloads",
 }
+_CLI_RULES = (*RULES, *_DEEP_RULE_DESCRIPTIONS)
 _ANALYSIS_COUNTS = ("inferred", "instantiated", "resolved", "unresolved")
 _ANALYSIS_NOTICE = "Unresolved cases are unknown; a clean result does not certify compilation or runtime success."
 _CLOSURE_RULES = frozenset(("pragma", "cycle"))
 _ADVISORY_RULES = frozenset(("pragma", "const-order", "delegate-ref", "tuple-param"))
+_AUTO_ADVISORY_RULES = _ADVISORY_RULES.union(("undeclared",), _DEEP_RULE_DESCRIPTIONS)
+_DIRECT_RULES = frozenset(("cycle", "balance", "separator", "redeclared", "stmt", "arity", "type-literal",
+                           "intrinsics", "api-arity"))
 _API_RULES = frozenset(("undeclared", "arity", "scope", "call-type", "api-arity"))
 _BARE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _CONTROL_NAMES = {8: r"\b", 9: r"\t", 10: r"\n", 12: r"\f", 13: r"\r"}
@@ -8525,41 +8664,49 @@ class _CliParser(argparse.ArgumentParser):
 def _parser():
     parser = _CliParser(
         prog=_safe_text(Path(sys.argv[0]).name, getattr(sys.stdout, "encoding", None)),
-        usage="%(prog)s [OPTIONS] ENTRY.em | --bundle FILE | - | --self-test | --list-rules | --list-api [--json]",
-        description="Offline static checks for Perception EnmaScript source.",
-        epilog=("Exit status: 0 no findings, 1 findings, 2 invalid or incomplete check. "
-                "Nonfatal advisories: pragma, const-order, delegate-ref, tuple-param and "
-                "unknown host names. Explicit --rules undeclared makes unknown names findings "
-                "unless an import could supply them."),
+        allow_abbrev=False, add_help=False,
+        formatter_class=lambda prog: argparse.RawDescriptionHelpFormatter(prog, width=88),
+        usage=("%(prog)s [OPTIONS] [ENTRY.em | --bundle FILE | -]\n"
+               "       %(prog)s --list-rules [--json] | --list-api [--json]\n"
+               "       %(prog)s --version [--json] | --self-test"),
+        description="Offline EnmaScript checks. Semantic checks run automatically as warnings.",
+        epilog=("Examples:\n"
+                "  python %(prog)s main.em\n"
+                "  python %(prog)s --deep --json main.em\n\n"
+                "Exit: 0 no blocking findings, 1 blocking findings, 2 invalid or incomplete.\n"
+                "Warnings never block. Possible imports always warn."),
     )
-    parser.add_argument("entry", nargs="?", metavar="ENTRY.em", help="entry file, or - for UTF-8 stdin")
-    parser.add_argument("--bundle", metavar="FILE", help="check one already-flattened bundle")
-    parser.add_argument(
-        "--root",
-        metavar="DIR",
-        help="fallback include root after sibling lookup (disk entries only)",
-    )
-    parser.add_argument(
-        "--allow",
-        action="append",
-        default=[],
-        metavar="NAME",
-        help="allow one additional bare host symbol; repeat as needed",
-    )
-    parser.add_argument("--deep", action="store_true", help="enable optional semantic checks after preprocessing")
-    parser.add_argument("-D", dest="defines", action="append", default=[], metavar="NAME[=VALUE]",
-                        help="predefine a macro; repeat as needed (implies --deep for lint)")
-    parser.add_argument("-E", "--expand", action="store_true",
-                        help="write only UTF-8 preprocessed source with #line markers (no checks; accepts -D)")
-    parser.add_argument("--rules", metavar="LIST",
-                        help="run only these comma-separated rules (optional rules imply --deep)")
-    parser.add_argument("--skip", metavar="LIST", help="skip these comma-separated rules")
-    parser.add_argument("--quiet", action="store_true", help="print findings and warnings but no completion summary")
-    parser.add_argument("--json", action="store_true", help="write one machine-readable result to stdout")
-    parser.add_argument("--self-test", action="store_true", help="run built-in in-memory smoke tests and exit")
-    parser.add_argument("--list-rules", action="store_true", help="list rule names and descriptions and exit")
-    parser.add_argument("--list-api", action="store_true",
-                        help="list documented API arity checks (partial coverage; accepts --json)")
+    parser.color = False
+    common = parser.add_argument_group("common")
+    common.add_argument("entry", nargs="?", metavar="ENTRY.em",
+                        help="entry file (default: ./main.em), or - for UTF-8 stdin")
+    common.add_argument("--deep", action="store_true",
+                        help="treat inference, template, overload and undeclared findings as errors "
+                             "(except possible imports); show severity and confidence")
+    common.add_argument("--json", action="store_true", help="write one JSON result with diagnostics to stdout")
+    common.add_argument("--quiet", action="store_true", help="hide all text summaries, keep findings and warnings")
+    common.add_argument("--d", dest="deep", action="store_true", help=argparse.SUPPRESS)
+    common.add_argument("--diagnostics", action="store_true", help=argparse.SUPPRESS)
+
+    inputs = parser.add_argument_group("input")
+    inputs.add_argument("--bundle", metavar="FILE", help="check a flattened bundle")
+    inputs.add_argument("--root", metavar="DIR", help="fallback include root for disk entries")
+    inputs.add_argument("-D", dest="defines", action="append", default=[], metavar="NAME[=VALUE]",
+                        help="define a macro (repeatable)")
+    inputs.add_argument("-E", "--expand", action="store_true", help="preprocess only, with #line markers (accepts -D)")
+
+    selection = parser.add_argument_group("rule selection")
+    selection.add_argument("--rules", metavar="LIST", help="run only comma-separated rules; semantic rules imply --deep")
+    selection.add_argument("--skip", metavar="LIST", help="skip comma-separated rules")
+    selection.add_argument("--allow", action="append", default=[], metavar="NAME",
+                           help="allow a bare host symbol (repeatable)")
+
+    info = parser.add_argument_group("info")
+    info.add_argument("--list-rules", action="store_true", help="list rules and descriptions")
+    info.add_argument("--list-api", action="store_true", help="list documented API arity checks (partial coverage)")
+    info.add_argument("--version", action="store_true", help="show the linter version")
+    info.add_argument("--self-test", action="store_true", help="run built-in smoke tests")
+    info.add_argument("-h", "--help", action="help", help="show this help message and exit")
     return parser
 
 
@@ -8567,19 +8714,21 @@ def _elapsed_ms(start):
     return (time.perf_counter() - start) * 1000.0
 
 
-def _write_json(findings, rules, unit, ms, status, problems=(), skipped=(), *,
-                deep=False, analysis=None, warnings=()):
+def _write_json(payload, diagnostics=(), *, indent=None):
+    payload.update(schema=1, diagnostics=diagnostics)
+    sys.stdout.write(json.dumps(payload, indent=indent, ensure_ascii=True) + "\n")
+
+
+def _write_lint_json(findings, rules, unit, ms, status, problems=(), skipped=(), *,
+                     analysis=None, warnings=(), diagnostics=()):
     payload = result_payload(findings, rules, unit, ms, status, problems, skipped)
-    if deep:
-        payload["analysis"] = analysis
-    if warnings:
-        payload["warnings"] = list(warnings)
-    sys.stdout.write(json.dumps(payload, indent=2, ensure_ascii=True) + "\n")
+    payload.update(analysis=analysis, warnings=warnings)
+    _write_json(payload, diagnostics, indent=2)
 
 
-def _incomplete(message, start, json_mode=False, rules=(), unit=None, skipped=(), *, deep=False):
+def _incomplete(message, start, json_mode=False, rules=(), unit=None, skipped=()):
     if json_mode:
-        _write_json([], rules, unit, _elapsed_ms(start), "incomplete", (str(message),), skipped, deep=deep)
+        _write_lint_json([], rules, unit, _elapsed_ms(start), "incomplete", (str(message),), skipped)
     else:
         _human_print(f"error: {message}", file=sys.stderr)
     return 2
@@ -8598,17 +8747,24 @@ def _rule_metadata_problem():
     return "; ".join(parts)
 
 
-def _list_rules():
+def _list_rules(json_mode):
     problem = _rule_metadata_problem()
     if problem:
         _human_print(f"error: internal rule metadata mismatch: {problem}", file=sys.stderr)
         return 2
-    width = max(len(name) for name in RULES)
-    for name in RULES:
-        label = "(advisory) " if name in _ADVISORY_RULES else ""
-        _human_print(f"{name:<{width}}  {label}{_RULE_DESCRIPTIONS[name]}")
-    for name, description in _DEEP_RULE_DESCRIPTIONS.items():
-        _human_print(f"{name:<{width}}  (--deep) {description}")
+    descriptions = _RULE_DESCRIPTIONS | _DEEP_RULE_DESCRIPTIONS
+    if json_mode:
+        rules = [dict(name=name, description=descriptions[name],
+                      default_severity="advisory" if name in _AUTO_ADVISORY_RULES else "error",
+                      deep_severity="advisory" if name in _ADVISORY_RULES else "error",
+                      default=True, deep_only=False, stdin_bundle=name not in _CLOSURE_RULES)
+                 for name in _CLI_RULES]
+        _write_json({"rules": rules}, indent=2)
+        return 0
+    width = max(map(len, _CLI_RULES))
+    for name in _CLI_RULES:
+        label = "(advisory) " if name in _AUTO_ADVISORY_RULES else ""
+        _human_print(f"{name:<{width}}  {label}{descriptions[name]}")
     return 0
 
 
@@ -8642,7 +8798,7 @@ def _list_api(json_mode, start):
         "members": _api_listing_arities(members),
     }
     if json_mode:
-        sys.stdout.write(json.dumps(payload, ensure_ascii=True, separators=(",", ":")) + "\n")
+        _write_json(payload)
         return 0
     _human_print(payload["notice"])
     counts = payload["by_source"]
@@ -8661,10 +8817,9 @@ def _cli_rules(raw, option, default=()):
     parts = [name.strip() for name in raw.split(",")]
     if not all(parts):
         raise ValueError(f"{option} must name at least one rule and may not contain an empty item")
-    known = (*RULES, *_DEEP_RULE_DESCRIPTIONS)
-    unknown = [name for name in parts if name not in known]
+    unknown = [name for name in parts if name not in _CLI_RULES]
     if unknown:
-        raise ValueError(f"unknown rule(s): {' '.join(unknown)} in {option}; known: {' '.join(known)}")
+        raise ValueError(f"unknown rule(s): {' '.join(unknown)} in {option}; known: {' '.join(_CLI_RULES)}")
     return list(dict.fromkeys(parts))
 
 
@@ -8788,13 +8943,15 @@ def _self_test():
 
 def _mode_problem(args):
     modes = int(args.entry is not None) + int(args.bundle is not None) + int(args.self_test) + int(args.list_rules)
+    if args.version and (modes or args.list_api):
+        return "use --version alone or with --json"
     if args.list_api and modes:
         return "--list-api cannot be combined with ENTRY.em, --bundle, -, --self-test, or --list-rules"
-    if modes == 0 and not args.list_api:
+    if modes == 0 and not (args.list_api or args.version):
         return "choose one input: ENTRY.em, --bundle FILE, -, --self-test, or --list-rules"
     if modes > 1:
         return "choose exactly one of ENTRY.em, --bundle FILE, -, --self-test, or --list-rules"
-    info = args.self_test or args.list_rules or args.list_api
+    info = args.self_test or args.list_rules or args.list_api or args.version
     if info or args.expand:
         extras = []
         if info and args.root is not None:
@@ -8813,9 +8970,13 @@ def _mode_problem(args):
             extras.append("--skip")
         if args.quiet:
             extras.append("--quiet")
-        if args.json and not args.list_api:
+        if args.diagnostics:
+            extras.append("--diagnostics")
+        if args.json and not (args.list_rules or args.list_api or args.version):
             extras.append("--json")
         if extras:
+            if args.version:
+                return f"--version cannot be combined with {', '.join(extras)}"
             if args.list_api:
                 return f"--list-api cannot be combined with {', '.join(extras)}"
             if not info:
@@ -8832,20 +8993,16 @@ _CLI_IMPORT_TOKEN = re.compile(
 
 
 def _cli_imported(unit, misses):
-    """Find explicit undeclared checks whose lookup reaches an unindexed import."""
+    """Find bare-use offsets whose lookup reaches an unindexed import."""
     if not misses or ("import" not in unit.text and "using" not in unit.text):
         return set()
-    # rule_undeclared keys its diagnostics by mapped location and quoted name.
-    sites = {(f.file, f.line, f.message.partition("'")[2].rstrip("'")): f for f in misses}
-    names = {name for _, _, name in sites}
+    sites = {start for f in misses for start in f.offsets}
     local = {tuple(IDENT.findall(m[1])) for m in _api_NAMESPACE_DEF.finditer(unit.text)}
     imported, active, scopes = set(), set(), [set()]
 
-    def mark(word, start):
-        if word in names:
-            site = (*unit.at(unit.line_of(start)), word)
-            if site in sites:
-                imported.add(sites[site])
+    def mark(start):
+        if start in sites:
+            imported.add(start)
 
     for token in _CLI_IMPORT_TOKEN.finditer(unit.text):
         word = token[0]
@@ -8864,26 +9021,50 @@ def _cli_imported(unit, misses):
                     continue
             # An uppercase package name may itself have triggered the symbol check.
             for part in IDENT.finditer(word):
-                mark(part[0], token.start() + part.start())
+                mark(token.start() + part.start())
             if name not in active:
                 active.add(name)
                 scopes[-1].add(name)
         elif "*" in active or word in active:
-            mark(word, token.start())
+            mark(token.start())
     return imported
 
 
-def _cli_diagnostics(unit, findings, explicit):
-    # The host inventory is partial. Only an explicit rule selection opts into exact misses.
-    misses = [f for f in findings if f.rule == "undeclared"]
-    uncertain = _cli_imported(unit, misses) if explicit else set(misses)
+def _cli_diagnostics(unit, findings, strict, *, records=None):
+    advisory_rules = _ADVISORY_RULES if strict else _AUTO_ADVISORY_RULES
+    uncertain = _cli_imported(unit, [f for f in findings if f.rule == "undeclared"]) if strict else set()
     blocking, warnings = [], []
     for finding in findings:
-        if finding.rule in _ADVISORY_RULES or finding in uncertain:
-            warnings.append(str(finding))
-        else:
-            blocking.append(finding)
+        levels = (finding.rule in advisory_rules,)
+        if uncertain and finding.rule == "undeclared":
+            levels = sorted({start in uncertain for start in finding.offsets})
+        for advisory in levels:
+            if advisory:
+                warnings.append(str(finding))
+            else:
+                blocking.append(finding)
+            if records is not None:
+                confidence = "high" if finding.rule in _DIRECT_RULES else "medium"
+                records.append(dict(finding.as_dict(), severity="warning" if advisory else "error",
+                                    confidence="low" if advisory else confidence))
     return blocking, warnings
+
+
+def _cli_warning_record(message, rule):
+    file = line = None
+    if rule == "preprocessor":
+        # Both #line filenames and warning bodies can contain a second :N: marker.
+        parts = re.split(r":([1-9][0-9]{0,9}): ", message, maxsplit=2)
+        if len(parts) == 3 and parts[0]:
+            file, line, message = parts[0], int(parts[1]), parts[2]
+    return dict(severity="warning", confidence="low", rule=rule, file=file, line=line, message=message)
+
+
+def _emit_diagnostic(row):
+    site = "" if row["file"] is None else f"{row['file']}:{row['line']}: "
+    label = f"{row['severity']} [{row['confidence']} confidence]"
+    _human_print(f"{site}{label}: {row['rule']}: {row['message']}",
+                 file=sys.stderr if row["severity"] == "warning" else sys.stdout)
 
 
 def _emit_warnings(warnings):
@@ -8927,17 +9108,31 @@ def _deep_check(unit, state, rules):
     return [unique[key] for key in sorted(unique)], analysis
 
 
-def _emit_lint(args, findings, rules, unit, state, start, status, problems=(), skipped=(), analysis=None):
+def _emit_lint(args, findings, rules, unit, state, start, status, problems=(), skipped=(), analysis=None,
+               *, advisories=(), diagnostics=None):
     ms = _elapsed_ms(start)
-    warnings = [str(w) for key in ("pp_warnings", "warnings") for w in state.get(key, ())]
+    warnings = []
+    for key, rule in (("pp_warnings", "preprocessor"), ("warnings", "warning")):
+        for warning in state.get(key, ()):
+            message = str(warning)
+            warnings.append(message)
+            if diagnostics is not None:
+                diagnostics.append(_cli_warning_record(message, rule))
+    warnings.extend(advisories)
+    if diagnostics is not None:
+        diagnostics.sort(key=lambda r: (r["file"] is None, r["file"], r["line"], r["rule"], r["message"]))
     if args.json:
-        _write_json(findings, rules, unit, ms, status, problems, skipped,
-                    deep=args.deep, analysis=analysis, warnings=warnings)
+        _write_lint_json(findings, rules, unit, ms, status, problems, skipped,
+                         analysis=analysis, warnings=warnings, diagnostics=diagnostics)
         return
 
-    _emit_warnings(warnings)
-    for finding in findings:
-        _human_print(finding)
+    if diagnostics is not None:
+        for row in diagnostics:
+            _emit_diagnostic(row)
+    else:
+        _emit_warnings(warnings)
+        for finding in findings:
+            _human_print(finding)
     for problem in problems:
         _human_print(f"error: incomplete check: {problem}", file=sys.stderr)
     if problems or args.quiet:
@@ -8945,9 +9140,11 @@ def _emit_lint(args, findings, rules, unit, state, start, status, problems=(), s
 
     files = len(unit.files) if unit else 0
     lines = len(unit.lines) if unit else 0
-    _human_print(f"{len(findings)} finding(s) in {files} file(s), {lines} lines ({ms:.0f} ms)")
+    summary = (f"{len(findings)} finding(s)" if diagnostics is None else
+               f"{len(findings)} error(s), {len(warnings)} warning(s)")
+    _human_print(f"{summary} in {files} file(s), {lines} lines ({ms:.0f} ms)")
     _human_print(f"  status: {status}; rules: {' '.join(rules)}")
-    if analysis is not None:
+    if args.deep and analysis is not None:
         counts = ", ".join(f"{key}: {analysis[key]}" for key in _ANALYSIS_COUNTS)
         detail = counts if analysis["performed"] else "skipped (no semantic rules selected)"
         _human_print(f"  analysis: {detail}")
@@ -8966,33 +9163,43 @@ def main(argv=None):
     try:
         args = _parser().parse_args(raw_argv)
     except _CliUsageError as error:
-        return _incomplete(f"{error}; use --help for usage", start, json_requested, deep="--deep" in raw_argv)
+        return _incomplete(f"{error}; use --help for usage", start, json_requested)
 
     rules, skipped = [], []
 
     def incomplete(message):
-        return _incomplete(message, start, args.json, rules, skipped=skipped, deep=args.deep)
+        return _incomplete(message, start, args.json, rules, skipped=skipped)
 
+    info = args.list_rules or args.list_api or args.version or args.self_test
+    if not info and args.entry is None and args.bundle is None:
+        try:
+            if Path("main.em").is_file():
+                args.entry = "main.em"
+        except OSError as error:
+            return incomplete(f"cannot inspect main.em: {error}")
     problem = _mode_problem(args)
     if problem:
         return incomplete(problem)
+    if args.version:
+        if args.json:
+            _write_json({"version": __version__})
+        else:
+            print(f"em_lint {__version__}")
+        return 0
     if args.self_test:
         return _self_test()
     if args.list_rules:
-        return _list_rules()
+        return _list_rules(args.json)
     if args.list_api:
         return _list_api(args.json, start)
 
-    if args.defines and not args.expand:
-        args.deep = True
     for define in args.defines:
         if not _BARE_NAME.fullmatch(define.partition("=")[0]) or any(c in define for c in "\r\n\0"):
             return incomplete(f"-D expects NAME[=VALUE] with a bare ASCII name and one line; invalid: {define!r}")
 
     try:
-        defaults = (*RULES, *_DEEP_RULE_DESCRIPTIONS) if args.deep else RULES
-        selected = [] if args.expand else _cli_rules(args.rules, "--rules", defaults)
-        if any(name in _DEEP_RULE_DESCRIPTIONS for name in selected):
+        selected = [] if args.expand else _cli_rules(args.rules, "--rules", _CLI_RULES)
+        if args.rules is not None and any(name in _DEEP_RULE_DESCRIPTIONS for name in selected):
             args.deep = True
         dropped = _cli_rules(args.skip, "--skip")
         rules = selected
@@ -9052,9 +9259,7 @@ def main(argv=None):
         if args.expand:
             _expand_source(source, args.defines)
             return 0
-        if args.deep:
-            source.update(deep=True, defines=args.defines)
-        unit, state = build(**source)
+        unit, state = build(**source, deep=args.deep, defines=args.defines)
     except (LintInputError, StripError) as error:
         return incomplete(error)
     except RecursionError:
@@ -9083,16 +9288,14 @@ def main(argv=None):
     if need_api and not api_available:
         problems.append("host symbol inventory is empty; required by: " + " ".join(need_api))
 
-    findings, analysis = [], None
+    findings, advisories, analysis = [], [], None
+    diagnostics = [] if args.json or args.deep or args.diagnostics else None
     if not problems:
         try:
-            if args.deep:
-                findings, analysis = _deep_check(unit, state, rules)
-            else:
-                findings = check(unit, state, rules)
-            findings, advisories = _cli_diagnostics(unit, findings, args.rules is not None)
-            if advisories:
-                state = dict(state, warnings=[*state.get("warnings", ()), *advisories])
+            findings, analysis = _deep_check(unit, state, rules)
+            analysis["mode"] = "deep" if args.deep else "auto"
+            strict = args.deep or args.rules is not None
+            findings, advisories = _cli_diagnostics(unit, findings, strict, records=diagnostics)
         except (LintInputError, StripError) as error:
             problems.append(str(error))
         except RecursionError:
@@ -9106,7 +9309,8 @@ def main(argv=None):
             problems.append(f"cannot complete check: {reason}")
 
     status = "incomplete" if problems else "findings" if findings else "complete"
-    _emit_lint(args, findings, rules, unit, state, start, status, problems, skipped, analysis)
+    _emit_lint(args, findings, rules, unit, state, start, status, problems, skipped, analysis,
+               advisories=advisories, diagnostics=diagnostics)
     if problems:
         return 2
     return 1 if findings else 0
