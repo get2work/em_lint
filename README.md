@@ -39,6 +39,7 @@ Lint report fields:
 
 - `schema`: integer `1`. `status` and `complete` are described above.
 - `findings`: blocking errors, each with `rule`, `file`, `line` and `message`.
+- `hint`: optional string on a `findings` or `diagnostics` entry, present only when the repair is certain. Don’t rely on it being there.
 - `warnings` and `problems`: arrays of strings. Warnings are advisory; problems prevent completion.
 - `diagnostics`: errors and warnings, each with `severity` (`error` or `warning`), `confidence` (`low`, `medium` or `high`), `rule`, `file`, `line` and `message`. A warning without a known location can have `null` for `file` and `line`. Confidence is a rule-based estimate, not a guarantee.
 - `rules` and `skipped_rules`: arrays of effective and skipped rule names. `files` and `lines` are counts; `ms` is elapsed time in milliseconds.
@@ -102,20 +103,20 @@ Warnings never block. Possible imports always warn.
 | `cycle` | error | error | no | report unresolved includes and include cycles |
 | `balance` | error | error | yes | find unbalanced braces, parentheses, and brackets |
 | `separator` | error | error | yes | find missing or empty separators and empty assignments |
-| `undeclared` | advisory | error | yes | flag unknown names (strict with --deep or explicit selection; possible imports and prototypes never defined always advisory) |
+| `undeclared` | advisory | error | yes | flag unknown names (strict with --deep or explicit selection; possible imports, unknown lower-case values and called functions, externs or methods never defined always advisory) |
 | `order` | error | error | yes | find names used too early inside same-file templates |
 | `const-order` | advisory | advisory | yes | find file-scope constants initialized before their dependencies |
-| `redeclared` | error | error | yes | find duplicate file-scope declarations and definitions |
-| `stmt` | error | error | yes | find statements that are missing a terminating semicolon |
+| `redeclared` | error | error | yes | find duplicate file-scope and namespace declarations and definitions |
+| `stmt` | error | error | yes | find statements missing a terminating semicolon and unsupported u/U/u8 literal prefixes |
 | `switch` | error | error | yes | find duplicate case and default labels in one switch |
 | `arity` | error | error | yes | find free-function and known method calls with an impossible argument count |
-| `member` | error | error | yes | find missing members and calls to scalar fields on a known struct or class |
+| `member` | error | error | yes | find missing or ambiguous members and calls to scalar fields on a known struct or class |
 | `type-literal` | error | error | yes | find string and numeric literals used with incompatible types |
 | `type-order` | error | error | yes | find types used above their same-file declarations |
 | `delegate-ref` | advisory | advisory | yes | find unsafe floating-point reference parameters in delegates |
 | `tuple-param` | advisory | advisory | yes | find unsafe string or reference parameters in tuple-returning functions |
-| `scope` | error | error | yes | find same-scope redeclarations and uses of expired locals |
-| `return` | error | error | yes | find incompatible returns and proven non-void fallthrough |
+| `scope` | error | error | yes | find same-scope redeclarations and locals used before their declaration or after their block |
+| `return` | error | error | yes | find incompatible returns and proven non-void fallthrough, through loops and switches |
 | `call-type` | error | error | yes | find calls whose known argument types match no overload |
 | `intrinsics` | error | error | yes | find evidence-backed invalid intrinsic call shapes |
 | `api-arity` | error | error | yes | find host API calls with an undocumented argument count |
@@ -141,9 +142,10 @@ The finding points to the next sibling entry:
 
 ```text
 main.em:4: separator: expected `,` before `{` - this sibling braced initializer entry starts here
+  hint: add a comma between the entries
 ```
 
-Add a comma after the `Settings / Paramètres` entry on line 3.
+Add a comma after the `Settings / Paramètres` entry on line 3. A `hint` line (and a `hint` field in `--json`) appears only when the repair is certain.
 
 ## API coverage
 
@@ -159,7 +161,7 @@ python em_lint.py --rules api-arity main.em
 void example(std::vector<int32>& v) { v.push_back(); }
 ```
 
-This static check skips ambiguous or unsupported calls. It doesn’t verify argument types or runtime availability.
+This static check skips ambiguous or unsupported calls. It doesn’t verify argument types or runtime availability. It also follows a documented result type through a call chain, such as `get_key_state(1).down(1)`. Argument counts and types are not checked in an `if constexpr` arm that may be discarded, or in a template nothing calls, because the compiler doesn’t check them there either.
 
 List the built-in inventory as text or JSON:
 
@@ -196,13 +198,15 @@ Both modes report semantic counts under `analysis` with `--json`. A nonzero `unr
 
 ## Warnings and exit status
 
-`pragma`, `const-order`, `delegate-ref` and `tuple-param` never block. Semantic warnings in auto mode do not replace blocking errors. `--deep` makes semantic findings and unknown names blocking (exit 1). Selecting `undeclared` explicitly also makes unknown names blocking. A name that might come from an unindexed import still produces a warning, and so does `function 'X' is declared but never defined`: the host may register natives the linter can't see.
+`pragma`, `const-order`, `delegate-ref` and `tuple-param` never block. Semantic warnings in auto mode do not replace blocking errors. `--deep` makes semantic findings and unknown names blocking (exit 1). Selecting `undeclared` explicitly also makes unknown names blocking. A name that might come from an unindexed import still produces a warning, and so do `function 'X' is declared at F:L but never defined` and `method 'S::m' is declared at F:L but never defined`: the host may register natives the linter can't see.
 
 Text mode sends warnings to stderr. `--quiet` hides all summaries but keeps findings and warnings. `--diagnostics` still shows severity and confidence without changing strictness. See [For agents / CI](#for-agents--ci) for exit codes and JSON fields.
 
 ## Scope
 
 Checks cover selected syntax, lexical scope, returns, free-call arity, and some EnmaScript and Perception API calls. Neither mode covers the full language or reproduces the compiler’s behavior. A clean result does not replace compiling and testing.
+
+Unknown lower-case value names (`int32 y = missing;`) only warn, even with `--deep`, once per file, and are judged only in a file that defines `main` and has no `import` or `using namespace`; a file without `main` is treated as a fragment whose globals may come from the file that includes it. A prototype, a plain `extern` or an in-class method that is called but never defined only warns, because the host may register a native under that signature.
 
 The linter checks `[[dll(...)]] extern` declarations for syntax and names only; the compiler also requires host FFI permission, which most scripts don’t have.
 
@@ -216,7 +220,7 @@ python -B -m unittest discover -s tests -p "test_*.py"
 
 Run `python em_lint.py --self-test` for the built-in smoke checks. After changing help or rule metadata, run `python tests/sync_readme.py` to regenerate the marked sections above. `python tests/sync_readme.py --check` checks for drift without writing; CI runs it through the test suite.
 
-Run `python tests/export_fixtures.py _scratch/fixtures` to export the test, README and self-test fixtures with a JSON manifest for compiler validation. Fixtures marked `ffi_gated` need host FFI permission to compile, so their `compile_proof` names control variants that carry the compile proof instead.
+Run `python tests/export_fixtures.py _scratch/fixtures` to export the test, README and self-test fixtures with a JSON manifest for compiler validation. Fixtures marked `ffi` need host FFI permission to compile, so their `compile_proof` names control variants that carry the compile proof instead.
 
 ## License
 

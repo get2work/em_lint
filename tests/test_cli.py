@@ -4,6 +4,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,14 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 MODES = ((), ("--deep",))
+# A `dll(` anywhere in an attribute list, which may span lines: `[[nodiscard,\n  dll("k.dll", "F")]]`. Run on
+# text with string literals emptied, so `[[deprecated("use dll(x)")]]` is not one.
+FFI_ATTRIBUTE = re.compile(r"\[\[(?:(?!\]\]).)*?\bdll\s*\(", re.S)
+STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\\n])*"')
+
+
+def uses_ffi(text):
+    return FFI_ATTRIBUTE.search(STRING_LITERAL.sub('""', text)) is not None
 
 
 # Frozen bfa4e30 CLI expectations, independent of git and the installed compiler.
@@ -117,7 +126,7 @@ class Fixtures:
         else:
             path = Path(stem + ".em")
             (self.out / path).write_text(files["main.em"], encoding="utf-8", newline="\n")
-        ffi = any("[[dll(" in text for text in files.values())
+        ffi = any(uses_ffi(text) for text in files.values())
         self.entries[key] = dict(file=path.as_posix(), **call, ffi=ffi)
 
     def write_manifest(self, notes=()):
@@ -132,6 +141,38 @@ FIXTURES = Fixtures(OUT) if OUT else None
 def tearDownModule():
     if FIXTURES:
         FIXTURES.write_manifest()
+
+
+# Prints how many regular expression calls of a lint of main.em scanned more than argv[1] characters: module calls and
+# compiled patterns alike. A search counts by the text it passed over, so one that hits at once is not a scan.
+COUNT_SCANS = """import contextlib, io, re, sys
+size, scans, compile_ = int(sys.argv[1]), [], re.compile
+class Counted:
+    def __init__(self, pattern):
+        self.real = pattern
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+    def search(self, text, pos=0, end=sys.maxsize):
+        m = self.real.search(text, pos, end)
+        scans.append((m.end() if m else min(end, len(text))) - pos > size)
+        return m
+    def finditer(self, text, pos=0, end=sys.maxsize):
+        yield from self.real.finditer(text, pos, end)
+        scans.append(min(end, len(text)) - pos > size)  # not reached when the caller stops early
+    def findall(self, text, pos=0, end=sys.maxsize):
+        scans.append(min(end, len(text)) - pos > size)
+        return self.real.findall(text, pos, end)
+def counted(name):
+    return lambda pattern, text, flags=0: getattr(re.compile(pattern, flags), name)(text)
+re.compile = lambda pattern, flags=0: pattern if isinstance(pattern, Counted) else Counted(compile_(pattern, flags))
+for name in ("search", "findall", "finditer"):
+    setattr(re, name, counted(name))
+import em_lint
+with contextlib.redirect_stdout(io.StringIO()):
+    code = em_lint.main(["main.em"])
+assert code in (0, 1), code
+print(sum(scans))
+"""
 
 
 class StandaloneCLI(unittest.TestCase):
@@ -191,6 +232,21 @@ class StandaloneCLI(unittest.TestCase):
                 self.assertEqual((finding["file"], finding["line"]), ("<stdin>", line))
                 self.assertTrue(finding["message"])
                 self.lint(*mode, source=repaired)
+
+    def accepted(self, *sources):
+        """Every source is clean in both modes."""
+        for source in sources:
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    self.lint(*mode, source=source)
+
+    def rejected(self, rule, *cases):
+        """Every (source, line, message) reports exactly that error in both modes."""
+        for source, line, message in cases:
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    finding, = self.lint(*mode, source=source, error=rule)['findings']
+                    self.assertEqual((finding['line'], finding['message']), (line, message))
 
     def test_base_diagnostics(self):
         for case, source in BASE_CASES.items():
@@ -653,17 +709,23 @@ void f(){ auto v=std::vector<int32>(); { Buffer v; v.size(1); } v.size(); }
             with self.subTest(mode=mode):
                 self.lint(*mode, source=other)
 
-    def undeclared(self, source, expected):
+    def undeclared(self, source, expected, advisory=False):
         """--deep reports exactly `expected` [(line, message)] as undeclared errors, except the always advisory
-        'declared but never defined'; default mode reports every one as a warning."""
+        'declared but never defined' (and every one with advisory=True); default mode reports each as a warning."""
         rules = ['undeclared'] if expected else []
-        deep = ['warning' if message.endswith('never defined') else 'error' for _, message in expected]
+        deep = ['warning' if advisory or message.endswith('never defined') else 'error' for _, message in expected]
         for mode, severities in (('--deep', deep), (None, ['warning'] * len(expected))):
             code = int('error' in severities)
             report = json.loads(self.cli('--json', *filter(None, [mode]), '-', stdin=source, code=code, rules=rules).stdout)
             self.assertEqual([(d['rule'], d['line'], d['message'], d['severity']) for d in report['diagnostics']],
                              [('undeclared', line, message, severity)
                               for (line, message), severity in zip(expected, severities)], source)
+
+    def known_miss(self, source):
+        """The compiler rejects `source` and neither mode reports it. Not exported as a clean fixture."""
+        for mode in MODES:
+            report = json.loads(self.cli('--json', *mode, '-', stdin=source).stdout)
+            self.assertEqual(report['diagnostics'], [], source)
 
     def test_attributed_extern(self):
         source = """[[dll("kernel32.dll", "GetTickCount")]] extern uint32 ticks();
@@ -675,8 +737,9 @@ void f(){ ticks(); }
             with self.subTest(mode=mode):
                 self.lint(*mode, source=source)
                 self.lint(*mode, source=defined)
-        # Without the attribute, bfa4e30's findings stay: the prototype line and every call line.
-        self.undeclared(no_attr, [(1, "undefined function 'ticks'"), (2, "undefined function 'ticks'")])
+        # Without the attribute the declaration compiles; a call has no definition to link: an advisory at the call, as
+        # for a prototype.
+        self.undeclared(no_attr, [(2, "function 'ticks' is declared at <stdin>:1 but never defined")])
         # Only `dll` binds the name; any other attribute keeps bfa4e30's findings.
         self.undeclared('[[nodiscard]] extern uint32 ticks();\nvoid f(){ uint32 a = ticks(); }\n',
                         [(1, "undefined function 'ticks'"), (2, "undefined function 'ticks'")])
@@ -686,13 +749,13 @@ void f(){ ticks(); }
 
     def test_prototype_without_definition(self):
         call = 'void f(){ ticks(); }\n'
-        base, never = "undefined function 'ticks'", "function 'ticks' is declared but never defined"
+        base, never = "undefined function 'ticks'", "function 'ticks' is declared at <stdin>:1 but never defined"
         self.undeclared('uint32 ticks();\n' + call, [(2, never)])
         # The host may register natives the linter cannot see, so never-defined only warns, even when selected.
         for mode in (('--deep',), ('--rules', 'undeclared'), ('--deep', '--rules', 'undeclared')):
             with self.subTest(advisory=mode):
-                self.lint(*mode, source='uint32 ticks();\n' + call, warning='declared but never defined')
-        self.lint('--deep', source='import timing;\nuint32 ticks();\n' + call, warning='declared but never defined')
+                self.lint(*mode, source='uint32 ticks();\n' + call, warning='declared at <stdin>:1 but never defined')
+        self.lint('--deep', source='import timing;\nuint32 ticks();\n' + call, warning='declared at <stdin>:2 but never defined')
         # Every plain call reports on its own line; the prototype line never does.
         for use, rest in (('void f(){ if (true) ticks(); }', ''),
                           ('void f(){ uint32 x = 2 * ticks(); }', ''),
@@ -712,23 +775,30 @@ void f(){ ticks(); }
                            ('uint32 ticks(int32, std::string);', 'void f(){ ticks(1, "a"); }')):
             with self.subTest(proto=proto):
                 self.undeclared(proto + '\n' + use + '\n', [(proto.count('\n') + 2, never)])
-        # A non-`dll` extern keeps every bfa4e30 finding; plain calls it did not see are added.
+        # A plain extern warns on each line that uses it, never on its declaration; a call in an uncalled function
+        # counts. 0.2.0 reported line 1 as an error.
         S = 'struct S { S(uint32 v){ } int32 n; };\n'
-        for source, expected in (
-                (call, [(1, base), (2, base)]),
-                ('void f(){ if (true) ticks(); }\n', [(1, base), (2, base)]),
-                ('void f(){ auto p = &ticks; }\n', [(1, base)]),
-                ('void f(){ ::ticks(); }\n', [(1, base)]),
-                ('void f(){ run(ticks); }\nvoid run(auto cb){ }\n', [(1, base)]),
-                ('struct S { void m(auto x){ ticks(); } };\nvoid g(S s){ s.m(1); }\n', [(1, base), (2, base)]),
-                ('void f(){ uint32 x(ticks()); }\n', [(1, base), (2, base)]),
-                (S + 'void f(){ S s(ticks()); }\n', [(1, base), (3, base)]),
-                (S + 'S s(ticks());\nvoid f(){ ticks(); }\n', [(1, base), (3, base), (4, base)]),
-                ('struct Q { uint32 a; Q() : a(ticks()) { } };\nvoid f(){ Q q; }\n', [(1, base), (2, base)]),
-                ('void g(uint32 a = ticks()){ }\nvoid f(){ g(); }\n', [(1, base), (2, base)]),
-                ('void f(uint32 i, uint32 n, uint32 m){ if (i<n && m>ticks()) { } }\n', [(1, base), (2, base)])):
+        for source, lines in (
+                (call, [2]),
+                ('void f(){ if (true) ticks(); }\n', [2]),
+                ('void f(){ auto p = &ticks; }\n', [2]),
+                ('void f(){ ::ticks(); }\n', [2]),
+                ('void f(){ run(ticks); }\nvoid run(auto cb){ }\n', [2]),
+                ('struct S { void m(auto x){ ticks(); } };\nvoid g(S s){ s.m(1); }\n', [2]),
+                ('void f(){ uint32 x(ticks()); }\n', [2]),
+                (S + 'void f(){ S s(ticks()); }\n', [3]),
+                (S + 'S s(ticks());\nvoid f(){ ticks(); }\n', [3, 4]),
+                ('struct Q { uint32 a; Q() : a(ticks()) { } };\nvoid f(){ Q q; }\n', [2]),
+                ('void g(uint32 a = ticks()){ }\nvoid f(){ g(); }\n', [2]),
+                ('void f(uint32 i, uint32 n, uint32 m){ if (i<n && m>ticks()) { } }\n', [2])):
             with self.subTest(source=source):
-                self.undeclared('extern uint32 ticks();\n' + source, expected)
+                self.undeclared('extern uint32 ticks();\n' + source, [(line, never) for line in lines])
+        # An uncalled extern function or variable compiles.
+        for source in ('extern uint32 ticks();\nvoid f(){ }\n', 'extern int32 counter;\nvoid f(){ }\n',
+                       'extern uint32 ticks();\nvoid f(){ ticks(); }\nuint32 ticks() { return 1; }\n'):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    self.lint(*mode, source=source)
         with self.subTest(noexcept=True):
             self.undeclared('extern uint32 ticks() noexcept;\n' + call, [(1, base), (2, base)])
         # Known misses the compiler rejects: an address, a qualified call, a function argument or another definition
@@ -927,6 +997,957 @@ void f(){ ticks(); }
         self.assertEqual(api["free"]["unregister_routine"], [[1, 1]])
         self.assertEqual(api["members"]["std::vector.push_back"], [[1, 1]])
         self.assertIn("std::vector.push_back", self.cli("--list-api").stdout)
+
+    def test_documented_host_names(self):
+        # All of it compiles; 0.2.0 reported every call as undefined under --deep.
+        source = '''void f(){
+    zydis_req_t r;
+    zydis_builder_t b;
+    std::vector<uint8> nops = zydis_nop_fill(4);
+    std::vector<uint8> abs_bytes = zydis_encode_absolute(r, 0x1000);
+    zydis_req_t back = zydis_decoded_to_request(nops, 0);
+    std::vector<std::string> text = zydis_disasm(nops, 0);
+    std::string mn = zydis_mnemonic_to_string(1);
+    std::string rg = zydis_register_to_string(1);
+    push_bytes(b, nops);
+    frame_t fr = create_frame("f", vec2(0.0, 0.0), vec2(1.0, 1.0), layer_t());
+}
+'''
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                self.lint(*mode, source=source)
+        self.undeclared(source.replace('zydis_nop_fill(', 'zydis_nop_fil('), [(4, "undefined function 'zydis_nop_fil'")])
+        self.undeclared(source.replace('layer_t()', 'layer_x()'), [(11, "undefined function 'layer_x'")])
+
+    def test_host_arity_catalog(self):
+        # Compile-only probes confirm every count. Counts are sets: cpu_t.start takes 2 or 4, never 3.
+        source = '''int64 hook(int64 address) {
+    cpu_t active = cpu_active();
+    return 1;
+}
+void f(){
+    cpu_t cpu = cpu_create();
+    uc_prot p = prot_or(uc_prot::read, uc_prot::exec);
+    cpu.mem_map(0x10000, 0x1000, p);
+    zydis_req_t request;
+    request.set_operand_count(2);
+    std::vector<uint8> code = zydis_encode(request);
+    int64 rc = cpu.start(0x10000, 0x10000 + code.size(), 1000, 0);
+    int64 rc2 = cpu.start(0x1000, 0x2000);
+    proc_t process = ref_process("notepad.exe");
+    cpu_t other = cpu_create_process(process, false);
+    int32 v = process.r32(process.base_address() + 0x3C);
+    uint32 w = process.__rvm<uint32>(0);
+    udp_t u = udp_create();
+    u.close();
+    ws_t s = ws_connect("ws://127.0.0.1/", 1);
+    s.recv();
+    bool e = set_thread_priority(highest);
+}
+'''
+        for old, new, line in (('cpu_active()', 'cpu_active(0)', 2), ('cpu_create();', 'cpu_create(1);', 6),
+                               ('uc_prot::exec)', 'uc_prot::exec, uc_prot::read)', 7), ('0x1000, p)', '0x1000)', 8),
+                               ('zydis_encode(request)', 'zydis_encode(request, 0)', 11),
+                               ('0x2000)', '0x2000, 0)', 13), ('process, false)', 'process)', 15),
+                               ('r32(process.base_address() + 0x3C)', 'r32()', 16), ('u.close()', 'u.close(1)', 19),
+                               # ws_t.close takes one argument where udp_t.close takes none.
+                               ('s.recv()', 's.close()', 21), ('priority(highest)', 'priority()', 22)):
+            with self.subTest(new=new):
+                self.check_pair(source.replace(old, new), source, 'api-arity', line)
+        self.lint('--deep', source='void f(){ int64 n = render::readback_get(1, 2); }', error='api-arity')
+        # Template members reject a wrong count with `no method`, not an arity: no count is claimed (not exported).
+        report = json.loads(self.cli('--json', '--deep', '-', stdin=source.replace('__rvm<uint32>(0)', '__rvm<uint32>()'),
+                                     code=0).stdout)
+        self.assertEqual(report['diagnostics'], [])
+        # A user definition of a generic host name wins (not exported: the host overload set is not modelled).
+        report = json.loads(self.cli('--json', '--deep', '-', code=0,
+                                     stdin='int32 title(int32 a, int32 b){ return a; }\nvoid f(){ int32 n = title(1, 2); }\n').stdout)
+        self.assertEqual(report['diagnostics'], [])
+
+    def test_host_result_chain(self):
+        # A documented result type makes `factory(...).method(...)` checkable.
+        source = '''void f(){
+    bool a = get_key_state(vk::f1).down();
+    bool b = get_key_state(0x70).pressed_edge();
+    bool c = get_key_state(0x70)
+        .released_edge();
+    bool d = http_get("http://127.0.0.1/", 1000).ok();
+}
+'''
+        for old, new, line in (('down()', 'down(1)', 2), ('pressed_edge()', 'pressed()', 3),
+                               ('.released_edge()', '.released_edge(1)', 5), ('.ok()', '.ok(1)', 6)):
+            with self.subTest(new=new):
+                self.check_pair(source.replace(old, new), source, 'api-arity', line)
+        finding, = self.lint(source=source.replace('pressed_edge()', 'pressed()'), error='api-arity')['findings']
+        self.assertEqual(finding['message'], 'no method `pressed()` on type `key_state_t`')
+        for chain, message in (('ref_process("a.exe").r32()', 'proc_t.r32() expects 1 argument(s), got 0'),
+                               ('cpu_create().mem_map(0, 1)', 'cpu_t.mem_map() expects 3 argument(s), got 2'),
+                               ('load_sound("a.wav").play(0.5)', 'sound_t.play() expects 3 argument(s), got 1'),
+                               ('create_menu().add_separator(1)', 'menu_t.add_separator() expects 0 argument(s), got 1'),
+                               ('get_default_layer().promote_to_top(1)',
+                                'layer_t.promote_to_top() expects 0 argument(s), got 1')):
+            with self.subTest(chain=chain):
+                finding, = self.lint('--deep', source='void f(){ ' + chain + '; }', error='api-arity')['findings']
+                self.assertEqual(finding['message'], message)
+        # A user function of the same name owns the call (not exported: redefining a host name is not compile-checked).
+        shadow = ('struct K { bool down(int32 x){ return true; } };\nK get_key_state(int32 a){ K k; return k; }\n'
+                  'void f(){ bool a = get_key_state(1).down(1); bool b = get_key_state(1).pressed(); }\n')
+        self.assertEqual(json.loads(self.cli('--json', '--deep', '-', stdin=shadow).stdout)['diagnostics'], [])
+
+    def test_multiline_attribute_list(self):
+        call = ' extern uint32 ticks();\nvoid f(){ ticks(); }\n'
+        for attribute in ('[[nodiscard,\n  dll("kernel32.dll", "GetTickCount")]]',
+                          '[[dll("kernel32.dll",\n  "GetTickCount")]]',
+                          '[[\n  nodiscard,\n  dll("kernel32.dll", "GetTickCount")\n]]'):
+            for mode in MODES:
+                with self.subTest(attribute=attribute, mode=mode):
+                    self.lint(*mode, source=attribute + call)
+        base = "undefined function 'ticks'"
+        # Only `dll` binds the name, wherever the list breaks.
+        self.undeclared('[[nodiscard,\n  deprecated("x")]]' + call, [(2, base), (3, base)])
+        # `dll(` inside a wrapped string argument is not the attribute, and the attribute itself is not a call.
+        self.undeclared('[[deprecated(\n  "use dll(x)")]]' + call, [(2, base), (3, base)])
+
+    def test_scalar_member_access(self):
+        # `a` cannot be called on `int32`, also in a discarded `if constexpr` arm outside a template.
+        g = 'int32 g(int32 x) {\n    return x;\n}\n'
+        for source, line in (('void f(){\n    int32 k = 1;\n    k.a();\n}\n', 3),
+                             (g + 'void f(){\n    g(1).a();\n}\n', 5),
+                             (g + 'void f(){\n    int32 k = 0;\n    k = g(1)\n        .a();\n}\n', 7),
+                             ('void f(){\n    if constexpr (false) {\n        int32 k = 1;\n        k.a();\n    }\n}\n', 4),
+                             ('void f(){\n    if constexpr (true) {\n    } else {\n        int32 k = 1;\n        k.a();\n    }\n}\n', 5)):
+            with self.subTest(source=source):
+                finding, = self.lint('--deep', source=source, error='inference')['findings']
+                self.assertEqual((finding['line'], finding['message']), (line, 'no member `a` on type `int32`'))
+                self.lint(source=source, warning='no member `a` on type `int32`')
+        s = ('struct S {\n    int32 v;\n    int32 a() { return v; }\n};\n'
+             'S h(int32 x) {\n    S s;\n    s.v = x;\n    return s;\n}\n')
+        for source in (s + 'void f(){\n    int32 k = 0;\n    k = h(1)\n        .a();\n}\n',
+                       s + 'void f(){\n    if constexpr (false) {\n        int32 k = h(1)\n            .a();\n    }\n}\n',
+                       # The receiver depends on a template parameter; this compiles.
+                       'template<typename T>\nint32 h2(T v) {\n    if constexpr (sizeof(T) == 8) {\n        return v.nope();\n'
+                       '    }\n    return 0;\n}\nvoid f(){ int32 r = h2(1); }\n'):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    self.lint(*mode, source=source)
+
+    def test_member_chain_in_argument_list(self):
+        # A leading `.name(` inside an open argument list continues the argument (compiles).
+        s = ('struct S {\n    int32 v;\n    S a() { return *this; }\n    int32 w() { return v; }\n};\n'
+             'int32 g2(int32 a, int32 b) {\n    return a + b;\n}\n')
+        for body in ('    int32 k = 0;\n    k = g2(\n        k, s.a()\n        .w());\n',
+                     '    int32 k = g2(1, g2(\n        2, s.a()\n        .w()));\n',
+                     '    int32 k = g2(1, s.a()\n        .w());\n'):
+            for mode in MODES:
+                with self.subTest(body=body, mode=mode):
+                    self.lint(*mode, source=s + 'void f(S s){\n' + body + '}\n')
+        # A missing `;` is still reported, and so is a declarator before `.a()` in a lambda body inside the list.
+        source = s + 'void f(S s){\n    int32 k = g2(1, 2)\n    s.a();\n}\n'
+        self.check_pair(source, source.replace('2)\n', '2);\n'), 'stmt', 11)
+        source = (s + 'void f(S s){\n    int32 k = g2([](S s) {\n        S t\n        .a();\n        return 1;\n'
+                  '    }(s), 1);\n}\n')
+        self.check_pair(source, source.replace('S t\n        .a()', 'S t;\n        t.a()'), 'stmt', 12)
+
+    def test_never_defined_shapes(self):
+        # A paren-initialised array and a template reached only through an uncalled generic lambda compile.
+        never = "function 'ticks' is declared at <stdin>:1 but never defined"
+        template = 'uint32 ticks();\n\ntemplate<typename T>\nuint32 tt(T v) {\n    return ticks();\n}\n\n'
+        for source in ('uint32 ticks();\n\nvoid f(){\n    int32 o = 2;\n    std::array<int32, 2> ticks(o);\n}\n',
+                       template + 'void f() {\n    auto l = [](auto x) { return tt(x); };\n}\n'):
+            with self.subTest(source=source):
+                self.undeclared(source, [])
+        # A direct call in an uncalled generic lambda is rejected; so is a template that
+        # something else calls, and a `>` after a value rather than a type's argument list.
+        self.undeclared('uint32 ticks();\n\nvoid f() {\n    auto l = [](auto x) { return ticks(); };\n}\n', [(4, never)])
+        self.undeclared(template + 'void f() {\n    auto l = [](auto x) { return tt(x); };\n    uint32 r = tt(1);\n}\n',
+                        [(5, never)])
+        self.undeclared('uint32 ticks();\nint32 a = 1;\nint32 b = 2;\nvoid f(){\n    bool c = (a < b, 2 > ticks());\n}\n',
+                        [(5, never)])
+
+    def test_reopened_namespace(self):
+        # Reopening a namespace, nested or with overloads split across blocks, compiles; the same definition in two
+        # blocks, or twice in one, does not.
+        for source in ('namespace A { int32 x; }\nnamespace A { int32 y; }\n\nvoid f(){ int32 s = A::x + A::y; }\n',
+                       'namespace A { namespace B { int32 x; } }\nnamespace A { namespace B { int32 y; } }\n\n'
+                       'void f(){ int32 s = A::B::x + A::B::y; }\n',
+                       'namespace A { int32 f(int32 a) { return a; } }\nnamespace A { int32 f() { return 2; } }\n\n'
+                       'void g(){ int32 s = A::f() + A::f(1); }\n',
+                       'namespace A { int32 x; }\nnamespace B { int32 x; }\n'):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    self.lint(*mode, source=source)
+        for source, line, message in (
+                ('namespace A { int32 x; }\nnamespace A { int32 x; }\n\nvoid f(){ int32 s = A::x; }\n', 2,
+                 'redefinition of x (first declared at <stdin>:1)'),
+                ('namespace A { int32 f() { return 1; } }\nnamespace A { int32 f() { return 2; } }\n\n'
+                 'void g(){ int32 s = A::f(); }\n', 2,
+                 '`f` is already declared at <stdin>:1 with the same parameter types, so this declaration redeclares it'),
+                ('namespace A { struct S { int32 a; }; }\nnamespace A { struct S { int32 b; }; }\n', 2,
+                 "redefinition of struct/class 'S' (first declared at <stdin>:1)"),
+                ('namespace A { int32 x; int32 x; }\n\nvoid f(){ int32 s = A::x; }\n', 1,
+                 'redefinition of x (first declared at <stdin>:1)')):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    finding, = self.lint(*mode, source=source, error='redeclared')['findings']
+                    self.assertEqual((finding['line'], finding['message']), (line, message))
+
+    def test_unchecked_code_counts_and_types(self):
+        # A discarded `if constexpr` arm and an uninstantiated template are not checked for argument counts or
+        # types.
+        f = 'int32 f(int32 a) {\n    return a;\n}\n\n'
+        template = f + 'template<typename T>\nint32 h(T v) {\n    f(1, 2);\n    return 0;\n}\n'
+        for source in (f + 'void g(){\n    if constexpr (false) {\n        f(1, 2);\n    }\n}\n',
+                       'void g(){\n    if constexpr (false) {\n        int32 x = "s";\n    }\n}\n',
+                       f + 'void g(){\n    if constexpr (true) {\n    } else {\n        f(1, 2);\n    }\n}\n',
+                       f + 'template<typename T>\nint32 h(T v) {\n    if constexpr (false) {\n        f(1, 2);\n    }\n'
+                       '    return 0;\n}\nvoid g(){ int32 r = h(1); }\n',
+                       template):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    self.lint(*mode, source=source)
+        # Live code is checked: a `true` arm, a `constexpr bool` that is true, an instantiated template, and a call
+        # after a discarded arm.
+        for source, rule, line in (
+                (f + 'void g(){\n    if constexpr (true) {\n        f(1, 2);\n    }\n}\n', 'arity', 7),
+                ('void g(){\n    if constexpr (true) {\n        int32 x1 = "s";\n    }\n}\n', 'type-literal', 3),
+                (f + 'constexpr bool K = true;\nvoid g(){\n    if constexpr (K) {\n        f(1, 2);\n    }\n}\n', 'arity', 8),
+                (template + 'void g(){ int32 r = h(1); }\n', 'arity', 7),
+                (f + 'void g(){\n    if constexpr (false) {\n        f(1);\n    }\n    f(1, 2);\n}\n', 'arity', 9),
+                (f + 'void g(){\n    if constexpr (false) {\n    } else if constexpr (true) {\n        f(1, 2);\n    }\n}\n',
+                 'arity', 8)):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    finding, = self.lint(*mode, source=source, error=rule)['findings']
+                    self.assertEqual(finding['line'], line)
+        # Unknown names stay errors in both.
+        for source, line in (('void g(){\n    if constexpr (false) {\n        undefined_call();\n    }\n}\n', 3),
+                             ('template<typename T>\nint32 h(T v) {\n    undefined_call();\n    return 0;\n}\n', 3)):
+            with self.subTest(source=source):
+                self.undeclared(source, [(line, "undefined function 'undefined_call'")])
+
+    def test_live_constexpr_arm_prototype(self):
+        # A live `if constexpr` arm is ordinary code, so a never-defined prototype called there is rejected; in a
+        # discarded arm it compiles.
+        never = "function 'ticks' is declared at <stdin>:1 but never defined"
+        p = 'uint32 ticks();\n\n'
+        for source, line in ((p + 'void f(){\n    if constexpr (true) {\n        ticks();\n    }\n}\n', 5),
+                             (p + 'void f(){\n    if constexpr (false) {\n    } else {\n        ticks();\n    }\n}\n', 6),
+                             (p + 'constexpr bool K = true;\nvoid f(){\n    if constexpr (K) {\n        ticks();\n    }\n}\n',
+                              6),
+                             # Outside a template a non-literal condition
+                             # is checked on both arms; the compiler rejects the live one (`(5:9)`, the else of `== 8`).
+                             (p + 'void f(){\n    if constexpr (sizeof(int32) == 4) {\n        ticks();\n    }\n}\n', 5),
+                             (p + 'void f(){\n    if constexpr (sizeof(int32) == 8) {\n    } else {\n        ticks();\n'
+                              '    }\n}\n', 6)):
+            with self.subTest(source=source):
+                self.undeclared(source, [(line, never)])
+        for source in (p + 'void f(){\n    if constexpr (false) {\n        ticks();\n    }\n}\n',
+                       p + 'void f(){\n    if constexpr (true) {\n    } else {\n        ticks();\n    }\n}\n',
+                       p + 'void f(){\n    if constexpr (false) {\n        if constexpr (true) {\n            ticks();\n'
+                       '        }\n    }\n}\n',
+                       p + 'template<typename T>\nvoid f(T t){\n    if constexpr (true) {\n        ticks();\n    }\n}\n'):
+            with self.subTest(source=source):
+                self.undeclared(source, [])
+        # The compiler rejects this instantiated `sizeof(T) == 4` arm, but `sizeof` beside a template turns the check
+        # off for the file.
+        self.known_miss(p + 'template<typename T>\nvoid f(T t){\n    if constexpr (sizeof(T) == 4) {\n        ticks();\n'
+                        '    }\n}\nvoid g(){ f(1); }\n')
+        # A `constexpr bool` inside a function says nothing about a template parameter of its name.
+        f = 'int32 f(int32 a) {\n    return a;\n}\n\n'
+        self.rejected('arity', (f + 'void a(){\n    constexpr bool K = false;\n}\ntemplate<bool K>\nvoid g(){\n'
+                                '    if constexpr (K) {\n        f(1, 2);\n    }\n}\nvoid h(){\n    g<true>();\n}\n', 11,
+                                'f() expects 1 argument(s), got 2 (declared at <stdin>:1)'))
+        self.accepted(f + 'constexpr bool K = false;\nvoid g(){\n    if constexpr (K) {\n        f(1, 2);\n    }\n}\n')
+        # A plain extern used where the compiler evaluates nothing needs no definition, as for a prototype.
+        x = 'extern uint32 ticks();\n\n'
+        for source in (x + 'void f(){\n    if constexpr (false) {\n        ticks();\n    }\n}\n',
+                       x + 'template<typename T>\nvoid f(T t){\n    ticks();\n}\n',
+                       x + 'void f(){\n    uint64 n = sizeof(ticks());\n}\n'):
+            with self.subTest(source=source):
+                self.undeclared(source, [])
+        self.undeclared(x + 'template<typename T>\nvoid f(T t){\n    ticks();\n}\nvoid g(){ f(1); }\n', [(5, never)])
+
+    def test_method_prototype_never_defined(self):
+        # A call of an in-class prototype nothing defines is rejected from anywhere; advisory, as a host may register
+        # it. The message names the prototype's line.
+        never = "method 'S::m' is declared at <stdin>:2 but never defined"
+        s = 'struct S {\n    int32 m();\n};\n\n'
+        for source, line in ((s + 'int64 main() {\n    S s;\n    int32 v = s.m();\n    return 0;\n}\n', 7),
+                             ('struct S {\n    int32 m();\n    int32 n() { return m(); }\n};\n', 3),
+                             ('struct S {\n    int32 m() const;\n    int32 n() { return this->m(); }\n};\n', 3),
+                             (s + 'void f(S s) {\n    s.m();\n}\n', 6),
+                             # Lookup picks the receiver's own `S::m` whatever its base or
+                             # derived types are; a static method called `S::m()`.
+                             (s + 'struct D : S {\n    int32 m() { return 2; }\n};\nvoid f(S s) {\n    s.m();\n}\n', 9),
+                             ('struct S {\n    static int32 m();\n};\nvoid f() {\n    S::m();\n}\n', 5)):
+            with self.subTest(source=source):
+                self.undeclared(source, [(line, never)])
+        self.undeclared('struct B {\n    int32 m() { return 1; }\n};\nstruct S : B {\n    int32 m();\n};\n'
+                        'void f(S s) {\n    s.m();\n}\n', [(8, never.replace(':2 ', ':5 '))])
+        # A class template names the instantiation, as the compiler does (`S<int32>::m is declared but never defined`).
+        self.undeclared('template<typename T>\nstruct S {\n    int32 m();\n};\nvoid f(S<int32> s) {\n    s.m();\n}\n',
+                        [(6, "method 'S<int32>::m' is declared at <stdin>:3 but never defined")])
+        # Uncalled, defined out of class before or after the call.
+        call = 'void f(S s) {\n    s.m();\n}\n'
+        for source in (s, s + 'int32 S::m() {\n    return 1;\n}\n' + call, s + call + 'int32 S::m() {\n    return 1;\n}\n',
+                       'struct S {\n    static int32 m();\n};\nint32 S::m() {\n    return 1;\n}\nvoid f() {\n    S::m();\n}\n',
+                       'template<typename T>\nstruct S {\n    int32 m();\n};\ntemplate<typename T>\nint32 S<T>::m() {\n'
+                       '    return 1;\n}\nvoid f(S<int32> s) {\n    s.m();\n}\n',
+                       # The derived type's own definition is what `d.m()` calls.
+                       s + 'struct D : S {\n    int32 m() { return 2; }\n};\nvoid f(D d) {\n    d.m();\n}\n',
+                       # An unevaluated operand needs no definition.
+                       s + 'void f(S s) {\n    decltype(s.m()) v = 0;\n}\n', s + 'void f(S s) {\n    uint64 n = sizeof(s.m());\n}\n',
+                       # Not claimed: an overload set (also through `using B::m;`), a local of the same name, another
+                       # type's method.
+                       'struct S {\n    int32 m();\n    int32 m(int32 a) { return a; }\n};\nvoid f(S s) {\n    s.m(1);\n}\n',
+                       'struct B {\n    int32 m(int32 a) { return a; }\n};\nstruct S : B {\n    using B::m;\n    int32 m();\n};\n'
+                       'void f(S s) {\n    s.m(1);\n}\n',
+                       'struct S {\n    int32 m();\n    int32 n() { auto m = []() { return 1; }; return m(); }\n};\n',
+                       s + 'struct T {\n    int32 m() { return 1; }\n};\nvoid f(T t) {\n    t.m();\n}\n'):
+            with self.subTest(source=source):
+                self.undeclared(source, [])
+
+    def test_loop_and_switch_fallthrough(self):
+        # The compiler evaluates only literal loop conditions; a switch completes without `default`.
+        message = 'control reaches the end of `f` without a `return`, and it returns a value'
+        f = 'int32 f(int32 x) {\n'
+        for body in ('    while (x) {\n        return 1;\n    }\n',
+                     '    while (true) {\n        break;\n    }\n',
+                     '    while (true) {\n        if (x) break;\n        return 1;\n    }\n',
+                     '    switch (x) {\n    case 0: return 1;\n    case 1: return 2;\n    }\n',
+                     '    switch (x) {\n    case 0: return 1;\n    default: break;\n    }\n',
+                     # A for with a real condition, and while
+                     # conditions that are not the literal `true`/`1`, may end the loop.
+                     '    for (int32 i = 0; i < x; i++) {\n        return 1;\n    }\n',
+                     '    for (int32 i = 0; i < x; ++i) {\n        return i;\n    }\n',
+                     '    while (!false) {\n        return 1;\n    }\n', '    while (1 == 1) {\n        return 1;\n    }\n'):
+            self.rejected('return', (f + body + '}\n', 1, message))
+        for source in ('enum class E { a, b };\n\nint32 f(E e) {\n    switch (e) {\n    case E::a: return 1;\n'
+                       '    case E::b: return 2;\n    }\n}\n',
+                       'constexpr bool K = true;\n\nint32 f() {\n    while (K) {\n        return 1;\n    }\n}\n'):
+            self.rejected('return', (source, 3, message))
+        for body in ('    while (true) {\n        return 1;\n    }\n', '    while (1) {\n        return 1;\n    }\n',
+                     '    for (;;) {\n    }\n', '    for (; true;) {\n    }\n', '    do {\n    } while (true);\n',
+                     '    do {\n        return 1;\n    } while (x);\n',
+                     # A break of an inner loop or switch does not leave the infinite loop.
+                     '    while (true) {\n        for (;;) {\n            break;\n        }\n    }\n',
+                     '    while (true) {\n        switch (x) {\n        case 1: break;\n        }\n    }\n',
+                     '    switch (x) {\n    case 0: return 1;\n    default: return 2;\n    }\n',
+                     '    switch (x) {\n    default: return 0;\n    case 1: return 1;\n    }\n',
+                     '    switch (x) {\n    case 0: x++;\n    default: return 2;\n    }\n',
+                     '    throw std::runtime_error("x");\n',
+                     '    try {\n        return 1;\n    } catch (...) {\n        return 2;\n    }\n',
+                     '    if constexpr (true) {\n        return 1;\n    }\n',
+                     '    while (x) {\n        x--;\n    }\n    return 1;\n',
+                     '    for (int32 i = 0; i < x; i++) {\n    }\n    return 1;\n'):
+            for mode in MODES:
+                with self.subTest(body=body, mode=mode):
+                    self.lint(*mode, source=f + body + '}\n')
+
+    def test_discarded_arm_member_shapes(self):
+        # A discarded arm rejects member access only directly on a variable declared with a scalar
+        # type or `auto k = <literal>`; every other receiver compiles there.
+        g = 'struct S {\n    int32 v;\n};\nint32 f(int32 x) {\n    return x;\n}\n\n'
+        arm = lambda body: g + 'void g(S s) {\n    if constexpr (false) {\n' + body + '    }\n}\n'
+        for source in (arm('        f(1).a();\n'), arm('        s.v.a();\n'), arm('        auto k = f(1);\n        k.a();\n'),
+                       arm('        int32 k = 1;\n        auto j = k;\n        j.a();\n'),
+                       arm('        int32 z = f(1).fld;\n'),
+                       g + 'void g(S s) {\n    if constexpr (true) {\n    } else {\n        f(1).a();\n    }\n}\n'):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    self.lint(*mode, source=source)
+        for source, line in ((arm('        int32 k = 1;\n        k.a();\n'), 11),
+                             (arm('        auto k = 1;\n        k.a();\n'), 11),
+                             (g + 'void g() {\n    f(1).a();\n}\n', 9)):
+            with self.subTest(source=source):
+                finding, = self.lint('--deep', source=source, error='inference')['findings']
+                self.assertEqual((finding['line'], finding['message']), (line, 'no member `a` on type `int32`'))
+
+    def test_unchecked_code_stays_narrow(self):
+        # Only an uncalled generic lambda, a literal `true`/`false` condition (optionally
+        # parenthesised, or a `constexpr bool` set to one) and lines wholly inside the discarded arm skip counts.
+        f = 'int32 f(int32 a) {\n    return a;\n}\n\n'
+        template = 'int32 f(int32 a) { return a; }\ntemplate<typename T>\nint32 h(T v) {\n    f(1, 2);\n    return 0;\n}\n'
+        arm = lambda cond, pre='': f + pre + 'void g() {\n    if constexpr (' + cond + ') {\n        f(1, 2);\n    }\n}\n'
+        for source, line in ((template + 'void g(){\n    auto l = [](auto x) { return h(x); };\n    int32 r = l(1);\n}\n', 4),
+                             (arm('sizeof(int32) == 4'), 7), (arm('!false'), 7), (arm('(true)'), 7),
+                             (arm('N == 1', 'constexpr int32 N = 1;\n'), 8),
+                             (arm('K', 'constexpr bool K = !false;\n'), 8),
+                             (f + 'void g() {\n    if constexpr (true) { f(1, 2); } else { }\n}\n', 6),
+                             (f + 'void g() {\n    if constexpr (false) { } f(1, 2);\n}\n', 6)):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    finding, = self.lint(*mode, source=source, error='arity')['findings']
+                    self.assertEqual(finding['line'], line)
+        for source in (template + 'void g(){\n    auto l = [](auto x) { return h(x); };\n}\n',
+                       arm('(false)'), arm('K', 'constexpr bool K = false;\n')):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    self.lint(*mode, source=source)
+        # The same holds for the never-defined advisory; a local `std::array<..> ticks(o)` hides it in its block only.
+        never = "function 'ticks' is declared at <stdin>:1 but never defined"
+        self.undeclared('uint32 ticks();\n\ntemplate<typename T>\nuint32 tt(T v) {\n    return ticks();\n}\n\nvoid f() {\n'
+                        '    auto l = [](auto x) { return tt(x); };\n    uint32 r = l(1);\n}\n', [(5, never)])
+        local = 'uint32 ticks();\n\nvoid a(){\n    int32 o = 2;\n    std::array<int32, 2> ticks(o);\n}\n'
+        self.undeclared(local + 'void b(){\n    ticks();\n}\n', [(8, never)])
+        self.undeclared(local, [])
+
+    def test_inheritance_lookup(self):
+        # A member reached through two non-virtual bases is ambiguous when used; qualified access, hiding,
+        # virtual bases and a full specialisation as a base compile.
+        b = 'struct B {\n    int32 v;\n    int32 get() { return v; }\n};\n'
+        diamond = b + 'struct L : B {};\nstruct R : B {};\nstruct D : L, R {};\n\n'
+        virtual = b + 'struct L : virtual B {};\nstruct R : virtual B {};\nstruct D : L, R {};\n\n'
+        spec = 'template<typename T>\nstruct A {\n    int32 x;\n};\n\ntemplate<>\nstruct A<int32> {\n    int32 y;\n};\n\n'
+        self.rejected(
+                'member',
+                (diamond + 'void f() {\n    D d;\n    d.v = 1;\n}\n', 11,
+                 '`d.v` is ambiguous - `v` is reachable through both `L` and `R`'),
+                (diamond + 'void f() {\n    D d;\n    int32 x = d.get();\n}\n', 11,
+                 '`D.get()` is ambiguous - `get` is declared by both `L` and `R`'),
+                ('struct L { int32 v; };\nstruct R { int32 v; };\nstruct D : L, R {};\n\nvoid f() {\n    D d;\n    d.v = 1;\n}\n',
+                 7, '`d.v` is ambiguous - `v` is reachable through both `L` and `R`'),
+                (b + 'struct L : B {};\nstruct R : B {};\nstruct D : L, R {\n    int32 m() { return v; }\n};\n', 8,
+                 '`this->v` is ambiguous - `v` is reachable through both `L` and `R`'),
+                (spec + 'struct D : A<int32> {};\n\nvoid f() {\n    D d;\n    d.x = 1;\n}\n', 15, 'no field `x` on type `D`'),
+                (spec + 'void f() {\n    A<int32> a;\n    a.x = 1;\n}\n', 13, 'no field `x` on type `A<int32>`'))
+        for source in (diamond + 'void f() {\n    D d;\n}\n', diamond + 'void f() {\n    D d;\n    d.L::v = 1;\n}\n',
+                       diamond + 'void f() {\n    D d;\n    int32 x = d.L::get();\n}\n',
+                       b + 'struct L : B {};\nstruct R : B {};\nstruct D : L, R {\n    int32 v;\n};\n\n'
+                       'void f() {\n    D d;\n    d.v = 1;\n}\n',
+                       b + 'struct L : B {};\nstruct R : B {};\nstruct D : L, R {\n    int32 m(int32 v) { return v; }\n};\n',
+                       virtual + 'void f() {\n    D d;\n    d.v = 1;\n}\n',
+                       virtual + 'void f() {\n    D d;\n    int32 x = d.get();\n}\n',
+                       spec + 'struct D : A<int32> {};\n\nvoid f() {\n    D d;\n    d.y = 1;\n}\n',
+                       spec + 'struct D : A<int64> {};\n\nvoid f() {\n    D d;\n    d.x = 1;\n}\n',
+                       'struct A1 { int32 a; };\nstruct C1 { int32 c; };\nstruct D : A1, C1 {};\n\n'
+                       'void f() {\n    D d;\n    d.a = 1;\n    d.c = 2;\n}\n',
+                       # Inherited members of any type or arity (0.2.0 proved only numeric fields and nullary calls).
+                       'struct B { std::string s; };\nstruct D : B {};\n\nvoid f() {\n    D d;\n    d.s = "a";\n}\n',
+                       'struct B { int32 m(int32 a) { return a; } };\nstruct D : B {};\n\n'
+                       'void f() {\n    D d;\n    int32 r = d.m(1);\n}\n',
+                       'struct B { int32 a, b; };\nstruct D : B {};\n\nvoid f() {\n    D d;\n    d.b = 1;\n}\n',
+                       # A field in one base and a method in the other: an assignment and a call compile.
+                       'struct A { int32 size; };\nstruct C { int32 size() { return 1; } };\nstruct D : A, C {};\n'
+                       'void f() {\n    D d;\n    d.size = 1;\n}\n'):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    self.lint(*mode, source=source)
+
+    def test_local_used_before_declaration(self):
+        # A local used above its declaration in the same block is `undefined symbol`; an outer name of the same spelling
+        # is what is used instead.
+        m, e = 'int64 main() {\n', '    return 0;\n}\n'
+        g = 'int32 g(int32 a) {\n    return a;\n}\n\n'
+        for source, line, later in ((m + '    zq_local = 1;\n    int32 zq_local = 0;\n' + e, 2, 3),
+                                    (m + '    int32 zq_a = zq_b;\n    int32 zq_b = 1;\n' + e, 2, 3),
+                                    (m + '    {\n        zq_c = 2;\n        int32 zq_c = 1;\n    }\n' + e, 3, 4)):
+            name = 'zq_b' if 'zq_b' in source else 'zq_c' if 'zq_c' in source else 'zq_local'
+            self.rejected('scope', (source, line, f"undefined symbol '{name}' - it is declared later in this block, at "
+                                                  f"<stdin>:{later}"))
+        for source in ('int32 zq_g = 1;\n\n' + m + '    zq_g = 2;\n    int32 zq_g = 0;\n' + e,
+                       'int32 f() {\n    return gx;\n}\n\nint32 gx = 1;\n',
+                       'int32 a = b;\nint32 b = 1;\n',
+                       m + '    int32 r = later();\n' + e + 'int32 later() {\n    return 1;\n}\n',
+                       'struct S {\n    int32 m() { return later_field + n(); }\n    int32 n() { return 1; }\n'
+                       '    int32 later_field;\n};\n',
+                       m + '    int32 zq = 1;\n    {\n        zq = 2;\n        int32 zq = 3;\n    }\n' + e,
+                       'namespace N {\n    int32 zq_n = 1;\n    void f() {\n        zq_n = 2;\n        int32 zq_n = 0;\n    }\n}\n',
+                       m + '    auto l = [](int32 zq_x) { return zq_x; };\n    int32 zq_x = 1;\n' + e,
+                       m + '    for (int32 zq_i = 0; zq_i < 2; zq_i++) { }\n    int32 zq_i = 0;\n' + e,
+                       # A condition declaration is in scope for its whole statement, else included.
+                       g + 'void f() {\n    if (int32 v = g(1); v > 0) {\n        v = 2;\n    }\n    int32 v = 3;\n}\n',
+                       g + 'void f() {\n    if (int32 w = g(2)) {\n    } else {\n        w = 3;\n    }\n    int32 w = 1;\n}\n',
+                       g + 'void f() {\n    switch (int32 k = g(1); k) {\n    case 1: k = 2; break;\n    }\n    int32 k = 2;\n}\n',
+                       g + 'void f() {\n    while (int32 n = g(0)) {\n        n = 1;\n    }\n    int32 n = 2;\n}\n',
+                       # An outer name, here an enumerator, is what a use above a same-named local reads.
+                       'enum Mode { idle, busy };\nvoid f() {\n    Mode md = idle;\n    int32 idle = 3;\n}\n'):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    self.lint(*mode, source=source)
+
+    def test_unknown_lowercase_value(self):
+        # An unknown lower-case name used as a value is `undefined symbol`; `normal` is a host enum value. Always a
+        # warning, also under --deep: declarator recognition cannot be proven complete.
+        f = 'int32 f(int32 a) {\n    return a;\n}\n\n'
+        m, e = 'int64 main() {\n', '    return 0;\n}\n'
+        for source, line, name in ((f + m + '    int32 y = f(missing_unique);\n' + e, 6, 'missing_unique'),
+                                   ('int32 y = missing_unique;\n\n' + m + e, 1, 'missing_unique'),
+                                   (m + '    missing_unique;\n' + e, 2, 'missing_unique'),
+                                   (m + '    int32 y = missing_unique.size();\n' + e, 2, 'missing_unique'),
+                                   (m + '    int64 k = x;\n' + e, 2, 'x')):
+            with self.subTest(source=source):
+                self.undeclared(source, [(line, f"undefined symbol '{name}'")], advisory=True)
+        # A value name that is also called on its line keeps the 0.2.0 error for the call.
+        self.undeclared(m + '    int32 y = missing_unique + missing_unique();\n' + e,
+                        [(2, "undefined function 'missing_unique'")])
+        # `inference` named an unknown return value before 0.3.0; only that diagnostic is kept (rule-ID stability).
+        source = 'int32 h() {\n    return missing;\n}\n' + m + e
+        for mode, expected in (('--deep', dict(error='inference')), (None, dict(warning='inference:'))):
+            with self.subTest(mode=mode):
+                report = self.lint(*filter(None, [mode]), source=source, **expected)
+                self.assertEqual([(d['rule'], d['line'], d['message']) for d in report['diagnostics']],
+                                 [('inference', 2, 'undeclared identifier `missing` in return expression')])
+        g = 'int32 g(int32 a) {\n    return a;\n}\n'
+        # Declarator shapes that compile: enumerators of a scoped enum, decltype, function
+        # pointers, nested and dependent types, packs, declarators after a struct or enum body, `using enum`.
+        for source in ('enum class Mode { fast, slow };\n' + m + e, 'enum class Mode : uint8 { fast, slow };\n' + m + e,
+                       'enum class Mode { fast = 1, slow };\n' + m + e,
+                       m + '    int32 a = 1;\n    decltype(a) b = a;\n    int32 c = b;\n' + e,
+                       g + m + '    decltype(g(1)) v = 0;\n    int32 c = v;\n' + e,
+                       'int32 (*handler)(int32) = nullptr;\n' + m + '    auto h = handler;\n' + e,
+                       'int32 call(int32 (*cb)(int32)) {\n    return cb(1);\n}\n' + m + e,
+                       m + '    std::map<std::string,int32> mp;\n    std::map<std::string,int32>::iterator it = mp.begin();\n'
+                       '    auto x = it;\n' + e,
+                       'template<typename T>\nstruct Outer { struct Inner { int32 v; }; };\n' + m
+                       + '    Outer<int32>::Inner cell;\n    auto c = cell;\n' + e,
+                       m + '    std::array<int32, sizeof(int32)> buf;\n    auto b = buf;\n' + e,
+                       'template<typename T>\nvoid f(T t) {\n    typename T::value_type slot = t.front();\n    auto s = slot;\n}\n'
+                       + m + e,
+                       'template<typename... Ts>\nvoid f(Ts... rest) {\n    auto n = sizeof...(rest);\n}\n' + m + e,
+                       'void g2() {}\ntemplate<typename... Ts>\nvoid f(Ts&&... args) {\n    g2(args...);\n}\n' + m + e,
+                       m + '    auto s = [](auto... xs) { return (xs + ...); };\n' + e,
+                       'struct { int32 x; } origin;\n' + m + '    int32 v = origin.x;\n' + e,
+                       'struct Cfg { int32 a; } settings, *settings_ptr;\n' + m
+                       + '    int32 v = settings.a;\n    auto p = settings_ptr;\n' + e,
+                       'enum Mode { idle, busy } current_mode;\n' + m + '    auto md = current_mode;\n' + e,
+                       'enum class Mode { idle, busy };\n' + m + '    using enum Mode;\n    Mode md = idle;\n' + e):
+            with self.subTest(source=source):
+                self.undeclared(source, [])
+        for source in (m + '    int64 k = normal;\n' + e,
+                       'struct B {\n    int32 fld;\n};\nstruct D : B {\n    int32 m() { return fld; }\n};\n' + m + e,
+                       'enum E { red, green };\n' + m + '    int32 v = red;\n' + e,
+                       m + '    auto l = [cap = 1]() { return cap; };\n' + e,
+                       m + '    auto [first_b, second_b] = std::make_pair(1, 2);\n    int32 s = first_b;\n' + e,
+                       m + '    if (int32 cv = 1) { int32 w = cv; }\n' + e,
+                       'template<int32 n_param>\nint32 g() {\n    return n_param;\n}\n' + m + e,
+                       '#define my_value 3\n' + m + '    int32 v = my_value;\n' + e,
+                       'namespace N {\n    int32 nv = 1;\n    int32 g() { return nv; }\n}\n' + m + e,
+                       'struct P { int32 px; int32 py; };\n' + m + '    P p = {.px = 1, .py = 2};\n' + e,
+                       m + '    int64 p = 0;\n    void* h = null;\n' + e,
+                       m + '    goto done;\ndone:\n' + e,
+                       # Not judged: an import or `using namespace` may supply it.
+                       'namespace N { int32 hidden_v = 1; }\nusing namespace N;\n' + m + '    int32 v = hidden_v;\n' + e):
+            with self.subTest(source=source):
+                self.undeclared(source, [])
+        # Known miss: a file without `main` is a fragment whose globals may come from the file including it, so it
+        # is not judged, though the compiler rejects it alone.
+        self.known_miss('int32 g() {\n    return g_from_elsewhere + 1;\n}\n')
+
+    def test_macro_before_quote(self):
+        # With `#define u "pre"` the compiler reads `u"a"` as `"pre" "a"`; -E must
+        # print that, or the flattened bundle is rejected. A function-like `u` or no macro leaves the prefix.
+        source = '#define u "pre"\n\nint64 main() {\n    std::string s = u"a";\n    println(s);\n    return 0;\n}\n'
+        flat = self.cli('-E', '-', stdin=source).stdout
+        self.assertIn('std::string s = "pre" "a";', flat)
+        self.assertNotIn('u"a"', flat)
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                self.lint(*mode, source=source)
+                self.lint(*mode, source=flat)
+        for define in ('#define u(x) x\n', ''):
+            with self.subTest(define=define):
+                broken = source.replace('#define u "pre"\n', define)
+                self.assertIn('u"a"', self.cli('-E', '-', stdin=broken).stdout)
+        finding, = self.lint(source=source.replace('#define u "pre"\n', ''), error='stmt')['findings']
+        self.assertEqual(finding['message'], '`u` string prefix is not supported; Enma accepts only L and R')
+        # `return u8"a";` is one prefix error, not also an `undeclared identifier `u8000``.
+        report = self.lint('--deep', source='std::string f() {\n    return u8"a";\n}\n', error='stmt')
+        self.assertEqual([(d['rule'], d['line']) for d in report['diagnostics']], [('stmt', 2)])
+
+    def test_old_false_positives(self):
+        # 0.2.0 false errors on code the compiler accepts.
+        m = 'int64 main() {\n    return 0;\n}\n'
+        a = 'struct A {\n    int32 v;\n};\n'
+        for source in ('int32 f(int32 x) {\nagain:\n    if (x > 0) {\n        return x;\n    }\n    x++;\n    goto again;\n}\n' + m,
+                       'template<typename T>\nconcept Addable = requires(T a, T b) {\n    a + b;\n};\n' + m,
+                       'void f() {\n    alignas(8) int32 x = 1;\n}\n' + m,
+                       'namespace util {\n    int32 depth = 1;\n}\nusing util::depth;\nint32 f() {\n    return depth;\n}\n' + m,
+                       'namespace util {\n    int32 depth(int32 a) { return a; }\n}\nusing util::depth;\nint32 f() {\n'
+                       '    return depth(1);\n}\n' + m,
+                       a + 'using Base = A;\nstruct D : Base {};\nvoid f() {\n    D d;\n    d.v = 1;\n}\n' + m,
+                       a + 'typedef A Base;\nstruct D : Base {};\nvoid f() {\n    D d;\n    d.v = 1;\n}\n' + m):
+            for mode in MODES:
+                with self.subTest(source=source, mode=mode):
+                    self.lint(*mode, source=source)
+        # An alias base is looked through, not trusted blindly.
+        self.rejected('member', (a + 'using Base = A;\nstruct D : Base {};\nvoid f() {\n    D d;\n    d.w = 1;\n}\n' + m, 8,
+                                 'no field `w` on type `D`'))
+
+    def test_unreachable_break(self):
+        # Only a `break` that control can reach leaves the loop or switch nearest around it, with or without braces.
+        f, end = 'int64 f(int64 n) {\n', '}\n'
+        switch = lambda cases: f + '    switch (n) {\n' + cases + '    }\n' + end
+        self.accepted(
+            switch('    case 0: return 2; break;\n    default: return 3;\n'),
+            switch('    case 0: { return 1; } break;\n    default: return 3; break;\n'),
+            switch('    case 0: if (n) return 1; else return 2; break;\n    default: return 3;\n'),
+            switch('    case 0: return 1;\n    default: throw "x"; break;\n'),
+            switch('    case 0:\n        switch (n) { case 1: return 1; default: return 2; }\n        break;\n'
+                   '    default: return 3;\n'),
+            switch('    case 0: while (true) { n++; } break;\n    default: return 3;\n'),
+            f + '    while (true) { return n; break; }\n' + end,
+            f + '    while (true) {\n        if (n > 3) { n = 0; continue; break; }\n        n++;\n    }\n' + end,
+            f + '    for (;;)\n        switch (n) { case 0: return 1; default: n--; break; }\n' + end,
+            f + '    for (;;) while (n > 0) { if (n == 1) break; n--; }\n' + end,
+            f + '    while (true) for (int64 i = 0; i < n; i++) if (i > 2) break;\n' + end,
+            f + '    if (n > 0)\n        for (;;) switch (n) { default: n--; break; }\n    else\n        return 2;\n' + end)
+        message = 'control reaches the end of `f` without a `return`, and it returns a value'
+        self.rejected('return', *((source, 1, message) for source in (
+            switch('    case 0: n++; break;\n    default: return 3;\n'),
+            switch('    case 0: if (n) return 1; break;\n    default: return 3;\n'),
+            switch('    case 0:\n        switch (n) { case 1: return 1; default: break; }\n        break;\n'
+                   '    default: return 3;\n'),
+            f + '    while (true) { if (n > 3) break; n++; }\n' + end,
+            f + '    for (;;)\n        if (n > 3) break;\n        else n++;\n' + end)))
+
+    def test_main_may_end_without_return(self):
+        # The compiler lets only the file-scope `main()` end without its `return`; an empty one is still wrong.
+        loop = '{\n    for (int64 k = 0; k < 2; k++)\n        println("x");\n}\n'
+        end = '\nint64 main() {\n    return 0;\n}\n'
+        message = 'control reaches the end of `%s` without a `return`, and it returns a value'
+        self.accepted('int64 main() ' + loop, 'std::string main() ' + loop, 'int64 main() {\n    println("x");\n}\n',
+                      'struct S { int64 v; };\nint64 main() {\n    int64 n = 1;\n    if (n == 2)\n        return 1;\n}\n',
+                      'int64 main() {\n    int64 n = 1;\n    switch (n) {\n    case 0: return 1;\n    default: break;\n    }\n}\n')
+        self.rejected('return', ('int64 other() ' + loop + end, 1, message % 'other'),
+                      ('namespace n {\nint64 main() ' + loop + '}\n' + end, 2, message % 'main'),
+                      ('struct S {\nint64 main() ' + loop + '};\n' + end, 2, message % 'main'),
+                      ('int64 main() {\n    return;\n}\n', 2, 'non-void function `main` must return a value'))
+
+    def test_binding_is_not_a_use(self):
+        # A name bound on its own - by a structured binding, a local prototype or function pointer, a lambda or a goto
+        # label - is not a use of the same-named local declared below it.
+        parse = '(int32, bool) parse(int32 a) {\n    return (a, true);\n}\n'
+        self.accepted(
+            'void f(std::map<int32, int32>& table) {\n    for (auto& [key, val] : table) {\n        val = key;\n    }\n'
+            '    int32 key = 0;\n}\n',
+            'void f(std::map<int32, int32>& table) {\n    int32 sum = 0;\n    for (auto& [key, val] : table)\n'
+            '        sum += key;\n    int32 key = sum;\n}\n',
+            parse + 'void f() {\n    if (auto [val, ok] = parse(1); ok) {\n        val = 2;\n    }\n    bool ok = false;\n}\n',
+            'int32 helper(int32 depth) {\n    return depth;\n}\nvoid f() {\n    int32 helper(int32 depth);\n'
+            '    int32 depth = 1;\n}\n',
+            'void f() {\n    int32 (*cb)(int32 depth) = nullptr;\n    int32 depth = 1;\n}\n',
+            'void f() {\n    auto l = [](int32 h) mutable noexcept -> int32 { return h; };\n    int32 h = l(1);\n}\n',
+            'void f() {\n    auto l = [](int32 h) -> decltype(h) { return h; };\n    int32 h = l(1);\n}\n',
+            'int64 f(int64 n) {\n    if (n > 0) goto done;\n    n++;\ndone:\n    int64 done = n;\n    return done;\n}\n')
+        later = "undefined symbol '%s' - it is declared later in this block, at <stdin>:%d"
+        self.rejected(
+            'scope',
+            ('void f(std::map<int32, int32>& table) {\n    int32 sum = key;\n    int32 key = 0;\n'
+             '    for (auto& [k2, val] : table) {\n        val = k2;\n    }\n}\n', 2, later % ('key', 3)),
+            ('int64 f(int64 n) {\n    if (n > 0) goto out;\n    n = done;\nout:\n    int64 done = n;\n    return done;\n}\n',
+             3, later % ('done', 5)),
+            ('void f() {\n    auto l = [](int32 h) mutable noexcept -> int32 { return h; };\n    int32 k = l(w);\n'
+             '    int32 w = 1;\n}\n', 3, later % ('w', 4)))
+
+    def test_scoped_enum_names(self):
+        # `enum class A` declares `A`, not `class`.
+        for word in ('class', 'struct'):
+            pair = f'    enum {word} A {{ x1, x2 }};\n', f'    enum {word} B : uint8 {{ y1 }};\n'
+            self.accepted(''.join(pair).replace('    ', ''), 'namespace n {\n' + ''.join(pair) + '}\n',
+                          'namespace n {\n' + pair[0] + '}\nnamespace n {\n' + pair[1] + '}\n')
+            twice = "redefinition of struct/class 'A' (first declared at <stdin>:%d)"
+            again = pair[1].replace('B', 'A')
+            self.rejected('redeclared', ((pair[0] + again).replace('    ', ''), 2, twice % 1),
+                          ('namespace n {\n' + pair[0] + '}\nnamespace n {\n' + again + '}\n', 5, twice % 2))
+
+    def test_repeated_declarations(self):
+        # A prototype and a forward declaration may repeat; a definition, and an alias of another type, may not.
+        c = 'struct C {\n    int32 v;\n    C(int32 a) { v = a; }\n};\n'
+        self.accepted(
+            'int32 g(int32 a);\nint32 g(int32 b);\nint32 g(int32 a) { return a; }\n',
+            'namespace n {\n    int32 g(int32 a);\n    int32 g(int32 a);\n    int32 g(int32 a) { return a; }\n}\n',
+            'struct Node;\nstruct Node;\nstruct Node { int32 v; };\n', 'class Node;\nclass Node { public: int32 v; };\n',
+            'namespace n {\n    struct Node;\n    struct Node { int32 v; };\n}\n',
+            'using t = int32;\nusing t = int32;\n', 'using a = int32;\nusing t = int32;\nusing t = a;\n',
+            'namespace n {\n    using t = int32;\n}\nnamespace m {\n    using t = float32;\n}\n',
+            c + 'namespace n {\n    C c(1);\n}\nnamespace m {\n    C c(2);\n}\n')
+        first = ' (first declared at <stdin>:%d)'
+        self.rejected(
+            'redeclared',
+            ('struct Node;\nstruct Node { int32 v; };\nstruct Node { int32 v; };\n', 3,
+             "redefinition of struct/class 'Node'" + first % 2),
+            ('int32 g(int32 a);\nfloat32 g(int32 a);\nint32 g(int32 a) { return a; }\n', 2,
+             '`g` is already declared at <stdin>:1 with the same parameter types, so this declaration redeclares it'),
+            ('using t = int32;\nusing t = float32;\n', 2,
+             "redefinition of struct/class 't'" + first % 1),
+            ('namespace n {\n    using t = int32;\n}\nnamespace n {\n    using t = float32;\n}\n', 5,
+             "redefinition of struct/class 't'" + first % 2),
+            (c + 'namespace n {\n    C c(1);\n}\nnamespace n {\n    C c(2);\n}\n', 9, 'redefinition of c' + first % 6))
+        # The same prototype in two headers.
+        for name in ('a.em', 'b.em'):
+            (self.work / name).write_text('#pragma once\nint32 g(int32 a);\nstruct Node;\n', encoding='utf-8')
+        (self.work / 'main.em').write_text('#include "a.em"\n#include "b.em"\nstruct Node { int32 v; };\n'
+                                           'int32 g(int32 a) { return a; }\n', encoding='utf-8')
+        for mode in MODES:
+            with self.subTest(headers=True, mode=mode):
+                self.lint(*mode, 'main.em')
+
+    def test_local_hides_ambiguous_member(self):
+        b = 'struct L { int32 v; };\nstruct R { int32 v; };\nstruct D : L, R {\n    int32 m(std::vector<int32> xs, L* u) {\n'
+        method = lambda body: b + '        ' + body + '\n    }\n};\n'
+        self.accepted(*map(method, (
+            'auto v = 5; return v;', 'int32 a = 1, v = 2; return v;', 'int32 s = 0; for (auto v : xs) s += v; return s;',
+            'int32 k = 1; const auto &v = k; return v;', 'auto [v, w] = std::make_pair(1, 2); return v;',
+            'L *v = u; return v->v;', 'int32 k = 1; auto l = [v = k]() { return v; }; return l();',
+            'auto l = [](auto v) { return v; }; return l(1);', 'auto v = [](int32 n) { return n; }; return v(1);')))
+        self.rejected('member', *((method(body), 5, '`this->v` is ambiguous - `v` is reachable through both `L` and `R`')
+                                  for body in ('return v;', 'auto w = v; return w;', 'return this->v;')))
+
+    def test_inherited_member_lookup(self):
+        # One fully read base decides: its signature is checked, its defaults, overloads and fields are respected.
+        b = ('struct B {\n    int32 n;\n    int32 (*cb)(int32);\n    int32 step(int32 k) { return k; }\n'
+             '    int32 opt(int32 k = 1) { return k; }\n    int32 two(int32 a) { return a; }\n'
+             '    int32 two(int32 a, int32 b) { return a + b; }\n    int32 flag(bool k) { return 1; }\n'
+             '    int32 text(std::string k) { return 1; }\n};\nstruct D : B {};\n')
+        use = lambda body: b + 'void f(D d) {\n    ' + body + '\n}\n'
+        w = 'struct W { int32 id; int32 go(int32 k = 0) { return k; } };\n'
+        t = 'template<typename T>\nstruct A { T id; };\n'
+        call = 'struct D : %s {};\nvoid f(D d) {\n    d.id = 1;\n}\n'
+        self.accepted(
+            use('d.step(1);'), use('d.opt(); d.opt(2);'), use('d.two(1); d.two(1, 2);'), use('d.cb(1);'),
+            use('d.flag("a");'), use('d.text("a");'), use('d.step(d.n);'),
+            'namespace ns {\n    ' + w + '}\n' + call % 'ns::W', 'namespace ns {\n    ' + w + '}\nusing NW = ns::W;\n' + call % 'NW',
+            t + 'using AI = A<int32>;\n' + call % 'AI', w + 'using W1 = W;\nusing W2 = W1;\n' + call % 'W2')
+        self.rejected(
+            'member',
+            (use('d.step(1, 2, 3);'), 13, 'D.step() expects 1 argument(s), got 3 (declared at <stdin>:4)'),
+            (use('d.step();'), 13, 'D.step() expects 1 argument(s), got 0 (declared at <stdin>:4)'),
+            (use('d.opt(1, 2);'), 13, 'D.opt() expects 0 to 1 argument(s), got 2 (declared at <stdin>:5)'),
+            (use('d.step("s");'), 13,
+             'D.step() arg 1: cannot pass a string literal where `int32` is expected (declared at <stdin>:4)'),
+            (use('d.text(5);'), 13,
+             'D.text() arg 1: cannot pass a number where `std::string` is expected (declared at <stdin>:9)'),
+            (use('d.nope();'), 13, 'no method `nope()` on type `D`'),
+            (w + 'using W1 = W;\nusing W2 = W1;\n' + (call % 'W2').replace('d.id', 'd.ix'), 6, 'no field `ix` on type `D`'))
+
+    def test_wrapped_receiver(self):
+        s = ('struct S {\n    int32 x;\n    int32 y;\n    S() {}\n    int32 go() { return 1; }\n};\n'
+             'int32 g(int32 a, int32 b) {\n    return a + b;\n}\nvoid f(S b, std::vector<S> v, std::vector<std::string> w) {\n')
+        self.accepted(*(s + body + '}\n' for body in (
+            '    int64 r = b\n        .x;\n', '    b\n        .go();\n', '    int64 n = w[0]\n        .size();\n',
+            '    v[0]\n        .go();\n', '    int32 r = g(\n        b\n        .x,\n        b\n        .y);\n',
+            '    if (b.x > 1)\n        b\n            .go();\n    else\n        b\n            .go();\n',
+            '    int32 r = b.x > 1 ? b\n        .x : b\n        .y;\n')))
+        self.rejected('stmt', *((s + body + '}\n', 12, 'expected ; got .') for body in (
+            '    S t\n        .go();\n', '    static S t\n        .go();\n', '    int32 a = 1, t\n        .go();\n',
+            '    std::vector<int32> k\n        .size();\n')))
+
+    def test_east_const_declarators(self):
+        m, e = 'int64 main() {\n', '    return 0;\n}\n'
+        self.accepted(m + '    int64 const a = 4, b = a;\n    int64 c = b;\n' + e,
+                      'int64 const a = 4, b = a;\n' + m + '    int64 c = b;\n' + e,
+                      m + '    static int64 const a = 4, b = a;\n    int64 c = b;\n' + e)
+        self.undeclared(m + '    int64 const a = 4, b = missing_one;\n    int64 c = b;\n' + e,
+                        [(2, "undefined symbol 'missing_one'")], advisory=True)
+
+    def test_unknown_value_once_per_file(self):
+        # One missing global can be used hundreds of times; a call and an upper-case name still report every line.
+        m, e = 'int64 main() {\n', '    return 0;\n}\n'
+        uses = '    int32 a = missing_one;\n' + '    a = missing_one + 1;\n' * 3 + '    a = missing_two;\n'
+        self.undeclared(m + uses + e, [(2, "undefined symbol 'missing_one' (3 more uses in this file)"),
+                                       (6, "undefined symbol 'missing_two'")], advisory=True)
+        self.undeclared(m + '    int32 a = MISSING_ONE;\n    a = MISSING_ONE;\n    missing_fn();\n    missing_fn();\n' + e,
+                        [(2, "undefined symbol 'MISSING_ONE'"), (3, "undefined symbol 'MISSING_ONE'"),
+                         (4, "undefined function 'missing_fn'"), (5, "undefined function 'missing_fn'")])
+
+    def test_host_optional_arguments(self):
+        # Counts the compiler accepts through default arguments and iterator overloads.
+        v = ('    std::string s;\n    std::wstring ws;\n    std::string_view sv;\n    std::vector<int32> v;\n'
+             '    std::list<int32> li;\n    std::map<int32, int32> m;\n    std::shared_ptr<int32> sp;\n')
+        body = lambda *calls: 'void f() {\n' + v + ''.join(f'    {call};\n' for call in calls) + '}\n'
+        self.accepted(
+            body('s.assign("a")', 's.substr()', 's.find("ab", 0, 1)', 's.rfind("ab", 0, 1)', 's.find_first_not_of("ab", 0, 1)',
+                 's.find_last_of("ab", 0, 1)', 's.find_last_not_of("ab", 0, 1)'),
+            body('ws.append(ws, 0, 1)', 'ws.substr()', 'ws.insert(0, ws, 0, 1)'),
+            body('sv.find("ab", 0, 1)', 'sv.rfind("ab", 0, 1)', 'sv.compare(0, 1, sv, 0)'),
+            body('v.insert(v.begin(), 2, 5)', 'li.erase(li.begin(), li.end())', 'm.erase(m.begin(), m.end())', 'sp.reset()'),
+            body('std::reverse(v.begin(), v.end())', 'std::find_if(v.begin(), v.end(), [](int32 a) { return a > 1; })',
+                 'std::accumulate(v.begin(), v.end(), 1, [](int32 a, int32 b) { return a + b; })',
+                 'std::binary_search(v.begin(), v.end(), 1, [](int32 a, int32 b) { return a < b; })'),
+            'void f() {\n    std::string s = std::to_string(1).substr();\n    int64 n = std::to_string(1).find("a", 0, 1);\n}\n')
+        self.rejected('api-arity', *((body(call), 9, message) for call, message in (
+            ('s.substr(0, 1, 2)', 'std::string.substr() expects 0 to 2 argument(s), got 3'),
+            ('s.find("a", 0, 1, 2)', 'std::string.find() expects 1 to 3 argument(s), got 4'),
+            ('sv.compare(0, 1)', 'std::string_view.compare() has no API overload matching 2 argument(s); expected 1, 3 to 5'),
+            ('v.insert(v.begin())', 'std::vector.insert() expects 2 to 3 argument(s), got 1'),
+            ('m.erase()', 'std::map.erase() expects 1 to 2 argument(s), got 0'))))
+        # The compiler has no such names.
+        report = json.loads(self.cli('--list-api', '--json').stdout)
+        listed = {*report['free'], *report['members']}
+        self.assertIn('std::error_code.default_error_condition', listed)
+        self.assertFalse(listed & {'render::color_from_rgba32', 'std::error_condition.default_error_condition'})
+
+    def test_small_malformed_input_finishes(self):
+        # cli() stops a run after 30 seconds; each of these ran for minutes, or never ended.
+        for source, code in (('word         ' * 8 + ';\n', None), ('word  ' * 24 + '{ }\n', None),
+                             (''.join(f'KEY_{n}   // comment\n' for n in range(12)) + ';\n', None)):
+            for mode in MODES:
+                with self.subTest(source=source[:30], mode=mode):
+                    result = subprocess.run([sys.executable, '-I', '-S', '-B', 'em_lint.py', '--json', *mode, '-'],
+                                            cwd=self.work, input=source, encoding='utf-8', capture_output=True, timeout=30)
+                    self.assertIn(result.returncode, (0, 1), result.stderr)
+                    self.assertIs(json.loads(result.stdout)['complete'], True)
+
+        # Diamond on diamond: the number of paths to the first base doubles at every level.
+        def diamond(levels):
+            return 'struct A0 { int32 m; };\n' + ''.join(
+                f'struct L{n} : A{n} {{}};\nstruct R{n} : A{n} {{}};\nstruct A{n + 1} : L{n}, R{n} {{}};\n'
+                for n in range(levels)) + f'void f(A{levels} d) {{\n    d.m = 1;\n}}\n'
+
+        ambiguous = '`d.m` is ambiguous - `m` is reachable through both `L%d` and `R%d`'
+        self.rejected('member', (diamond(2), 9, ambiguous % (1, 1)))
+        nested = 'int64 f(int64 x) {\n' + 'while (true) { if (x) break;\n' * 60 + '}' * 60 + '\n    return 1;\n}\n'
+        # Not exported: the real compiler must never get these two, the diamond may hang it.
+        for source, expected in ((diamond(40), [('member', 123, ambiguous % (39, 39))]), (nested, [])):
+            for mode in MODES:
+                with self.subTest(source=source[:30], mode=mode):
+                    report = json.loads(self.cli('--json', *mode, '-', stdin=source, code=len(expected)).stdout)
+                    self.assertEqual([(d['rule'], d['line'], d['message']) for d in report['diagnostics']], expected)
+
+    def test_literal_for_bool_and_second_type(self):
+        g = 'int32 g(bool b) {\n    return 1;\n}\n'
+        nested = 'namespace x {\n    struct id_t { int32 v; };\n    void h(id_t a) {}\n}\n'
+        late = 'struct id_t { float32 w; };\n'
+        self.accepted(g + 'void f() {\n    g("a");\n}\n', nested + late + 'void f(id_t a) {}\n')
+        self.rejected('call-type', (g + 'void f() {\n    std::string s = "a";\n    g(s);\n}\n', 6,
+                                    "g() parameter 'b': no conversion from `std::string` to `bool`"))
+        self.rejected('type-order', ('void f(id_t a) {}\n' + late, 1,
+                                     '`id_t` is used before its declaration - a type is visible only below where it is '
+                                     'declared, so declare it above this use (declared at <stdin>:2)'))
+
+    def test_literal_zero_for_string(self):
+        # A literal 0 is a null pointer constant and converts to std::string; no other number does.
+        m = '\nint64 main() {\n    return 0;\n}\n'
+        inherited = 'struct A { void text(%s s) { } };\nstruct D : A { };\nvoid g() {\n    D d;\n    d.text(%s);\n}\n' + m
+        free = 'void text(std::string s) { }\nvoid g() {\n    text(%s);\n}\n' + m
+        self.accepted(*(inherited % (kind, zero) for kind in ('std::string', 'const std::string&')
+                        for zero in ('0', '0x0', '0L')),
+                      *(free % zero for zero in ('0', '0x0', '0L', '(0)')),
+                      'void f() {\n    std::string s = 0;\n}\n' + m, 'void f() { std::string s = 0; }\n' + m,
+                      'std::string f() {\n    return 0;\n}\n' + m)
+        for number, kind in (('1', 'int64'), ('-1', 'int64'), ('1.5', 'float64'), ('0.0', 'float64')):
+            self.rejected('member', *((inherited % (want, number), 5, 'D.text() arg 1: cannot pass a number where '
+                                       '`std::string` is expected (declared at <stdin>:1)')
+                                      for want in ('std::string', 'const std::string&')))
+            self.rejected('call-type', (free % number, 3,
+                                        f"text() parameter 's': no conversion from `{kind}` to `std::string`"))
+        self.rejected('call-type', (free % '-0', 3, "text() parameter 's': no conversion from `int64` to `std::string`"))
+        self.rejected('type-literal', ('void f() {\n    std::string s = 1;\n}\n' + m, 2,
+                                       'no viable conversion from `int64` to `std::string` - `s` is declared '
+                                       '`std::string` and initialized from 1'))
+
+    def test_noexcept_is_a_keyword(self):
+        m = '\nint64 main() {\n    return 0;\n}\n'
+        q = 'int64 q(int64 a) noexcept'
+        self.accepted(*(source + m for source in (
+            q + ';\n' + q + ' { return a; }\n', q + ';\n' + q + ';\n' + q + ' { return a; }\n',
+            q + '(true);\n' + q + '(true);\n' + q + '(true) { return a; }\n',
+            'namespace n { ' + q + '; }\nint64 n::q(int64 a) noexcept { return a; }\n',
+            q + ' { return a; }\nvoid g() { int64 (*p)(int64) noexcept = q; }\n',
+            'struct S { int64 v; int64 q() const noexcept; };\nint64 S::q() const noexcept { return v; }\n')))
+        # Only the word itself is known.
+        self.undeclared(q + ' { return a; }\nvoid g() { int64 k = noexcep; }\n' + m,
+                        [(2, "undefined symbol 'noexcep'")], advisory=True)
+
+    def test_return_type_spellings(self):
+        # One return type may be written in several ways; two return types, or two definitions, are an error.
+        m = '\nint64 main() {\n    return 0;\n}\n'
+        ui = 'struct w_t { int64 b; };\nnamespace ui { struct w_t { int64 a; }; w_t make(int64 a)%s }\n'
+        body = ' { w_t w; return w; }'
+        later, parse = 'auto later(int64 a) -> int64', '(int64, bool) parse(int64 n%s) { return (n, true); }\n'
+        self.accepted(*(source + m for source in (
+            ui % ';' + 'namespace ui { ui::w_t make(int64 a); }\nnamespace ui { w_t make(int64 a)' + body + ' }\n',
+            'namespace a { struct w_t { int64 v; }; namespace b { w_t make(int64 k); } }\n'
+            'namespace a { namespace b { a::w_t make(int64 k); } }\n',
+            f'{later};\n{later};\n{later} {{ return a; }}\n', later + ';\nint64 later(int64 a) { return a; }\n',
+            'auto q(int64 a) noexcept -> int64;\nauto q(int64 a) noexcept -> int64;\n'
+            'auto q(int64 a) noexcept -> int64 { return a; }\n',
+            'const int64 lim(int64 a);\nint64 const lim(int64 a);\nconst int64 lim(int64 a) { return a; }\n',
+            parse % '' + parse % ', int64 base', '(int64, bool) parse(int64 n);\n' + parse % '')))
+        again = ('`%s` is already declared at <stdin>:%d with the same parameter types, so this declaration '
+                 'redeclares it')
+        self.rejected('redeclared', *((source + m, line, message) for source, line, message in (
+            (f'{later} {{ return a; }}\n' * 2, 2, again % ('later', 1)),
+            (later + ';\nauto later(int64 a) -> float64;\n', 2, again % ('later', 1)),
+            ('auto f(int64 a = 1) -> int64;\nauto f(int64 a = 1) -> int64;\nauto f(int64 a) -> int64 { return a; }\n', 2,
+             'default argument of `f` is specified again (first declared at <stdin>:1)'),
+            (parse % '' * 2, 2, again % ('parse', 1)),
+            (parse % '' + 'int64 parse(int64 n) { return n; }\n', 2, again % ('parse', 1)),
+            (ui % ';' + 'namespace ui { ::w_t make(int64 a); }\n', 3, again % ('make', 2)),
+            (ui % body + 'namespace ui { ui::w_t make(int64 a)' + body + ' }\n', 3, again % ('make', 2)),
+            ('std::map<int64, int32> tab(int64 n);\nstd::map<int32, int64> tab(int64 n);\n', 2, again % ('tab', 1)),
+            ('const int64 limit(int64 a);\nint64 limit(int64 a);\nint64 limit(int64 a) { return a; }\n', 2,
+             again % ('limit', 1)))))
+
+    def test_hidden_overload_and_ambiguous_static(self):
+        self.rejected(
+            'member',
+            ('struct A { void f(int64 a, int64 b) { } };\nstruct B : A { void f(int64 a) { } };\nstruct D : B { };\n'
+             'void g() { D d; d.f(1, 2); }\n', 4, 'D.f() expects 1 argument(s), got 2 (declared at <stdin>:2)'),
+            ('int64 v = 5;\nstruct L { int64 v; };\nstruct R { int64 v; };\nstruct D : L, R {\n'
+             '    int64 get() { return v; }\n};\n', 5, '`this->v` is ambiguous - `v` is reachable through both `L` and `R`'),
+            ('struct L { static int64 count; };\nstruct R { static int64 count; };\nstruct D : L, R { };\n'
+             'int64 g() { D d; return d.count; }\n', 4,
+             '`d.count` is ambiguous - `count` is reachable through both `L` and `R`'))
+
+    def test_inherited_calls_share_one_scan(self):
+        # One search of the whole text per call made a large file quadratic.
+        self.same_scans(*('struct B { int64 x; void go() { x = 1; } };\nstruct D : B { };\nvoid f() {\n    B b;\n    D d;\n'
+                          + '    d.go();\n' * inherited + '    b.go();\n' * (60 - inherited) + '}\n' for inherited in (1, 60)))
+
+    def test_many_names_share_one_scan(self):
+        # One search per template, constant, generic lambda or method took 29 of 52 s on a real 115k-line bundle.
+        # An arity finding makes the linter ask which lines the compiler leaves unchecked.
+        rest = ''.join(f'int64 w_{k}(int64 a) {{ return a + {k}; }}\n' for k in range(400)) + 'void bad() { w_0(1, 2); }\n'
+        for shape, first in (('template<typename T> T t_%d(T a) { return a; }\n', ''),
+                             ('constexpr bool K_%d = true;\n', ''),
+                             ('void l_%d() { auto g_%d = [](auto x) { return t(x); }; }\n',
+                              'template<typename T> T t(T a) { return a; }\n'),
+                             ('struct S_%d { int64 m_%d(int64 a); };\n', '')):
+            with self.subTest(shape=shape):
+                self.same_scans(*(first + ''.join(shape.replace('%d', str(k)) for k in range(count)) + rest
+                                  for count in (1, 60)))
+
+    def same_scans(self, *sources):
+        """The sources need equally many scans of most of the text. Counted, so no clock is involved."""
+        (self.work / 'count_scans.py').write_text(COUNT_SCANS, encoding='utf-8')
+        counts = []
+        for source in sources:
+            (self.work / 'main.em').write_text(source, encoding='utf-8')
+            result = subprocess.run([sys.executable, '-B', 'count_scans.py', str(len(source) // 2)], cwd=self.work,
+                                    encoding='utf-8', capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            counts.append(int(result.stdout))
+        self.assertGreater(counts[0], 0)
+        self.assertEqual(counts[0], counts[1])
+
+    def test_diagnostic_locations_and_hints(self):
+        # A message names the declaration it was checked against; `hint` is an optional JSON field (and
+        # an indented human line) present only when the repair is certain.
+        f = 'int32 f(int32 a) {\n    return a;\n}\n'
+        finding, = self.lint(source=f + 'void g() {\n    f(1, 2);\n}\n', error='arity')['findings']
+        self.assertEqual(finding['message'], 'f() expects 1 argument(s), got 2 (declared at <stdin>:1)')
+        self.assertNotIn('hint', finding)
+        for source, rule, line, message, hint in (
+                ('int32 a[] = {1 2};\n', 'separator', 1, 'expected `,` before numeric initializer element `2`',
+                 'add a comma between the entries'),
+                ('void f(int32 n) {\n    int32 x = (n)\n    n = 1;\n}\n', 'stmt', 3, 'expected ; got identifier',
+                 'add `;` at the end of the statement before this line'),
+                ('int32 f(int32 x) {\n    while (x) {\n        return 1;\n    }\n}\n', 'return', 1,
+                 'control reaches the end of `f` without a `return`, and it returns a value',
+                 'add a `return` with a value before the closing `}` of `f`')):
+            with self.subTest(rule=rule):
+                report = self.lint('--deep', source=source, error=rule)
+                self.assertEqual([(d['line'], d['message'], d['hint']) for d in report['diagnostics']],
+                                 [(line, message, hint)])
+                self.assertEqual(report['findings'][0]['hint'], hint)
+                human = self.cli('-', stdin=source, code=1).stdout.splitlines()
+                self.assertEqual(human[:2], [f'<stdin>:{line}: {rule}: {message}', f'  hint: {hint}'])
+        report = json.loads(self.cli('--json', '--deep', '-', stdin='uint32 ticks();\nvoid f() {\n    ticks();\n}\n').stdout)
+        self.assertEqual([(d['message'], d['hint'], d['severity']) for d in report['diagnostics']],
+                         [("function 'ticks' is declared at <stdin>:1 but never defined",
+                           'write its body, or register it with the host under this exact signature', 'warning')])
 
     def test_lint_does_not_run_main(self):
         source = 'void main() { println("ran"); std::filesystem::create_directory("ran"); }\n'
