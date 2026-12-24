@@ -1892,3 +1892,1739 @@ int64 main() { return 0; }
 void g(int32 a) { }
 namespace n { void f() { g(1, 2); } void g(int32 a, int32 b) { } }
 int64 main() { return 0; }
+== key_field_in_a_nested_choice 1: return: the compiler takes `x` here for a constant of the host; write `this->x`
+struct V { float32 x = 0, y = 0, z = 0; float32& at(int32 i) { return i == 0 ? x : i == 1 ? y : z; } };
+int64 main() { return 0; }
+== key_field_in_one_arm 1: return: the compiler takes `x` here for a constant of the host; write `this->x`
+struct V { float32 x = 0, y = 0, z = 0; float32& at(int32 i) { return i == 0 ? x : i == 1 ? this->y : this->z; } };
+int64 main() { return 0; }
+== key_choice_bound_to_a_reference 1: convert: the compiler takes `left` here for a constant of the host; write `this->left`
+struct N { int32 left; int32 right; void go(bool c) { int32& s = c ? left : right; } };
+int64 main() { return 0; }
+== key_choice_bound_to_auto 1: convert: the compiler takes `left` here for a constant of the host; write `this->left`
+struct N { int32 left = 0; int32 right = 0; int32 other = 0; void go(bool c) { auto& s = c ? left : right; } };
+int64 main() { return 0; }
+== key_choice_bound_in_braces 1: convert: the compiler takes `left` here for a constant of the host; write `this->left`
+struct N { int32 left = 0; int32 right = 0; int32 other = 0; void go(bool c) { int32& s{c ? left : right}; } };
+int64 main() { return 0; }
+== key_choice_as_argument 1: convert: the compiler takes `left` here for a constant of the host; write `this->left`
+void put(int32& n) { n = 1; } struct N { int32 left = 0; int32 right = 0; int32 other = 0; void go(bool c) { put(c ? left : right); } };
+int64 main() { return 0; }
+== key_field_returned_by_a_called_template 1: return: the compiler takes `v` here for a constant of the host; write `this->v`
+template<typename T> struct B { T v{}; T& f() { return v; } }; int64 main() { B<int32> b; b.f(); return 0; }
+== key_field_whose_address_a_called_template_returns 1: operand: the compiler takes `v` here for a constant of the host; write `this->v`
+template<typename T> struct B { T v{}; T* f() { return &v; } }; int64 main() { B<int32> b; b.f(); return 0; }
+== copy_of_a_sound 1: class: `sound_inst_t` cannot be copied; move it with `std::move` or pass a reference
+void f(sound_inst_t& a) { sound_inst_t b = a; }
+int64 main() { return 0; }
+== copy_of_a_map_of_owners 1: class: `std::map<int32, std::unique_ptr<int32>>` cannot be copied; move it with `std::move` or pass a reference
+void f(std::map<int32, std::unique_ptr<int32>>& a) { std::map<int32, std::unique_ptr<int32>> b = a; }
+int64 main() { return 0; }
+== copy_of_a_pair_with_a_sound 1: class: `std::pair<int32, sound_t>` cannot be copied; move it with `std::move` or pass a reference
+void f(std::pair<int32, sound_t>& a) { std::pair<int32, sound_t> b = a; }
+int64 main() { return 0; }
+== assignment_of_a_socket 1: class: `ws_t` cannot be assigned from another object, because it cannot be copied
+void f(ws_t& a, ws_t& b) { a = b; }
+int64 main() { return 0; }
+== member_of_a_parameter_as_constant 1: constant: a `constexpr` variable needs a constant, but `p` is known only at run time
+struct P { float64 n = 0; int32 count = 0; static constexpr int32 LIMIT = 4; }; void f(const P& p) { constexpr float64 t = p.n; }
+int64 main() { return 0; }
+== member_of_a_constant_object_as_constant 1: constant: a `constexpr` variable needs a constant, but `g` is known only at run time
+struct P { float64 n = 0; int32 count = 0; static constexpr int32 LIMIT = 4; }; const P g{1.0, 2}; void f() { constexpr int32 t = g.count; }
+int64 main() { return 0; }
+== static_member_of_a_parameter_as_constant 1: constant: a `constexpr` variable needs a constant, but `p` is known only at run time
+struct P { float64 n = 0; int32 count = 0; static constexpr int32 LIMIT = 4; }; void f(const P& p) { constexpr int32 t = p.LIMIT; }
+int64 main() { return 0; }
+== member_of_this_as_constant 1: constant: `static_assert` needs a constant, but `count` is known only at run time
+struct P { float64 n = 0; int32 count = 0; static constexpr int32 LIMIT = 4; }; struct Q { int32 count = 0; void f() { static_assert(count > 0); } };
+int64 main() { return 0; }
+== reference_as_constant 1: constant: `static_assert` needs a constant, but `n` is known only at run time
+void f(int32& n) { static_assert(n > 0); }
+int64 main() { return 0; }
+== reference_to_a_literal_as_constant 1: constant: `static_assert` needs a constant, but `r` is known only at run time
+void f() { const int32& r = 5; static_assert(r > 0); }
+int64 main() { return 0; }
+== host_function_as_constant 1: constant: a `constexpr` variable needs a constant, but `round` is no `constexpr` function
+void f() { constexpr float64 b = round(1.5); }
+int64 main() { return 0; }
+== argument_of_max_as_constant 1: constant: a `constexpr` variable needs a constant, but `x` is known only at run time
+void f(int32 x) { constexpr int32 b = std::max(x, 1); }
+int64 main() { return 0; }
+== size_of_a_text_as_constant 1: constant: a `constexpr` variable needs a constant, but `s` is known only at run time
+void f(const std::string& s) { constexpr int64 b = s.size(); }
+int64 main() { return 0; }
+== element_of_a_constant_array_as_constant 1: constant: a `constexpr` variable needs a constant, but `a` is known only at run time
+void f() { const int32 a[3] = {1, 2, 3}; constexpr int32 b = a[1]; }
+int64 main() { return 0; }
+== index_of_a_constexpr_array_as_constant 1: constant: a `constexpr` variable needs a constant, but `i` is known only at run time
+void f(int32 i) { constexpr int32 a[3] = {1, 2, 3}; constexpr int32 b = a[i]; }
+int64 main() { return 0; }
+== constexpr_template_with_a_parameter 1: constant: a `constexpr` variable needs a constant, but `x` is known only at run time
+struct M { int32 n = 0; }; template<typename T> bool check(T& m, uint64 a) { return false; } template<typename T> constexpr int32 fixed(T x) { return 1; } template<typename T> constexpr int32 taken(const T& x) { return 1; } void f(int32 x) { constexpr int32 k = fixed(x); }
+int64 main() { return 0; }
+== constant_from_a_function_template_in_a_called_template 1: constant: a `constexpr` variable needs a constant, but `check` is no `constexpr` function
+struct M { int32 n = 0; }; template<typename T> bool check(T& m, uint64 a) { return false; } template<typename T> constexpr int32 fixed(T x) { return 1; } template<typename T> constexpr int32 taken(const T& x) { return 1; } template<typename T> void f(T& m, uint64 a) { constexpr bool ok = check(m, a); } int64 main() { M m; f(m, 1); return 0; }
+== later_field_in_a_format 1: convert: `value_` is declared below this method, so a `T&&` parameter cannot take it here; declare it above or write `this->value_`
+class Q { public: std::string str() const { return std::format("{}", value_); } private: int32 value_ = 0; };
+int64 main() { return 0; }
+== later_field_in_a_body_outside 1: convert: `value_` is declared below this method, so a `T&&` parameter cannot take it here; declare it above or write `this->value_`
+class Q { public: std::string str() const; private: int32 value_ = 0; }; std::string Q::str() const { return std::format("{}", value_); }
+int64 main() { return 0; }
+== later_field_to_emplace_back 1: convert: `value_` is declared below this method, so a `T&&` parameter cannot take it here; declare it above or write `this->value_`
+class Q { public: void go() { std::vector<int32> v; v.emplace_back(value_); } private: int32 value_ = 0; };
+int64 main() { return 0; }
+== later_field_to_an_own_template 1: convert: `value_` is declared below this method, so a `T&&` parameter cannot take it here; declare it above or write `this->value_`
+template<typename T> void take(T&& x) { } class Q { public: void go() { take(value_); } private: int32 value_ = 0; };
+int64 main() { return 0; }
+== later_field_in_a_called_method_of_a_template 1: convert: `value_` is declared below this method, so a `T&&` parameter cannot take it here; declare it above or write `this->value_`
+template<typename T> class Q { public: std::string str() const { return std::format("{}", value_); } private: int32 value_ = 0; }; int64 main() { Q<int32> q; q.str(); return 0; }
+== name_from_an_opened_namespace 1: convert: `v2` comes from another namespace, so a `T&&` parameter cannot take it here; write `n::v2`
+namespace n { int32 v2 = 1; } using namespace n; void f() { std::string s = std::format("{}", v2); }
+int64 main() { return 0; }
+== name_from_an_inline_namespace 1: convert: `v2` comes from another namespace, so a `T&&` parameter cannot take it here; write `n::v2`
+inline namespace n { int32 v2 = 1; } void f() { std::string s = std::format("{}", v2); }
+int64 main() { return 0; }
+== delegate_as_element_by_its_short_name 1: declaration: the delegate `Task` of a class cannot be an element here; declare it outside of the class
+class Loop { public: delegate void Task(); std::vector<Task> t; };
+int64 main() { return 0; }
+== delegate_as_element_of_a_result 1: declaration: the delegate `Task` of a class cannot be an element here; declare it outside of the class
+struct Loop { delegate int32 Task(int32 a); std::vector<Task> t; };
+int64 main() { return 0; }
+== delegate_of_an_inner_class_as_element 1: declaration: the delegate `Task` of a class cannot be an element here; declare it outside of the class
+struct Loop { struct In { delegate void Task(); }; std::vector<In::Task> t; };
+int64 main() { return 0; }
+== delegate_as_element_of_an_alias 1: declaration: the delegate `Task` of a class cannot be an element here; declare it outside of the class
+class Loop { public: delegate void Task(); using Tasks = std::vector<Task>; };
+int64 main() { return 0; }
+== fields_overlap_at_hexadecimal_offsets 1: declaration: `b` at offset 138 overlaps the field `a`
+struct S { [[offset(0x88)]] uint64 a; [[offset(0x8a)]] int32 b; };
+int64 main() { return 0; }
+== fields_overlap_at_binary_offsets 1: declaration: `b` at offset 10 overlaps the field `a`
+struct S { [[offset(0b1000)]] uint64 a; [[offset(0b1010)]] int32 b; };
+int64 main() { return 0; }
+== fields_overlap_behind_an_access_label 1: declaration: `b` at offset 138 overlaps the field `a`
+class S { public: [[offset(0x88)]] uint64 a; [[offset(0x8a)]] int32 b; };
+int64 main() { return 0; }
+== attribute_offset_space 1: declaration: `[[offset]]` needs a plain number, not a name or a calculation
+namespace n { constexpr int32 at = 32; } struct T { static constexpr int32 at = 32; }; enum class E { one = 32 }; constexpr int32 at(int32 a) { return a; } struct S { [[offset(n::at)]] uint32 a; };
+int64 main() { return 0; }
+== attribute_align_field 1: declaration: `[[align]]` needs a plain number, not a name or a calculation
+namespace n { constexpr int32 at = 32; } struct T { static constexpr int32 at = 32; }; enum class E { one = 32 }; constexpr int32 at(int32 a) { return a; } struct S { [[align(T::at)]] uint32 a; };
+int64 main() { return 0; }
+== attribute_offset_enum 1: declaration: `[[offset]]` needs a plain number, not a name or a calculation
+namespace n { constexpr int32 at = 32; } struct T { static constexpr int32 at = 32; }; enum class E { one = 32 }; constexpr int32 at(int32 a) { return a; } struct S { [[offset(E::one)]] uint32 a; };
+int64 main() { return 0; }
+== attribute_align_call 1: declaration: `[[align]]` needs a plain number, not a name or a calculation
+namespace n { constexpr int32 at = 32; } struct T { static constexpr int32 at = 32; }; enum class E { one = 32 }; constexpr int32 at(int32 a) { return a; } struct S { [[align(at(32))]] uint32 a; };
+int64 main() { return 0; }
+== attribute_offset_two 1: declaration: `[[offset]]` needs a plain number, not a name or a calculation
+namespace n { constexpr int32 at = 32; } struct T { static constexpr int32 at = 32; }; enum class E { one = 32 }; constexpr int32 at(int32 a) { return a; } struct S { [[offset(32, 4)]] uint32 a; };
+int64 main() { return 0; }
+== offset_by_a_name 1: declaration: `[[offset]]` needs a plain number, not a name or a calculation
+constexpr int32 AT = 0x88; struct S { [[offset(AT)]] uint64 a; [[offset(0x8a)]] int32 b; };
+int64 main() { return 0; }
+== offset_by_a_sum 1: declaration: `[[offset]]` needs a plain number, not a name or a calculation
+struct S { [[offset(0x80 + 8)]] uint64 a; [[offset(0x8a)]] int32 b; };
+int64 main() { return 0; }
+== list_for_join 1: call-type: `std::join` takes no list in braces
+int64 main() { println(std::join({"x", "y"}, "/")); return 0; }
+== list_with_one_string_for_join 1: call-type: `std::join` takes no list in braces
+int64 main() { std::string s = "a"; println(std::join({s}, "/")); return 0; }
+== text_for_make_shared 2: call-type: `std::make_shared` cannot pass on an array of characters
+struct T { std::string n; T(const std::string& s) : n(s) {} };
+int64 main() { auto p = std::make_shared<T>("a"); return 0; }
+== constant_text_array_for_make_shared 2: call-type: `std::make_shared` cannot pass on an array of characters
+struct T { const char* n; T(const char* s, int32 k) : n(s) {} };
+int64 main() { const char s[] = "a"; auto p = std::make_shared<T>(s, 1); return 0; }
+== list_of_alternatives 3: call-type: no overload of `std::vector<std::variant<A, B>>`
+struct A { int32 v; };
+struct B { int32 v; };
+int64 main() { std::vector<std::variant<A, B>> l = {A{1}, B{2}}; return 0; }
+== list_of_owners_of_derived_classes 3: call-type: no overload of `std::vector<std::shared_ptr<P>>`
+struct P { int32 k = 0; virtual ~P() {} };
+struct D : P { };
+int64 main() { std::vector<std::shared_ptr<P>> l = {std::make_shared<D>(), std::make_shared<P>()}; return 0; }
+== owner_of_a_derived_class_for_a_lambda 3: call-type: argument 1 (`p`) of `l` is `std::unique_ptr<B>`
+struct A { int32 k = 0; virtual ~A() {} };
+struct B : A { };
+int64 main() { auto l = [](std::unique_ptr<A> p) { }; auto b = std::make_unique<B>(); l(std::move(b)); return 0; }
+== owner_of_a_derived_class_for_a_delegate 5: call-type: argument 1 (`p`) of `d` is `std::unique_ptr<B>`
+struct A { int32 k = 0; virtual ~A() {} };
+struct B : A { };
+delegate void take_t(std::unique_ptr<A> p);
+void take(std::unique_ptr<A> p) { }
+int64 main() { take_t d = take; d(std::make_unique<B>()); return 0; }
+== space_alias_type 3: undeclared: `gu` is an alias inside `app`
+namespace game { namespace units { struct unit_t { int32 v; }; int32 count() { return 1; } } }
+namespace app { namespace gu = game::units; }
+void g() { app::gu::unit_t u; }
+int64 main() { return 0; }
+== space_alias_call 3: undeclared: `gu` is an alias inside `app`
+namespace game { namespace units { struct unit_t { int32 v; }; int32 count() { return 1; } } }
+namespace app { namespace gu = game::units; }
+void g() { app::gu::count(); }
+int64 main() { return 0; }
+== space_alias_named_inside 2: undeclared: `gu` is an alias inside `app`
+namespace game { namespace units { struct unit_t { int32 v; }; int32 count() { return 1; } } }
+namespace app { namespace gu = game::units; void g() { app::gu::count(); } }
+int64 main() { return 0; }
+== space_alias_field 3: undeclared: `gu` is an alias inside `app`
+namespace game { namespace units { struct unit_t { int32 v; }; int32 count() { return 1; } } }
+namespace app { namespace gu = game::units; }
+struct S { app::gu::unit_t u; };
+int64 main() { return 0; }
+== space_alias_parameter 3: undeclared: `gu` is an alias inside `app`
+namespace game { namespace units { struct unit_t { int32 v; }; int32 count() { return 1; } } }
+namespace app { namespace gu = game::units; }
+void g(const app::gu::unit_t& u) { }
+int64 main() { return 0; }
+== space_alias_base 3: undeclared: `gu` is an alias inside `app`
+namespace game { namespace units { struct unit_t { int32 v; }; int32 count() { return 1; } } }
+namespace app { namespace gu = game::units; }
+struct S : app::gu::unit_t { };
+int64 main() { return 0; }
+== sizeof_open_array 2: stmt: `sizeof` needs a number of elements in `int32[]`
+struct S { int64 a; };
+void g(const std::vector<int32>& v) { int64 n = std::size(v) / sizeof(int32[]); }
+int64 main() { return 0; }
+== sizeof_open_array_of_a_class 2: stmt: `sizeof` needs a number of elements in `S[]`
+struct S { int64 a; };
+struct R { int64 n = sizeof(S[]); };
+int64 main() { return 0; }
+== alignof_open_array 1: stmt: `alignof` needs a number of elements in `std::string[]`
+void g() { int64 n = alignof(std::string[]); }
+int64 main() { return 0; }
+== own_get_hides_its_results 2: call-type: the compiler counts the results of `std::get` here
+(int64, std::string) get(int64 x) { return (x, "a"); }
+void g() { auto (a, b) = get(1); }
+int64 main() { return 0; }
+== template_argument_from_a_delegate 3: call-type: a template finds no type for the result of the delegate `say_t`
+delegate std::string say_t(int64 x);
+struct A { say_t say; };
+void g(A& a) { std::string z = std::format("{}", a.say(1)); }
+int64 main() { return 0; }
+== template_argument_from_a_list_of_delegates 3: call-type: a template finds no type for the result of the delegate `sum_t`
+delegate int64 sum_t(int64 x);
+template<typename T> int64 same(T x) { return 1; }
+void g(std::vector<sum_t>& d) { same(d[0](1)); }
+int64 main() { return 0; }
+== template_argument_from_a_loop_over_delegates 3: call-type: a template finds no type for the result of the delegate `sum_t`
+delegate int64 sum_t(int64 x);
+template<typename T> int64 same(T x) { return 1; }
+void g(std::map<int64, sum_t>& d) { for (auto& [k, f] : d) { same(f(1)); } }
+int64 main() { return 0; }
+== template_argument_copied_from_a_property 3: call-type: a template finds no type for `y`
+struct A { int64 num = 1; property int64 prop { get { return num; } } };
+template<typename T> int64 same(T x) { return 1; }
+void g(A& a) { auto y = a.prop; same(y); }
+int64 main() { return 0; }
+== template_argument_behind_an_arrow 2: call-type: a template finds no type for the property `prop`
+struct A { int64 num = 1; property int64 prop { get { return num; } } };
+void g(A* a) { std::string z = std::format("{}", a->prop); }
+int64 main() { return 0; }
+== template_argument_value_of_a_set 1: call-type: a template finds no type for `value` of a `set`
+struct A { int64 num = 1; property int64 prop { get { return num; } set { num = value; std::string z = std::format("{}", value); } } };
+int64 main() { return 0; }
+== limits_of_a_float 1: undeclared: `std::numeric_limits<float64>` has no member `max`
+void g() { float64 a = std::numeric_limits<float64>::max(); }
+int64 main() { return 0; }
+== limits_infinity 1: undeclared: `std::numeric_limits<float32>` has no member `infinity`
+struct S { bool m(float32 x) { return x < std::numeric_limits<float32>::infinity(); } };
+int64 main() { return 0; }
+== pair_first_type 1: undeclared: `std::pair<int32, char>` has no member `first_type`
+void g() { std::pair<int32, char>::first_type f = 5; }
+int64 main() { return 0; }
+== string_format_static 1: undeclared: `std::string` has no member `format`
+void g() { auto s = std::string::format("a"); }
+int64 main() { return 0; }
+== private_number_given_to_std_to_string 10: `b` of `A` is private
+class A {
+    int64 b = 1;
+    std::string s = "x";
+    bool on = true;
+    float64 f = 1.5;
+public:
+    int64 get() const { return b; }
+};
+void show(const A& a) {
+    std::to_string(a.b);
+}
+
+int64 main() {
+    A a;
+    show(a);
+    return 0;
+}
+== field_in_a_lambda_that_captures_nothing 5: `state` belongs to an object, and this lambda captures none; write `[this]`
+struct S {
+    float64 state = 0.0;
+    static int64 count() { return 1; }
+    float64 get() const { return state; }
+    void run() { auto f = []() { state += 1.0; }; f(); }
+};
+
+int64 main() {
+    S s;
+    s.run();
+    return 0;
+}
+== method_through_its_class_in_a_lambda 12: `sample` belongs to an object, and this lambda captures none; write `[this]`
+struct Base {
+    int64 id() const { return 1; }
+};
+struct N : Base {
+    float64 v = 1.0;
+    float64 sample(float64 x) const { return x; }
+    static float64 zero() { return 0.0; }
+    float64 both() const { return N::sample(1.0) + Base::id(); }
+};
+
+int64 main() {
+    auto f = []() { return N::sample(1.0); };
+    f();
+    return 0;
+}
+== method_through_its_class_without_an_object 12: `sample` of `N` needs an object; it is not static
+struct Base {
+    int64 id() const { return 1; }
+};
+struct N : Base {
+    float64 v = 1.0;
+    float64 sample(float64 x) const { return x; }
+    static float64 zero() { return 0.0; }
+    float64 both() const { return N::sample(1.0) + Base::id(); }
+};
+
+int64 main() {
+    N::sample(0.5);
+    return 0;
+}
+== method_of_another_class_without_an_object 11: `sample` of `N` needs an object; it is not static
+struct Base {
+    int64 id() const { return 1; }
+};
+struct N : Base {
+    float64 v = 1.0;
+    float64 sample(float64 x) const { return x; }
+    static float64 zero() { return 0.0; }
+    float64 both() const { return N::sample(1.0) + Base::id(); }
+};
+struct Other {
+    float64 f() { return N::sample(1.0); }
+};
+
+int64 main() {
+    Other o;
+    o.f();
+    return 0;
+}
+== property_without_a_set_assigned 5: the property `ratio` has no `set`, so nothing can be assigned to it
+struct H {
+    float64 c = 1.0;
+    property float64 ratio { get { return c; } }
+    property float64 both { get { return c; } set { c = value; } }
+    void r() { ratio = 1.0; }
+};
+
+int64 main() {
+    H h;
+    h.r();
+    return 0;
+}
+== undefined_static_field_set_in_main 7: the static field `n` is declared but never defined; write `inline` or define it outside of the class
+struct I {
+    static int64 n;
+    void m() { }
+};
+
+int64 main() {
+    I::n = 1;
+    return 0;
+}
+== undefined_static_field_in_a_called_method 3: the static field `n` is declared but never defined; write `inline` or define it outside of the class
+struct I {
+    static int64 n;
+    void m() { n++; }
+};
+
+int64 main() {
+    I i;
+    i.m();
+    return 0;
+}
+== number_for_the_font_of_a_text_size 8: no overload of `render::get_text_size` takes arguments of these types
+using namespace render;
+
+int64 main() {
+    int64 font = get_font18();
+    color c = color(1, 2, 3, 4);
+    std::string s = "a";
+    vec2 p = vec2(1.0, 2.0);
+    vec2 v = get_text_size(s, font);
+    return 0;
+}
+== number_for_a_keybind_mode 4: argument 5 of `keybind_t.bind` is `int32`, but `keybind_mode` is wanted
+int64 main() {
+    int64 n = 1;
+    keybind_t k;
+    k.bind(vk::rbutton, false, false, false, 1);
+    return 0;
+}
+== text_for_a_register 5: argument 1 of `cpu_t.reg_read64` is `std::string`, but `uc_reg` is wanted
+int64 main() {
+    int64 n = 1;
+    std::string s = "rax";
+    cpu_t c = cpu_create();
+    c.reg_read64(s);
+    return 0;
+}
+== field_of_a_whole_array 9: `Door[5]` has no members, so there is no `open`
+struct Door {
+    int64 id = 0;
+    bool open = false;
+    int64 area() const { return 1; }
+};
+
+int64 main() {
+    Door d[5];
+    d.open = true;
+    return 0;
+}
+== field_of_a_whole_array_in_a_class 8: `Door[5]` has no members, so there is no `open`
+struct Door {
+    int64 id = 0;
+    bool open = false;
+    int64 area() const { return 1; }
+};
+struct Hall {
+    Door doors[5];
+    void f() { doors.open = true; }
+};
+
+int64 main() {
+    Hall h;
+    h.f();
+    return 0;
+}
+== method_of_a_literal_text 3: a string literal has no members, so there is no `upper`
+int64 main() {
+    std::vector<std::string> v = {"a", "b"};
+    println("a".upper());
+    return 0;
+}
+== method_of_a_character_pointer 4: `const char*` has no members, so there is no `size`
+int64 main() {
+    std::vector<std::string> v = {"a", "b"};
+    const char* p = "abc";
+    int64 n = p.size();
+    return 0;
+}
+== arrow_on_an_optional_bool 9: `std::optional<bool>` has no members, so there is no `x`
+struct Door {
+    int64 id = 0;
+    bool open = false;
+    int64 area() const { return 1; }
+};
+
+int64 main() {
+    std::optional<bool> o = true;
+    bool a = o->x;
+    return 0;
+}
+== number_behind_a_map_iterator_added_to_a_text 10: no `+` for a string literal and `float64`
+int64 main() {
+    std::map<int64, float64> m;
+    std::vector<std::string> v = {"a"};
+    std::unordered_map<std::string, int64> u;
+    std::set<int64> k;
+    auto it = m.find(1);
+    auto at = v.begin();
+    auto ut = u.find("a");
+    auto kt = k.find(1);
+    std::string s = "f " + it->second;
+    return 0;
+}
+== unknown_method_behind_an_owner 18: no method `nope` on type `Out`
+struct In {
+    int64 v = 1;
+    int64 twice() const { return v * 2; }
+    void add(int64 n) { v += n; }
+private:
+    int64 own = 2;
+};
+struct Out {
+    In in;
+    std::string name = "a";
+    std::vector<In> many;
+    std::unique_ptr<In> kept;
+    int64 count() const { return 1; }
+};
+
+int64 main() {
+    auto p = std::make_unique<Out>();
+    p->nope();
+    return 0;
+}
+== number_assigned_to_an_object_behind_an_owner 18: cannot convert `int32` to `In`
+struct In {
+    int64 v = 1;
+    int64 twice() const { return v * 2; }
+    void add(int64 n) { v += n; }
+private:
+    int64 own = 2;
+};
+struct Out {
+    In in;
+    std::string name = "a";
+    std::vector<In> many;
+    std::unique_ptr<In> kept;
+    int64 count() const { return 1; }
+};
+
+int64 main() {
+    std::unique_ptr<Out> p = std::make_unique<Out>();
+    p->in = 1;
+    return 0;
+}
+== index_into_a_method 5: a function has no `[]`
+struct Canvas {
+    int64 cells[16];
+    std::vector<std::vector<float64>> m;
+    int64 px(int64 x, int64 y) const { return cells[y * 4 + x]; }
+    int64 f(int64 x, int64 y) { return px[x]; }
+};
+int64 free_px(int64 x, int64 y) { return x + y; }
+
+int64 main() {
+    Canvas c;
+    c.f(1, 1);
+    return 0;
+}
+== difference_of_vectors_for_a_text 8: argument 1 (`s`) of `text` is `vec2`, but `const std::string&` is wanted
+void text(const std::string& s) { }
+void flat(vec2 v) { }
+
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec2 b = vec2(3.0, 4.0);
+    vec3 c = vec3(1.0, 2.0, 3.0);
+    text(a - b);
+    return 0;
+}
+== unknown_method_of_a_difference_of_vectors 9: no method `nope` on type `vec2`
+void text(const std::string& s) { }
+void flat(vec2 v) { }
+
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec2 b = vec2(3.0, 4.0);
+    vec3 c = vec3(1.0, 2.0, 3.0);
+    auto r = a - b;
+    r.nope();
+    return 0;
+}
+== arrow_on_an_iterator_over_numbers 10: `std::vector_iterator<int64>` has no members, so there is no `x`
+struct Door {
+    int64 id = 0;
+    bool open = false;
+    int64 area() const { return 1; }
+};
+
+int64 main() {
+    std::vector<int64> v = {1};
+    auto it = v.begin();
+    int64 a = it->x;
+    return 0;
+}
+== arrow_on_an_owner_of_a_number 9: `std::unique_ptr<int64>` has no members, so there is no `value`
+struct Door {
+    int64 id = 0;
+    bool open = false;
+    int64 area() const { return 1; }
+};
+
+int64 main() {
+    std::unique_ptr<int64> o = std::make_unique<int64>(1);
+    int64 a = o->value;
+    return 0;
+}
+== template_of_a_namespace_called_without_it 12: there is no function `same`
+namespace geo {
+    struct Line { vec2 a; };
+    enum class Side { left, right };
+    float64 cross_of(vec2 u, vec2 v) { return u.x * v.y; }
+    float64 len(const Line& l) { return l.a.x; }
+    int64 twice(int64 n) { return n * 2; }
+    int64 which(Side s) { return 1; }
+    template<typename T> T same(T t) { return t; }
+}
+
+int64 main() {
+    int64 a = same(1);
+    return 0;
+}
+== function_of_a_namespace_called_without_it 13: there is no function `cross_of`
+namespace geo {
+    struct Line { vec2 a; };
+    enum class Side { left, right };
+    float64 cross_of(vec2 u, vec2 v) { return u.x * v.y; }
+    float64 len(const Line& l) { return l.a.x; }
+    int64 twice(int64 n) { return n * 2; }
+    int64 which(Side s) { return 1; }
+    template<typename T> T same(T t) { return t; }
+}
+
+int64 main() {
+    geo::Line l;
+    float64 a = cross_of(l.a, l.a);
+    return 0;
+}
+== private_constructor_for_a_local 8: the constructor of `Note` for these values is private
+class Note {
+    std::string t;
+    Note(const std::string& a) { t = a; }
+};
+
+int64 main() {
+    std::string s = "a";
+    Note n(s);
+    return 0;
+}
+== private_constructor_in_a_return 6: the constructor of `Note` for these values is private
+class Note {
+    std::string t;
+    Note(const std::string& a) { t = a; }
+};
+Note make(const std::string& s) {
+    return Note(s);
+}
+
+int64 main() {
+    make("a");
+    return 0;
+}
+== private_constructor_in_an_argument 9: the constructor of `Note` for these values is private
+class Note {
+    std::string t;
+    Note(const std::string& a) { t = a; }
+};
+
+int64 main() {
+    std::vector<Note> v;
+    std::string s = "a";
+    v.push_back(Note(s));
+    return 0;
+}
+== make_unique_of_an_abstract_class 17: `Sum` is abstract, because `text` is never implemented; use a pointer or a reference
+struct Expr {
+    virtual ~Expr() { }
+    virtual float64 eval() const = 0;
+    virtual std::string text() const = 0;
+};
+struct Sum : Expr {
+    float64 v = 1.0;
+    Sum() { }
+    Sum(float64 a) { v = a; }
+    float64 eval() const override { return v; }
+};
+struct Num : Sum {
+    std::string text() const override { return "n"; }
+};
+
+int64 main() {
+    auto e = std::make_unique<Sum>();
+    return 0;
+}
+== make_unique_of_an_abstract_class_with_a_value 18: `Sum` is abstract, because `text` is never implemented; use a pointer or a reference
+struct Expr {
+    virtual ~Expr() { }
+    virtual float64 eval() const = 0;
+    virtual std::string text() const = 0;
+};
+struct Sum : Expr {
+    float64 v = 1.0;
+    Sum() { }
+    Sum(float64 a) { v = a; }
+    float64 eval() const override { return v; }
+};
+struct Num : Sum {
+    std::string text() const override { return "n"; }
+};
+
+int64 main() {
+    std::vector<std::unique_ptr<Expr>> v;
+    v.push_back(std::make_unique<Sum>(1.0));
+    return 0;
+}
+== call_without_a_result_reinterpreted_as_a_number 10: cannot cast `void` to `int64`
+void on(int64 a) { }
+int64 num(int64 a) { return a; }
+float64 real(int64 a) { return 1.0; }
+std::string text(int64 a) { return "a"; }
+
+int64 main() {
+    std::string s = "a";
+    int32 small = 1;
+    bool flag = true;
+    int64 h = reinterpret_cast<int64>(on(5));
+    return 0;
+}
+== whole_table_for_a_pointer 10: argument 1 (`row`) of `fill` is `int64[4][4]`, but `int64*` is wanted
+int64 sum(const int64* row, int64 n) { return row[0] + n; }
+int64 fill(int64* row) { return 1; }
+int64 all(int64 g[4][4]) { return g[0][0]; }
+int64 flat(int64 g[4]) { return g[0]; }
+struct P { int64 cells[4][4]; };
+
+int64 main() {
+    int64 g[4][4];
+    P p;
+    fill(g);
+    return 0;
+}
+== text_for_a_function_pointer 11: cannot convert a string literal to `float64 (*)(float64, float64)`
+using fn_t = float64 (*)(float64, float64);
+delegate float64 op_t(float64 a, float64 b);
+float64 screen(float64 a, float64 b) { return a * b; }
+float64 one(float64 a) { return a; }
+float64 blend(float64 a, float64 (*mode)(float64, float64)) { return mode(a, a); }
+float64 use(float64 a, op_t mode) { return mode(a, a); }
+int64 g = 1;
+
+int64 main() {
+    std::string s = "a";
+    fn_t f = "a";
+    return 0;
+}
+== vector_from_new 6: cannot convert `S*` to `std::vector<S>`
+struct S { int64 a = 1; };
+S g;
+std::vector<int64> w;
+
+int64 main() {
+    std::vector<S> v = new S[2];
+    return 0;
+}
+== number_type_a_variant_never_holds 3: `std::variant<int64, std::string>` never holds `float64`
+int64 main() {
+    std::variant<int64, std::string> v = std::string("a");
+    float64 f = std::get<float64>(v);
+    return 0;
+}
+== part_beyond_the_end_of_a_tuple 3: `std::tuple<float64, float64, bool>` has 3 part(s), so there is no `std::get<5>`
+int64 main() {
+    std::tuple<float64, float64, bool> t = std::make_tuple(1.0, 2.0, true);
+    std::get<5>(t) = 1.0;
+    return 0;
+}
+== class_a_variant_never_holds 8: `std::variant<Circle, Square>` never holds `Hexa`
+struct Circle { float64 r = 1.0; };
+struct Square { float64 side = 1.0; };
+struct Hexa { float64 side = 1.0; };
+using Shape = std::variant<Circle, Square>;
+
+int64 main() {
+    Shape s = Circle{1.0};
+    Hexa h = std::get<Hexa>(s);
+    return 0;
+}
+== one_value_returned_for_two_results 3: the function returns 2 values, but this `return` gives 1; write `return (a, b);`
+(int64, bool) g(int64 a) { return (a, false); }
+(int64, bool) f(int64 a) {
+    return a;
+}
+struct S {
+    (int64, bool) m(int64 a) {
+        return a;
+    }
+};
+
+int64 main() {
+    return 0;
+}
+== number_called_like_a_function 9: `int32` cannot be called
+struct H { int64 v = 1; };
+int64 one(int64 a) { return a; }
+
+int64 main() {
+    int64 n = 3;
+    int64 e2 = 1;
+    H h;
+    int64 a[2] = {1, 2};
+    int64 e = -2 (n);
+    return 0;
+}
+== defer_without_its_semicolon 6: expected ; got identifier
+void leave(const std::string& s) { }
+
+int64 main() {
+    int64 n = 1;
+    defer leave("a")
+    n++;
+    return 0;
+}
+== missing_comma_between_calls_in_a_list 10: expected `,` or `}` before `one`
+struct Spawn {
+    std::string kind;
+    int64 count = 0;
+};
+struct Two { Spawn a; Spawn b; };
+void take(Spawn a, Spawn b) { }
+int64 one(int64 a) { return a; }
+
+int64 main() {
+    std::vector<int64> s = {one(1) one(2)};
+    return 0;
+}
+== missing_comma_between_variables_in_a_list 11: expected `,` or `}` before `n`
+struct Spawn {
+    std::string kind;
+    int64 count = 0;
+};
+struct Two { Spawn a; Spawn b; };
+void take(Spawn a, Spawn b) { }
+int64 one(int64 a) { return a; }
+
+int64 main() {
+    int64 n = 1;
+    std::vector<int64> s = {n n};
+    return 0;
+}
+== missing_comma_between_rows_of_a_list 12: expected `,` or `}` before `Spawn`
+struct Spawn {
+    std::string kind;
+    int64 count = 0;
+};
+struct Two { Spawn a; Spawn b; };
+void take(Spawn a, Spawn b) { }
+int64 one(int64 a) { return a; }
+
+int64 main() {
+    std::vector<Spawn> s = {
+        Spawn{"a", 1}
+        Spawn{"b", 2}
+    };
+    return 0;
+}
+== empty_square_brackets_returned 1: `[` starts a lambda here; a list of values is written in `{ }`
+std::vector<int64> f() { return []; }
+
+int64 main() {
+    f();
+    return 0;
+}
+== square_brackets_around_a_variable_for_auto 5: `[` starts a lambda here; a list of values is written in `{ }`
+void total(const std::vector<int64>& v) { }
+
+int64 main() {
+    int64 n = 1;
+    auto v = [n];
+    return 0;
+}
+== square_brackets_assigned_to_a_vector 6: `[` starts a lambda here; a list of values is written in `{ }`
+void total(const std::vector<int64>& v) { }
+
+int64 main() {
+    int64 n = 1;
+    std::vector<int64> v;
+    v = [1, 2];
+    return 0;
+}
+== goto_default 6: expected the name of a label after `goto`
+int64 main() {
+    int64 n = 1;
+    std::string s = "a";
+    switch (s) {
+        case "a":
+            goto default;
+        default:
+            n = 2;
+            break;
+    }
+    return 0;
+}
+== member_of_a_number_type 7: `int32` is a type and has no members
+struct S { int64 a = 1; };
+
+int64 main() {
+    int64 n = 1;
+    std::string t = "ab";
+    std::vector<std::string> v = {"a"};
+    n = int32.max;
+    return 0;
+}
+== slice_of_a_text 7: expected a name after `::`
+struct S { int64 a = 1; };
+
+int64 main() {
+    int64 n = 1;
+    std::string t = "ab";
+    std::vector<std::string> v = {"a"};
+    println(t[::-1]);
+    return 0;
+}
+== sin_as_constant 1: a `constexpr` variable needs a constant, but `sin` is no `constexpr` function
+void f() { constexpr auto k = sin(1.0); }
+int64 main() { return 0; }
+== deg_to_rad_as_constant 1: a `constexpr` variable needs a constant, but `deg_to_rad` is no `constexpr` function
+void f() { constexpr auto k = deg_to_rad(90.0); }
+int64 main() { return 0; }
+== max_as_constant 1: a `constexpr` variable needs a constant, but `max` is no `constexpr` function
+void f() { constexpr auto k = max(1,2); }
+int64 main() { return 0; }
+== std_ceil_as_constant 1: a `constexpr` variable needs a constant, but `ceil` is no `constexpr` function
+void f() { constexpr auto k = std::ceil(1.5); }
+int64 main() { return 0; }
+== std_to_upper_as_constant 1: a `constexpr` variable needs a constant, but `std::to_upper` is no `constexpr` function
+void f() { constexpr auto k = std::to_upper("a"); }
+int64 main() { return 0; }
+== assignment_of_a_vector_of_owners 1: `std::vector<std::unique_ptr<int32>>` cannot be assigned from another object, because it cannot be copied
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f(std::vector<std::unique_ptr<int32>>& a, std::vector<std::unique_ptr<int32>>& b) { a = b; }
+int64 main() { return 0; }
+== copy_of_a_vector_of_objects_with_an_owner 1: `std::vector<H>` cannot be copied; move it with `std::move` or pass a reference
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f(std::vector<H>& a) { std::vector<H> b = a; }
+int64 main() { return 0; }
+== assignment_of_a_map_of_objects_with_a_deleted_copy 1: `std::map<int32, D>` cannot be assigned from another object, because it cannot be copied
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f(std::map<int32, D>& a, std::map<int32, D>& b) { a = b; }
+int64 main() { return 0; }
+== copy_of_an_optional_object_with_an_owner 1: `std::optional<H>` cannot be copied; move it with `std::move` or pass a reference
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f(std::optional<H>& a) { std::optional<H> b = a; }
+int64 main() { return 0; }
+== assignment_of_a_pair_with_an_owner 1: `std::pair<int32, std::unique_ptr<int32>>` cannot be assigned from another object, because it cannot be copied
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f(std::pair<int32, std::unique_ptr<int32>>& a, std::pair<int32, std::unique_ptr<int32>>& b) { a = b; }
+int64 main() { return 0; }
+== vector_of_owners_returned_from_a_field 1: `std::vector<std::unique_ptr<int32>>` cannot be copied; move it with `std::move` or pass a reference
+struct Q { std::vector<std::unique_ptr<int32>> a; std::vector<std::unique_ptr<int32>> get() { return a; } };
+int64 main() { return 0; }
+== map_of_owners_returned_from_a_field 1: `std::map<int32, std::unique_ptr<int32>>` cannot be copied; move it with `std::move` or pass a reference
+struct Q { std::map<int32, std::unique_ptr<int32>> a; std::map<int32, std::unique_ptr<int32>> get() { return a; } };
+int64 main() { return 0; }
+== vector_of_owners_from_a_list 1: `std::vector<std::unique_ptr<int32>>` cannot be filled from a list: a list copies its elements; add them with `push_back`, `insert` or `emplace`
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f() { std::vector<std::unique_ptr<int32>> v = {std::make_unique<int32>(1)}; }
+int64 main() { return 0; }
+== vector_of_owners_from_a_list_with_nullptr 1: `std::vector<std::unique_ptr<int32>>` cannot be filled from a list: a list copies its elements; add them with `push_back`, `insert` or `emplace`
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f() { std::vector<std::unique_ptr<int32>> v{nullptr}; }
+int64 main() { return 0; }
+== map_of_owners_from_a_list 1: `std::map<int32, std::unique_ptr<int32>>` cannot be filled from a list: a list copies its elements; add them with `push_back`, `insert` or `emplace`
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f() { std::map<int32, std::unique_ptr<int32>> m = {{1, std::make_unique<int32>(1)}}; }
+int64 main() { return 0; }
+== vector_of_objects_with_an_owner_from_a_list 1: `std::vector<H>` cannot be filled from a list: a list copies its elements; add them with `push_back`, `insert` or `emplace`
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f() { std::vector<H> v = {H{std::make_unique<int32>(1), 1}}; }
+int64 main() { return 0; }
+== make_unique_without_a_type 7: `std::make_unique` cannot tell which type to make; write `std::make_unique<T>(...)`
+struct S { int64 a = 1; };
+void take(std::unique_ptr<S> p) { }
+
+int64 main() {
+    std::unique_ptr<S> p;
+    std::map<int64, std::unique_ptr<S>> m;
+    p = std::make_unique();
+    return 0;
+}
+== make_shared_without_a_type 7: `std::make_shared` cannot tell which type to make; write `std::make_shared<T>(...)`
+struct S { int64 a = 1; };
+void take(std::unique_ptr<S> p) { }
+
+int64 main() {
+    std::unique_ptr<S> p;
+    std::map<int64, std::unique_ptr<S>> m;
+    std::shared_ptr<S> q = std::make_shared();
+    return 0;
+}
+== make_unique_of_a_number_without_a_type 7: `std::make_unique` cannot tell which type to make; write `std::make_unique<T>(...)`
+struct S { int64 a = 1; };
+void take(std::unique_ptr<S> p) { }
+
+int64 main() {
+    std::unique_ptr<S> p;
+    std::map<int64, std::unique_ptr<S>> m;
+    auto q = std::make_unique(1);
+    return 0;
+}
+== sum_of_vec3_and_vec2_for_a_vec3 8: cannot convert `int32` to `vec3`
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec3 b = vec3(1.0, 2.0, 3.0);
+    vec4 c = vec4(1.0, 2.0, 3.0, 4.0);
+    mat4 m = mat4_identity();
+    quat q = quat_identity();
+    color k = color(1, 2, 3, 4);
+    vec3 r = b + a;
+    return 0;
+}
+== difference_of_vec3_and_vec2_for_a_vec3 8: cannot convert `int32` to `vec3`
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec3 b = vec3(1.0, 2.0, 3.0);
+    vec4 c = vec4(1.0, 2.0, 3.0, 4.0);
+    mat4 m = mat4_identity();
+    quat q = quat_identity();
+    color k = color(1, 2, 3, 4);
+    vec3 r = b - a;
+    return 0;
+}
+== sum_of_vec3_and_vec4_for_a_vec4 8: cannot convert `int32` to `vec4`
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec3 b = vec3(1.0, 2.0, 3.0);
+    vec4 c = vec4(1.0, 2.0, 3.0, 4.0);
+    mat4 m = mat4_identity();
+    quat q = quat_identity();
+    color k = color(1, 2, 3, 4);
+    vec4 r = b + c;
+    return 0;
+}
+== matrix_times_vector_for_a_vec3 8: cannot convert `int32` to `vec3`
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec3 b = vec3(1.0, 2.0, 3.0);
+    vec4 c = vec4(1.0, 2.0, 3.0, 4.0);
+    mat4 m = mat4_identity();
+    quat q = quat_identity();
+    color k = color(1, 2, 3, 4);
+    vec3 r = m * b;
+    return 0;
+}
+== quaternion_times_vector_for_a_vec3 8: cannot convert `int32` to `vec3`
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec3 b = vec3(1.0, 2.0, 3.0);
+    vec4 c = vec4(1.0, 2.0, 3.0, 4.0);
+    mat4 m = mat4_identity();
+    quat q = quat_identity();
+    color k = color(1, 2, 3, 4);
+    vec3 r = q * b;
+    return 0;
+}
+== sum_of_unlike_vectors_given_to_push_back 9: no overload of `std::vector.push_back` takes arguments of these types
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec3 b = vec3(1.0, 2.0, 3.0);
+    vec4 c = vec4(1.0, 2.0, 3.0, 4.0);
+    mat4 m = mat4_identity();
+    quat q = quat_identity();
+    color k = color(1, 2, 3, 4);
+    std::vector<vec3> v;
+    v.push_back(b + a);
+    return 0;
+}
+== property_given_to_make_tuple 14: a template finds no type for the property `prop`; copy it to a variable first or write the type in `<...>`
+enum class K { a, b };
+struct V { int64 n; };
+struct A { int64 num = 1; std::string txt; V val; bool on = false; float64 part = 0.5;
+    property int64 prop { get { return num; } set { num = value; } } property std::string name { get { return txt; } } property float64 rate { get { return part; } } property V inner { get { return val; } } property bool lit { get { return on; } } };
+delegate std::string say_t(int64 x);
+delegate int64 sum_t(int64 x);
+template<typename T> int64 same(T x) { return 1; }
+template<typename T> int64 kept(const T& x) { return 1; }
+template<typename T> int64 both(T x, T y) { return 1; }
+template<typename T, typename U> int64 two(T x, U y) { return 1; }
+template<typename T> int64 listed(const std::vector<T>& x) { return 1; }
+template<typename... T> int64 all(T... x) { return 1; }
+void plain(int64 x) { }
+void g(A& a, std::vector<int64>& v, say_t d, std::string s) { auto t = std::make_tuple(a.prop, 2); }
+int64 main() { return 0; }
+== property_given_to_emplace_back 14: a template finds no type for the property `prop`; copy it to a variable first or write the type in `<...>`
+enum class K { a, b };
+struct V { int64 n; };
+struct A { int64 num = 1; std::string txt; V val; bool on = false; float64 part = 0.5;
+    property int64 prop { get { return num; } set { num = value; } } property std::string name { get { return txt; } } property float64 rate { get { return part; } } property V inner { get { return val; } } property bool lit { get { return on; } } };
+delegate std::string say_t(int64 x);
+delegate int64 sum_t(int64 x);
+template<typename T> int64 same(T x) { return 1; }
+template<typename T> int64 kept(const T& x) { return 1; }
+template<typename T> int64 both(T x, T y) { return 1; }
+template<typename T, typename U> int64 two(T x, U y) { return 1; }
+template<typename T> int64 listed(const std::vector<T>& x) { return 1; }
+template<typename... T> int64 all(T... x) { return 1; }
+void plain(int64 x) { }
+void g(A& a, std::vector<int64>& v, say_t d, std::string s) { v.emplace_back(a.prop); }
+int64 main() { return 0; }
+== moved_result_of_a_delegate_given_to_a_template 14: a template finds no type for the result of the delegate `say_t`; copy it to a variable with a written type first
+enum class K { a, b };
+struct V { int64 n; };
+struct A { int64 num = 1; std::string txt; V val; bool on = false; float64 part = 0.5;
+    property int64 prop { get { return num; } set { num = value; } } property std::string name { get { return txt; } } property float64 rate { get { return part; } } property V inner { get { return val; } } property bool lit { get { return on; } } };
+delegate std::string say_t(int64 x);
+delegate int64 sum_t(int64 x);
+template<typename T> int64 same(T x) { return 1; }
+template<typename T> int64 kept(const T& x) { return 1; }
+template<typename T> int64 both(T x, T y) { return 1; }
+template<typename T, typename U> int64 two(T x, U y) { return 1; }
+template<typename T> int64 listed(const std::vector<T>& x) { return 1; }
+template<typename... T> int64 all(T... x) { return 1; }
+void plain(int64 x) { }
+void g(A& a, std::vector<int64>& v, say_t d, std::string s) { same(std::move(d(1))); }
+int64 main() { return 0; }
+== set_value_given_to_a_vector 2: a template finds no type for `value` of a `set`; copy it to a variable with a written type first
+template<typename T> int64 same(T x) { return 1; }
+struct R { int64 m; property int64 p { get { return m; } set { m = value; std::vector<int64> w; w.push_back(value); w.emplace_back(value); } } };
+int64 main() { return 0; }
+== set_value_given_to_std_move 2: a template finds no type for `value` of a `set`; copy it to a variable with a written type first
+template<typename T> int64 same(T x) { return 1; }
+struct R { std::string m; property std::string p { get { return m; } set { m = std::move(value); } } };
+int64 main() { return 0; }
+== map_iterator_compared_with_nullptr 10: no `==` for `std::map_iterator<int64, float64>` and `nullptr`
+int64 main() {
+    std::map<int64, float64> m;
+    std::vector<std::string> v = {"a"};
+    std::unordered_map<std::string, int64> u;
+    std::set<int64> k;
+    auto it = m.find(1);
+    auto at = v.begin();
+    auto ut = u.find("a");
+    auto kt = k.find(1);
+    if (it == nullptr) return 1;
+    return 0;
+}
+== vector_iterator_compared_with_nullptr 10: no `!=` for `std::vector_iterator<std::string>` and `nullptr`
+int64 main() {
+    std::map<int64, float64> m;
+    std::vector<std::string> v = {"a"};
+    std::unordered_map<std::string, int64> u;
+    std::set<int64> k;
+    auto it = m.find(1);
+    auto at = v.begin();
+    auto ut = u.find("a");
+    auto kt = k.find(1);
+    if (at != nullptr) return 1;
+    return 0;
+}
+== unordered_map_iterator_compared_with_nullptr 10: no `==` for `std::unordered_map_iterator<std::string, int64>` and `nullptr`
+int64 main() {
+    std::map<int64, float64> m;
+    std::vector<std::string> v = {"a"};
+    std::unordered_map<std::string, int64> u;
+    std::set<int64> k;
+    auto it = m.find(1);
+    auto at = v.begin();
+    auto ut = u.find("a");
+    auto kt = k.find(1);
+    if (ut == nullptr) return 1;
+    return 0;
+}
+== vector_iterator_added_to_a_text 10: no `+` for a string literal and `std::vector_iterator<std::string>`
+int64 main() {
+    std::map<int64, float64> m;
+    std::vector<std::string> v = {"a"};
+    std::unordered_map<std::string, int64> u;
+    std::set<int64> k;
+    auto it = m.find(1);
+    auto at = v.begin();
+    auto ut = u.find("a");
+    auto kt = k.find(1);
+    println("f " + at);
+    return 0;
+}
+== whole_map_added_to_a_text 10: no `+` for a string literal and `std::map<int64, float64>`
+int64 main() {
+    std::map<int64, float64> m;
+    std::vector<std::string> v = {"a"};
+    std::unordered_map<std::string, int64> u;
+    std::set<int64> k;
+    auto it = m.find(1);
+    auto at = v.begin();
+    auto ut = u.find("a");
+    auto kt = k.find(1);
+    std::string s = "f " + m;
+    return 0;
+}
+== map_iterator_bound_to_names 10: `std::map_iterator<int64, float64>` has no fields or elements to bind names to
+int64 main() {
+    std::map<int64, float64> m;
+    std::vector<std::string> v = {"a"};
+    std::unordered_map<std::string, int64> u;
+    std::set<int64> k;
+    auto it = m.find(1);
+    auto at = v.begin();
+    auto ut = u.find("a");
+    auto kt = k.find(1);
+    const auto& [a, b] = m.find(1);
+    return 0;
+}
+== foreign_class_assigned_to_a_variant 8: cannot convert `Hexa` to `std::variant<Circle, Square>`
+struct Circle { float64 r = 1.0; };
+struct Square { float64 side = 1.0; };
+struct Hexa { float64 side = 1.0; };
+using Shape = std::variant<Circle, Square>;
+
+int64 main() {
+    Shape s = Circle{1.0};
+    s = Hexa{1.0};
+    return 0;
+}
+== number_assigned_to_a_variant_of_classes 8: cannot convert `float64` to `std::variant<Circle, Square>`
+struct Circle { float64 r = 1.0; };
+struct Square { float64 side = 1.0; };
+struct Hexa { float64 side = 1.0; };
+using Shape = std::variant<Circle, Square>;
+
+int64 main() {
+    Shape s = Circle{1.0};
+    s = 1.0;
+    return 0;
+}
+== text_assigned_to_a_variant_of_classes 8: cannot convert a string literal to `std::variant<Circle, Square>`
+struct Circle { float64 r = 1.0; };
+struct Square { float64 side = 1.0; };
+struct Hexa { float64 side = 1.0; };
+using Shape = std::variant<Circle, Square>;
+
+int64 main() {
+    Shape s = Circle{1.0};
+    s = "a";
+    return 0;
+}
+== variant_made_from_a_foreign_class 8: cannot convert `Hexa` to `std::variant<Circle, Square>`
+struct Circle { float64 r = 1.0; };
+struct Square { float64 side = 1.0; };
+struct Hexa { float64 side = 1.0; };
+using Shape = std::variant<Circle, Square>;
+
+int64 main() {
+    Shape s = Circle{1.0};
+    Shape t = Hexa{1.0};
+    return 0;
+}
+== variant_of_classes_made_from_a_number 8: cannot convert `float64` to `std::variant<Circle, Square>`
+struct Circle { float64 r = 1.0; };
+struct Square { float64 side = 1.0; };
+struct Hexa { float64 side = 1.0; };
+using Shape = std::variant<Circle, Square>;
+
+int64 main() {
+    Shape s = Circle{1.0};
+    Shape t = 1.0;
+    return 0;
+}
+== pointer_in_a_format_in_a_full_specialization 1: `std::format` cannot print `int64*`: there is no `to_string` for it
+template<typename My_T> struct my_at_t { }; template<> struct my_at_t<int64> { int64 go() { int64* p = nullptr; std::string s = std::format("{}", p); return 0; } }; int64 main() { my_at_t<int64> my_o; my_o.go(); return 0; }
+== pointer_in_a_format_in_a_set 1: `std::format` cannot print `int64*`: there is no `to_string` for it
+struct my_app_t { property int64 p { get { return 1; } set { int64* p = nullptr; std::string s = std::format("{}", p); } } }; int64 main() { my_app_t my_o; my_o.p = 2; return 0; }
+== pointer_in_a_format_in_the_lambda_of_a_field 1: `std::format` cannot print `int64*`: there is no `to_string` for it
+struct my_app_t { int64 my_z = []() -> int64 { int64* p = nullptr; std::string s = std::format("{}", p); return 0; }(); }; int64 main() { return 0; }
+== pointer_in_a_format_behind_a_return 1: `std::format` cannot print `int64*`: there is no `to_string` for it
+int64 my_at() { return 1; int64* p = nullptr; std::string s = std::format("{}", p); return 0; } int64 main() { my_at(); return 0; }
+== function_template_with_the_name_of_a_namespace 1: `n` is already a namespace here, so nothing else can have this name
+namespace n { int64 a = 1; } template<class T> int64 n(T a) { return 1; }
+int64 main() { return 0; }
+== undeclared_name_in_the_lambda_of_a_field 1: `nope` is not declared
+struct my_app_t { int64 my_z = []() -> int64 { return ::nope; }(); }; int64 main() { return 0; }
+== sizeof_open_array_in_a_default_argument 1: `sizeof` needs a number of elements in `int32[]`
+struct R { void m(int64 n = sizeof(int32[])) { } };
+int64 main() { return 0; }
+== method_as_constant_in_a_local_class 1: a `constexpr` variable needs a constant, but `f` is no `constexpr` function
+int64 main() { struct Zq { int64 zv; int64 zm() { struct S { int64 a; int64 f() const { return a; } }; constexpr S s{1}; constexpr int64 n = s.f(); return 0; } }; return 0; }
+== set_value_given_to_a_template_in_a_lambda 2: a template finds no type for `value` of a `set`; copy it to a variable with a written type first
+template<typename T> int64 same(T x) { return 1; }
+struct R { int64 m; property int64 p { get { return m; } set { m = value; auto l = [&]() { same(value); }; } } };
+int64 main() { return 0; }
+== auto_copy_of_a_set_value_given_to_a_template 2: a template finds no type for `v`, because its `auto` comes from a property or a delegate; write its type
+template<typename T> int64 same(T x) { return 1; }
+struct R { int64 m; property int64 p { get { return m; } set { auto v = value; m = v; same(v); } } };
+int64 main() { return 0; }
+== unlike_literals_side_by_side_in_a_full_specialization 1: no overload of `println` takes arguments of these types
+template<typename My_T> void my_at() { return; } template<> void my_at<int64>() { println("a" L"b"); } int64 main() { return 0; }
+== key_field_returned_by_a_virtual_method_of_a_template 1: the compiler takes `v` here for a constant of the host; write `this->v`
+template<typename T> struct B { T v{}; virtual T& f() { return v; } }; int64 main() { B<int32> b; return 0; }
+== match_results_without_a_common_type_in_a_local_class 50: the results a lambda and `int32` of `match` have no common type
+struct A {
+int32 a;
+}
+;
+struct B {
+int32 b;
+}
+;
+struct D : A {
+}
+;
+struct C {
+int32 c;
+C(int32 x) {
+c = x;
+}
+}
+;
+enum class K : uint8 {
+a }
+;
+enum E {
+e_a }
+;
+int32 i = 1;
+int64 i64 = 1;
+std::string str;
+A g_a;
+bool b = true;
+int32* ip = &i;
+int64 twice(int64 a) {
+return a;
+}
+int64 half(int64 a) {
+return a;
+}
+int32 other(int32 a) {
+return a;
+}
+template<typename T> T same(T a) {
+return a;
+}
+void take_b(bool a) {
+}
+void take_c(C a) {
+}
+void take_s(const std::string& a) {
+}
+void q0() {
+struct my_l { void go() { auto z = match (i) {
+1 => [&]() {
+return i;
+}
+, _ => 1 }
+; } };
+}
+int64 main() {
+return 0;
+}
+== false_static_assert_in_a_full_specialization 1: this `static_assert` is false
+template<typename My_T> void my_at() { return; } template<> void my_at<int64>() { static_assert(1 == 2); } int64 main() { return 0; }
+== sizeof_an_unknown_name_of_a_namespace 2: unknown name `my_ns::my_nope`
+namespace my_ns { int64 my_a = 1; }
+int64 main() { return sizeof(my_ns::my_nope); }
+== lost_moved 1: scope: `low` is not found: a lambda with an `auto` parameter loses what it captures in a template method of another class; write the type of the parameter
+struct W { int32 n = 0; template<typename C> W& then(C c) { c(*this); return *this; } template<typename C> void number(C c) { c(1); } template<typename C> void moved(C&& c) { c(1); } template<typename C> void shown(const C& c) const { c(1); } template<typename C> static void fixed(C c) { c(1); } template<typename C> int32 mapped(C c) { return c(1); } template<typename C, typename D> void two(C c, D d) { c(d); } void plain(int32 a) { } }; template<typename T> struct X { T n{}; template<typename C> void run(C c) { c(n); } }; template<typename F> void each(F f) { f(1); } template<typename F> void on(W& w, F f) { f(w); } delegate void take_t(int32 a); struct Y { void set(take_t t) { t(1); } }; int32 g_low = 0; void f() { int32 low = 0; W w; w.moved([&](auto s) { low += s; }); }
+int64 main() { return 0; }
+== lost_pointer 1: scope: `low` is not found: a lambda with an `auto` parameter loses what it captures in a template method of another class; write the type of the parameter
+struct W { int32 n = 0; template<typename C> W& then(C c) { c(*this); return *this; } template<typename C> void number(C c) { c(1); } template<typename C> void moved(C&& c) { c(1); } template<typename C> void shown(const C& c) const { c(1); } template<typename C> static void fixed(C c) { c(1); } template<typename C> int32 mapped(C c) { return c(1); } template<typename C, typename D> void two(C c, D d) { c(d); } void plain(int32 a) { } }; template<typename T> struct X { T n{}; template<typename C> void run(C c) { c(n); } }; template<typename F> void each(F f) { f(1); } template<typename F> void on(W& w, F f) { f(w); } delegate void take_t(int32 a); struct Y { void set(take_t t) { t(1); } }; int32 g_low = 0; void f() { int32 low = 0; W w; W* p = &w; p->number([&](auto s) { low += s; }); }
+int64 main() { return 0; }
+== lost_param 1: scope: `low` is not found: a lambda with an `auto` parameter loses what it captures in a template method of another class; write the type of the parameter
+struct W { int32 n = 0; template<typename C> W& then(C c) { c(*this); return *this; } template<typename C> void number(C c) { c(1); } template<typename C> void moved(C&& c) { c(1); } template<typename C> void shown(const C& c) const { c(1); } template<typename C> static void fixed(C c) { c(1); } template<typename C> int32 mapped(C c) { return c(1); } template<typename C, typename D> void two(C c, D d) { c(d); } void plain(int32 a) { } }; template<typename T> struct X { T n{}; template<typename C> void run(C c) { c(n); } }; template<typename F> void each(F f) { f(1); } template<typename F> void on(W& w, F f) { f(w); } delegate void take_t(int32 a); struct Y { void set(take_t t) { t(1); } }; int32 g_low = 0; void f(int32 low, W& w) { w.number([&](auto s) { int32 q = s + low; }); }
+int64 main() { return 0; }
+== size_localarray 1: constant: a `constexpr` variable needs a constant, but `a` is known only at run time
+void f() { const std::array<int32, 3> a = {1, 2, 3}; constexpr int64 k = a.size(); }
+int64 main() { return 0; }
+== size_assertarray 1: constant: `static_assert` needs a constant, but `A` is known only at run time
+const std::array<int32, 3> A = {1, 2, 3}; void f() { static_assert(A.size() == 3); }
+int64 main() { return 0; }
+== size_constview 1: constant: a `constexpr` variable needs a constant, but `A` is known only at run time
+const std::string_view A = "ab"; void f() { constexpr int64 k = A.size(); }
+int64 main() { return 0; }
+== goto_case_in_a_method 1: stmt: expected the name of a label after `goto`
+struct S { void go(int64 n) { switch (n) { case 1: n = 2; break; case 2: goto case 1; default: break; } } };
+int64 main() { return 0; }
+== goto_case_in_a_called_template 1: stmt: expected the name of a label after `goto`
+template<typename T> void go(T n) { switch (n) { case 1: n = 2; break; case 2: goto case 1; default: break; } } void f() { go(1); }
+int64 main() { return 0; }
+== catch_of_std_out_of_bounds 1: undeclared: unknown name `std::out_of_bounds`
+void go() { throw std::out_of_range("a"); } int64 f() { try { go(); } catch (const std::out_of_bounds& e) { return 1; } return 0; }
+int64 main() { return 0; }
+== vector_iterator_compared_with_minus_one 1: operand: no `==` for `std::vector_iterator<std::string>` and `int32`
+void f() { std::vector<std::string> v = {"a", "b"}; auto it = std::find(v.begin(), v.end(), "b"); if (it == -1) println("none"); }
+int64 main() { return 0; }
+== const_map_iterator_compared_with_minus_one 1: operand: no `==` for `std::map_const_iterator<int64, float64>` and `int32`
+struct S { std::map<int64, float64> m; float64 at(int64 i) const { auto it = m.find(i); if (it == -1) return 0.0; return it->second; } };
+int64 main() { return 0; }
+== const_unordered_map_iterator_compared_with_nullptr 1: operand: no `==` for `std::unordered_map_const_iterator<int64, int64>` and `nullptr`
+void f(const std::unordered_map<int64, int64>& m) { auto it = m.find(1); if (it == nullptr) return; }
+int64 main() { return 0; }
+== number_times_a_row_from_two_indexes 1: operand: no `*` for `float64` and `std::vector<float64>`
+void f(std::vector<std::vector<float64>>& m) { float64 a = 2.0 * m[1, 2]; }
+int64 main() { return 0; }
+== row_from_two_indexes_returned_as_a_number 1: return: returns `const std::vector<float64>`, but the result is `float64`
+struct M { std::vector<std::vector<float64>> m; }; float64 f(const M& o, int64 r, int64 c) { return o.m[r, c]; }
+int64 main() { return 0; }
+== lock_guard_returned_by_its_name 1: class: `lock_guard` can be neither copied nor moved: its copy constructor is deleted and it has no other one
+mutex m; lock_guard hold() { lock_guard g(m); return g; }
+int64 main() { return 0; }
+== field_with_its_type_behind_the_name 1: stmt: the type comes before the name: write `std::string name`
+struct S { int64 n = 0; name: std::string; float64 w = 1.0; };
+int64 main() { return 0; }
+== tuple_as_the_value_type_of_a_map 1: stmt: a tuple cannot be a template argument; use `std::pair` or `std::tuple`
+struct S { std::map<int64, (int64, int64)> m; };
+int64 main() { return 0; }
+== tuple_as_the_element_type_of_a_vector 1: stmt: a tuple cannot be a template argument; use `std::pair` or `std::tuple`
+void f(std::vector<(int64, int64)> v) { }
+int64 main() { return 0; }
+== defer_in_a_namespace 1: stmt: `defer` can stand only inside a function
+int64 g = 0; namespace n { defer { g = 0; } }
+int64 main() { return 0; }
+== defer_in_a_class 1: stmt: `defer` can stand only inside a function
+struct S { int64 g = 0; defer { g = 0; } };
+int64 main() { return 0; }
+== method_of_a_reference_to_a_bare_template 1: declaration: the type of `r` lacks its template arguments, so it has no members here; write `Ring<...>`
+template<typename T> struct Ring { T items[4]; int64 size() const { return 4; } }; int64 f(const Ring& r) { return r.size(); }
+int64 main() { return 0; }
+== vector_of_a_bare_template 1: declaration: class template `Box` needs its template arguments
+template<typename T> struct Box { T v; }; std::vector<Box> g;
+int64 main() { return 0; }
+== bare_template_as_a_result 1: declaration: class template `Box` needs its template arguments
+template<typename T> struct Box { T v; }; Box make() { return Box<int64>{1}; }
+int64 main() { return 0; }
+== template_arguments_behind_a_plain_method 1: declaration: `get_for` is no template, so `<...>` cannot stand behind it
+struct V { float64 x = 0.0; }; template<typename T> class Pool { std::map<int64, T> items; public: T& get_for(int64 id) { return items.at(id); } }; void f() { Pool<V> p; V& v = p.get_for<V>(1); }
+int64 main() { return 0; }
+== undeclared_suffix_behind_a_fraction 1: literal: `_cm` is no suffix: no `operator""_cm` is declared
+float64 operator""_km(float64 v) { return v * 1000.0; } void f() { float64 a = 1.5_cm; }
+int64 main() { return 0; }
+== title_of_a_window_info 1: member: no method `title` on type `window_info_t`
+void f(const window_info_t& w) { auto a = w.title(); }
+int64 main() { return 0; }
+== add_row_of_a_table 1: member: no method `add_row` on type `table_t`
+void f(table_t t) { std::vector<std::string> c = {"a"}; t.add_row(c); }
+int64 main() { return 0; }
+== generic_lambda_for_a_template_method_of_another_class 3: scope: `low` is not found: a lambda with an `auto` parameter loses what it captures in a template method of another class; write the type of the parameter
+struct W { template<typename C> void number(C c) { c(1); } template<typename C> int64 mapped(const C& c) const { return c(2); } };
+struct Hit { int64 id = 0; std::string label; };
+void f() { std::vector<int64> low; W w; w.number([&](auto s) { low.push_back(s); }); }
+int64 main() { return 0; }
+== generic_lambda_for_a_template_method_of_a_base 1: scope: `low` is not found: a lambda with an `auto` parameter loses what it captures in a template method of another class; write the type of the parameter
+struct B { template<typename C> void number(C c) { c(1); } }; struct D : B { void go() { int64 low = 0; number([&](auto s) { low += s; }); } };
+int64 main() { return 0; }
+== generic_lambda_for_an_inherited_template_method 1: scope: `low` is not found: a lambda with an `auto` parameter loses what it captures in a template method of another class; write the type of the parameter
+struct B { template<typename C> void number(C c) { c(1); } }; struct D : B { }; void f() { int64 low = 0; D d; d.number([&](auto s) { low += s; }); }
+int64 main() { return 0; }
+== align_by_a_name 2: declaration: `[[align]]` needs a plain number, not a name or a calculation
+constexpr int32 AT = 32; namespace n { constexpr int32 at = 32; }
+struct [[align(AT)]] S { int64 a; };
+int64 main() { return 0; }
+== default_function_that_does_not_fit_a_method 3: convert: a function `float64 (float64, float64)` does not fit `float64 (float64)`: parameters and result must be the same
+delegate float64 Ease(float64 t);
+float64 back(float64 t, float64 more) { return t * more; }
+struct Track { int64 at(int64 a, Ease e = back) { return a; } };
+int64 main() { return 0; }
+== text_as_the_default_of_an_enum 2: convert: cannot convert a string literal to `Tone`
+enum class Tone { low, high };
+int64 f(int64 a, Tone e = "a") { return a; }
+int64 main() { return 0; }
+== constructor_whose_default_a_call_uses 1: undeclared: undefined function 'nope'
+struct A { int64 v; A(int64 a, int64 k = nope()) : v(a) { } };
+int64 go() { A h(1); return h.v; }
+int64 main() { return 0; }
+== shared_objects_converted_nowhere_else 3: call-type: no overload of `std::vector<std::shared_ptr<A>>` takes arguments of these types
+struct A { int32 k = 0; virtual ~A() { } };
+struct B : A { }; struct C : A { };
+void f() { std::vector<std::shared_ptr<A>> l = {std::make_shared<B>()}; }
+void u() { std::shared_ptr<A> x = std::make_shared<C>(); auto y = std::make_shared<B>(); }
+int64 main() { return 0; }
+== lambda_with_a_written_enum_result 4: convert: a function `Color ()` does not fit `int32 ()`: parameters and result must be the same
+enum Color { Red, Green };
+delegate int32 Give();
+delegate int64 Take(int32 a);
+int64 main() { Give g = []() -> Color { return Red; }; return g(); }
+== lambda_with_an_enum_parameter 4: convert: a function `int64 (Color)` does not fit `int64 (int32)`: parameters and result must be the same
+enum Color { Red, Green };
+delegate int32 Give();
+delegate int64 Take(int32 a);
+int64 main() { Take t = [](Color c) { return 1LL; }; return t(1); }
+== enum_stored_as_another_number 4: convert: a function `Color ()` does not fit `int64 ()`: parameters and result must be the same
+enum Color { Red, Green };
+delegate int64 Give();
+Color pick() { return Red; }
+int64 main() { Give g = pick; return g(); }
+== choice_between_two_classes_for_a_value 5: operand: the results `Kid1` and `Kid2` of `?:` have no common type
+struct Base { int64 b = 0; };
+struct Kid1 : Base { };
+struct Kid2 : Base { };
+int64 main() { bool flag = true; Kid1 k1; Kid2 k2;
+    Base b = flag ? k1 : k2; return b.b; }
+== arms_statement 12: operand
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct User { int64 a = 0; User(Base& b) : a(b.b) { } };
+int64 by_value(Base b) { return b.b; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 one_of(Base& b) { return b.b; }
+int64 one_of(Lone& l) { return l.amount; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Lone lone; std::vector<Base> list;
+    flag ? k1 : k2;
+    return 0;
+}
+== arms_auto 12: operand
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct User { int64 a = 0; User(Base& b) : a(b.b) { } };
+int64 by_value(Base b) { return b.b; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 one_of(Base& b) { return b.b; }
+int64 one_of(Lone& l) { return l.amount; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Lone lone; std::vector<Base> list;
+    auto x = flag ? k1 : k2;
+    return 0;
+}
+== arms_member 12: operand
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct User { int64 a = 0; User(Base& b) : a(b.b) { } };
+int64 by_value(Base b) { return b.b; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 one_of(Base& b) { return b.b; }
+int64 one_of(Lone& l) { return l.amount; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Lone lone; std::vector<Base> list;
+    n = (flag ? k1 : k2).b;
+    return 0;
+}
+== arms_address 12: operand
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct User { int64 a = 0; User(Base& b) : a(b.b) { } };
+int64 by_value(Base b) { return b.b; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 one_of(Base& b) { return b.b; }
+int64 one_of(Lone& l) { return l.amount; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Lone lone; std::vector<Base> list;
+    Base* p = &(flag ? k1 : k2);
+    return 0;
+}
+== arms_unnamed 12: operand
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct User { int64 a = 0; User(Base& b) : a(b.b) { } };
+int64 by_value(Base b) { return b.b; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 one_of(Base& b) { return b.b; }
+int64 one_of(Lone& l) { return l.amount; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Lone lone; std::vector<Base> list;
+    auto& r = flag ? k1 : k2; n = r.b;
+    return 0;
+}
+== arms_argument 12: operand
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct User { int64 a = 0; User(Base& b) : a(b.b) { } };
+int64 by_value(Base b) { return b.b; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 one_of(Base& b) { return b.b; }
+int64 one_of(Lone& l) { return l.amount; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Lone lone; std::vector<Base> list;
+    n = by_value(flag ? k1 : k2);
+    return 0;
+}
+== arms_mixed_argument 12: operand
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct User { int64 a = 0; User(Base& b) : a(b.b) { } };
+int64 by_value(Base b) { return b.b; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 one_of(Base& b) { return b.b; }
+int64 one_of(Lone& l) { return l.amount; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Lone lone; std::vector<Base> list;
+    n = inc(flag ? n : lone);
+    return 0;
+}
+== arms_overloaded 12: operand
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct User { int64 a = 0; User(Base& b) : a(b.b) { } };
+int64 by_value(Base b) { return b.b; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 one_of(Base& b) { return b.b; }
+int64 one_of(Lone& l) { return l.amount; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Lone lone; std::vector<Base> list;
+    n = one_of(flag ? k1 : k2);
+    return 0;
+}
+== arms_constructor 12: operand
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct User { int64 a = 0; User(Base& b) : a(b.b) { } };
+int64 by_value(Base b) { return b.b; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 one_of(Base& b) { return b.b; }
+int64 one_of(Lone& l) { return l.amount; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Lone lone; std::vector<Base> list;
+    User u(flag ? k1 : k2);
+    return 0;
+}
+== arms_list 12: operand
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct User { int64 a = 0; User(Base& b) : a(b.b) { } };
+int64 by_value(Base b) { return b.b; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 one_of(Base& b) { return b.b; }
+int64 one_of(Lone& l) { return l.amount; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Lone lone; std::vector<Base> list;
+    list.push_back(flag ? k1 : k2);
+    return 0;
+}
+== arms_const_reference 12: operand
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct User { int64 a = 0; User(Base& b) : a(b.b) { } };
+int64 by_value(Base b) { return b.b; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 one_of(Base& b) { return b.b; }
+int64 one_of(Lone& l) { return l.amount; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Lone lone; std::vector<Base> list;
+    const int64& r = flag ? n : lone;
+    return 0;
+}
+== arms_target 12: operand
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct User { int64 a = 0; User(Base& b) : a(b.b) { } };
+int64 by_value(Base b) { return b.b; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 one_of(Base& b) { return b.b; }
+int64 one_of(Lone& l) { return l.amount; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Lone lone; std::vector<Base> list;
+    (flag ? k1 : k2) = k1;
+    return 0;
+}
+== arms_result 12: operand
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct User { int64 a = 0; User(Base& b) : a(b.b) { } };
+int64 by_value(Base b) { return b.b; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 one_of(Base& b) { return b.b; }
+int64 one_of(Lone& l) { return l.amount; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Lone lone; std::vector<Base> list;
+    auto lam = [&]() { return flag ? k1 : k2; };
+    return 0;
+}
+== arms_capture 12: operand
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct User { int64 a = 0; User(Base& b) : a(b.b) { } };
+int64 by_value(Base b) { return b.b; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 one_of(Base& b) { return b.b; }
+int64 one_of(Lone& l) { return l.amount; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Lone lone; std::vector<Base> list;
+    auto lam = [x = flag ? k1 : k2]() { return 1; };
+    return 0;
+}
+== arms_member_reference 4: operand
+struct Base { int64 b = 0; };
+struct Kid1 : Base { int64 x = 1; };
+struct Kid2 : Base { int64 y = 2; };
+struct Holder { Base& base; Holder(bool f, Kid1& x, Kid2& y) : base(f ? x : y) { } };
+int64 main() { Kid1 a; Kid2 b; Holder h(true, a, b); return h.base.b; }
+== switch_beside_a_foreign_operator 5: operand
+struct Free { int64 a = 0; };
+bool operator==(const Free& x, const Free& y) { return x.a == y.a; }
+struct Plain { int64 a = 0; };
+int64 main() {
+    Plain plain; switch (plain) { default: break; }
+    return 0;
+}
+== lambda_of_nullptr_for_a_pointer_to_a_pointer 2: convert
+delegate int64** Give();
+int64 main() { Give g = []() { return nullptr; }; return 0; }
+== own_text_takes_a_plain_reference 4: call-type
+std::string to_string(std::pair<int64, int64>& p) { return "pair"; }
+int64 main() {
+    std::pair<int64, int64> p{1, 2};
+    std::string s = std::format("{}", p);
+    return s.empty() ? 1 : 0;
+}
+== own_text_of_an_optional_text 6: call-type
+std::string to_string(const std::pair<std::string, int64>& p) { return p.first; }
+std::string to_string(const std::optional<std::string>& o) { return o.value_or("none"); }
+int64 main() {
+    std::pair<std::string, int64> entry{"a", 1};
+    std::optional<std::string> name;
+    std::string s = std::format("{} {}", entry, name);
+    return s.empty() ? 1 : 0;
+}
+== own_text_of_a_friend 7: call-type
+struct Point { int64 x = 0; };
+struct Shape {
+    friend std::string to_string(const std::pair<Point, Point>& p) { return "line"; }
+};
+int64 main() {
+    std::pair<Point, Point> line;
+    std::string s = std::format("{}", line);
+    return s.empty() ? 1 : 0;
+}
+== own_text_of_another_pair 4: call-type
+std::string to_string(const std::pair<int64, int64>& p) { return "pair"; }
+int64 main() {
+    std::pair<int32, int32> small{1, 2};
+    std::string s = std::format("{}", small);
+    return s.empty() ? 1 : 0;
+}
+== own_text_of_a_template 4: call-type
+template<typename A, typename B> std::string to_string(const std::pair<A, B>& p) { return "pair"; }
+int64 main() {
+    std::pair<int64, std::string> p{1, "a"};
+    std::string s = std::format("[{}]", p);
+    return static_cast<int64>(s.size()) - 6;
+}
+== own_text_in_a_named_namespace 6: call-type
+namespace text {
+std::string to_string(const std::pair<int64, int64>& p) { return "pair"; }
+}
+int64 main() {
+    std::pair<int64, int64> p{1, 2};
+    std::string s = std::format("{}", p);
+    return s.empty() ? 1 : 0;
+}
+== underscore_in_a_text 2: type-literal: no viable conversion from `std::string` to `int64`
+int64 main() {
+    int64 a = "a_b";
+    return 0;
+}
+== two_bases_behind_a_nested_struct 5: member: `this->id` is ambiguous
+struct Named { int64 id = 1; };
+struct Counted { int64 id = 3; };
+struct Item : Named, Counted {
+    struct Key { int64 id = 6; };
+    int64 go() { return this->id; }
+};
+int64 main() { return 0; }
+== method_without_a_body_of_a_base 3: undeclared: method 'Api::send' is declared
+struct Api { int64 send(int64 v); };
+struct D : Api { };
+int64 main() { D t; return t.send(0); }
+== method_without_a_body_beside_a_field_of_its_name 3: undeclared: method 'Api::send' is declared
+struct Api { int64 send(int64 v); };
+struct Table { int64 (*send)(int64) = nullptr; };
+int64 main() { Api t; return t.send(0); }
+== method_without_a_body_on_elements 2: undeclared: method 'Api::send' is declared
+struct Api { int64 send(int64 v); };
+int64 main() { std::vector<Api> all(1); int64 n = 0; for (Api& a : all) n += a.send(0); return n + all[0].send(0); }

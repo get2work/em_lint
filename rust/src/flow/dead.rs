@@ -180,9 +180,16 @@ fn heads_a_function(unit: &Unit, open: usize) -> bool {
         return true;
     }
     let (word, start) = word_before(text, i);
+    let next = skip_space(text, closing_paren(&unit.text, open) + 1, text.len());
+    let starts_member = || {
+        let before = text[..start].trim_end();
+        before.ends_with(['{', '}', ';', ':', ']', '>'])
+            || ["explicit", "constexpr", "inline"].iter().any(|&word| before.ends_with(word))
+    };
     is_word(text, Some(i))
         && !KEYWORDS.contains(word)
-        && (byte_at(text, skip_space(text, closing_paren(&unit.text, open) + 1, text.len())) == b'{'
+        && (byte_at(text, next) == b'{'
+            || byte_at(text, next) == b':' && byte_at(text, next + 1) != b':' && starts_member()
             || name_role(unit, start, word.len()) == Role::Binding)
 }
 

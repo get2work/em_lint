@@ -32,7 +32,9 @@ pub struct Opinion {
     repeated: HashSet<usize>,
     refused_arguments: HashSet<usize>,
     open_calls: HashSet<usize>,
+    mixed_floats: HashSet<usize>,
     receivers: HashMap<usize, Receiver>,
+    functions: HashMap<usize, Vec<usize>>,
     returns: HashMap<usize, usize>,
     needless: HashMap<usize, usize>,
     gives_a_value: HashMap<usize, bool>,
@@ -107,6 +109,10 @@ impl Opinion {
         self.open_calls.contains(&at)
     }
 
+    fn mixes_floats(&self, at: usize) -> bool {
+        self.mixed_floats.contains(&at)
+    }
+
     fn is_in_template(&self, at: usize) -> bool {
         is_inside(&self.templates, at)
     }
@@ -145,6 +151,7 @@ asked! {
     is_repeated true
     is_undeclared true
     is_unsure false
+    mixes_floats true
     names_a_declaration false
     names_a_type false
     names_an_object false
@@ -177,6 +184,11 @@ pub fn is_received_by(unit: &Unit, member: usize, class: &str, is_missing: bool)
         let found = known.receivers.get(&member);
         found.is_some_and(|one| short(&one.class) == short(class) && !(is_missing && one.has_member))
     })
+}
+
+pub fn means_function(unit: &Unit, at: usize, declared: impl Fn(usize) -> bool) -> bool {
+    let functions = Opinion::of(unit).and_then(|known| known.functions.get(&at));
+    functions.is_some_and(|all| all.iter().any(|&one| declared(one)))
 }
 
 /// Also where the file could not be read as a program.

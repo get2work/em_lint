@@ -2,6 +2,7 @@ use super::code::is_true;
 use super::templates::range;
 use super::{kinds, named, typed, CONSTANT};
 use crate::base::{HashMap, HashSet};
+use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{Constant, ExprId, ExprKind, List, Literal, StmtId, StmtKind, TypeNode, TypeNodeId};
@@ -108,6 +109,91 @@ fn of_template() -> Texts {
 
 const DEPTH: u32 = 48;
 
+const RUN_TIME: &[&str] = &[
+    "abs",
+    "acos",
+    "align_up",
+    "asin",
+    "atan",
+    "atan2",
+    "bswap",
+    "cbrt",
+    "ceil",
+    "chr",
+    "clamp",
+    "clz",
+    "copysign",
+    "cos",
+    "cosh",
+    "deg_to_rad",
+    "ease_in",
+    "exp",
+    "fabs",
+    "floor",
+    "fmax",
+    "fmin",
+    "fmod",
+    "fract",
+    "get_tickcount64",
+    "hex_to_int",
+    "hypot",
+    "int_to_str",
+    "is_nan",
+    "is_pow2",
+    "lerp",
+    "log",
+    "log10",
+    "log2",
+    "max",
+    "min",
+    "mono_us",
+    "next_pow2",
+    "now_ms",
+    "ord",
+    "popcount",
+    "pow",
+    "rad_to_deg",
+    "rand_int",
+    "rotl",
+    "round",
+    "saturate",
+    "set_bit",
+    "sign",
+    "sin",
+    "smoothstep",
+    "sqrt",
+    "std::ceil",
+    "std::floor",
+    "std::fmod",
+    "std::gcd",
+    "std::hypot",
+    "std::isdigit",
+    "std::isnan",
+    "std::lerp",
+    "std::log",
+    "std::popcount",
+    "std::pow",
+    "std::repeat",
+    "std::round",
+    "std::sin",
+    "std::sqrt",
+    "std::stod",
+    "std::stoi",
+    "std::to_string",
+    "std::to_upper",
+    "std::toupper",
+    "std::trim",
+    "step",
+    "tan",
+    "tanh",
+    "test_bit",
+    "time_ms",
+    "unix_seconds",
+    "uptime_ms",
+    "wrap",
+];
+const COMPILE_TIME: &[&str] = &["std::clamp", "std::max", "std::min", "std::move"];
+
 #[derive(Clone, Copy)]
 enum Blocker {
     Variable(Symbol, DeclKind, ScopeId),
@@ -148,23 +234,103 @@ impl Typer {
             }
             ExprKind::Conditional { test, .. } => self.blocker(test, next),
             ExprKind::Cast { value, .. } => self.blocker(value, next),
-            ExprKind::Call { callee, args } => {
-                self.call_blocker(callee).or_else(|| self.argument_blocker(callee, args, next))
+            ExprKind::Call { callee, args } => self
+                .call_blocker(callee)
+                .or_else(|| self.argument_blocker(callee, args, next))
+                .or_else(|| self.receiver_blocker(callee)),
+            ExprKind::Member { .. } => {
+                let ty = self.quiet(expr).ty;
+                let is_plain = matches!(self.types.kind(ty.id), TyKind::Number(_) | TyKind::Enum(_));
+                self.object_blocker(expr).filter(|_| is_plain)
+            }
+            ExprKind::Index { base, args } => {
+                let ty = self.quiet(base).ty;
+                if !matches!(self.types.kind(ty.id), TyKind::Array(..)) || !self.is_plain_local(base) {
+                    return None;
+                }
+                let args: Vec<ExprId> = self.program.list(args).collect();
+                self.object_blocker(base).or_else(|| args.into_iter().find_map(|arg| self.blocker(arg, next)))
             }
             _ => None,
         }
     }
 
+    fn is_plain_local(&self, expr: ExprId) -> bool {
+        let Found::Decl(id) = self.program.found(expr, &self.library) else { return false };
+        let decl = self.program.decl(id);
+        let local = self.program.scope_of(decl.scope).kind == ScopeKind::Block;
+        decl.kind == DeclKind::Variable && local && !decl.flags.has(Flags::STATIC)
+    }
+
+    /// Only a `constexpr` object has constant members, and `constexpr` members are no exception.
+    fn object_blocker(&mut self, expr: ExprId) -> Option<Blocker> {
+        let (mut next, mut member) = (expr, Symbol::NONE);
+        for _ in 0..DEPTH {
+            next = match self.program.expr_kind(next) {
+                ExprKind::Member { base, path, .. } => {
+                    member = self.program.path(path).last()?.name;
+                    base
+                }
+                ExprKind::Index { base, .. } => base,
+                ExprKind::This => return Some(Blocker::Variable(member, DeclKind::Field, Program::FILE)),
+                ExprKind::Name { .. } => {
+                    let Found::Decl(id) = self.program.found(next, &self.library) else { return None };
+                    let decl = *self.program.decl(id);
+                    let kept = match decl.kind {
+                        DeclKind::Variable | DeclKind::Parameter => true,
+                        DeclKind::Field => !decl.flags.has(Flags::STATIC),
+                        _ => false,
+                    };
+                    let changes = kept && !decl.flags.has(Flags::CONSTEXPR);
+                    return changes.then_some(Blocker::Variable(decl.name, decl.kind, decl.scope));
+                }
+                _ => return None,
+            };
+        }
+        None
+    }
+
+    fn is_reference(&mut self, expr: ExprId) -> bool {
+        let Found::Decl(id) = self.program.found(expr, &self.library) else { return false };
+        let ty = self.declared(id);
+        matches!(self.types.kind(ty.id), TyKind::Reference(..))
+    }
+
+    fn receiver_blocker(&mut self, callee: ExprId) -> Option<Blocker> {
+        let ExprKind::Member { base, .. } = self.program.expr_kind(callee) else { return None };
+        let object = self.quiet(base).ty;
+        let TyKind::Class(Owner::Library(k), _) = self.types.kind(object.id) else { return None };
+        let is_name = matches!(self.program.expr_kind(base), ExprKind::Name { .. });
+        let known = match self.library.type_name(k) {
+            "std::array" | "std::string" => !object.constant || is_name,
+            "std::vector" => !object.constant || self.is_reference(base),
+            "std::string_view" => object.constant && is_name && !self.is_reference(base),
+            _ => false,
+        };
+        self.object_blocker(base).filter(|_| known)
+    }
+
     fn variable_blocker(&mut self, id: DeclId, depth: u32) -> Option<Blocker> {
         let decl = *self.program.decl(id);
-        if !matches!(decl.kind, DeclKind::Variable | DeclKind::Parameter) || decl.flags.has(Flags::CONSTEXPR) {
+        let field = decl.kind == DeclKind::Field && !decl.flags.has(Flags::STATIC);
+        let kept = field || matches!(decl.kind, DeclKind::Variable | DeclKind::Parameter);
+        if !kept || decl.flags.has(Flags::CONSTEXPR) {
             return None;
         }
-        let ty = self.declared(id);
+        let declared = self.declared(id);
+        let (ty, binding) = self.types.referred(declared);
         if self.is_open(ty) || !matches!(self.types.kind(ty.id), TyKind::Number(_) | TyKind::Enum(_)) {
             return None;
         }
         let variable = Some(Blocker::Variable(decl.name, decl.kind, decl.scope));
+        if field {
+            return variable.filter(|_| binding.is_none() && !ty.constant);
+        }
+        if binding.is_some() {
+            let around = self.program.scope_of(decl.scope).kind;
+            let of_call = around == ScopeKind::Block && !decl.flags.has(Flags::STATIC);
+            return variable.filter(|_| decl.kind == DeclKind::Parameter || of_call || !ty.constant);
+        }
         if !ty.constant || decl.kind == DeclKind::Parameter {
             return variable;
         }
@@ -202,6 +368,11 @@ impl Typer {
         let list = match self.program.expr_kind(callee) {
             ExprKind::Name { .. } => match self.program.found(callee, &self.library) {
                 Found::Functions(list) => list,
+                Found::Library(LibraryName::Function(k)) => {
+                    let name = self.library.function_name(k);
+                    let known = self.program.extent != Extent::Part && RUN_TIME.contains(&name);
+                    return known.then(|| Blocker::Function(self.program.tokens.names.add(name)));
+                }
                 _ => return None,
             },
             ExprKind::Member { base, path, .. } if path.end == path.start + 1 => {
@@ -232,7 +403,14 @@ impl Typer {
     /// A `constexpr` function reads the number it takes by value.
     fn argument_blocker(&mut self, callee: ExprId, args: List, depth: u32) -> Option<Blocker> {
         let ExprKind::Name { .. } = self.program.expr_kind(callee) else { return None };
-        let Found::Functions(list) = self.program.found(callee, &self.library) else { return None };
+        let list = match self.program.found(callee, &self.library) {
+            Found::Functions(list) => list,
+            Found::Library(LibraryName::Function(k)) if COMPILE_TIME.contains(&self.library.function_name(k)) => {
+                let args: Vec<ExprId> = self.program.list::<ExprId>(args).collect();
+                return args.into_iter().find_map(|arg| self.blocker(arg, depth));
+            }
+            _ => return None,
+        };
         let [function] = list[..] else { return None };
         let decl = *self.program.decl(function);
         if !decl.flags.has(Flags::CONSTEXPR) || args.len() != decl.params.len() {
@@ -242,7 +420,7 @@ impl Typer {
         let args: Vec<ExprId> = self.program.list::<ExprId>(args).collect();
         for (param, arg) in params.into_iter().zip(args) {
             let ty = self.declared(param);
-            if matches!(self.types.kind(ty.id), TyKind::Number(_)) {
+            if matches!(self.types.kind(ty.id), TyKind::Number(_) | TyKind::Parameter(_)) {
                 if let Some(blocker @ Blocker::Variable(..)) = self.blocker(arg, depth) {
                     return Some(blocker);
                 }

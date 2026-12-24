@@ -23,10 +23,13 @@ pub(super) fn function(typer: &mut Typer, id: DeclId, body: StmtId) {
         None
     } else {
         let ty = typer.declared(id);
-        (!typer.is_open(ty)).then_some(typer.types.kind(ty.id))
+        (!typer.types.is_open(ty)).then_some(typer.types.kind(ty.id))
     };
+    let of_auto =
+        matches!(result, TypeNode::Reference(to, Binding::Lvalue) if typer.program.node(to) == TypeNode::Auto);
     let (by_reference, target) = match kind {
         Some(TyKind::Reference(_, Binding::Lvalue)) => (true, None),
+        None if of_auto => (true, None),
         Some(TyKind::Reference(_, Binding::Rvalue)) if is_function => return moved_local(typer, body),
         Some(TyKind::Pointer(to)) if is_function => (false, Some(to).filter(|&to| is_object(typer, to))),
         _ => (false, None),
@@ -57,21 +60,18 @@ pub(super) fn function(typer: &mut Typer, id: DeclId, body: StmtId) {
                 addresses(typer, value, [yes, no], target);
                 continue;
             }
-            ExprKind::Conditional { yes, no, .. } if by_reference && decl.kind == DeclKind::Operator(Op::Index) => {
-                let keys = [yes, no].map(|one| operators::is_key_field(typer, one));
-                if let [Some(name), Some(_)] = keys {
+            ExprKind::Conditional { .. } if by_reference && decl.kind == DeclKind::Operator(Op::Index) => {
+                let every = operators::is_key_in_every_arm(typer, value);
+                if let Some(name) = operators::key_choice(typer, value).filter(|_| every) {
                     typer.refuse(typer.start(value), &KEY_REFERENCE, self::named(name));
                 }
                 continue;
             }
             _ if by_reference && is_function => {
                 let span = typer.program.expr_span(value);
-                if let ExprKind::Conditional { yes, no, .. } = typer.program.expr_kind(value) {
-                    let keys = [yes, no].map(|one| operators::is_key_field(typer, one));
-                    if let [Some(name), Some(_)] = keys {
-                        typer.refuse(span.start, &KEY_REFERENCE, self::named(name));
-                        continue;
-                    }
+                if let Some(name) = operators::key_choice(typer, value) {
+                    typer.refuse(span.start, &KEY_REFERENCE, self::named(name));
+                    continue;
                 }
                 if let Some(name) = part_of_local(typer, value).filter(|_| !typer.reported_in(span.start, span.end)) {
                     typer.refuse(span.start, &LOCAL_REFERENCE, self::named(name));
@@ -135,8 +135,7 @@ fn addresses(typer: &mut Typer, value: ExprId, arms: [ExprId; 2], target: Option
     for arm in arms {
         let ExprKind::Unary { op: Op::Amp, value, .. } = typer.program.expr_kind(arm) else { return };
         let ExprKind::Name { .. } = typer.program.expr_kind(value) else { return };
-        let of_target =
-            target.is_some_and(|to| typer.quiet(value).ty.id == to.id && !has_own_address(typer, to));
+        let of_target = target.is_some_and(|to| typer.quiet(value).ty.id == to.id && !has_own_address(typer, to));
         if !of_target {
             return;
         }
@@ -354,9 +353,8 @@ fn constant_places(typer: &Typer) -> Vec<ExprId> {
     sizes.chain(labels).collect()
 }
 
-fn is_unevaluated(typer: &Typer, start: u32, at: u32) -> bool {
-    const WORDS: [Symbol; 5] =
-        [Symbol::DECLTYPE, Symbol::SIZEOF, Symbol::ALIGNOF, Symbol::NOEXCEPT, Symbol::TYPEID];
+pub(super) fn is_unevaluated(typer: &Typer, start: u32, at: u32) -> bool {
+    const WORDS: [Symbol; 5] = [Symbol::DECLTYPE, Symbol::SIZEOF, Symbol::ALIGNOF, Symbol::NOEXCEPT, Symbol::TYPEID];
     let tokens = &typer.program.tokens;
     let (first, last) = (tokens.at_offset(start), tokens.at_offset(at));
     let is_word = |k: u32| tokens.name(k).is_some_and(|word| WORDS.contains(&word));

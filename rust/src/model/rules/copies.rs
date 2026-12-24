@@ -14,11 +14,46 @@ kinds! {
     ASSIGNED_WHOLE CLASS, "{type} cannot be assigned from another object, because it cannot be copied";
     OWNER_FROM_NEW "convert", "`{name}` cannot be set from `new` with `=`; use `std::make_unique` or `std::make_shared`";
     FIXED CLASS, "a `std::vector` cannot build elements of {type}, because they can be neither copied nor moved";
+    FILLED CLASS,
+        "{type} cannot be filled from a list: a list copies its elements; add them with `push_back`, `insert` or `emplace`";
     CAPTURED CLASS, "`{name}` cannot be captured by copy: {type} cannot be copied";
 }
 
 const OWNER: &str = "std::unique_ptr";
-const NO_COPY: &[&str] = &[OWNER, "cond_var", "mutex", "proc_t", "regex", "zydis_req_t"];
+const NO_COPY: &[&str] = &[
+    OWNER,
+    "cond_var",
+    "cpu_t",
+    "lock_guard",
+    "mutex",
+    "proc_t",
+    "regex",
+    "sound_inst_t",
+    "sound_t",
+    "std::filesystem::file_t",
+    "std::jthread",
+    "udp_t",
+    "ws_t",
+    "zydis_builder_t",
+    "zydis_req_t",
+];
+const HOLDERS: &[&str] = &[
+    "std::array",
+    "std::deque",
+    "std::list",
+    "std::map",
+    "std::optional",
+    "std::pair",
+    "std::queue",
+    "std::stack",
+    "std::tuple",
+    "std::variant",
+    "std::vector",
+];
+
+const UNASKED_HOLDERS: &[&str] = &["std::stack", "std::tuple", "std::variant"];
+
+const DEPTH: u32 = 8;
 
 #[derive(Clone, Copy, PartialEq)]
 enum How {
@@ -39,7 +74,14 @@ impl Typer {
                 let name = self.library.type_name(k);
                 let of_owners = name == "std::vector"
                     && self.types.args(args).first().is_some_and(|&element| self.is_library(element, &[OWNER]));
-                let refused = of_owners || NO_COPY.contains(&name);
+                let refused = match how {
+                    How::Copy => self.holds_no_copy(ty, 0),
+                    How::Assign => of_owners || name == "std::thread" || NO_COPY.contains(&name),
+                };
+                let asked = met.is_empty() && self.is_library(ty, HOLDERS) && !self.is_library(ty, UNASKED_HOLDERS);
+                let held = if asked { self.types.args(args).to_vec() } else { Vec::new() };
+                let refused =
+                    refused || held.into_iter().any(|inner| matches!(self.no_copy(inner, How::Copy), Answer::Yes(_)));
                 return if refused { Answer::Yes(Symbol::NONE) } else { Answer::Unknown };
             }
             Owner::Script(class) => class,
@@ -145,6 +187,14 @@ impl Typer {
         })
     }
 
+    fn holds_no_copy(&self, ty: QTy, depth: u32) -> bool {
+        self.is_library(ty, NO_COPY)
+            || depth < DEPTH
+                && self.is_library(ty, HOLDERS)
+                && matches!(self.types.kind(ty.id), TyKind::Class(_, args)
+                    if self.types.args(args).iter().any(|&inner| self.holds_no_copy(inner, depth + 1)))
+    }
+
     fn is_library(&self, ty: QTy, names: &[&str]) -> bool {
         matches!(self.types.kind(ty.id), TyKind::Class(Owner::Library(k), _) if names.contains(&self.library.type_name(k)))
     }
@@ -216,8 +266,35 @@ impl Typer {
     }
 }
 
+fn filled(typer: &mut Typer, id: DeclId) {
+    let decl = *typer.program.decl(id);
+    let (Init::Value(value) | Init::Braces(value)) = decl.init else { return };
+    let ExprKind::Braces { items, designated: false } = typer.program.expr_kind(value) else { return };
+    let ty = typer.declared(id);
+    let TyKind::Class(_, args) = typer.types.kind(ty.id) else { return };
+    let is_map = typer.is_library(ty, &["std::map"]);
+    if items.is_empty() || !is_map && !typer.is_library(ty, &["std::vector"]) || typer.is_open(ty) {
+        return;
+    }
+    let Some(&element) = typer.types.args(args).get(usize::from(is_map)) else { return };
+    let is_owner = typer.is_library(element, &[OWNER]);
+    let items: Vec<ExprId> = typer.program.list(items).collect();
+    let fits = items.into_iter().all(|item| match typer.program.expr_kind(item) {
+        ExprKind::Braces { items, designated: false } => is_map && is_owner && items.len() == 2,
+        _ if is_map => false,
+        _ => {
+            let own = typer.quiet(item).ty;
+            own.id == element.id || is_owner && own.id == TyId::NULL
+        }
+    });
+    if fits && matches!(typer.no_copy(element, How::Copy), Answer::Yes(_)) && !typer.reported_in(decl.at, decl.at) {
+        typer.refuse(decl.at, &FILLED, typed(ty.without_const(), Symbol::NONE));
+    }
+}
+
 pub(super) fn variable(typer: &mut Typer, id: DeclId) {
     let decl = *typer.program.decl(id);
+    filled(typer, id);
     let value = match decl.init {
         Init::Value(value) => value,
         Init::Braces(value) => match typer.program.expr_kind(value) {
@@ -347,6 +424,7 @@ pub(super) fn returned(typer: &mut Typer, function: DeclId, value: ExprId) {
         return;
     }
     let ty = typer.declared(function);
+    let mut is_field = false;
     let lives_on = match typer.program.expr_kind(value) {
         ExprKind::Member { .. } => true,
         ExprKind::Index { base, .. } => matches!(typer.program.expr_kind(base), ExprKind::Name { .. }),
@@ -355,12 +433,16 @@ pub(super) fn returned(typer: &mut Typer, function: DeclId, value: ExprId) {
             let decl = *typer.program.decl(id);
             let kept = typer.program.scope_of(decl.scope).kind != ScopeKind::Block || decl.flags.has(Flags::STATIC);
             match decl.kind {
-                DeclKind::Field => true,
+                DeclKind::Field => {
+                    is_field = true;
+                    true
+                }
                 DeclKind::Variable if kept => true,
                 DeclKind::Variable => {
                     let own = typer.declared(id);
                     let at = typer.start(value);
-                    if own.id == ty.id && typer.is_immovable(ty) && !typer.reported_in(at, at) {
+                    let is_fixed = typer.is_immovable(ty) || typer.is_library(ty, &["lock_guard", "mutex"]);
+                    if own.id == ty.id && is_fixed && !typer.reported_in(at, at) {
                         typer.refuse(at, &IMMOVABLE, typed(ty.without_const(), Symbol::NONE));
                     }
                     return;
@@ -382,7 +464,8 @@ pub(super) fn returned(typer: &mut Typer, function: DeclId, value: ExprId) {
         _ => false,
     };
     let is_name = matches!(typer.program.expr_kind(value), ExprKind::Name { .. });
-    if lives_on && (typer.is_library(ty, &[OWNER]) || is_name && typer.is_library(ty, &["proc_t"])) {
+    let is_holder = is_field && typer.is_library(ty, HOLDERS) && !typer.is_library(ty, UNASKED_HOLDERS);
+    if lives_on && (is_holder || typer.is_library(ty, &[OWNER]) || is_name && typer.is_library(ty, &["proc_t"])) {
         typer.check_copy(value, ty);
     }
 }

@@ -3,10 +3,12 @@ use super::{Answer, Member, Place, Shape, Typer, Use, Value};
 use crate::base::HashSet;
 use crate::model::library::LibraryName;
 use crate::model::problem::{AccessUse, Kind, Parts, Problem};
-use crate::model::program::{Access, Decl, DeclId, DeclKind, Extent, Flags, Found, Live, Program, ScopeId, ScopeKind};
+use crate::model::program::{
+    Access, Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind,
+};
 use crate::model::syntax::{ExprId, ExprKind, Part, Path};
 use crate::model::types::{Overloads, Owner, QTy, TyId, TyKind};
-use crate::model::words::Symbol;
+use crate::model::words::{Op, Symbol};
 
 const REPEATED: usize = 100;
 
@@ -22,6 +24,30 @@ static TWO_SPACES: Kind = Kind {
 static NO_OBJECT: Kind = Kind {
     rule: "member",
     text: "`{name}` is a field, and a static method has no object for it",
+    live: &[Live::Always],
+    silent: None,
+};
+static NO_THIS: Kind = Kind {
+    rule: "member",
+    text: "`{name}` belongs to an object, and this lambda captures none; write `[this]`",
+    live: &[Live::Always],
+    silent: None,
+};
+static NO_CALLED_OBJECT: Kind = Kind {
+    rule: "member",
+    text: "`{name}` of `{name2}` needs an object; it is not static",
+    live: &[Live::Always],
+    silent: None,
+};
+static NEVER_DEFINED: Kind = Kind {
+    rule: "class",
+    text: "the static field `{name}` is declared but never defined; write `inline` or define it outside of the class",
+    live: &[Live::Always],
+    silent: None,
+};
+static READ_ONLY: Kind = Kind {
+    rule: "const",
+    text: "the property `{name}` has no `set`, so nothing can be assigned to it",
     live: &[Live::Always],
     silent: None,
 };
@@ -195,9 +221,117 @@ impl Typer {
             && owner == self.context.class
     }
 
+    /// The compiler was asked for these types only, not for a pointer.
+    fn is_plain_field(&mut self, id: DeclId) -> bool {
+        let ty = self.declared(id);
+        matches!(self.types.kind(ty.id), TyKind::Number(_) | TyKind::Array(..) | TyKind::Class(Owner::Library(_), _))
+    }
+
+    fn is_never_defined(&self, field: &Decl) -> bool {
+        let words = [Flags::INLINE, Flags::CONST, Flags::CONSTEXPR];
+        if !field.flags.has(Flags::STATIC)
+            || words.iter().any(|&word| field.flags.has(word))
+            || field.init != Init::None
+            || !matches!(field.kind, DeclKind::Variable | DeclKind::Field)
+            || self.program.extent != Extent::Whole
+            || !self.is_run_by_main()
+        {
+            return false;
+        }
+        let around = self.program.scope_of(field.scope);
+        let is_plain = around.kind == ScopeKind::Class
+            && around.owner.is_some_and(|owner| {
+                let class = self.program.decl(owner);
+                let scope = self.program.scope_of(class.scope).kind;
+                class.templates.is_empty() && matches!(scope, ScopeKind::File | ScopeKind::Namespace)
+            });
+        is_plain && !self.static_members.get_or_init(|| self.names_defined_outside()).contains(&field.name)
+    }
+
+    fn names_defined_outside(&self) -> HashSet<Symbol> {
+        let bodies = self.program.decls.iter().filter_map(|decl| decl.body);
+        let mut bodies: Vec<_> = bodies.map(|body| self.program.stmts[body.0 as usize].1).collect();
+        bodies.sort_unstable_by_key(|span| span.start);
+        let (mut bodies, mut end) = (bodies.into_iter().peekable(), 0);
+        let tokens = &self.program.tokens;
+        let mut names = HashSet::default();
+        for k in (1..tokens.len()).filter(|&k| tokens.is(k - 1, Op::Scope)) {
+            let at = tokens.get(k).at;
+            while let Some(span) = bodies.next_if(|span| span.start <= at) {
+                end = end.max(span.end);
+            }
+            names.extend(tokens.name(k).filter(|_| at >= end));
+        }
+        names
+    }
+
+    /// Whether this code stands in `main` or in a function whose name `main` calls: only then the compiler looks for a definition.
+    fn is_run_by_main(&self) -> bool {
+        let Some(function) = self.context.function.filter(|_| self.context.lambda.is_none()) else { return false };
+        let function = self.program.decl(function);
+        self.is_main(function)
+            || self.called_by_main.get_or_init(|| self.names_called_by_main()).contains(&function.name)
+    }
+
+    fn is_main(&self, decl: &Decl) -> bool {
+        decl.kind == DeclKind::Function
+            && self.program.scope_of(decl.scope).kind == ScopeKind::File
+            && self.program.tokens.names.text(decl.name) == "main"
+    }
+
+    fn names_called_by_main(&self) -> HashSet<Symbol> {
+        let main = self.program.decls.iter().find(|decl| self.is_main(decl));
+        let Some(body) = main.and_then(|decl| decl.body) else { return HashSet::default() };
+        let (tokens, span) = (&self.program.tokens, self.program.stmts[body.0 as usize].1);
+        let body = tokens.at_offset(span.start)..tokens.at_offset(span.end);
+        body.filter(|&k| tokens.is(k + 1, Op::OpenParen)).filter_map(|k| tokens.name(k)).collect()
+    }
+
+    fn is_in_closed_lambda(&self, from: ScopeId) -> bool {
+        let mut next = Some(from);
+        while let Some(scope) = next {
+            let here = self.program.scope_of(scope);
+            if here.kind == ScopeKind::Class {
+                return false;
+            }
+            if let Some(owner) = here.owner.filter(|_| here.kind == ScopeKind::Function) {
+                let lambda = self.program.decl(owner);
+                let takes = |capture: ExprId| {
+                    matches!(self.program.expr_kind(capture), ExprKind::Capture { name: None | Some(Symbol::THIS), .. })
+                };
+                let tokens = &self.program.tokens;
+                let is_written = tokens.is(tokens.at_offset(lambda.at), Op::OpenBracket);
+                if lambda.kind == DeclKind::Lambda && is_written && !self.program.list(lambda.inits).any(takes) {
+                    return true;
+                }
+            }
+            next = here.parent;
+        }
+        false
+    }
+
+    fn is_called_from_outside(&mut self, class: DeclId) -> bool {
+        if !self.program.decl(class).templates.is_empty() || self.context.function.is_none() {
+            return false;
+        }
+        match self.context.this {
+            None => self.context.class.is_none(),
+            Some(this) => {
+                let owner = self.types.class(Owner::Script(class), &[]).plain();
+                self.relation(this, owner).is_no()
+            }
+        }
+    }
+
     fn declared_value(&mut self, expr: ExprId, id: DeclId, scope: ScopeId, usage: Use) -> Value {
         let decl = *self.program.decl(id);
+        if self.is_never_defined(&decl) && self.is_plain_field(id) {
+            let parts = Parts { names: [decl.name; 2], ..Parts::default() };
+            self.report(self.start(expr), Problem::Other { kind: &NEVER_DEFINED, parts }, &[]);
+            return Value::UNKNOWN;
+        }
         match decl.kind {
+            DeclKind::Variable if self.is_field_of_friend(&decl) => Value::UNKNOWN,
             DeclKind::Variable | DeclKind::Parameter | DeclKind::Binding => {
                 let ty = self.declared(id);
                 let (ty, _) = self.types.referred(ty);
@@ -217,13 +351,43 @@ impl Typer {
                     self.report(self.start(expr), Problem::Other { kind: &NO_OBJECT, parts }, &[]);
                     return Value::UNKNOWN;
                 }
+                let owner = self.program.scope_of(decl.scope).owner.filter(|_| !decl.flags.has(Flags::STATIC));
+                if !usage.address && owner.is_some() && self.is_in_closed_lambda(scope) {
+                    let parts = Parts { names: [decl.name; 2], ..Parts::default() };
+                    self.report(self.start(expr), Problem::Other { kind: &NO_THIS, parts }, &[]);
+                    return Value::UNKNOWN;
+                }
                 if !self.may_use_name(expr, id, usage) {
                     return Value::UNKNOWN;
                 }
                 self.field_of_this(id)
             }
+            DeclKind::Property if usage.written && decl.flags.has(Flags::READ_ONLY) => {
+                let parts = Parts { names: [decl.name; 2], ..Parts::default() };
+                self.report(self.start(expr), Problem::Other { kind: &READ_ONLY, parts }, &[]);
+                Value::UNKNOWN
+            }
             _ => Value::UNKNOWN,
         }
+    }
+
+    /// In a friend function the compiler takes such a name for the global or for the static field, depending on the place.
+    fn is_field_of_friend(&self, variable: &Decl) -> bool {
+        let kind = self.program.scope_of(variable.scope).kind;
+        let function = self.context.function.map(|function| self.program.decl(function));
+        let Some(function) = function.filter(|function| function.flags.has(Flags::FRIEND)) else { return false };
+        let has_field = |mark: &Decl| {
+            let class = self.program.scope_of(mark.scope);
+            class.named(variable.name).next().is_some()
+                || class.owner.is_some_and(|class| !self.program.bases_of(class).is_empty())
+        };
+        matches!(kind, ScopeKind::File | ScopeKind::Namespace)
+            && self.program.decls.iter().any(|mark| {
+                mark.at == function.at
+                    && mark.flags.has(Flags::FRIEND)
+                    && mark.flags.has(Flags::FORWARD)
+                    && has_field(mark)
+            })
     }
 
     fn number_of_enum(&mut self, scope: ScopeId) -> QTy {
@@ -304,6 +468,20 @@ impl Typer {
         let decl = *self.program.decl(first);
         let owner = self.program.scope_of(decl.scope).owner;
         let generic = owner.is_some_and(|owner| !self.program.decl(owner).templates.is_empty());
+        let is_static = |&id: &DeclId| {
+            self.program.decl(id).flags.has(Flags::STATIC) || self.program.decl(id).kind != DeclKind::Function
+        };
+        let ExprKind::Name { path, scope } = self.program.expr_kind(expr) else { return Value::UNKNOWN };
+        if let Some(class) = owner.filter(|_| usage.called && !list.iter().any(is_static)) {
+            let is_lost = self.is_in_closed_lambda(scope);
+            let is_outside = self.program.path(path).len() > 1 && self.is_called_from_outside(class);
+            if is_lost || is_outside {
+                let parts = Parts { names: [decl.name, self.program.decl(class).name], ..Parts::default() };
+                let kind = if is_lost { &NO_THIS } else { &NO_CALLED_OBJECT };
+                self.report(self.start(expr), Problem::Other { kind, parts }, &[]);
+                return Value::UNKNOWN;
+            }
+        }
         let object = self.context.this.map(|this| Value::object(this, Shape::This));
         let set = match object {
             Some(object) if generic => match self.member(&object, decl.name, false) {

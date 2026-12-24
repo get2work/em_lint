@@ -2,6 +2,7 @@ use crate::patterns;
 
 patterns! {
     pub LOCAL_TYPE = [r"\b(?:struct|class|union)\b"];
+    pub TYPE_WORD = [r"\b(?:struct|class|union|interface)\b"];
     pub BOUND_LAMBDA = [r"\bauto\s+([A-Za-z_]\w*)\s*=\s*\Z"];
     pub SPECIALIZATION_BODY = [r"^(?:struct|class)\s+([A-Za-z_]\w*)\s*<([^<>{};]*)>\s*(:[^{]*)?\{"];
     pub BASE_SPEC: S = [r"(virtual\s+)?(public\s+|protected\s+|private\s+)?(virtual\s+)?([A-Za-z_]\w*)(\s*<.*>)?"];

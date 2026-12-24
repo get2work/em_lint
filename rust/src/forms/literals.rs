@@ -1,5 +1,6 @@
 use super::Forms;
-use crate::base::{Finding, State, Unit};
+use crate::base::{Finding, HashSet, State, Unit};
+use crate::names::in_unread_default;
 
 const ESCAPES: &[u8] = b"abfnrtv01234567x?'\"\\";
 
@@ -17,15 +18,45 @@ pub fn rule_literal(unit: &Unit, state: &State) -> Vec<Finding> {
             forms.report(start, message);
         }
     }
+    let mut words = None;
     for i in 0..forms.tokens.len() {
         if !forms.tokens.is_number(i) {
             continue;
         }
-        if let Some(message) = too_large(forms.text(i)) {
+        let suffix = || {
+            let message = unknown_suffix(unit, forms.text(i), &mut words)?;
+            (!in_unread_default(unit, state, forms.tokens.at(i))).then_some(message)
+        };
+        if let Some(message) = too_large(forms.text(i)).or_else(suffix) {
             forms.report_token(i, message);
         }
     }
     forms.out
+}
+
+/// `3_km` also calls a plain function `_km`, so the name standing alone anywhere is enough.
+fn unknown_suffix<'u>(unit: &'u Unit, number: &str, words: &mut Option<HashSet<&'u str>>) -> Option<String> {
+    let (digits, _) = number.split_once('_')?;
+    let suffix = &number[digits.len()..];
+    let is_plain = digits.bytes().all(|c| c.is_ascii_digit() || c == b'.');
+    let is_name = suffix[1..].starts_with(|c: char| c.is_ascii_alphabetic());
+    if !is_plain || !is_name || words.get_or_insert_with(|| words_alone(&unit.source_text)).contains(suffix) {
+        return None;
+    }
+    Some(format!("`{suffix}` is no suffix: no `operator\"\"{suffix}` is declared"))
+}
+
+fn words_alone(text: &str) -> HashSet<&str> {
+    let mut words = HashSet::default();
+    let mut before = "";
+    for part in text.split_inclusive(|c: char| c != '_' && !c.is_alphanumeric()) {
+        let word = part.trim_end_matches(|c: char| c != '_' && !c.is_alphanumeric());
+        if word.starts_with('_') && !before.ends_with('.') {
+            words.insert(word);
+        }
+        before = part;
+    }
+    words
 }
 
 fn mistake(literal: &str) -> Option<String> {

@@ -249,6 +249,12 @@ impl<'u> Function<'u> {
     }
 }
 
+pub(super) fn heads_a_constructor(unit: &Unit, open: usize) -> bool {
+    let head = unit.text[..open].trim_end();
+    let name = last_word(head);
+    !name.is_empty() && class_name(unit, head.len() - name.len()) == Some(name)
+}
+
 fn class_name(unit: &Unit, at: usize) -> Option<&str> {
     let open = class_around(unit, at)?.open;
     CLASS_HEAD.search_in(&unit.text, chars_back(&unit.text, open, 256), open)?.get(1)

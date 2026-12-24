@@ -59,6 +59,7 @@ impl Typer {
             match self.deduce_from(param, arg, &mut bound) {
                 Answer::Yes(()) => {}
                 Answer::No => return Answer::No,
+                Answer::Unknown if candidate.decl.is_none() && self.is_free_of(signature.result, param, &bound) => {}
                 Answer::Unknown => unknown = true,
             }
         }
@@ -72,6 +73,15 @@ impl Typer {
             return if has_default { Answer::Unknown } else { Answer::No };
         }
         Answer::Yes(self.arguments_of(&bound))
+    }
+
+    fn is_free_of(&mut self, result: QTy, param: QTy, bound: &Bound) -> bool {
+        let TyKind::Parameter(k) = self.types.kind(self.types.referred(param).0.id) else { return false };
+        let place = k.checked_sub(bound.first).and_then(|k| bound.types.get(usize::from(k)).copied().flatten());
+        let is_array = place.is_some_and(|ty| matches!(self.types.kind(ty.id), TyKind::Array(..)));
+        let without = (0..=k).map(|at| if at == k { QTy::VOID } else { self.types.id(TyKind::Parameter(at)).plain() });
+        let without: Vec<QTy> = without.collect();
+        is_array && !self.types.is_open(result) && self.types.substitute(result, &without) == result
     }
 
     fn arguments_of(&mut self, bound: &Bound) -> Vec<QTy> {

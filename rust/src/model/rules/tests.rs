@@ -897,3 +897,27 @@ fn templates_declared_in_two_steps() {
         (&format!("{first} template<typename U, typename T> int32 f(U a, T b) {{ return 2; }}"), "is defined twice"),
     ]);
 }
+
+#[test]
+fn generic_lambdas_lose_what_they_capture() {
+    let head = "struct W { template<typename C> void number(C c) { c(1); } template<typename C> void idle(C c) { } }; ";
+    let rows = [
+        ("void f() { int64 low = 0; W w; w.number([&](auto s) { low += s; }); }", "low"),
+        ("void f() { int64 low = 0; W* p = nullptr; p->number([&low](const auto& s) { low += s; }); }", "low"),
+        ("struct Z { int64 low = 0; W w; void f() { w.number([this](auto s) { low += s; }); } };", "low"),
+        ("void f() { int64 low = 0; W w; w.number([&](int64 s) { low += s; }); }", ""),
+        ("void f() { int64 low = 0; W w; w.number([q = low](auto s) { int64 r = q + s; }); }", ""),
+        ("void f() { int64 low = 0; W w; w.number([&](auto s) { int64 low = 1; low += s; }); }", ""),
+        ("void f() { int64 low = 0; W w; w.idle([&](auto s) { low += s; }); }", ""),
+        ("int64 low = 0; void f() { W w; w.number([](auto s) { low += s; }); }", ""),
+        ("struct Z { template<typename C> void run(C c) { c(1); } void f() { int64 low = 0; run([&](auto s) { low += s; }); } };", ""),
+        ("template<typename T> struct X { template<typename C> void run(C c) { c(1); } }; void f() { int64 low = 0; X<int64> x; x.run([&](auto s) { low += s; }); }", ""),
+    ];
+    for (source, name) in rows {
+        let wanted = match name {
+            "" => String::new(),
+            _ => format!("scope: `{name}` is not found: a lambda with an `auto` parameter loses what it captures in a template method of another class; write the type of the parameter"),
+        };
+        check(&[(&format!("{head}{source}"), &wanted)]);
+    }
+}

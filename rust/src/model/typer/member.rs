@@ -171,7 +171,7 @@ impl Typer {
         matches!(self.program.scope_of(scope).kind, ScopeKind::Block | ScopeKind::Function)
     }
 
-    fn field_behind(&mut self, class: QTy, name: Symbol) -> Option<QTy> {
+    pub(super) fn field_behind(&mut self, class: QTy, name: Symbol) -> Option<QTy> {
         match self.lookup(class, name) {
             Lookup::Found(found) => self.field_of(&found).map(|(ty, _)| ty),
             _ => None,
@@ -191,6 +191,18 @@ impl Typer {
             Target::WrongArrow | Target::NoClass => Answer::No,
             Target::Unknown => Answer::Unknown,
         }
+    }
+
+    pub(super) fn is_number_field(&mut self, expr: ExprId) -> bool {
+        let ExprKind::Member { base, path, arrow } = self.program.expr_kind(expr) else { return false };
+        let Some(name) = self.program.path(path).last().map(|part| part.name) else { return false };
+        let object = self.value(base, Use::default());
+        let class = match self.types.kind(object.ty.id) {
+            TyKind::Pointer(to) if arrow => to,
+            _ if !arrow => object.ty,
+            _ => return false,
+        };
+        self.is_class(class) && self.field_behind(class, name).is_some_and(|ty| self.number_of(ty).is_some())
     }
 
     fn field_of(&mut self, found: &Found) -> Option<(QTy, Option<DeclId>)> {
@@ -226,6 +238,13 @@ impl Typer {
         }
     }
 
+    /// `owner->field->x` compiles for a `std::unique_ptr` and a field that is no pointer.
+    fn is_behind_class_arrow(&mut self, expr: ExprId) -> bool {
+        let ExprKind::Member { base, arrow: true, .. } = self.program.expr_kind(expr) else { return false };
+        let object = self.value(base, Use::default());
+        self.is_class(object.ty)
+    }
+
     fn behind_arrow(&mut self, class: QTy) -> Target {
         let mut class = class;
         for step in 0..ARROWS {
@@ -234,7 +253,8 @@ impl Typer {
                 return if set.complete && step == 0 { Target::WrongArrow } else { Target::Unknown };
             }
             let is_const = |k: usize| self.types.signature(set.list[k].signature).constant;
-            let Some(k) = (0..set.list.len()).find(|&k| is_const(k) == class.constant) else {
+            let find = |constant: bool| (0..set.list.len()).find(|&k| is_const(k) == constant);
+            let Some(k) = find(class.constant).or_else(|| find(true).filter(|_| !class.constant)) else {
                 return Target::Unknown;
             };
             let result = self.types.signature(set.list[k].signature).result;
@@ -242,6 +262,9 @@ impl Typer {
             match self.types.kind(result.id) {
                 TyKind::Pointer(to) if self.is_class(to) => return Target::Class(to, Place::Object),
                 TyKind::Class(..) => class = result,
+                TyKind::Pointer(to) if matches!(self.types.kind(to.id), TyKind::Number(_) | TyKind::Enum(_)) => {
+                    return Target::NoClass
+                }
                 _ => return Target::Unknown,
             }
         }
@@ -255,10 +278,23 @@ impl Typer {
             return Value::UNKNOWN;
         }
         let object = self.value(base, Use::default());
+        if self.refuse_arms(base) || !arrow && self.refuse_unnamed_arms(base) {
+            return Value::UNKNOWN;
+        }
         let parts = self.program.path(path);
         let Some(&last) = parts.last() else { return Value::UNKNOWN };
         let qualifier = parts.iter().rev().nth(1).map(|part| part.name);
         let (name, at) = (last.name, last.at);
+        let is_plain = match self.types.kind(object.ty.id) {
+            TyKind::Array(..) if object.shape == Shape::Literal => true,
+            TyKind::Array(..) => !matches!(self.program.expr_kind(whole), ExprKind::Index { .. }),
+            TyKind::Pointer(to) => matches!(self.types.kind(to.id), TyKind::Number(_) | TyKind::Enum(_)),
+            _ => false,
+        };
+        if is_plain && !arrow && name != Symbol::DESTRUCTOR {
+            self.report(at, Problem::NotAClass { base: object.ty, name }, &[object]);
+            return Value::UNKNOWN;
+        }
         let (class, place) = match self.target(&object, arrow) {
             Target::Class(class, place) => (class, place),
             Target::WrongArrow => {
@@ -278,6 +314,7 @@ impl Typer {
                 };
                 match field {
                     None if arrow && !called && self.is_array_behind(behind, name) => return Value::UNKNOWN,
+                    _ if arrow && self.is_behind_class_arrow(whole) => return Value::UNKNOWN,
                     Some(ty) if is_callable(self, ty) => (behind, Place::Object),
                     Some(ty) if arrow || !matches!(self.types.kind(ty.id), TyKind::Class(..)) => return Value::UNKNOWN,
                     _ if self.is_captured_by_reference(&object) => return Value::UNKNOWN,

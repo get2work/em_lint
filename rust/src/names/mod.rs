@@ -1,3 +1,4 @@
+mod absent;
 mod defaults;
 mod dependence;
 #[cfg(all(feature = "model", feature = "decl"))]

@@ -22,11 +22,18 @@ impl Typer {
         }
         let at = self.start(base);
         let Some(index) = indexes.last() else { return Value::UNKNOWN };
+        if index.expr.is_some_and(|expr| self.refuse_arms(expr)) {
+            return Value::UNKNOWN;
+        }
         if index.expr.is_some_and(|expr| matches!(self.program.expr_kind(expr), ExprKind::Opaque)) {
             return Value::UNKNOWN;
         }
         if self.is_class_value(&object) {
             return self.class_element(&object, &indexes, usage, at);
+        }
+        if matches!(self.types.kind(object.ty.id), TyKind::Functions(_)) {
+            self.report(at, Problem::NoSubscript { base: object.ty }, &[object, *index]);
+            return Value::UNKNOWN;
         }
         let ty = self.decayed_type(object.ty);
         match self.types.kind(ty.id) {
@@ -143,7 +150,9 @@ impl Typer {
                 self.report(at, problem, &[*object, index]);
                 return Value::UNKNOWN;
             }
-            let call = Call { object: Some(object), explicit: &[], args: indexes, how: Init::Argument };
+            // `v[1, 2]` is `v[2]`.
+            let first = if self.is_of(object.ty, "std::vector") { indexes.len() - 1 } else { 0 };
+            let call = Call { object: Some(object), explicit: &[], args: &indexes[first..], how: Init::Argument };
             match self.choose(&set, call) {
                 Choice::One { result, candidate } => {
                     self.need_instance(&set, &candidate, call);

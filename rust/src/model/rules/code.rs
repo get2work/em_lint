@@ -1,7 +1,9 @@
 use super::classes::Classes;
 use super::{
-    classes, constants, copies, format, kinds, lambdas, lifetime, named, operators, templates, CLASS, DECLARATION,
+    classes, constants, copies, format, forwarded, kinds, lambdas, lifetime, named, operators, templates, CLASS,
+    DECLARATION,
 };
+use crate::model::library::LibraryName;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{Constant, ExprId, ExprKind, List, Path, StmtId, StmtKind, TypeNode};
 use crate::model::typer::Typer;
@@ -54,6 +56,16 @@ pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
     }
 }
 
+pub(super) fn check_instances(typer: &mut Typer, classes: &mut Classes) {
+    let mut code = Code { typer, classes, in_switch: false, compile_time: false, within: None, deduced: None };
+    for id in code.typer.instantiated() {
+        let decl = *code.typer.program.decl(id);
+        if decl.live == Live::WhenInstantiated {
+            code.function(id, &decl);
+        }
+    }
+}
+
 impl Code<'_> {
     fn function(&mut self, id: DeclId, decl: &Decl) {
         let in_switch = std::mem::take(&mut self.in_switch);
@@ -85,9 +97,12 @@ impl Code<'_> {
         if let (true, Init::Value(value)) = (decl.scope == Program::FILE, decl.init) {
             self.type_as_value(value);
         }
-        if let (true, Init::Value(value)) = (local, decl.init) {
+        if local {
             let ty = self.typer.declared(id);
-            operators::bound(self.typer, value, ty);
+            operators::initialized(self.typer, decl.init, ty);
+            templates::bound_result(self.typer, &decl);
+        }
+        if let (true, Init::Value(value)) = (local, decl.init) {
             self.type_as_value(value);
         }
         if self.compile_time && decl.flags.has(Flags::STATIC) {
@@ -324,6 +339,8 @@ impl Code<'_> {
             ExprKind::Call { callee, args } => {
                 self.called(callee, args);
                 copies::appended(self.typer, callee, args);
+                forwarded::check(self.typer, callee, args);
+                lambdas::handed_over(self.typer, callee, args);
                 if !matches!(self.typer.program.expr_kind(callee), ExprKind::Name { .. }) {
                     self.expression(callee);
                 }
@@ -471,6 +488,7 @@ impl Code<'_> {
             }
             Found::Library(name) => {
                 self.type_arguments(args);
+                self.owned(callee, name);
                 copies::library_arguments(self.typer, name, args);
                 format::call(self.typer, name, args);
             }
@@ -484,6 +502,17 @@ impl Code<'_> {
             }
             _ => {}
         }
+    }
+
+    fn owned(&mut self, callee: ExprId, name: LibraryName) {
+        let LibraryName::Function(k) = name else { return };
+        let ExprKind::Name { path, .. } = self.typer.program.expr_kind(callee) else { return };
+        let given = self.typer.program.path(path).last().and_then(|part| part.args);
+        let makes = matches!(self.typer.library.function_name(k), "std::make_unique" | "std::make_shared");
+        let Some(given) = given.filter(|given| makes && given.len() == 1) else { return };
+        let node = crate::model::syntax::TypeNodeId(self.typer.program.lists[given.start as usize]);
+        let made = self.typer.resolve(node);
+        self.classes.created(self.typer, made, self.typer.start(callee));
     }
 
     fn type_arguments(&mut self, args: List) {

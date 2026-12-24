@@ -4,7 +4,7 @@ use std::rc::Rc;
 use super::{Answer, Init, Place, Rank, Relation, Shape, Typer, Value};
 use crate::model::problem::Problem;
 use crate::model::program::{Access, DeclId, DeclKind, Flags};
-use crate::model::syntax::{CastKind, Constant, ExprKind, Literal};
+use crate::model::syntax::{CastKind, Constant, ExprKind, Literal, TypeNode};
 use crate::model::types::{Binding, Number, Overloads, Owner, QTy, SetId, SignatureId, TyKind};
 use crate::model::words::Op;
 use crate::model::words::Symbol;
@@ -168,6 +168,21 @@ impl Typer {
         let copied = how == Init::Copy && binding.is_none();
         let is_function = |typer: &Typer, ty: QTy| matches!(typer.types.kind(ty.id), TyKind::Function(_));
         match (self.types.kind(from.ty.id), self.types.kind(to.id)) {
+            (TyKind::Array(..), TyKind::Pointer(of)) if from.shape == Shape::Literal => {
+                is_function(self, of) && matches!(how, Init::Copy | Init::Argument)
+            }
+            (TyKind::Pointer(_), TyKind::Class(Owner::Library(k), _)) if binding.is_none() => {
+                let holds = [
+                    "std::vector",
+                    "std::map",
+                    "std::unordered_map",
+                    "std::set",
+                    "std::unordered_set",
+                    "std::deque",
+                    "std::list",
+                ];
+                holds.contains(&self.library.type_name(k)) && matches!(how, Init::Copy | Init::Argument | Init::Return)
+            }
             (TyKind::Closure(_), TyKind::Class(..)) => {
                 let bound = how == Init::Argument && binding == Some(Binding::Lvalue) && to.constant;
                 (copied || bound) && self.is_of(to, "std::string") || copied && self.takes_plain_values(to)
@@ -289,6 +304,7 @@ impl Typer {
             return Answer::Unknown;
         }
         let (target, binding) = self.types.referred(to);
+        self.note_conversion(from, target);
         if self.is_known_refusal(from, target, binding, how) {
             return Answer::No;
         }
@@ -678,6 +694,7 @@ impl Typer {
                     Answer::No
                 }
             }
+            (TyKind::Array(..), TyKind::Number(_)) => Answer::No,
             (TyKind::Class(..), TyKind::Number(_) | TyKind::Pointer(_))
             | (TyKind::Number(_), TyKind::Class(..) | TyKind::Pointer(_))
             | (TyKind::Pointer(_), TyKind::Class(..) | TyKind::Number(_)) => Answer::No,
@@ -694,14 +711,46 @@ impl Typer {
     }
 
     fn same_function(&mut self, own: SignatureId, wanted: SignatureId) -> Answer<Sequence> {
-        let (own, wanted) = (self.types.function_type(own), self.types.function_type(wanted));
-        if self.is_open(own) || self.is_open(wanted) || self.gives_nameless(own) {
+        self.same_function_but(own, wanted, [true; 2])
+    }
+
+    fn same_function_but(&mut self, own: SignatureId, wanted: SignatureId, loose: [bool; 2]) -> Answer<Sequence> {
+        let types = (self.types.function_type(own), self.types.function_type(wanted));
+        if self.is_open(types.0) || self.is_open(types.1) || self.gives_nameless(types.0) {
+            return Answer::Unknown;
+        }
+        if types.0 == types.1 {
+            return yes(Rank::Exact, 0);
+        }
+        let (own, wanted) = (Rc::clone(self.types.signature(own)), Rc::clone(self.types.signature(wanted)));
+        let [result, params] = loose;
+        let stands_for = own.params.len() == wanted.params.len()
+            && own.variadic == wanted.variadic
+            && (own.result == wanted.result || result && self.is_stored_as(own.result, wanted.result))
+            && own
+                .params
+                .iter()
+                .zip(wanted.params.iter())
+                .all(|(&own, &wanted)| own.id == wanted.id || params && self.is_stored_as(own, wanted));
+        if stands_for {
             Answer::Unknown
-        } else if own == wanted {
-            yes(Rank::Exact, 0)
         } else {
             Answer::No
         }
+    }
+
+    fn is_stored_as(&mut self, own: QTy, wanted: QTy) -> bool {
+        let ((own, binding), (wanted, other)) = (self.types.referred(own), self.types.referred(wanted));
+        binding == other
+            && match (self.types.kind(own.id), self.types.kind(wanted.id)) {
+                (TyKind::Enum(owner), TyKind::Number(number)) => {
+                    own.constant == wanted.constant && self.underlying(owner).is_none_or(|stored| stored == number)
+                }
+                (TyKind::Null, TyKind::Pointer(to)) => {
+                    !to.constant && !matches!(self.types.kind(to.id), TyKind::Pointer(_) | TyKind::Function(_))
+                }
+                _ => false,
+            }
     }
 
     fn wanted_function(&mut self, to: QTy) -> Option<SignatureId> {
@@ -763,7 +812,8 @@ impl Typer {
             return Answer::No;
         }
         let Answer::Yes(own) = self.closure(lambda) else { return Answer::Unknown };
-        match self.same_function(own, wanted) {
+        let deduced = self.program.decl(lambda).ty.is_none_or(|node| self.program.node(node) == TypeNode::Auto);
+        match self.same_function_but(own, wanted, [deduced, false]) {
             Answer::Yes(_) => Answer::Yes(Sequence::new(Rank::User, 0).unsure()),
             other => other,
         }

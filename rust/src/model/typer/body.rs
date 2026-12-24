@@ -3,7 +3,7 @@ use crate::model::library::LibraryName;
 use crate::model::problem::{Callee, Kind, Parts, Problem, Report};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{Constant, ExprId, ExprKind, List, Literal, StmtId, StmtKind, TypeNode, TypeNodeId};
-use crate::model::types::{Binding, Candidate, Number, Owner, QTy, TyId, TyKind};
+use crate::model::types::{Binding, Candidate, Number, Overloads, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
 pub(super) static NO_INITIALIZER: Kind = Kind {
@@ -23,6 +23,13 @@ static BINDING_COUNT: Kind = Kind {
 static RETURN_COUNT: Kind = Kind {
     rule: "return",
     text: "the function returns {number} values, but this `return` gives {number2}; write `return (a, b);`",
+    live: &[Live::Always],
+    silent: None,
+};
+static HIDDEN_RESULTS: Kind = Kind {
+    rule: "call-type",
+    text:
+        "the compiler counts the results of `std::get` here, not those of your `get`; give your function another name",
     live: &[Live::Always],
     silent: None,
 };
@@ -207,7 +214,7 @@ impl Typer {
         let around = std::mem::take(&mut self.returned);
         let result = self.within(context, |typer| {
             if decl.kind != DeclKind::Lambda {
-                typer.defaults(decl.params);
+                typer.defaults(decl.params, decl.kind == DeclKind::Constructor);
             }
             if decl.kind == DeclKind::Constructor {
                 typer.member_inits(function);
@@ -278,12 +285,26 @@ impl Typer {
         own.peek().is_some() && own.all(gives)
     }
 
-    /// The default value of a reference is checked only where its type can never fit.
-    fn checks_default(&mut self, to: QTy, value: ExprId) -> bool {
+    /// Where no call uses the default, the compiler refuses these pairs only, and fewer for a constructor.
+    fn checks_default(&mut self, to: QTy, value: ExprId, of_constructor: bool) -> bool {
         let (of, Some(binding)) = self.types.referred(to) else {
-            let pointer = matches!(self.types.kind(to.id), TyKind::Pointer(of) if !matches!(self.types.kind(of.id), TyKind::Function(_)));
-            let from = if pointer { self.value(value, Use::default()).ty } else { QTy::UNKNOWN };
-            return !matches!(self.types.kind(from.id), TyKind::Number(_) | TyKind::Class(..));
+            let from = self.value(value, Use::default()).ty;
+            let from = self.types.kind(from.id);
+            let is_function = |to: QTy| matches!(self.types.kind(to.id), TyKind::Function(_));
+            let is_class = matches!(from, TyKind::Class(..));
+            return match self.types.kind(to.id) {
+                TyKind::Number(_) | TyKind::Enum(_) if of_constructor => is_class,
+                TyKind::Number(_) => !matches!(from, TyKind::Null | TyKind::Enum(_)),
+                TyKind::Enum(_) => is_class || matches!(from, TyKind::Array(..)),
+                TyKind::Delegate(_) => !of_constructor && self.is_function_or_number(from),
+                TyKind::Pointer(of) if is_function(of) => !of_constructor && self.is_function_or_number(from),
+                TyKind::Pointer(_) => match from {
+                    TyKind::Pointer(from) => !is_function(from),
+                    TyKind::Array(..) => true,
+                    _ => false,
+                },
+                _ => true,
+            };
         };
         let literal = matches!(self.program.expr_kind(value), ExprKind::Literal(_));
         let written = literal && binding == Binding::Lvalue && !of.constant;
@@ -299,7 +320,17 @@ impl Typer {
         }
     }
 
-    fn defaults(&mut self, params: List) {
+    fn is_function_or_number(&self, from: TyKind) -> bool {
+        match from {
+            TyKind::Number(_) | TyKind::Enum(_) | TyKind::Function(_) | TyKind::Functions(_) | TyKind::Closure(_) => {
+                true
+            }
+            TyKind::Pointer(to) => matches!(self.types.kind(to.id), TyKind::Function(_)),
+            _ => false,
+        }
+    }
+
+    fn defaults(&mut self, params: List, of_constructor: bool) {
         for k in 0..params.len() {
             let Some(param) = self.program.list::<DeclId>(params).nth(k) else { return };
             let init = self.program.decl(param).init;
@@ -317,7 +348,7 @@ impl Typer {
                 let start = self.start(value);
                 let new = self.reports.split_off(count);
                 let to = self.declared(param);
-                let reference = !self.checks_default(to, value);
+                let reference = !self.checks_default(to, value, of_constructor);
                 self.reports.extend(new.into_iter().filter(|report| report.at <= start && !reference));
             }
         }
@@ -382,6 +413,7 @@ impl Typer {
             }
             StmtKind::Expr(expr) => {
                 self.value(expr, Use::default());
+                self.refuse_arms(expr);
             }
             StmtKind::Return(value) => self.returned_value(value, self.program.stmts[stmt.0 as usize].1.start),
             StmtKind::Block(list) => {
@@ -512,7 +544,9 @@ impl Typer {
 
     fn tested(&mut self, first: Option<StmtId>, test: Option<ExprId>) -> Option<(Value, u32)> {
         if let Some(test) = test {
-            return Some((self.value(test, Use::default()), self.start(test)));
+            let value = self.value(test, Use::default());
+            self.refuse_arms(test);
+            return Some((value, self.start(test)));
         }
         let StmtKind::Local(locals) = self.program.stmt_kind(first?) else { return None };
         let local = self.program.list::<DeclId>(locals).last()?;
@@ -574,6 +608,13 @@ impl Typer {
             ["std::vector", "std::deque", "std::list", "std::map", "std::set", "std::unordered_map", "json_value"];
         let refused = self.is_script_class(value.ty) || held.iter().any(|name| self.is_of(value.ty, name));
         if refused && self.cases(body).is_empty() {
+            let compares = |typer: &mut Typer, op| {
+                let set = typer.operators(op, value.ty, None);
+                !set.complete || typer.takes_first(&set, value.ty) || typer.has_far_operator(op, [Some(value.ty), None])
+            };
+            if self.is_script_class(value.ty) && (compares(self, Op::Equal) || compares(self, Op::Spaceship)) {
+                return;
+            }
             let parts = Parts { types: [Some(value.ty), None], ..Parts::default() };
             self.report(at, Problem::Other { kind: &SWITCH, parts }, &[value]);
             return;
@@ -586,6 +627,14 @@ impl Typer {
                 return;
             }
         }
+    }
+
+    fn takes_first(&mut self, set: &Overloads, class: QTy) -> bool {
+        set.list.iter().any(|one| {
+            let first = self.types.signature(one.signature).params.first().copied();
+            let first = first.map(|param| self.types.referred(param).0);
+            one.on_object || first.is_none_or(|first| self.is_open(first) || !self.relation(class, first).is_no())
+        })
     }
 
     fn cases(&self, body: StmtId) -> Vec<ExprId> {
@@ -618,8 +667,20 @@ impl Typer {
         if self.several_results(expr).is_some_and(|(_, count)| count == most) {
             return Some((most, 1));
         }
-        let given = *self.program.yields.get(&expr)?;
+        let given = match self.program.yields.get(&expr) {
+            Some(&given) => given,
+            None => return self.is_one_value(expr).then_some((most, 1)),
+        };
         (most != given).then_some((most, given))
+    }
+
+    fn is_one_value(&self, expr: ExprId) -> bool {
+        let found = match self.program.expr_kind(expr) {
+            ExprKind::Literal(_) => return true,
+            ExprKind::Name { .. } => self.program.found(expr, &self.library),
+            _ => return false,
+        };
+        matches!(found, Found::Decl(id) if matches!(self.program.decl(id).kind, DeclKind::Variable | DeclKind::Parameter | DeclKind::Field))
     }
 
     fn returned_value(&mut self, value: Option<ExprId>, at: u32) {
@@ -658,6 +719,12 @@ impl Typer {
             }
             Wanted::Deduced => {
                 self.value(expr, Use::default());
+                let written = self.context.lambda.and_then(|lambda| self.program.decl(lambda).ty);
+                if self.context.lambda.is_some()
+                    && written.is_none_or(|node| matches!(self.program.node(node), TypeNode::Auto))
+                {
+                    self.refuse_arms(expr);
+                }
             }
             Wanted::Known(_) | Wanted::Nothing => {
                 let from = self.value(expr, Use::default());
@@ -692,7 +759,7 @@ impl Typer {
         match (self.types.kind(from.ty.id), self.types.kind(target.id)) {
             (TyKind::Number(_), TyKind::Number(_)) => {
                 let own = self.program.expr_kind(expr);
-                matches!(own, ExprKind::Literal(_) | ExprKind::Binary { .. })
+                matches!(own, ExprKind::Literal(_) | ExprKind::Binary { .. }) && from.place == Place::Temporary
                     || made && (from.ty.id != target.id || from.place == Place::Temporary)
             }
             (TyKind::Enum(owner), TyKind::Number(_)) => made && self.is_scoped(owner) == Some(false),
@@ -777,6 +844,20 @@ impl Typer {
             if let Some((_, ty)) = found.filter(|_| plain).and_then(|(value, _)| self.typeless_name(&value, |_| true)) {
                 self.typeless.insert(id, (Several::Copied, ty));
             }
+            let is_auto = match self.program.node(node) {
+                TypeNode::Const(inner) => matches!(self.program.node(inner), TypeNode::Auto),
+                other => matches!(other, TypeNode::Auto),
+            };
+            if let (true, Some((Value { expr: Some(expr), .. }, _))) = (is_auto, found) {
+                if self.refuse_arms(expr) {
+                    return;
+                }
+            }
+            if let (true, Init::Value(expr)) = (is_auto, decl.init) {
+                if self.unseen(expr, 0).is_some() {
+                    self.unseen.insert(id);
+                }
+            }
             match found {
                 Some((value, at)) if value.ty.id == QTy::VOID.id => {
                     self.report(at, Problem::VoidValue, &[value]);
@@ -839,6 +920,7 @@ impl Typer {
             }
             Init::Value(expr) => {
                 let fits = self.initialise(to, &[expr], How::Copy, self.start(expr));
+                self.refuse_bound_arms(to, expr);
                 let from = self.value(expr, Use::default());
                 let text = from.shape == Shape::Literal && matches!(self.types.kind(from.ty.id), TyKind::Array(..));
                 if fits && text && to.id == QTy::BOOL.id && decl.flags.has(Flags::CONSTEXPR) {
@@ -854,7 +936,9 @@ impl Typer {
                 if !args.is_empty() && args.iter().all(|&arg| self.may_be_parameter(arg)) {
                     return;
                 }
-                if decl.kind == DeclKind::Variable && self.refuses_member(to, &args, false) {
+                if decl.kind == DeclKind::Variable
+                    && (self.refuses_member(to, &args, false) || self.refuses_given_arms(to, &args))
+                {
                     return;
                 }
                 self.initialise(to, &args, How::Direct, decl.at);
@@ -879,7 +963,7 @@ impl Typer {
         self.moved_value(expr)
     }
 
-    fn moved_value(&mut self, expr: ExprId) -> Option<QTy> {
+    pub(super) fn moved_value(&mut self, expr: ExprId) -> Option<QTy> {
         let ExprKind::Call { callee, args } = self.program.expr_kind(expr) else { return None };
         let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
         let named = matches!(self.program.path(path), [space, name]
@@ -990,6 +1074,7 @@ impl Typer {
             Answer::Unknown => Value::UNKNOWN,
         };
         if bindings {
+            self.loop_parts.extend(self.program.list::<DeclId>(locals));
             return self.bind(locals, element);
         }
         let Some(local) = self.program.list::<DeclId>(locals).next() else { return };
@@ -1130,6 +1215,23 @@ impl Typer {
             .then(|| (several, self.program.list(results).collect()))
     }
 
+    /// `get(1)` for an own `(int64, int64) get(int64 x)`: the compiler takes `std::get` when it counts the results.
+    pub(super) fn is_hidden_call(&self, call: ExprId) -> bool {
+        let ExprKind::Call { callee, .. } = self.program.expr_kind(call) else { return false };
+        let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return false };
+        let is_get = !path.global
+            && matches!(self.program.path(path), [name] if self.program.tokens.names.text(name.name) == "get");
+        let Found::Functions(list) = self.program.found(callee, &self.library) else { return false };
+        let &[id] = &list[..] else { return false };
+        let decl = self.program.decl(id);
+        is_get
+            && decl.templates.is_empty()
+            && self.program.scope_of(decl.scope).kind == ScopeKind::File
+            && decl.ty.is_some_and(|ty| self.program.results.contains_key(&ty))
+            && self.context.live == Live::Always
+            && self.context.arguments.is_none()
+    }
+
     pub(super) fn typeless_name(&self, value: &Value, fits: fn(Several) -> bool) -> Option<(Symbol, QTy)> {
         let expr = value.expr?;
         let ExprKind::Name { .. } = self.program.expr_kind(expr) else { return None };
@@ -1161,12 +1263,14 @@ impl Typer {
         }
         let parts = match self.parts(whole) {
             Answer::Unknown if names.len() == 2 && self.is_text_or_vector(whole) => Answer::No,
+            Answer::Unknown if names.len() == 2 && self.is_map_iterator(whole) => Answer::No,
             Answer::Unknown if names.len() == 3 && self.is_of(whole, "std::string") => Answer::No,
             other => other,
         };
         let parts = match parts {
             Answer::Yes(parts) => parts,
             Answer::No if self.program.extent == Extent::Part && value.shape == Shape::Call => Vec::new(),
+            Answer::No if value.expr.is_some_and(|call| self.several_results(call).is_some()) => Vec::new(),
             Answer::No => {
                 let parts = Parts { types: [Some(value.ty), None], ..Parts::default() };
                 self.report(at, Problem::Other { kind: &NO_PARTS, parts }, &[value]);
@@ -1178,6 +1282,9 @@ impl Typer {
             let numbers = [parts.len() as i64, names.len() as i64];
             let parts = Parts { types: [Some(value.ty), None], numbers, ..Parts::default() };
             self.report(at, Problem::Other { kind: &BINDING_COUNT, parts }, &[value]);
+        }
+        if value.expr.is_some_and(|call| self.is_hidden_call(call)) {
+            self.report(at, Problem::Other { kind: &HIDDEN_RESULTS, parts: Parts::default() }, &[value]);
         }
         let plain = self.program.decl(first).ty.is_some_and(|node| matches!(self.program.node(node), TypeNode::Auto));
         let several = value.expr.filter(|_| plain).and_then(|call| self.several_call(call));
@@ -1191,6 +1298,10 @@ impl Typer {
             let known = if parts.len() == names.len() { parts[k] } else { QTy::UNKNOWN };
             self.set_declared(name, known);
         }
+    }
+
+    fn is_map_iterator(&self, ty: QTy) -> bool {
+        ["std::map_iterator", "std::map_const_iterator"].iter().any(|name| self.is_of(ty, name))
     }
 
     fn is_text_or_vector(&self, ty: QTy) -> bool {

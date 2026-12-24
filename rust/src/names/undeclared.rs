@@ -264,7 +264,7 @@ fn in_unread_part(unit: &Unit, at: usize) -> bool {
     false
 }
 
-/// A default argument of a function that is no template: the compiler reads the types in it before any call.
+/// The compiler reads the types in a default argument before any call, but for a constructor only those behind `new`.
 #[cfg(all(feature = "model", feature = "decl"))]
 pub(super) fn in_plain_default(unit: &Unit, state: &State, at: usize) -> bool {
     let dead = dead_code(unit, state);
@@ -272,7 +272,9 @@ pub(super) fn in_plain_default(unit: &Unit, state: &State, at: usize) -> bool {
         && !dead.is_generic(at)
         && !in_unused_code(unit, state, at)
         && parameter_list(unit, at).is_some_and(|open| {
-            !unit.text[..open].trim_end().ends_with(']') && !statement_before(&unit.text, open).starts_with("template")
+            !unit.text[..open].trim_end().ends_with(']')
+                && !statement_before(&unit.text, open).starts_with("template")
+                && (last_word(unit.text[..at].trim_end()) == "new" || !super::defaults::heads_a_constructor(unit, open))
         })
 }
 
@@ -377,6 +379,7 @@ pub(super) struct Report<'u> {
     method_heads: HashSet<usize>,
     unevaluated: SpanIndex,
     operands: SpanIndex,
+    in_parentheses: HashMap<&'u str, bool>,
     seen: OrderedMap<(u32, usize, Cow<'u, str>), Finding>,
 }
 
@@ -399,6 +402,7 @@ impl<'u> Report<'u> {
             method_heads: ACCESS_METHOD.find_iter(text).filter_map(|m| m.name_span("name")).map(|(at, _)| at).collect(),
             unevaluated: SpanIndex::default(),
             operands: SpanIndex::default(),
+            in_parentheses: HashMap::default(),
             seen: OrderedMap::new(),
         }
     }
@@ -552,7 +556,7 @@ impl<'u> Report<'u> {
             || self.method_heads.contains(&start)
             || in_directive(unit, start)
             || is_inherited(unit, name, start)
-            || is_declared_in_parentheses(unit, name)
+            || *self.in_parentheses.entry(name).or_insert_with(|| is_declared_in_parentheses(unit, name))
             || unit.source_text.get(..start).is_some_and(|before| before.trim_end().ends_with('"'))
             || is_call_in_template(unit, self.state, name, start)
             || unit.text[..start].trim_end().ends_with("[[")

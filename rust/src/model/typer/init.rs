@@ -400,7 +400,8 @@ impl Typer {
         if matches!(self.program.expr_kind(one), ExprKind::Braces { .. } | ExprKind::Expand(_)) {
             return false;
         }
-        let value = self.value(one, wanting(to));
+        let is_class = matches!(self.types.kind(to.id), TyKind::Class(..));
+        let value = self.value(one, if is_class { Use::default() } else { wanting(to) });
         self.is_unchecked_field(value.ty, to) || self.is_of(to, "std::string") && self.is_script_class(value.ty)
     }
 
@@ -453,6 +454,15 @@ impl Typer {
         let number = self.number_of(value.ty).is_some();
         let assigned = how == Init::Assign;
         match self.library.type_name(k) {
+            "std::variant" => {
+                let held = self.types.args(args).to_vec();
+                (object || text || number)
+                    && matches!(how, Init::Copy | Init::Assign)
+                    && !held.is_empty()
+                    && held
+                        .into_iter()
+                        .all(|one| self.is_script_class(one) && self.convert(value, one, Init::Copy).is_no())
+            }
             "std::optional" => {
                 let Some(element) = element else { return false };
                 let scoped = |typer: &Typer, ty: QTy| matches!(typer.types.kind(ty.id), TyKind::Enum(owner) if typer.is_scoped(owner) == Some(true));
@@ -579,6 +589,7 @@ impl Typer {
         if how == Init::Braces && to_scoped && wide {
             return Fit::bad(at, Problem::Narrowing { from: value.ty, to }, *value);
         }
+        self.note_conversion(value, to);
         if matches!(how, Init::Copy | Init::Assign) && self.refuses_value(to, value, how) {
             return Fit::bad(at, Problem::Convert { how, from: value.ty, to }, *value);
         }
@@ -688,6 +699,7 @@ impl Typer {
                 let values: Vec<Value> = args.iter().map(|&arg| self.value(arg, Use::default())).collect();
                 if let &[one] = args {
                     let braces = matches!(self.program.expr_kind(one), ExprKind::Braces { .. });
+                    self.note_conversion(&values[0], to);
                     if !braces && self.refuses_value(to, &values[0], Init::Direct) {
                         return self.no_constructor(to, 1, at);
                     }
@@ -903,6 +915,9 @@ impl Typer {
         if let Some((at, name)) = self.typeless_item(to, items, how) {
             let parts = Parts { names: [name; 2], ..Parts::default() };
             return Fit::bad(at, Problem::Other { kind: &TYPELESS, parts }, Value::UNKNOWN);
+        }
+        if self.lists_misfit(to, items, at) {
+            return self.no_constructor(to, items.len(), at);
         }
         let of_number = |typer: &Typer, ty: QTy| typer.number_of(typer.types.referred(ty).0).is_some();
         // `std::wstring{text, 1}` is no list of characters.
@@ -1160,8 +1175,11 @@ impl Typer {
             return Fit::Unknown;
         }
         if let Choice::One { candidate, .. } = choice {
-            let made =
-                args.iter().any(|arg| matches!(self.types.kind(arg.ty.id), TyKind::Class(..) | TyKind::Braces(_)));
+            let made = args.iter().any(|arg| match self.types.kind(arg.ty.id) {
+                TyKind::Class(Owner::Library(_), _) => self.is_open(arg.ty),
+                TyKind::Class(..) | TyKind::Braces(_) => true,
+                _ => false,
+            });
             let deleted = |decl| self.program.decl(decl).flags.has(Flags::DELETED);
             if !made && candidate.decl.is_some_and(deleted) {
                 return Fit::other(at, &DELETED, to);
@@ -1453,6 +1471,9 @@ impl Typer {
                 },
                 (Some(_), Some(ty)) if !braces && self.takes_unchecked(ty, &items) => {}
                 (Some(part), Some(ty)) => {
+                    if !braces && matches!(items[..], [one] if self.refuses_member_arms(ty, one)) {
+                        continue;
+                    }
                     if let ([one], TyKind::Number(Number::Bool)) = (&items[..], self.types.kind(ty.id)) {
                         if braces && self.is_null(*one) {
                             let null = TyId::NULL.plain();
@@ -1566,6 +1587,30 @@ impl Typer {
         }
     }
 
+    pub(super) fn refuses_given_arms(&mut self, to: QTy, args: &[ExprId]) -> bool {
+        matches!(args, &[one] if self.is_script_class(to) && self.refuse_arms(one))
+    }
+
+    /// Unlike a variable, a member and a base bind both arms to a constructor's `T&`.
+    fn refuses_member_arms(&mut self, to: QTy, arg: ExprId) -> bool {
+        let ExprKind::Conditional { yes, no, .. } = self.program.expr_kind(arg) else { return false };
+        let (a, b) = (self.value(yes, Use::default()), self.value(no, Use::default()));
+        let classes = self.is_class_value(&a) && self.is_class_value(&b);
+        let refused = if self.types.referred(to).1.is_some() {
+            classes
+        } else {
+            classes && self.is_script_class(to) && {
+                let set = self.constructors(to);
+                let by_value = |one: &Candidate| {
+                    let params = &self.types.signature(one.signature).params;
+                    one.templates == 0 && params.first().is_none_or(|&param| self.types.referred(param).1.is_none())
+                };
+                set.complete && set.list.iter().all(by_value)
+            }
+        };
+        refused && self.refuse_arms(arg)
+    }
+
     fn initialised_member(&mut self, class: ScopeId, name: Symbol) -> Option<QTy> {
         let is_field = |&id: &DeclId| self.program.decl(id).kind == DeclKind::Field;
         let field = self.program.scope_of(class).named(name).find(is_field);
@@ -1585,7 +1630,7 @@ impl Typer {
         let to = self.resolve(ty);
         let items: Vec<ExprId> = self.program.list(args).collect();
         let at = self.start(_expr);
-        if !braces && self.refuses_member(to, &items, true) {
+        if !braces && (self.refuses_member(to, &items, true) || self.refuses_given_arms(to, &items)) {
             return Value::UNKNOWN;
         }
         let class = matches!(self.types.kind(to.id), TyKind::Class(..));
@@ -1631,7 +1676,7 @@ impl Typer {
         match args {
             Some(args) if size.is_none() => {
                 let items: Vec<ExprId> = self.program.list(args).collect();
-                if !braces && self.refuses_member(to, &items, false) {
+                if !braces && (self.refuses_member(to, &items, false) || self.refuses_given_arms(to, &items)) {
                     return Value::UNKNOWN;
                 }
                 self.initialise(to, &items, if braces { Init::Braces } else { Init::Direct }, at);
@@ -1685,7 +1730,8 @@ impl Typer {
     }
 
     pub(super) fn refuses_several(&mut self, value: ExprId) -> bool {
-        let Some((name, count)) = self.several_results(value) else { return false };
+        let several = self.several_results(value).filter(|_| !self.is_hidden_call(value));
+        let Some((name, count)) = several else { return false };
         let parts = Parts { names: [name; 2], numbers: [count.into(), 0], ..Parts::default() };
         self.report(self.start(value), Problem::Other { kind: &SEVERAL_RESULTS, parts }, &[])
     }
@@ -1693,6 +1739,9 @@ impl Typer {
     pub(super) fn assign_value(&mut self, expr: ExprId, op: Op, target: ExprId, value: ExprId) -> Value {
         let to = self.value(target, Use { written: true, ..Use::default() });
         let from = self.value(value, wanting(to.ty));
+        if op == Op::Assign && self.refuse_arms(target) {
+            return Value::UNKNOWN;
+        }
         let at = self.start(expr);
         let list = matches!(self.program.expr_kind(target), ExprKind::Binary { op: Op::Comma, .. });
         if op == Op::Assign && list && to.ty.id != QTy::INT64.id && self.refuses_several(value) {

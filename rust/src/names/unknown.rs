@@ -160,6 +160,11 @@ impl<'u> Unknown<'u> {
         if names(self.unit, at) || self.is_own_root(i) && is_unsure(self.unit, at) {
             return;
         }
+        self.note(i, what, certain, hint);
+    }
+
+    pub fn note(&mut self, i: usize, what: String, certain: bool, hint: Option<String>) {
+        let at = self.tokens.at(i);
         let dead = dead_code(self.unit, self.state);
         if dead.is_generic(at) && !dead.checks_types(at) && self.dependence().is_in_dependent_argument(at) {
             return;

@@ -204,6 +204,13 @@ impl Typer {
         }
     }
 
+    pub fn instantiated(&self) -> Vec<DeclId> {
+        let mut all: Vec<DeclId> = self.instances.known.iter().map(|&(id, _)| id).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
     pub fn walk_instances(&mut self) {
         while !(self.instances.waiting.is_empty() && self.instances.waiting_defaults.is_empty()) {
             self.walk_waiting();

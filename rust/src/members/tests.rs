@@ -56,6 +56,34 @@ fn ambiguous_members() {
 }
 
 #[test]
+fn a_nested_type_has_members_of_its_own() {
+    for (body, count) in [
+        ("struct K { int32 v; int32 get() { return v; } };", 0),
+        ("struct K { int32 v; int32 get() { return this->v; } };", 0),
+        ("struct alignas(16) K { int32 v; int32 get() { return v; } };", 0),
+        ("struct K final { int32 v; int32 get() { return v; } };", 0),
+        ("struct K { int32 v; }; int32 get() { return v; }", 1),
+        ("int32 get() { if (true) { return v; } return 0; }", 1),
+    ] {
+        let text = format!("struct L {{ int32 v; }};\nstruct R {{ int32 v; }};\nstruct D : L, R {{ {body} }};\n");
+        assert_eq!(check(rule_member, &text).len(), count, "{body}");
+    }
+}
+
+#[test]
+fn literals_that_are_no_numbers() {
+    for (text, count) in [
+        ("std::string a = 7_s;\nstd::string f() {\n  return 0x10_hex;\n}\n", 0),
+        ("std::string a = 7_5;\nstd::string f() {\n  return 7_5a;\n}\n", 0),
+        ("std::string a = R\"(\nstd::string b = 5;\nint64 c = \"x\";\n)\";\n", 0),
+        ("std::string f() {\n  return R\"(\n  return 5;\n)\";\n}\n", 0),
+        ("int64 a = \"x_y\";\nstd::string f() {\n  return 5;\n}\n", 2),
+    ] {
+        assert_eq!(check(rule_type_literal, text).len(), count, "{text}");
+    }
+}
+
+#[test]
 fn classes_above_themselves_end() {
     let text = "struct S : S { int32 a; };\nstruct P : Q, S { };\nstruct Q : P { int32 b; };\nvoid f(P p, S s) { p.b; s.a; }\n";
     let unit = Unit::new(text, "a.em").expect("a readable unit");

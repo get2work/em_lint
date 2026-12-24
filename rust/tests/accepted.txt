@@ -4735,3 +4735,1841 @@ price_of(3);
 }
 int64 main() { return 0; }
 int64 price_of(int64 many) { return many * 2; }
+== key_field_behind_this
+struct V { float32 x = 0, y = 0, z = 0; float32& at(int32 i) { return i == 0 ? this->x : i == 1 ? this->y : this->z; } };
+int64 main() { return 0; }
+== key_names_of_parameters
+float32& at(float32& x, float32& y, float32& z, int32 i) { return i == 0 ? x : i == 1 ? y : z; }
+int64 main() { return 0; }
+== key_choice_that_is_written
+struct N { int32 left = 0; int32 right = 0; int32 other = 0; void go(bool c) { (c ? left : right) = 1; } };
+int64 main() { return 0; }
+== key_choice_whose_address_is_taken
+struct N { int32 left = 0; int32 right = 0; int32 other = 0; void go(bool c) { int32* s = &(c ? left : right); } };
+int64 main() { return 0; }
+== key_choice_for_a_constant_reference
+struct N { int32 left = 0; int32 right = 0; int32 other = 0; void go(bool c) { const int32& s = c ? left : right; } };
+int64 main() { return 0; }
+== key_field_in_a_method_nobody_calls
+template<typename T> struct B { T v{}; T& f() { return v; } }; int64 main() { B<int32> b;  return 0; }
+== key_field_behind_this_in_a_called_template
+template<typename T> struct B { T v{}; T& f() { return this->v; } T* g() { return &this->v; } }; int64 main() { B<int32> b; b.f(); b.g(); return 0; }
+== other_field_in_a_called_template
+template<typename T> struct B { T val{}; T& f() { return val; } T* g() { return &val; } }; int64 main() { B<int32> b; b.f(); b.g(); return 0; }
+== copy_of_a_shared_pointer
+void f(std::shared_ptr<int32>& a) { std::shared_ptr<int32> b = a; }
+int64 main() { return 0; }
+== copy_of_a_menu_handle
+void f(menu_t& a) { menu_t b = a; }
+int64 main() { return 0; }
+== member_of_a_constexpr_object
+struct P { float64 n = 0; int32 count = 0; static constexpr int32 LIMIT = 4; }; void f() { constexpr P p{1.0, 2}; constexpr int32 t = p.count; }
+int64 main() { return 0; }
+== member_that_sizeof_does_not_read
+struct P { float64 n = 0; int32 count = 0; static constexpr int32 LIMIT = 4; }; void f(const P& p) { constexpr int32 t = sizeof(p.n); }
+int64 main() { return 0; }
+== member_behind_false_and
+struct P { float64 n = 0; int32 count = 0; static constexpr int32 LIMIT = 4; }; void f(const P& p) { constexpr bool t = false && p.count > 0; }
+int64 main() { return 0; }
+== member_in_a_template_nobody_calls
+struct P { float64 n = 0; int32 count = 0; static constexpr int32 LIMIT = 4; }; template<typename T> void f(const P& p, T k) { constexpr float64 t = p.n; }
+int64 main() { return 0; }
+== constexpr_reference
+constexpr int32 N = 3; constexpr const int32& R = N; void f() { static_assert(R > 0); }
+int64 main() { return 0; }
+== global_reference_to_a_constant
+constexpr int32 N = 3; const int32& r = N; void f() { static_assert(r > 0); }
+int64 main() { return 0; }
+== sizeof_a_reference
+void f(int32& n) { static_assert(sizeof(n) == 4); }
+int64 main() { return 0; }
+== largest_of_two_literals
+void f() { constexpr int32 b = std::max(2, 1); }
+int64 main() { return 0; }
+== size_of_a_local_array
+void f() { int32 a[4]; constexpr int64 b = std::size(a); }
+int64 main() { return 0; }
+== element_of_a_constexpr_array
+void f() { constexpr int32 a[3] = {1, 2, 3}; constexpr int32 b = a[1]; }
+int64 main() { return 0; }
+== constexpr_template_that_takes_a_reference
+struct M { int32 n = 0; }; template<typename T> bool check(T& m, uint64 a) { return false; } template<typename T> constexpr int32 fixed(T x) { return 1; } template<typename T> constexpr int32 taken(const T& x) { return 1; } void f(int32 x) { constexpr int32 k = taken(x); }
+int64 main() { return 0; }
+== constexpr_template_with_a_constant
+struct M { int32 n = 0; }; template<typename T> bool check(T& m, uint64 a) { return false; } template<typename T> constexpr int32 fixed(T x) { return 1; } template<typename T> constexpr int32 taken(const T& x) { return 1; } void f() { const int32 x = 3; constexpr int32 k = fixed(x); }
+int64 main() { return 0; }
+== size_of_an_array_by_reference
+struct M { int32 n = 0; }; template<typename T> bool check(T& m, uint64 a) { return false; } template<typename T> constexpr int32 fixed(T x) { return 1; } template<typename T> constexpr int32 taken(const T& x) { return 1; } template<typename T, int32 N> constexpr int32 count_of(T (&a)[N]) { return N; } void f() { int32 a[4]; constexpr int32 k = count_of(a); }
+int64 main() { return 0; }
+== later_field_behind_this
+class Q { public: std::string str() const { return std::format("{}", this->value_); } private: int32 value_ = 0; };
+int64 main() { return 0; }
+== later_field_in_a_sum
+class Q { public: std::string str() const { return std::format("{}", value_ + 0); } private: int32 value_ = 0; };
+int64 main() { return 0; }
+== later_field_of_another_object
+class Q { public: std::string str(const Q& o) const { return std::format("{}", o.value_); } private: int32 value_ = 0; };
+int64 main() { return 0; }
+== later_field_hidden_by_a_local
+class Q { public: std::string str() const { int32 value_ = 2; return std::format("{}", value_); } private: int32 value_ = 0; };
+int64 main() { return 0; }
+== later_field_to_push_back
+class Q { public: void go() { std::vector<int32> v; v.push_back(value_); } private: int32 value_ = 0; };
+int64 main() { return 0; }
+== later_field_to_max
+class Q { public: int32 str() const { return std::max(value_, 1); } private: int32 value_ = 0; };
+int64 main() { return 0; }
+== later_field_to_a_constant_reference
+template<typename T> void take(const T& x) { } class Q { public: void go() { take(value_); } private: int32 value_ = 0; };
+int64 main() { return 0; }
+== later_field_with_the_name_of_a_global
+int32 value_ = 3; class Q { public: std::string str() const { return std::format("{}", value_); } private: int32 value_ = 0; };
+int64 main() { return 0; }
+== later_field_in_a_method_template
+class Q { public: template<typename T> std::string str(T k) const { return std::format("{}", value_); } private: int32 value_ = 0; }; int64 main() { Q q; q.str(1); return 0; }
+== later_field_in_a_method_of_a_template_nobody_calls
+template<typename T> class Q { public: std::string str() const { return std::format("{}", value_); } private: int32 value_ = 0; }; int64 main() { Q<int32> q; return 0; }
+== earlier_field_in_a_format
+class Q { int32 value_ = 0; public: std::string str() const { return std::format("{}", value_); } };
+int64 main() { return 0; }
+== name_of_a_namespace_in_full
+namespace n { int32 v2 = 1; } using namespace n; void f() { std::string s = std::format("{}", n::v2); }
+int64 main() { return 0; }
+== name_of_the_own_namespace
+namespace n { int32 v2 = 1; void f() { std::string s = std::format("{}", v2); } }
+int64 main() { return 0; }
+== name_of_the_namespace_around
+namespace n { int32 v2 = 1; namespace m { void f() { std::string s = std::format("{}", v2); } } }
+int64 main() { return 0; }
+== name_of_an_unnamed_namespace
+namespace { int32 v2 = 1; } void f() { std::string s = std::format("{}", v2); }
+int64 main() { return 0; }
+== delegate_as_element_with_its_full_name
+class Loop { public: delegate void Task(); std::vector<Loop::Task> t; };
+int64 main() { return 0; }
+== delegate_as_plain_field
+class Loop { public: delegate void Task(); Task t; };
+int64 main() { return 0; }
+== delegate_with_a_twin_in_the_file
+delegate void Task(); struct Loop { delegate void Task(); std::vector<Task> t; };
+int64 main() { return 0; }
+== pointer_to_a_list_of_delegates
+class Loop { public: delegate void Task(); std::vector<Task>* t = nullptr; };
+int64 main() { return 0; }
+== nested_enum_as_element
+struct Loop { enum class Task { a, b }; std::vector<Task> t; std::map<int32, Task> m; };
+int64 main() { return 0; }
+== fields_side_by_side_at_offsets
+struct S { [[offset(0x88)]] uint64 a; [[offset(0x90)]] int32 b; };
+int64 main() { return 0; }
+== field_at_an_earlier_offset
+struct S { [[offset(0x20)]] uint64 a; [[offset(0x10)]] uint64 b; };
+int64 main() { return 0; }
+== bits_at_the_same_offset
+struct S { [[offset(0x10)]] uint32 a : 4; [[offset(0x10)]] uint32 b : 4; };
+int64 main() { return 0; }
+== wide_list_for_join
+int64 main() { auto j = std::join({L"x", L"y"}, L"/"); return j.size(); }
+== vector_for_join_and_own_join_with_a_list
+std::string join(const std::vector<std::string>& v, const std::string& s) { return s; }
+int64 main() { std::string a = std::join(std::vector<std::string>{"x", "y"}, "/"); std::string b = join({"x", "y"}, "/"); return a.size() + b.size(); }
+== texts_make_shared_can_pass_on
+struct T { std::string n; T(const std::string& s) : n(s) {} };
+struct Unused { std::shared_ptr<T> t = std::make_shared<T>("a"); };
+void f(const char* s) { char a[4] = "abc"; bool b = true; auto p = std::make_shared<T>(s); auto q = std::make_shared<T>(a); auto r = std::make_shared<T>(b ? "a" : "bc"); auto u = std::make_unique<T>("a"); }
+int64 main() { return 0; }
+== text_for_a_class_that_shares_itself
+class Folder : public std::enable_shared_from_this<Folder> { std::string n; public: explicit Folder(const std::string& s) : n(s) {} };
+int64 main() { auto p = std::make_shared<Folder>("a"); return 0; }
+== lists_of_whole_variants
+struct A { int32 v; };
+struct B { int32 v; };
+using V = std::variant<A, B>;
+int64 main() { V a = A{1}; std::vector<V> l = {V(A{1}), V(B{2}), a}; l.push_back(B{2}); V m[2] = {A{1}, B{2}}; std::vector<std::optional<int32>> o = {1, std::nullopt}; return l.size(); }
+== lists_of_owners_of_the_same_class
+struct P { int32 k = 0; virtual ~P() {} };
+struct D : P { };
+int64 main() { std::vector<std::shared_ptr<P>> l = {std::make_shared<P>(), nullptr, std::shared_ptr<P>(new D())}; l.push_back(std::make_shared<D>()); std::shared_ptr<P> m[2] = {std::make_shared<D>(), std::make_shared<D>()}; return l.size(); }
+== owner_of_a_derived_class_for_a_function_and_a_passed_lambda
+struct A { int32 k = 0; virtual ~A() {} };
+struct B : A { };
+void take(std::unique_ptr<A> p) { }
+template<typename F> void run(F l) { l(std::make_unique<B>()); }
+int64 main() { take(std::make_unique<B>()); run([](std::unique_ptr<A> p) { }); auto l = [](std::unique_ptr<A> p) { }; l(std::unique_ptr<A>(std::make_unique<B>())); return 0; }
+== space_alias_inside
+namespace game { namespace units { struct unit_t { int32 v; }; int32 count() { return 1; } } }
+namespace app { namespace gu = game::units; void g() { gu::unit_t u; gu::count(); } }
+namespace app { namespace deep { void h() { gu::unit_t u; } } }
+int64 main() { return 0; }
+== space_alias_at_file_level
+namespace game { namespace units { struct unit_t { int32 v; }; int32 count() { return 1; } } }
+namespace gu = game::units;
+void g() { ::gu::unit_t u; gu::count(); }
+int64 main() { return 0; }
+== space_alias_unread
+namespace game { namespace units { struct unit_t { int32 v; }; int32 count() { return 1; } } }
+namespace app { namespace gu = game::units; }
+template<typename T> void h(T x) { app::gu::unit_t u; }
+void g() { if constexpr (false) { app::gu::unit_t u; } }
+int64 main() { return 0; }
+== space_alias_allowed_forms
+namespace game { namespace units { struct unit_t { int32 v; }; int32 count() { return 1; } } }
+namespace app { namespace gu = game::units; }
+void g() { auto u = new app::gu::unit_t(); auto w = static_cast<app::gu::unit_t*>(nullptr); }
+void h() { using app::gu::unit_t; unit_t u; }
+int64 main() { return 0; }
+== sizeof_arrays
+struct S { int64 a; };
+template<typename T> int64 h(T x) { return sizeof(T[]) + sizeof(int32[]); }
+void g() { int64 n = sizeof(int32[3]) + sizeof(int32[2][3]) + sizeof(S[3]); bool b = std::is_array_v<int32[]>; }
+void d() { if constexpr (false) { int64 n = sizeof(int32[]); } }
+int64 main() { return 0; }
+== own_get_with_one_result
+struct R { int64 a; int64 b; };
+R get(int64 x) { R r; return r; }
+std::pair<int64, int64> get(std::string x) { return {1, 1}; }
+void g() { auto [a, b] = get(1); int64 c = a + b; }
+int64 main() { return 0; }
+== own_get_assigned
+(int64, int64) get() { return (1, 2); }
+template<typename T> void h(T x) { auto (a, b) = get(); }
+void g() { int64 a; int64 b; (a, b) = get(); }
+int64 main() { return 0; }
+== own_functions_named_like_the_host
+(int64, int64) min(int64 x, int64 y) { return (x, y); }
+(int64, int64) pow(int64 x, int64 y) { return (x, y); }
+void g() { auto (a, b) = min(1, 2); auto (c, d) = pow(1, 2); int64 e = a + b + c + d; }
+int64 main() { return 0; }
+== template_argument_from_a_delegate_with_a_number
+delegate int64 sum_t(int64 x);
+delegate std::string say_t(int64 x);
+int64 sum(int64 x) { return x; }
+template<typename T> int64 same(T x) { return 1; }
+void g(sum_t d, say_t e, std::string s) { same(d(1)); auto y = d(1); same(y); std::string z = std::format("{}", d(1)); std::max(e(1), s); }
+void h(std::vector<sum_t>& all) { for (auto& d : all) { same(d(1)); } sum_t e = all[0]; same(e(1)); }
+void k(say_t e) { std::string s = e(1); same(s); same<std::string>(e(1)); println(e(1)); auto y = e(1); int64 n = y.size(); }
+int64 main() { return 0; }
+== template_argument_from_a_property_with_a_type
+struct A { int64 num = 1; property int64 prop { get { return num; } set { num = std::max(value, num); } } };
+template<typename T> int64 same(T x) { return 1; }
+void g(A& a) { int64 y = a.prop; same(y); same((int64)a.prop); auto z = a.prop; int64 n = z + 1; std::max(z, 2); }
+int64 main() { return 0; }
+== limits_of_whole_numbers
+void g() { int64 a = std::numeric_limits<int64>::max(); int32 b = std::numeric_limits<int32>::lowest(); uint8 c = std::numeric_limits<uint8>::min(); int64 d = std::numeric_limits<int32>::digits; bool e = std::numeric_limits<float64>::is_specialized; }
+int64 main() { return 0; }
+== members_of_library_types
+void g() { std::vector<int32>::value_type a = 1; std::map<int32, int32>::key_type b = 1; std::string::size_type c = 1; uint64 d = std::string::npos; std::set<int32>::iterator* e = nullptr; }
+int64 main() { return 0; }
+== private_text_given_to_std_to_string
+class A {
+    int64 b = 1;
+    std::string s = "x";
+    bool on = true;
+    float64 f = 1.5;
+public:
+    int64 get() const { return b; }
+};
+void show(const A& a) {
+    std::to_string(a.s);
+}
+
+int64 main() {
+    A a;
+    show(a);
+    return 0;
+}
+== private_text_given_to_println
+class A {
+    int64 b = 1;
+    std::string s = "x";
+    bool on = true;
+    float64 f = 1.5;
+public:
+    int64 get() const { return b; }
+};
+void show(const A& a) {
+    println(a.s);
+}
+
+int64 main() {
+    A a;
+    show(a);
+    return 0;
+}
+== private_text_given_to_std_to_upper
+class A {
+    int64 b = 1;
+    std::string s = "x";
+    bool on = true;
+    float64 f = 1.5;
+public:
+    int64 get() const { return b; }
+};
+void show(const A& a) {
+    std::to_upper(a.s);
+}
+
+int64 main() {
+    A a;
+    show(a);
+    return 0;
+}
+== field_in_a_lambda_that_captures_this
+struct S {
+    float64 state = 0.0;
+    static int64 count() { return 1; }
+    float64 get() const { return state; }
+    void run() { auto f = [this](float64 v) { return state + v; }; f(1.0); }
+};
+
+int64 main() {
+    S s;
+    s.run();
+    return 0;
+}
+== field_in_a_lambda_that_captures_by_reference
+struct S {
+    float64 state = 0.0;
+    static int64 count() { return 1; }
+    float64 get() const { return state; }
+    void run() { auto f = [&](float64 v) { return state + v; }; f(1.0); }
+};
+
+int64 main() {
+    S s;
+    s.run();
+    return 0;
+}
+== field_in_a_lambda_that_captures_by_copy
+struct S {
+    float64 state = 0.0;
+    static int64 count() { return 1; }
+    float64 get() const { return state; }
+    void run() { auto f = [=](float64 v) { return state + v; }; f(1.0); }
+};
+
+int64 main() {
+    S s;
+    s.run();
+    return 0;
+}
+== static_method_called_through_its_class
+struct Base {
+    int64 id() const { return 1; }
+};
+struct N : Base {
+    float64 v = 1.0;
+    float64 sample(float64 x) const { return x; }
+    static float64 zero() { return 0.0; }
+    float64 both() const { return N::sample(1.0) + Base::id(); }
+};
+
+int64 main() {
+    float64 a = N::zero();
+    return 0;
+}
+== address_of_a_method_through_its_class
+struct Base {
+    int64 id() const { return 1; }
+};
+struct N : Base {
+    float64 v = 1.0;
+    float64 sample(float64 x) const { return x; }
+    static float64 zero() { return 0.0; }
+    float64 both() const { return N::sample(1.0) + Base::id(); }
+};
+
+int64 main() {
+    auto p = &N::sample;
+    return 0;
+}
+== sizeof_a_field_through_its_class
+struct Base {
+    int64 id() const { return 1; }
+};
+struct N : Base {
+    float64 v = 1.0;
+    float64 sample(float64 x) const { return x; }
+    static float64 zero() { return 0.0; }
+    float64 both() const { return N::sample(1.0) + Base::id(); }
+};
+
+int64 main() {
+    uint64 a = sizeof(N::v);
+    return 0;
+}
+== property_with_a_set_assigned_in_a_method
+struct H {
+    float64 c = 1.0;
+    property float64 ratio { get { return c; } }
+    property float64 both { get { return c; } set { c = value; } }
+    void r() { both = 1.0; }
+};
+
+int64 main() {
+    H h;
+    h.r();
+    return 0;
+}
+== property_with_a_set_assigned_through_this
+struct H {
+    float64 c = 1.0;
+    property float64 ratio { get { return c; } }
+    property float64 both { get { return c; } set { c = value; } }
+    void r() { this->both = 1.0; }
+};
+
+int64 main() {
+    H h;
+    h.r();
+    return 0;
+}
+== property_with_a_set_added_to
+struct H {
+    float64 c = 1.0;
+    property float64 ratio { get { return c; } }
+    property float64 both { get { return c; } set { c = value; } }
+    void r() { both += 1.0; }
+};
+
+int64 main() {
+    H h;
+    h.r();
+    return 0;
+}
+== undefined_static_field_in_a_method_nobody_calls
+struct I {
+    static int64 n;
+    void m() { n++; }
+};
+
+int64 main() {
+    return 0;
+}
+== undefined_static_field_nobody_uses
+struct I {
+    static int64 n;
+    void m() { }
+};
+
+int64 main() {
+    I i;
+    return 0;
+}
+== inline_static_field_in_a_called_method
+struct I {
+    static inline int64 n = 0;
+    void m() { n++; }
+};
+
+int64 main() {
+    I i;
+    i.m();
+    return 0;
+}
+== number_zero_for_a_layer
+int64 main() {
+    frame_t f = create_default_frame("P", vec2(1.0, 1.0), vec2(2.0, 2.0), 0);
+    return 0;
+}
+== default_layer_for_a_frame
+int64 main() {
+    frame_t f = create_default_frame("P", vec2(1.0, 1.0), vec2(2.0, 2.0), get_default_layer());
+    return 0;
+}
+== arrow_on_an_array_of_objects
+struct Door {
+    int64 id = 0;
+    bool open = false;
+    int64 area() const { return 1; }
+};
+
+int64 main() {
+    Door d[5];
+    bool b = d->open;
+    return 0;
+}
+== field_of_a_row_of_objects
+struct Door {
+    int64 id = 0;
+    bool open = false;
+    int64 area() const { return 1; }
+};
+
+int64 main() {
+    Door d[2][2];
+    int64 b = d[0].id;
+    return 0;
+}
+== field_of_an_object_in_a_table
+struct Door {
+    int64 id = 0;
+    bool open = false;
+    int64 area() const { return 1; }
+};
+
+int64 main() {
+    Door d[2][2];
+    int64 b = d[0][1].id;
+    return 0;
+}
+== arrow_on_an_optional_object
+struct Door {
+    int64 id = 0;
+    bool open = false;
+    int64 area() const { return 1; }
+};
+
+int64 main() {
+    std::optional<Door> o = Door{};
+    int64 a = o->id;
+    return 0;
+}
+== arrow_on_an_optional_text
+struct Door {
+    int64 id = 0;
+    bool open = false;
+    int64 area() const { return 1; }
+};
+
+int64 main() {
+    std::optional<std::string> o = std::string("a");
+    int64 a = o->size();
+    return 0;
+}
+== arrow_on_a_locked_weak_pointer
+struct Door {
+    int64 id = 0;
+    bool open = false;
+    int64 area() const { return 1; }
+};
+
+int64 main() {
+    std::weak_ptr<Door> w;
+    int64 a = w.lock()->id;
+    return 0;
+}
+== size_of_a_temporary_text
+int64 main() {
+    std::vector<std::string> v = {"a", "b"};
+    int64 n = std::string("abc").size();
+    return 0;
+}
+== map_iterator_compared_with_end
+int64 main() {
+    std::map<int64, float64> m;
+    std::vector<std::string> v = {"a"};
+    std::unordered_map<std::string, int64> u;
+    std::set<int64> k;
+    auto it = m.find(1);
+    auto at = v.begin();
+    auto ut = u.find("a");
+    auto kt = k.find(1);
+    if (it == m.end()) return 1;
+    return 0;
+}
+== pair_behind_a_map_iterator_bound_to_names
+int64 main() {
+    std::map<int64, float64> m;
+    std::vector<std::string> v = {"a"};
+    std::unordered_map<std::string, int64> u;
+    std::set<int64> k;
+    auto it = m.find(1);
+    auto at = v.begin();
+    auto ut = u.find("a");
+    auto kt = k.find(1);
+    auto [a, b] = *it;
+    return 0;
+}
+== element_of_a_vector_of_vectors
+struct Canvas {
+    int64 cells[16];
+    std::vector<std::vector<float64>> m;
+    int64 px(int64 x, int64 y) const { return cells[y * 4 + x]; }
+    float64 f(int64 x, int64 y) { return m[x][y]; }
+};
+int64 free_px(int64 x, int64 y) { return x + y; }
+
+int64 main() {
+    Canvas c;
+    c.f(1, 1);
+    return 0;
+}
+== two_indexes_into_an_array
+struct Canvas {
+    int64 cells[16];
+    std::vector<std::vector<float64>> m;
+    int64 px(int64 x, int64 y) const { return cells[y * 4 + x]; }
+    int64 f(int64 x, int64 y) { return cells[x, y]; }
+};
+int64 free_px(int64 x, int64 y) { return x + y; }
+
+int64 main() {
+    Canvas c;
+    c.f(1, 1);
+    return 0;
+}
+== two_indexes_that_give_a_row
+struct Canvas {
+    int64 cells[16];
+    std::vector<std::vector<float64>> m;
+    int64 px(int64 x, int64 y) const { return cells[y * 4 + x]; }
+    std::vector<float64> f(int64 x, int64 y) { return m[x, y]; }
+};
+int64 free_px(int64 x, int64 y) { return x + y; }
+
+int64 main() {
+    Canvas c;
+    c.f(1, 1);
+    return 0;
+}
+== field_behind_two_owners
+struct In {
+    int64 v = 1;
+    int64 twice() const { return v * 2; }
+    void add(int64 n) { v += n; }
+private:
+    int64 own = 2;
+};
+struct Out {
+    In in;
+    std::string name = "a";
+    std::vector<In> many;
+    std::unique_ptr<In> kept;
+    int64 count() const { return 1; }
+};
+
+int64 main() {
+    std::unique_ptr<Out> p = std::make_unique<Out>();
+    int64 a = p->kept->v;
+    return 0;
+}
+== number_added_to_a_text_behind_an_owner
+struct In {
+    int64 v = 1;
+    int64 twice() const { return v * 2; }
+    void add(int64 n) { v += n; }
+private:
+    int64 own = 2;
+};
+struct Out {
+    In in;
+    std::string name = "a";
+    std::vector<In> many;
+    std::unique_ptr<In> kept;
+    int64 count() const { return 1; }
+};
+
+int64 main() {
+    std::unique_ptr<Out> p = std::make_unique<Out>();
+    println(p->name + 1.5);
+    return 0;
+}
+== arrow_on_a_field_that_is_an_object
+struct In {
+    int64 v = 1;
+    int64 twice() const { return v * 2; }
+    void add(int64 n) { v += n; }
+private:
+    int64 own = 2;
+};
+struct Out {
+    In in;
+    std::string name = "a";
+    std::vector<In> many;
+    std::unique_ptr<In> kept;
+    int64 count() const { return 1; }
+};
+
+int64 main() {
+    std::unique_ptr<Out> p = std::make_unique<Out>();
+    int64 a = p->in->v;
+    return 0;
+}
+== difference_of_vectors_as_a_number
+void text(const std::string& s) { }
+void flat(vec2 v) { }
+
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec2 b = vec2(3.0, 4.0);
+    vec3 c = vec3(1.0, 2.0, 3.0);
+    float64 r = a - b;
+    return 0;
+}
+== scaled_difference_of_vectors_as_a_number
+void text(const std::string& s) { }
+void flat(vec2 v) { }
+
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec2 b = vec2(3.0, 4.0);
+    vec3 c = vec3(1.0, 2.0, 3.0);
+    float64 r = (a - b) * 2.0;
+    return 0;
+}
+== scaled_sum_of_vectors
+void text(const std::string& s) { }
+void flat(vec2 v) { }
+
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec2 b = vec2(3.0, 4.0);
+    vec3 c = vec3(1.0, 2.0, 3.0);
+    vec2 r = (a + b) * 0.5;
+    return 0;
+}
+== function_found_through_the_type_of_its_argument
+namespace geo {
+    struct Line { vec2 a; };
+    enum class Side { left, right };
+    float64 cross_of(vec2 u, vec2 v) { return u.x * v.y; }
+    float64 len(const Line& l) { return l.a.x; }
+    int64 twice(int64 n) { return n * 2; }
+    int64 which(Side s) { return 1; }
+    template<typename T> T same(T t) { return t; }
+}
+
+int64 main() {
+    geo::Line l;
+    float64 a = len(l);
+    return 0;
+}
+== function_found_through_an_enumerator
+namespace geo {
+    struct Line { vec2 a; };
+    enum class Side { left, right };
+    float64 cross_of(vec2 u, vec2 v) { return u.x * v.y; }
+    float64 len(const Line& l) { return l.a.x; }
+    int64 twice(int64 n) { return n * 2; }
+    int64 which(Side s) { return 1; }
+    template<typename T> T same(T t) { return t; }
+}
+
+int64 main() {
+    int64 a = which(geo::Side::left);
+    return 0;
+}
+== template_found_through_the_type_of_its_argument
+namespace geo {
+    struct Line { vec2 a; };
+    enum class Side { left, right };
+    float64 cross_of(vec2 u, vec2 v) { return u.x * v.y; }
+    float64 len(const Line& l) { return l.a.x; }
+    int64 twice(int64 n) { return n * 2; }
+    int64 which(Side s) { return 1; }
+    template<typename T> T same(T t) { return t; }
+}
+
+int64 main() {
+    geo::Line l;
+    geo::Line m = same(l);
+    return 0;
+}
+== private_constructor_in_an_own_static_method
+class Note {
+    std::string t;
+    Note(const std::string& a) { t = a; }
+public:
+    static Note make() { return Note("a"); }
+};
+
+int64 main() {
+    Note n = Note::make();
+    return 0;
+}
+== pointer_to_a_class_with_a_private_constructor
+class Note {
+    std::string t;
+    Note(const std::string& a) { t = a; }
+};
+
+int64 main() {
+    Note* n = nullptr;
+    return 0;
+}
+== class_with_only_private_fields
+class Plain {
+    int64 a;
+    int64 b;
+};
+
+int64 main() {
+    Plain p;
+    return 0;
+}
+== owner_of_a_class_that_completes_an_abstract_one
+struct Expr {
+    virtual ~Expr() { }
+    virtual float64 eval() const = 0;
+    virtual std::string text() const = 0;
+};
+struct Sum : Expr {
+    float64 v = 1.0;
+    Sum() { }
+    Sum(float64 a) { v = a; }
+    float64 eval() const override { return v; }
+};
+struct Num : Sum {
+    std::string text() const override { return "n"; }
+};
+
+int64 main() {
+    std::unique_ptr<Expr> e = std::make_unique<Num>();
+    return 0;
+}
+== empty_owner_of_an_abstract_class
+struct Expr {
+    virtual ~Expr() { }
+    virtual float64 eval() const = 0;
+    virtual std::string text() const = 0;
+};
+struct Sum : Expr {
+    float64 v = 1.0;
+    Sum() { }
+    Sum(float64 a) { v = a; }
+    float64 eval() const override { return v; }
+};
+struct Num : Sum {
+    std::string text() const override { return "n"; }
+};
+
+int64 main() {
+    std::unique_ptr<Sum> e;
+    return 0;
+}
+== empty_vector_of_an_abstract_class
+struct Expr {
+    virtual ~Expr() { }
+    virtual float64 eval() const = 0;
+    virtual std::string text() const = 0;
+};
+struct Sum : Expr {
+    float64 v = 1.0;
+    Sum() { }
+    Sum(float64 a) { v = a; }
+    float64 eval() const override { return v; }
+};
+struct Num : Sum {
+    std::string text() const override { return "n"; }
+};
+
+int64 main() {
+    std::vector<Sum> v;
+    return 0;
+}
+== alternative_read_by_its_type
+struct Circle { float64 r = 1.0; };
+struct Square { float64 side = 1.0; };
+struct Hexa { float64 side = 1.0; };
+using Shape = std::variant<Circle, Square>;
+
+int64 main() {
+    Shape s = Circle{1.0};
+    float64 a = std::get<Square>(s).side;
+    return 0;
+}
+== alternative_read_by_its_number
+struct Circle { float64 r = 1.0; };
+struct Square { float64 side = 1.0; };
+struct Hexa { float64 side = 1.0; };
+using Shape = std::variant<Circle, Square>;
+
+int64 main() {
+    Shape s = Circle{1.0};
+    float64 a = std::get<1>(s).side;
+    return 0;
+}
+== other_alternative_assigned_to_a_variant
+struct Circle { float64 r = 1.0; };
+struct Square { float64 side = 1.0; };
+struct Hexa { float64 side = 1.0; };
+using Shape = std::variant<Circle, Square>;
+
+int64 main() {
+    Shape s = Circle{1.0};
+    s = Square{1.0};
+    return 0;
+}
+== last_part_of_a_tuple
+int64 main() {
+    std::tuple<float64, float64, bool> t = std::make_tuple(1.0, 2.0, true);
+    float64 a = std::get<2>(t);
+    return 0;
+}
+== both_results_returned
+(int64, bool) g(int64 a) { return (a, false); }
+(int64, bool) f(int64 a) {
+    return (a, true);
+}
+struct S {
+    (int64, bool) m(int64 a) {
+        return (a, true);
+    }
+};
+
+int64 main() {
+    return 0;
+}
+== comma_in_the_return_of_one_value
+(int64, bool) g(int64 a) { return (a, false); }
+int64 f(int64 a) {
+    return (a, 1);
+}
+struct S {
+    int64 m(int64 a) {
+        return (a, 1);
+    }
+};
+
+int64 main() {
+    return 0;
+}
+== row_of_a_table_for_a_pointer
+int64 sum(const int64* row, int64 n) { return row[0] + n; }
+int64 fill(int64* row) { return 1; }
+int64 all(int64 g[4][4]) { return g[0][0]; }
+int64 flat(int64 g[4]) { return g[0]; }
+struct P { int64 cells[4][4]; };
+
+int64 main() {
+    int64 g[4][4];
+    P p;
+    sum(g[0], 4);
+    return 0;
+}
+== row_of_a_table_in_an_object_for_a_pointer
+int64 sum(const int64* row, int64 n) { return row[0] + n; }
+int64 fill(int64* row) { return 1; }
+int64 all(int64 g[4][4]) { return g[0][0]; }
+int64 flat(int64 g[4]) { return g[0]; }
+struct P { int64 cells[4][4]; };
+
+int64 main() {
+    int64 g[4][4];
+    P p;
+    sum(p.cells[1], 4);
+    return 0;
+}
+== whole_table_for_a_table_parameter
+int64 sum(const int64* row, int64 n) { return row[0] + n; }
+int64 fill(int64* row) { return 1; }
+int64 all(int64 g[4][4]) { return g[0][0]; }
+int64 flat(int64 g[4]) { return g[0]; }
+struct P { int64 cells[4][4]; };
+
+int64 main() {
+    int64 g[4][4];
+    P p;
+    all(g);
+    return 0;
+}
+== owner_made_with_new
+struct S { int64 a = 1; };
+S g;
+std::vector<int64> w;
+
+int64 main() {
+    std::unique_ptr<S> p(new S());
+    return 0;
+}
+== text_from_nullptr
+struct S { int64 a = 1; };
+S g;
+std::vector<int64> w;
+
+int64 main() {
+    std::string s = nullptr;
+    return 0;
+}
+== function_for_a_function_pointer
+using fn_t = float64 (*)(float64, float64);
+delegate float64 op_t(float64 a, float64 b);
+float64 screen(float64 a, float64 b) { return a * b; }
+float64 one(float64 a) { return a; }
+float64 blend(float64 a, float64 (*mode)(float64, float64)) { return mode(a, a); }
+float64 use(float64 a, op_t mode) { return mode(a, a); }
+int64 g = 1;
+
+int64 main() {
+    std::string s = "a";
+    blend(1.0, screen);
+    return 0;
+}
+== address_of_a_function_for_a_function_pointer
+using fn_t = float64 (*)(float64, float64);
+delegate float64 op_t(float64 a, float64 b);
+float64 screen(float64 a, float64 b) { return a * b; }
+float64 one(float64 a) { return a; }
+float64 blend(float64 a, float64 (*mode)(float64, float64)) { return mode(a, a); }
+float64 use(float64 a, op_t mode) { return mode(a, a); }
+int64 g = 1;
+
+int64 main() {
+    std::string s = "a";
+    blend(1.0, &screen);
+    return 0;
+}
+== nullptr_for_a_function_pointer
+using fn_t = float64 (*)(float64, float64);
+delegate float64 op_t(float64 a, float64 b);
+float64 screen(float64 a, float64 b) { return a * b; }
+float64 one(float64 a) { return a; }
+float64 blend(float64 a, float64 (*mode)(float64, float64)) { return mode(a, a); }
+float64 use(float64 a, op_t mode) { return mode(a, a); }
+int64 g = 1;
+
+int64 main() {
+    std::string s = "a";
+    blend(1.0, nullptr);
+    return 0;
+}
+== function_reinterpreted_as_a_number
+void on(int64 a) { }
+int64 num(int64 a) { return a; }
+float64 real(int64 a) { return 1.0; }
+std::string text(int64 a) { return "a"; }
+
+int64 main() {
+    std::string s = "a";
+    int32 small = 1;
+    bool flag = true;
+    int64 h = reinterpret_cast<int64>(on);
+    return 0;
+}
+== address_of_a_function_reinterpreted_as_a_number
+void on(int64 a) { }
+int64 num(int64 a) { return a; }
+float64 real(int64 a) { return 1.0; }
+std::string text(int64 a) { return "a"; }
+
+int64 main() {
+    std::string s = "a";
+    int32 small = 1;
+    bool flag = true;
+    int64 h = reinterpret_cast<int64>(&on);
+    return 0;
+}
+== call_without_a_result_cast_to_a_number
+void on(int64 a) { }
+int64 num(int64 a) { return a; }
+float64 real(int64 a) { return 1.0; }
+std::string text(int64 a) { return "a"; }
+
+int64 main() {
+    std::string s = "a";
+    int32 small = 1;
+    bool flag = true;
+    int64 h = (int64)on(5);
+    return 0;
+}
+== comma_after_the_last_row_of_a_list
+struct Spawn {
+    std::string kind;
+    int64 count = 0;
+};
+struct Two { Spawn a; Spawn b; };
+void take(Spawn a, Spawn b) { }
+int64 one(int64 a) { return a; }
+
+int64 main() {
+    std::vector<Spawn> s = {
+        {"a", 1},
+        {"b", 2},
+    };
+    return 0;
+}
+== two_literals_side_by_side_in_a_list
+struct Spawn {
+    std::string kind;
+    int64 count = 0;
+};
+struct Two { Spawn a; Spawn b; };
+void take(Spawn a, Spawn b) { }
+int64 one(int64 a) { return a; }
+
+int64 main() {
+    std::vector<std::string> s = {"a" "b"};
+    return 0;
+}
+== literals_side_by_side_behind_a_comma
+struct Spawn {
+    std::string kind;
+    int64 count = 0;
+};
+struct Two { Spawn a; Spawn b; };
+void take(Spawn a, Spawn b) { }
+int64 one(int64 a) { return a; }
+
+int64 main() {
+    std::vector<std::string> s = {"a", "b" "c"};
+    return 0;
+}
+== defer_with_a_block
+void leave(const std::string& s) { }
+
+int64 main() {
+    int64 n = 1;
+    defer { leave("a"); }
+    int64 v = 1;
+    return 0;
+}
+== defer_with_one_call
+void leave(const std::string& s) { }
+
+int64 main() {
+    int64 n = 1;
+    defer leave("a");
+    int64 v = 1;
+    return 0;
+}
+== semicolon_after_a_defer_block
+void leave(const std::string& s) { }
+
+int64 main() {
+    int64 n = 1;
+    defer { leave("a"); };
+    int64 v = 1;
+    return 0;
+}
+== not_as_an_operator
+struct S { int64 a = 1; };
+
+int64 main() {
+    int64 n = 1;
+    std::string t = "ab";
+    std::vector<std::string> v = {"a"};
+    if (not n) n = 2;
+    return 0;
+}
+== new_object_that_nobody_keeps
+struct S { int64 a = 1; };
+
+int64 main() {
+    int64 n = 1;
+    std::string t = "ab";
+    std::vector<std::string> v = {"a"};
+    new S();
+    return 0;
+}
+== cast_to_int
+struct S { int64 a = 1; };
+
+int64 main() {
+    int64 n = 1;
+    std::string t = "ab";
+    std::vector<std::string> v = {"a"};
+    n = (int)n;
+    return 0;
+}
+== two_texts_as_labels_of_one_branch
+int64 main() {
+    int64 n = 1;
+    std::string s = "a";
+    switch (s) {
+        case "a": case "b":
+            n = 2;
+            break;
+    }
+    return 0;
+}
+== last_case_of_a_text_without_break
+int64 main() {
+    int64 n = 1;
+    std::string s = "a";
+    switch (s) {
+        case "a": {
+            n = 2;
+        }
+    }
+    return 0;
+}
+== std_minmax_as_constant
+void f() { constexpr auto k = std::minmax(1,2); }
+int64 main() { return 0; }
+== largest_int32_as_constant
+void f() { constexpr auto k = std::numeric_limits<int32>::max(); }
+int64 main() { return 0; }
+== vector_of_owners_from_an_empty_list
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f() { std::vector<std::unique_ptr<int32>> v = {}; }
+int64 main() { return 0; }
+== std_array_of_owners_from_a_list
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f() { std::array<std::unique_ptr<int32>, 2> a = {std::make_unique<int32>(1), std::make_unique<int32>(1)}; }
+int64 main() { return 0; }
+== plain_array_of_owners_from_a_list
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f() { std::unique_ptr<int32> a[2] = {std::make_unique<int32>(1), std::make_unique<int32>(1)}; }
+int64 main() { return 0; }
+== object_with_an_owner_given_to_push_back
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f() { std::vector<H> v; v.push_back(H{std::make_unique<int32>(1), 1}); }
+int64 main() { return 0; }
+== vector_of_three_empty_owners
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f() { std::vector<std::unique_ptr<int32>> v(3); }
+int64 main() { return 0; }
+== pair_with_an_owner_from_a_list
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f() { std::pair<int32, std::unique_ptr<int32>> p = {1, std::make_unique<int32>(1)}; }
+int64 main() { return 0; }
+== pair_with_an_owner_inserted_into_a_map
+struct H { std::unique_ptr<int32> p; int32 n = 0; }; struct D { int32 n = 0; D() { } D(const D& o) = delete; D(D&& o) { } }; struct F { int32 n = 0; F() { } F(const F& o) = delete; }; void f() { std::map<int32, std::unique_ptr<int32>> m; m.insert({1, std::make_unique<int32>(1)}); }
+int64 main() { return 0; }
+== pairs_with_an_owner_that_are_moved
+struct Q { std::pair<int32, std::unique_ptr<int32>> a; }; void g(std::pair<int32, std::unique_ptr<int32>> a) { } void f(std::pair<int32, std::unique_ptr<int32>>& a, Q& q) { std::pair<int32, std::unique_ptr<int32>> b = std::move(a); a = std::move(b); g(std::move(a)); Q r = std::move(q); }
+int64 main() { return 0; }
+== owner_assigned_from_make_unique
+struct S { int64 a = 1; };
+void take(std::unique_ptr<S> p) { }
+
+int64 main() {
+    std::unique_ptr<S> p;
+    std::map<int64, std::unique_ptr<S>> m;
+    p = std::make_unique<S>();
+    return 0;
+}
+== sum_of_unlike_vectors_for_auto
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec3 b = vec3(1.0, 2.0, 3.0);
+    vec4 c = vec4(1.0, 2.0, 3.0, 4.0);
+    mat4 m = mat4_identity();
+    quat q = quat_identity();
+    color k = color(1, 2, 3, 4);
+    auto r = b + a;
+    return 0;
+}
+== matrix_times_vector_for_auto
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec3 b = vec3(1.0, 2.0, 3.0);
+    vec4 c = vec4(1.0, 2.0, 3.0, 4.0);
+    mat4 m = mat4_identity();
+    quat q = quat_identity();
+    color k = color(1, 2, 3, 4);
+    auto r = m * b;
+    return 0;
+}
+== matrix_times_matrix
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec3 b = vec3(1.0, 2.0, 3.0);
+    vec4 c = vec4(1.0, 2.0, 3.0, 4.0);
+    mat4 m = mat4_identity();
+    quat q = quat_identity();
+    color k = color(1, 2, 3, 4);
+    mat4 r = m * m;
+    return 0;
+}
+== point_transformed_by_a_matrix
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec3 b = vec3(1.0, 2.0, 3.0);
+    vec4 c = vec4(1.0, 2.0, 3.0, 4.0);
+    mat4 m = mat4_identity();
+    quat q = quat_identity();
+    color k = color(1, 2, 3, 4);
+    vec3 r = m.transform_point(b);
+    return 0;
+}
+== vector_times_a_number
+int64 main() {
+    vec2 a = vec2(1.0, 2.0);
+    vec3 b = vec3(1.0, 2.0, 3.0);
+    vec4 c = vec4(1.0, 2.0, 3.0, 4.0);
+    mat4 m = mat4_identity();
+    quat q = quat_identity();
+    color k = color(1, 2, 3, 4);
+    vec3 r = b * 2.0;
+    return 0;
+}
+== property_given_to_push_back
+enum class K { a, b };
+struct V { int64 n; };
+struct A { int64 num = 1; std::string txt; V val; bool on = false; float64 part = 0.5;
+    property int64 prop { get { return num; } set { num = value; } } property std::string name { get { return txt; } } property float64 rate { get { return part; } } property V inner { get { return val; } } property bool lit { get { return on; } } };
+delegate std::string say_t(int64 x);
+delegate int64 sum_t(int64 x);
+template<typename T> int64 same(T x) { return 1; }
+template<typename T> int64 kept(const T& x) { return 1; }
+template<typename T> int64 both(T x, T y) { return 1; }
+template<typename T, typename U> int64 two(T x, U y) { return 1; }
+template<typename T> int64 listed(const std::vector<T>& x) { return 1; }
+template<typename... T> int64 all(T... x) { return 1; }
+void plain(int64 x) { }
+void g(A& a, std::vector<int64>& v, say_t d, std::string s) { v.push_back(a.prop); }
+int64 main() { return 0; }
+== property_given_to_std_exchange
+enum class K { a, b };
+struct V { int64 n; };
+struct A { int64 num = 1; std::string txt; V val; bool on = false; float64 part = 0.5;
+    property int64 prop { get { return num; } set { num = value; } } property std::string name { get { return txt; } } property float64 rate { get { return part; } } property V inner { get { return val; } } property bool lit { get { return on; } } };
+delegate std::string say_t(int64 x);
+delegate int64 sum_t(int64 x);
+template<typename T> int64 same(T x) { return 1; }
+template<typename T> int64 kept(const T& x) { return 1; }
+template<typename T> int64 both(T x, T y) { return 1; }
+template<typename T, typename U> int64 two(T x, U y) { return 1; }
+template<typename T> int64 listed(const std::vector<T>& x) { return 1; }
+template<typename... T> int64 all(T... x) { return 1; }
+void plain(int64 x) { }
+void g(A& a, std::vector<int64>& v, say_t d, std::string s) { int64 k = 1; std::exchange(k, a.prop); }
+int64 main() { return 0; }
+== properties_in_a_list_for_a_vector
+enum class K { a, b };
+struct V { int64 n; };
+struct A { int64 num = 1; std::string txt; V val; bool on = false; float64 part = 0.5;
+    property int64 prop { get { return num; } set { num = value; } } property std::string name { get { return txt; } } property float64 rate { get { return part; } } property V inner { get { return val; } } property bool lit { get { return on; } } };
+delegate std::string say_t(int64 x);
+delegate int64 sum_t(int64 x);
+template<typename T> int64 same(T x) { return 1; }
+template<typename T> int64 kept(const T& x) { return 1; }
+template<typename T> int64 both(T x, T y) { return 1; }
+template<typename T, typename U> int64 two(T x, U y) { return 1; }
+template<typename T> int64 listed(const std::vector<T>& x) { return 1; }
+template<typename... T> int64 all(T... x) { return 1; }
+void plain(int64 x) { }
+void g(A& a, std::vector<int64>& v, say_t d, std::string s) { std::vector<int64> w = {a.prop, a.prop}; }
+int64 main() { return 0; }
+== set_value_for_an_optional
+template<typename T> int64 same(T x) { return 1; }
+struct R { int64 m; property int64 p { get { return m; } set { m = value; std::optional<int64> o = value; } } };
+int64 main() { return 0; }
+== field_given_to_a_template_in_a_set
+template<typename T> int64 same(T x) { return 1; }
+struct R { int64 m; property int64 p { get { return m; } set { m = value; same(m); } } };
+int64 main() { return 0; }
+== text_assigned_to_a_variant_with_a_text
+int64 main() {
+    std::variant<int64, std::string> v = 1;
+    v = "a";
+    return 0;
+}
+== lost_classtemplate
+struct W { int32 n = 0; template<typename C> W& then(C c) { c(*this); return *this; } template<typename C> void number(C c) { c(1); } template<typename C> void moved(C&& c) { c(1); } template<typename C> void shown(const C& c) const { c(1); } template<typename C> static void fixed(C c) { c(1); } template<typename C> int32 mapped(C c) { return c(1); } template<typename C, typename D> void two(C c, D d) { c(d); } void plain(int32 a) { } }; template<typename T> struct X { T n{}; template<typename C> void run(C c) { c(n); } }; template<typename F> void each(F f) { f(1); } template<typename F> void on(W& w, F f) { f(w); } delegate void take_t(int32 a); struct Y { void set(take_t t) { t(1); } }; int32 g_low = 0; void f() { int32 low = 0; X<int32> x; x.run([&](auto s) { low += s; }); }
+int64 main() { return 0; }
+== lost_renamed
+struct W { int32 n = 0; template<typename C> W& then(C c) { c(*this); return *this; } template<typename C> void number(C c) { c(1); } template<typename C> void moved(C&& c) { c(1); } template<typename C> void shown(const C& c) const { c(1); } template<typename C> static void fixed(C c) { c(1); } template<typename C> int32 mapped(C c) { return c(1); } template<typename C, typename D> void two(C c, D d) { c(d); } void plain(int32 a) { } }; template<typename T> struct X { T n{}; template<typename C> void run(C c) { c(n); } }; template<typename F> void each(F f) { f(1); } template<typename F> void on(W& w, F f) { f(w); } delegate void take_t(int32 a); struct Y { void set(take_t t) { t(1); } }; int32 g_low = 0; void f() { int32 low = 0; W w; w.number([q = low](auto s) { int32 r = q + s; }); }
+int64 main() { return 0; }
+== lost_own
+struct Z { int32 n = 0; template<typename C> void run(C c) { c(1); } void f() { int32 low = 0; run([&](auto s) { low += s; }); } };
+int64 main() { return 0; }
+== lost_neverread
+struct W { template<typename C> void number(C c) { } }; void f() { int32 low = 0; W w; w.number([&](auto s) { low += s; }); }
+int64 main() { return 0; }
+== lost_unused
+struct W { int32 n = 0; template<typename C> W& then(C c) { c(*this); return *this; } template<typename C> void number(C c) { c(1); } template<typename C> void moved(C&& c) { c(1); } template<typename C> void shown(const C& c) const { c(1); } template<typename C> static void fixed(C c) { c(1); } template<typename C> int32 mapped(C c) { return c(1); } template<typename C, typename D> void two(C c, D d) { c(d); } void plain(int32 a) { } }; template<typename T> struct X { T n{}; template<typename C> void run(C c) { c(n); } }; template<typename F> void each(F f) { f(1); } template<typename F> void on(W& w, F f) { f(w); } delegate void take_t(int32 a); struct Y { void set(take_t t) { t(1); } }; int32 g_low = 0; void f() { int32 low = 0; W w; w.number([&](auto s) { int32 q = s; }); }
+int64 main() { return 0; }
+== size_constexprarray
+constexpr std::array<int32, 3> A = {1, 2, 3}; void f() { constexpr int64 k = A.size(); }
+int64 main() { return 0; }
+== size_staticarray
+struct S { static constexpr std::array<int32, 3> A = {1, 2, 3}; }; void f() { constexpr int64 k = S::A.size(); }
+int64 main() { return 0; }
+== size_view
+constexpr std::string_view A = "ab"; void f() { constexpr int64 k = A.size(); static_assert(A.size() == 2); }
+int64 main() { return 0; }
+== goto_a_label_outside_of_a_switch
+void go(int64 n) { switch (n) { case 1: n = 2; break; case 2: goto done; default: break; } done: ; }
+int64 main() { return 0; }
+== catch_of_std_out_of_range
+void go() { throw std::out_of_range("a"); } int64 f() { try { go(); } catch (const std::out_of_range& e) { return 1; } return 0; }
+int64 main() { return 0; }
+== element_behind_an_iterator_added_to_a_text
+void f() { std::vector<std::string> v = {"a", "b"}; auto it = std::find(v.begin(), v.end(), "b"); println("found " + *it); }
+int64 main() { return 0; }
+== distance_to_a_found_element
+void f() { std::vector<std::string> v = {"a", "b"}; auto it = std::find(v.begin(), v.end(), "b"); int64 at = it - v.begin(); }
+int64 main() { return 0; }
+== const_map_iterator_compared_with_end
+struct S { std::map<int64, float64> m; bool at(int64 i) const { auto it = m.find(i); return it != m.end(); } };
+int64 main() { return 0; }
+== two_indexes_into_a_vector_of_numbers
+void f(std::vector<int64>& v) { int64 a = v[1, 2]; }
+int64 main() { return 0; }
+== lock_guard_returned_as_a_temporary
+mutex m; lock_guard hold() { return lock_guard(m); }
+int64 main() { return 0; }
+== lock_guard_by_reference
+mutex m; void use(lock_guard& g) { } void f() { lock_guard g(m); use(g); }
+int64 main() { return 0; }
+== defer_block_that_sets_a_global
+int64 g = 0; void f() { defer { g = 0; } g = 1; }
+int64 main() { return 0; }
+== bare_template_as_an_unread_reference
+template<typename T> struct Box { T v; }; void f(const Box& b) { }
+int64 main() { return 0; }
+== bare_template_as_an_unread_pointer
+template<typename T> struct Box { T v; }; void f(Box* b) { }
+int64 main() { return 0; }
+== template_argument_from_an_object_of_a_class_template
+template<typename T> struct Box { T v; }; template<typename T> T f(const Box<T>& b) { return b.v; } void g() { Box<int64> b; f(b); }
+int64 main() { return 0; }
+== class_template_arguments_from_its_constructor
+template<typename T> struct Box { T v; Box(T a) : v(a) { } }; void f() { Box b(1); }
+int64 main() { return 0; }
+== own_suffix_behind_a_fraction
+float64 operator""_km(float64 v) { return v * 1000.0; } void f() { float64 a = 1.5_km; }
+int64 main() { return 0; }
+== result_of_a_method_template_bound_to_a_reference
+struct V { float64 x = 0.0; }; struct World { std::map<int64, V> items; template<typename T> T& get_for(int64 id) { return items.at(id); } }; void f() { World w; V& v = w.get_for<V>(1); }
+int64 main() { return 0; }
+== result_of_a_plain_method_bound_to_a_reference
+struct V { float64 x = 0.0; }; template<typename T> class Pool { std::map<int64, T> items; public: T& get_for(int64 id) { return items.at(id); } }; void f() { Pool<V> p; V& v = p.get_for(1); }
+int64 main() { return 0; }
+== checkbox_on_a_sidebar_section
+void f(sidebar_section_t s) { s.create_checkbox("a", true); }
+int64 main() { return 0; }
+== lambda_with_a_written_parameter_for_a_template_method
+struct W { template<typename C> void number(C c) { c(1); } template<typename C> int64 mapped(const C& c) const { return c(2); } };
+struct Hit { int64 id = 0; std::string label; };
+void f() { int64 low = 0; W w; w.number([&low](int64 s) { low += s; }); }
+int64 main() { return 0; }
+== generic_lambda_for_an_own_template_method
+struct Z { template<typename C> void run(C c) { c(1); } void f() { int64 low = 0; this->run([&](auto s) { low += s; }); } };
+int64 main() { return 0; }
+== generic_lambda_for_a_template_method_of_the_same_class
+struct Z { template<typename C> void run(C c) { c(1); } void f(Z& o) { int64 low = 0; o.run([&](auto s) { low += s; }); } };
+int64 main() { return 0; }
+== align_with_a_plain_number
+struct [[align(16)]] S { int64 a; };
+int64 main() { return 0; }
+== offset_and_align_with_plain_numbers
+struct S { [[offset(0x10), align(8)]] int64 a; };
+int64 main() { return 0; }
+== suffix_of_a_plain_function
+int64 _km(int64 a) { return a * 1000; }
+int64 main() { int64 d = 3_km + 2; return d; }
+== generic_lambda_with_an_own_name_inside
+struct Walker { template<typename F> void each(F f) { f(1); f(2); } };
+int64 g_sum = 0;
+int64 main() { Walker w; w.each([&](auto v) { auto inner = [v]() { return v; }; g_sum += inner(); }); return g_sum - 3; }
+== bare_template_in_a_derived_class
+template<typename T> struct Cell { T value; Cell() : value() { } };
+struct Slot : Cell<int64> { int64 sum(const Cell& other) { return value + other.value; } };
+int64 main() { return 0; }
+== bare_template_as_a_local_of_a_derived_class
+template<typename T> struct Cell { T value; Cell() : value() { } };
+struct Slot : Cell<int64> { Cell copy() { Cell c; c.value = value; return c; } };
+int64 main() { return 0; }
+== default_function_that_does_not_fit
+delegate float64 Ease(float64 t);
+float64 back(float64 t, float64 more) { return t * more; }
+struct Track { Ease ease; Track(float64 from, Ease e = back) : ease(e) { } };
+int64 main() { return 0; }
+== bare_template_below_a_derived_class
+template<typename T> struct Cell { T value; Cell() : value() { } };
+struct A : Cell<int64> { };
+struct S : A { int64 f(); struct In { int64 g(const Cell& o) { return o.value; } }; };
+int64 S::f() { Cell c; return c.value; }
+int64 main() { return 0; }
+== unread_defaults_of_plain_functions
+enum class Tone { low, high };
+float64 bend(float64 t) { return t; }
+struct Dot { int64 x = 0; };
+int64 a(int64 n, int32 e = Tone::low) { return n; }
+int64 b(int64 n, float64 e = nullptr) { return n; }
+int64 c(int64 n, Dot* e = bend) { return n; }
+int64 d(int64 n, int32* e = Tone::low) { return n; }
+int64 g(int64 n, Tone e = 5) { return n; }
+int64 main() { return 0; }
+== unread_defaults_of_constructors
+delegate float64 Ease(float64 t);
+float64 back(float64 t, float64 more) { return t * more; }
+struct A { int64 v; A(int64 a, int32 e = "a") : v(a) { } };
+struct B { int64 v; B(int64 a, int32 e = back) : v(a) { } };
+struct C { int64 v; C(int64 a, Ease e = 5) : v(a) { } };
+struct D { int64 v; D(int64 a, int64 k = nope()) : v(a) { } };
+struct F { int64 v; F(int64 a, int64 k = sizeof(nope)) : v(a) { } };
+int64 main() { return 0; }
+== suffix_in_an_unread_default
+int64 f(int64 a, int64 k = 1_km) { return a; }
+int64 main() { return 0; }
+== shared_objects_converted_elsewhere_too
+struct A { int32 k = 0; virtual ~A() { } };
+struct B : A { };
+void f() { std::vector<std::shared_ptr<A>> l = {std::make_shared<B>(), std::make_shared<B>()}; }
+void u() { std::shared_ptr<A> x = std::make_shared<B>(); }
+int64 main() { return 0; }
+== variants_converted_elsewhere_too
+struct A { int32 v; };
+struct B { int32 v; };
+using V = std::variant<A, B>;
+void f() { std::vector<V> l = {A{1}}; }
+void u() { std::vector<V> x; x.push_back(A{1}); }
+int64 main() { return 0; }
+== shared_object_made_from_a_text_elsewhere_too
+struct T { std::string n; T(const std::string& s) : n(s) { } };
+void f() { auto p = std::make_shared<T>("abc"); }
+void u(const std::string& s) { auto p = std::make_shared<T>(s); }
+int64 main() { return 0; }
+== own_function_with_a_reference_beside_one_of_the_host
+void log(int64& counter) { ++counter; }
+int64 main() { int64 lines = 0; log(lines); return lines - 1; }
+== enum_as_the_number_it_is_stored_as_in_a_delegate
+enum Color { Red, Green };
+enum Wide : int64 { Big = 5000000000 };
+delegate int32 Give();
+delegate int64 Give_wide();
+delegate int64 Take(int32 a);
+delegate int64 Look(const int32& a);
+Color pick() { return Green; }
+Wide wide() { return Big; }
+int64 weigh(Color c) { return c; }
+int64 look(const Color& c) { return c; }
+int64 main() {
+    Give a = pick;
+    Give b = []() { return Red; };
+    Give_wide c = wide;
+    Take d = weigh;
+    Look e = look;
+    std::vector<Give> all;
+    all.push_back(pick);
+    return a() + b() + d(1);
+}
+== nullptr_from_a_lambda_for_a_pointer
+struct Base { int64 v = 0; };
+delegate int64* Get();
+delegate Base* Make();
+int64 main() {
+    Get g = []() { return nullptr; };
+    Make m = []() { return nullptr; };
+    return g() == nullptr && m() == nullptr ? 0 : 1;
+}
+== switch_over_a_class_that_compares
+struct Key { int64 a = 0; bool operator==(const Key& o) const { return a == o.a; } };
+struct Free { int64 a = 0; };
+bool operator==(const Free& x, const Free& y) { return x.a == y.a; }
+int64 main() {
+    Key key; Free other;
+    switch (key) { default: break; }
+    switch (other) { }
+    return 0;
+}
+== own_function_with_a_const_reference_beside_one_of_the_host
+int64 abs(const int64& value) { return value < 0 ? -value : value; }
+int64 main() { int64 n = -3; return abs(n) - 3; }
+== own_methods_never_defined_beside_fields_of_the_same_name
+struct Api { int64 send(int64 v); };
+struct Table { int64 (*send)(int64) = nullptr; };
+int64 same(int64 v) { return v; }
+int64 main() { Table t; t.send = same; return t.send(0); }
+== choice_between_two_classes_for_a_reference
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 v = 0; };
+struct Other { int64 v = 0; };
+int64 kind_of(Base& b) { return b.kind(); }
+int64 main() {
+    bool flag = true; Base base; Kid1 k1; Kid2 k2; Lone lone; Other other;
+    Base& a = flag ? k1 : k2;
+    Base& b = flag ? k1 : (flag ? k2 : base);
+    const Lone& c = flag ? lone : other;
+    auto pick = [&](bool f) -> Base& { return f ? k1 : k2; };
+    return a.kind() + b.kind() + c.v + kind_of(flag ? k1 : k2) + pick(flag).kind() - 4;
+}
+== last_of_a_list_as_the_returned_reference
+int64 g_a = 0;
+int64 g_n = 0;
+int64& last() { return (g_a, g_n); }
+int64 main() { return last(); }
+== arms_of_a_choice_bound_to_a_reference
+struct Base { int64 b = 0; virtual int64 kind() { return 0; } };
+struct Kid1 : Base { int64 kind() override { return 1; } };
+struct Kid2 : Base { int64 kind() override { return 2; } };
+struct Lone { int64 amount = 0; };
+struct Mute { int64 a = 0; Mute(Base& b) : a(b.b) { } };
+struct Heir : Mute { Mute held; Heir(bool f, Kid1& x, Kid2& y) : Mute(f ? x : y), held(f ? x : y) { } };
+int64 g_total = 0;
+Lone g_lone;
+const int64& give(bool f) { return f ? g_total : g_lone; }
+int64 text_of(const std::string& s) { return s.size(); }
+int64 see(const int64& k) { return k; }
+int64 by_count(Base& b) { return b.b; }
+int64 by_count(Base& b, int64 k) { return b.b + k; }
+int64 main() {
+    bool flag = true; int64 n = 0; Kid1 k1; Kid2 k2; Base base; Lone lone; std::string str = "s"; Heir heir(flag, k1, k2);
+    std::vector<int64> vec; std::vector<int32> vec32; Kid1* pk1 = &k1; Base* pb = &base; int64* pn = &n; void* pv = &n;
+    std::shared_ptr<Kid1> sk = std::make_shared<Kid1>(); std::shared_ptr<Base> sb = std::make_shared<Base>();
+    std::string& a = flag ? str : lone;
+    const std::vector<int64>& b = flag ? vec : vec32;
+    std::shared_ptr<Base>& c = flag ? sk : sb;
+    Base*& d = flag ? pk1 : pb;
+    auto& e = flag ? pk1 : pb;
+    void*& f = flag ? pv : pb;
+    int64& g = flag ? n : lone;
+    Base&& h = flag ? k1 : k2;
+    Base& i(flag ? k1 : k2);
+    auto& j = flag ? k1 : k2;
+    n = text_of(flag ? str : lone) + see(flag ? n : pn) + by_count(flag ? k1 : k2);
+    return give(flag);
+}
+== references_to_what_an_expression_names
+struct Reg { int64 total = 0; int64& operator*() { return total; } int64& operator+(int64 k) { return total; } };
+int64 g_a = 0;
+int64 g_n = 0;
+Reg g_reg;
+int64& assigned() { return (g_a = g_n); }
+int64& stepped() { return ++g_n; }
+int64& added() { return (g_n += 1); }
+int64& behind() { return *g_reg; }
+int64& shifted() { return g_reg + 1; }
+int64 inc(int64& k) { k += 1; return k; }
+int64 main() {
+    int64& a = (g_a, g_n); int64& b = (g_a = g_n); auto& c = ++g_n; int64* d = &(g_a, g_n);
+    return inc((g_a, g_n)) + assigned() + stepped() + added() + behind() + shifted();
+}
+== switch_over_a_class_with_other_operators
+struct Order { int64 a = 0; auto operator<=>(const Order& o) const = default; };
+struct Mixed { int64 a = 0; };
+bool operator==(const Mixed& x, int64 y) { return x.a == y; }
+struct Heir : Mixed { int64 c = 0; };
+struct Closed { private: bool operator==(const Closed& o) const { return true; } };
+struct Plain { int64 a = 0; };
+namespace N { bool operator==(const Plain& x, const Plain& y) { return x.a == y.a; } }
+int64 main() {
+    Order order; Mixed mixed; Heir heir; Closed closed; Plain plain;
+    switch (order) { default: break; }
+    switch (mixed) { default: break; }
+    switch (heir) { default: break; }
+    switch (closed) { default: break; }
+    switch (plain) { default: break; }
+    return 0;
+}
+== two_vectors_of_one_type_as_arms
+std::vector<int64> pick(bool f, const std::vector<int64>& x, const std::vector<int64>& y) { auto copy = f ? x : y; return copy; }
+int64 main() { std::vector<int64> a; std::vector<int64> b; (true ? a : b).push_back(1); return pick(true, a, b).size() - 1; }
+== own_text_by_value
+std::string to_string(std::pair<int64, int64> p) { return "pair"; }
+int64 main() {
+    std::pair<int64, int64> p{1, 2};
+    std::string s = std::format("{}", p);
+    return s.empty() ? 1 : 0;
+}
+== own_text_defined_later
+int64 main() {
+    std::pair<int64, int64> p{1, 2};
+    std::string s = std::format("{}", p);
+    return s.empty() ? 1 : 0;
+}
+std::string to_string(const std::pair<int64, int64>& p) { return "pair"; }
+== own_text_in_an_unnamed_namespace
+namespace { std::string to_string(const std::pair<int64, int64>& p) { return "pair"; } }
+int64 main() {
+    std::pair<int64, int64> p{1, 2};
+    std::string s = std::format("{}", p);
+    return s.empty() ? 1 : 0;
+}
+== own_text_brought_by_using
+namespace text { std::string to_string(const std::pair<int64, int64>& p) { return "pair"; } }
+using text::to_string;
+int64 main() {
+    std::pair<int64, int64> p{1, 2};
+    std::string s = std::format("{}", p);
+    return s.empty() ? 1 : 0;
+}
+== own_text_of_own_classes
+struct Point { int64 x = 0; int64 y = 0; };
+std::string to_string(const Point& p) { return std::to_string(p.x); }
+std::string to_string(const std::optional<Point>& o) { return o.has_value() ? to_string(*o) : "none"; }
+std::string to_string(const std::pair<Point, Point>& p) { return to_string(p.first) + to_string(p.second); }
+int64 main() {
+    std::optional<Point> o;
+    std::pair<Point, Point> line;
+    std::string s = std::format("{} {} {}", o, line, line.first);
+    return s.empty() ? 1 : 0;
+}
+== own_text_of_an_optional
+std::string to_string(const std::optional<int64>& o) { return o.has_value() ? "some" : "none"; }
+std::optional<int64> find(int64 key) { if (key > 0) return key; return std::nullopt; }
+struct Cache { std::optional<int64> last; };
+int64 main() {
+    Cache c;
+    std::string s = std::format("{} {} {:>6}", c.last, find(1), c.last);
+    return s.empty() ? 1 : 0;
+}
+== own_text_inside_a_template
+std::string to_string(const std::pair<int64, int64>& p) { return "pair"; }
+template<typename T> std::string show(const T& value) { return std::format("<{}>", value); }
+int64 main() {
+    std::pair<int64, int64> p{1, 2};
+    auto print = [](const std::pair<int64, int64>& q) { return std::format("{}", q); };
+    return show(p).empty() || print(p).empty() ? 1 : 0;
+}
+== static_field_beside_a_global_in_a_friend_global
+float64 base = 2.0;
+struct B { static constexpr uint64 base = 10; friend uint64 rest(const B& b, uint64 n) { return n % base; } };
+int64 main() { B b; return rest(b, 20); }
+== static_field_beside_a_global_in_a_friend_operator
+float64 base = 2.0;
+class B { static constexpr uint64 base = 10; uint64 n = 20; public: friend B operator+(B a, const B& b) { a.n = (a.n + b.n) % base; return a; } };
+int64 main() { B a, b; B c = a + b; return 0; }
+== own_to_string_for_std_format
+std::string to_string(const std::pair<int64, int64>& p) { return std::format("{}:{}", p.first, p.second); }
+int64 main() { std::pair<int64, int64> p{1, 2}; std::string s = std::format("{}", p); return s.size() - 3; }
+== nearest_in_a_namespace
+float32 near_z = 1.0f;
+namespace cam {
+    float64 near_z = 0.5;
+    float64 depth(float64 far_z) { return std::max(near_z, far_z); }
+}
+int64 main() { return cam::depth(2.0) > 1.5 && near_z > 0.5f ? 0 : 1; }
+== nearest_in_a_union
+float32 lo = 1.0f;
+union Range {
+    float64 lo;
+    float64 raw;
+    float64 widest(float64 hi) { return std::max(lo, hi); }
+};
+int64 main() { Range r; r.lo = 2.0; return r.widest(1.0) > 1.5 && lo > 0.5f ? 0 : 1; }
+== nearest_in_a_final_struct
+float32 lo = 1.0f;
+struct Range final {
+    float64 lo = 2.0;
+    float64 widest(float64 hi) { return std::max(lo, hi); }
+};
+int64 main() { Range r; return r.widest(1.0) > 1.5 && lo > 0.5f ? 0 : 1; }
+== nearest_in_a_condition
+float32 pick(float32 a, float64 b) {
+    while (float64 a = b) { return static_cast<float32>(std::max(a, b)); }
+    return a;
+}
+int64 main() { return pick(1.0f, 2.0) > 1.5f ? 0 : 1; }
+== nearest_in_a_binding
+int64 main() {
+    float32 a = 1.0f;
+    float64 b = 2.0;
+    std::pair<float64, float64> p{3.0, 4.0};
+    auto [c, d] = p;
+    float64 r = 0.0;
+    if (c > 0.0) {
+        auto [a, e] = p;
+        r = std::max(a, b) + e;
+    }
+    return r > 6.5 && a > 0.5f && d > 0.0 ? 0 : 1;
+}
+== own_suffix_of_letters
+struct Label { std::string text; };
+std::string operator""_s(uint64 n) { return std::to_string(n); }
+std::string operator""_hex(uint64 n) { return std::format("{:x}", n); }
+struct Tag {
+    std::string name = 12_s;
+    static std::string unit() {
+        return 3_s;
+    }
+};
+const std::string version = 0x10_hex;
+int64 main() {
+    static std::string cached = 42_s;
+    Tag t;
+    return static_cast<int64>(t.name.size() + Tag::unit().size() + version.size() + cached.size()) - 7;
+}
+== own_suffix_of_a_digit
+std::string operator""_5(uint64 n) { return std::to_string(n); }
+int64 main() {
+    std::string a = 7_5;
+    return 0;
+}
+== code_in_a_raw_string
+int64 help(std::string& out) {
+    out = R"(usage:
+    return "ok";
+    int64 count = "three";
+    std::string name = 5;
+)";
+    return 0;
+}
+std::string script() {
+    std::string lua = R"(
+function size()
+    return 42;
+end
+)";
+    return lua;
+}
+int64 main() { std::string s; return help(s) + (script().size() > 0 ? 0 : 1); }
+== nested_struct_with_the_name_of_two_bases
+struct Named { int64 id = 1; };
+struct Counted { int64 id = 3; };
+struct Item : Named, Counted {
+    struct Key {
+        int64 id = 6;
+        int64 read() { return id; }
+    };
+    int64 keyed() { Key k; return k.read(); }
+};
+int64 main() { Item i; return i.keyed() - 6; }
+== nested_aligned_struct_with_the_name_of_two_bases
+struct Named { int64 id = 1; };
+struct Counted { int64 id = 3; };
+struct Item : Named, Counted {
+    struct alignas(16) Key { int64 id = 6; int64 read() { return id; } };
+};
+int64 main() { return 0; }
+== local_of_a_nested_type_hides_a_global
+float64 copy = 1.0;
+const int32 low = 1;
+#define ENTRY Table<int64, int32>::Entry
+template<typename K, typename V> struct Table { struct Entry { K key; V value; }; using part = Entry; Entry one; Entry* two = nullptr; Entry& ref() { return one; } };
+namespace n { template<typename A> struct Box { A value; }; struct Plain { int64 value = 1; struct Deep { int64 value = 1; }; }; }
+struct Mix { int64 value = 1; };
+union Uni { int64 value; };
+enum class Kind { a };
+void go() { Table<std::string, int32> t; Table<std::string, int32>::Entry copy = t.one; copy.value; }
+int64 main() { return 0; }
+== local_of_a_nested_type_in_a_template
+float64 copy = 1.0;
+const int32 low = 1;
+#define ENTRY Table<int64, int32>::Entry
+template<typename K, typename V> struct Table { struct Entry { K key; V value; }; using part = Entry; Entry one; Entry* two = nullptr; Entry& ref() { return one; } };
+namespace n { template<typename A> struct Box { A value; }; struct Plain { int64 value = 1; struct Deep { int64 value = 1; }; }; }
+struct Mix { int64 value = 1; };
+union Uni { int64 value; };
+enum class Kind { a };
+template<typename Q> void go(Q q) { Table<std::string, int32>::Entry copy; copy.value; }
+void use() { go(1); }
+int64 main() { return 0; }
+== aligned_local_hides_a_global
+float64 copy = 1.0;
+const int32 low = 1;
+#define ENTRY Table<int64, int32>::Entry
+template<typename K, typename V> struct Table { struct Entry { K key; V value; }; using part = Entry; Entry one; Entry* two = nullptr; Entry& ref() { return one; } };
+namespace n { template<typename A> struct Box { A value; }; struct Plain { int64 value = 1; struct Deep { int64 value = 1; }; }; }
+struct Mix { int64 value = 1; };
+union Uni { int64 value; };
+enum class Kind { a };
+void go() { alignas(16) Mix copy; copy.value; }
+int64 main() { return 0; }
+== local_of_an_imported_type_hides_a_global
+struct Item { int64 only = 1; int64 step(int64 a) { return a; } int64 length(int64 a, int64 b) { return a; } int64 size(int64 a) { return a; } };
+struct Other { int64 id = 1; int64 step() { return 1; } };
+template<typename K, typename V> struct Table { using part = Item; using num = int64; struct Entry : Item { K key; V value; }; Item one; };
+namespace n { using Part = Item; using Num = int64; Item made() { return Item{}; } template<typename A> struct Box { using part = A; }; }
+void take(int64 a) { }
+void give(Item a) { }
+int64 copy = 1;
+void go() { using n::Part; Part copy; copy.step(1); copy.only; give(copy); }
+int64 main() { return 0; }
+== field_that_holds_a_function_named_like_a_method
+struct Api { int64 send(int64 v); int64 close(int64 code); };
+struct Table { int64 (*send)(int64) = nullptr; int64 (*close)(int64) = nullptr; };
+int64 same(int64 v) { return v; }
+int64 main() { Table t; t.send = same; t.close = same; return t.send(0) + t.close(0); }
+== field_behind_an_arrow_named_like_a_method
+struct Api { int64 send(int64 v); };
+struct Table { int64 (*send)(int64); };
+int64 same(int64 v) { return v; }
+int64 main() { Table t; t.send = same; Table* p = &t; return p->send(0); }
+== object_field_that_is_called_like_a_method
+struct Callback { int64 operator()(int64 v) const { return v; } };
+struct Api { int64 emit(int64 v); };
+struct Bus { Callback* slot; Callback& emit; Bus(Callback& c) : slot(&c), emit(c) {} };
+int64 main() { Callback c; Bus b(c); return b.emit(0); }
+== two_function_fields_named_like_methods
+struct Api { int64 fetch(int64 id); int64 store(int64 id); };
+struct Hooks { int64 (*fetch)(int64) = nullptr, (*store)(int64) = nullptr; };
+int64 same(int64 v) { return v; }
+int64 main() { Hooks h; h.fetch = same; h.store = same; return h.fetch(0) + h.store(0); }
+== template_that_calls_a_field_named_like_a_method
+struct Api { int64 send(int64 v); };
+int64 same(int64 v) { return v; }
+template<typename T> int64 use(T& t) { return t.send(0); }
+struct Table { int64 (*send)(int64) = nullptr; };
+int64 main() { Table t; t.send = same; return use(t); }

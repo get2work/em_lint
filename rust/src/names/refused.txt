@@ -23,8 +23,10 @@ anchor_or
 any_key_down
 any_value
 approx_eq
+argument_error
 as_bytes
 assert
+assignable_from
 assume_aligned
 async
 at_quick_exit
@@ -58,6 +60,7 @@ basic_ostream
 basic_string
 basic_string_view
 bernoulli_distribution
+bidirectional_iterator
 binary_function
 binary_semaphore
 bind
@@ -101,6 +104,7 @@ clz
 clz_i32
 cmatch
 cmp_equal
+cmp_equal_to
 cmp_greater
 cmp_greater_equal
 cmp_less
@@ -120,18 +124,25 @@ cond_var
 condition_variable
 condition_variable_any
 confine_cursor
+conjunction_v
+const_iterator
+constructible_from
 contains
 contains_key
+contiguous_iterator
 copy_backward
 copy_file
 copy_from_clipboard
 copy_if
 copy_n
+copy_to
 copy_to_clipboard
+copyable
 copyable_function
 coroutine_handle
 cosf
 count
+count_of
 counting_semaphore
 countl_one
 countl_zero
@@ -188,6 +199,7 @@ diff_us
 difftime
 disable_cursor
 discrete_distribution
+disjunction_v
 div
 divides
 dropdown_t
@@ -197,6 +209,7 @@ dynamic_extent
 ease_in
 ease_in_out
 ease_out
+elements_of
 empty
 endian
 endl
@@ -205,6 +218,8 @@ enumerate
 equal
 equal_range
 equal_to
+equality_comparable_with
+equivalence_relation
 erase
 erase_if
 erf
@@ -303,6 +318,7 @@ fill_n
 find_end
 find_first_of
 find_if_not
+find_last_of
 find_window
 fixed
 flat_map
@@ -325,9 +341,11 @@ format_
 format_to
 format_to_n
 formats
+formattable
 formatted_size
 formta
 forrmat
+forward_iterator
 forward_like
 forward_list
 fpclassify
@@ -343,6 +361,7 @@ from_chars
 from_range
 from_ymd
 from_ymdhms
+front_insert_iterator
 front_inserter
 fseek
 fstream
@@ -392,6 +411,8 @@ gui_active
 hardware_destructive_interference_size
 hardware_threads
 has_single_bit
+has_unique_object_representations_v
+has_virtual_destructor_v
 hash_sha256
 heap_count
 hex
@@ -411,6 +432,8 @@ ilogb
 in_range
 includes
 inclusive_scan
+index_of
+indirect_strict_weak_order
 indirectly_readable
 inline_button_t
 inline_text_input_t
@@ -418,6 +441,8 @@ inner_product
 inout_ptr
 inplace_merge
 inplace_vector
+input_iterator
+input_or_output_iterator
 insert_bits
 insert_iterator
 inserter
@@ -429,14 +454,19 @@ invoke_r
 invoke_result
 invoke_result_t
 io_errc
+io_error
 iostream
 iota
 iota_view
 is_abstract
 is_aggregate
+is_assignable_v
+is_copy_assignable_v
 is_dark_theme
 is_empty
+is_empty_v
 is_final
+is_final_v
 is_finite
 is_foreground_window
 is_heap
@@ -444,10 +474,18 @@ is_heap_until
 is_hovered
 is_inf
 is_invocable
+is_invocable_r_v
 is_invocable_v
 is_leap
+is_move_assignable_v
 is_nan
+is_nothrow_constructible_v
+is_nothrow_copy_constructible_v
+is_nothrow_default_constructible_v
+is_nothrow_invocable_v
+is_nothrow_move_assignable_v
 is_nothrow_move_constructible_v
+is_nothrow_swappable_v
 is_partitioned
 is_permutation
 is_pod
@@ -455,8 +493,12 @@ is_polymorphic
 is_pow2
 is_scalar_v
 is_scoped_enum
+is_scoped_enum_v
 is_sorted
 is_sorted_until
+is_standard_layout_v
+is_swappable_v
+is_swappable_with_v
 is_window_active
 isnormal
 iso_format
@@ -464,6 +506,7 @@ iso_format_local
 iso_parse
 istream
 istream_iterator
+istreambuf_iterator
 istringstream
 iter_move
 iter_swap
@@ -486,6 +529,7 @@ keybind_t
 keys_down_count
 label_t
 labs
+last_index_of
 last_sender_addr
 latch
 launch
@@ -573,6 +617,7 @@ minute
 minutes
 mismatch
 missing
+missing_error
 mktime
 modf
 module_info_t
@@ -587,6 +632,7 @@ mouse_move_relative
 mouse_movement_received
 mouse_right_click
 mouse_scroll
+movable
 move_
 move_backward
 move_if_noexcept
@@ -648,6 +694,7 @@ numbers::sqrt3_v
 numbers::tau
 numbers::tau_v
 numpunct
+observable
 oct
 ofstream
 once_flag
@@ -657,11 +704,13 @@ ostream
 ostream_iterator
 ostringstream
 osyncstream
+out_of_bounds
 out_ptr
 packaged_task
 parity
 parity_i32
 parse
+partial_order
 partial_sort
 partial_sort_copy
 partial_sum
@@ -671,6 +720,7 @@ partition_point
 path
 perf_frequency
 perf_time
+permutable
 perror
 piecewise_construct
 plus
@@ -690,6 +740,7 @@ prev_pow2
 print
 print_console
 print_error
+printable
 printf
 println
 println_error
@@ -714,6 +765,7 @@ quoted
 rad_to_deg
 rand
 rand_int
+random_access_iterator
 random_bool
 random_device
 random_double
@@ -734,11 +786,14 @@ ref
 ref_process
 reference_wrapper
 regex
+regex_iterator
 regex_match
 regex_replace
 regex_search
+regex_token_iterator
 register_routine
 regular
+relation
 remainder
 remap
 remove
@@ -788,6 +843,7 @@ send_key
 send_mouse_input
 send_text
 send_to
+sentinel_for
 set_bit
 set_budget
 set_dark_theme
@@ -863,6 +919,8 @@ simd_sum_f64
 simd_sum_i64
 simd_xor
 sinf
+size_of
+sized_sentinel_for
 sleep_for
 sleep_ms
 sleep_until
@@ -875,6 +933,7 @@ smoothstep
 snprintf
 sor
 sort_heap
+sortable
 sotr
 sound_inst_t
 sound_t
@@ -890,6 +949,7 @@ sqrtf
 sqrts
 srand
 sregex_iterator
+sregex_token_iterator
 sscanf
 ssize
 sstream
@@ -911,6 +971,7 @@ strcpy
 strcspn
 strerror
 strftime
+strict_weak_order
 strign
 strin
 string2
@@ -924,6 +985,7 @@ strmalloc
 strncat
 strncmp
 strncpy
+strong_order
 strpbrk
 strrchr
 strspn
@@ -936,9 +998,12 @@ strtoll
 strtoul
 strtoull
 sub_sat
+sum_of
 suspend_always
 suspend_never
 swap_ranges
+swappable
+swappable_with
 syncbuf
 system
 system_clock
@@ -975,6 +1040,7 @@ to_underlying
 toast_kind
 toggle_bit
 total_
+totally_ordered_with
 towlower
 towupper
 transform_exclusive_scan
@@ -1046,6 +1112,8 @@ wcscmp
 wcscpy
 wcslen
 wcsncpy
+weak_order
+weakly_incrementable
 widget_attr
 widget_t
 win_key_down

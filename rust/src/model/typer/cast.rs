@@ -107,6 +107,7 @@ impl Typer {
     fn reinterpret_cast(&mut self, from: &Value, source: QTy, to: QTy) -> Answer<()> {
         let proven = is_plain(from);
         match (self.types.kind(source.id), self.types.kind(to.id)) {
+            (TyKind::Void, TyKind::Number(_)) if from.shape == super::Shape::Call => Answer::No,
             (TyKind::Number(own), TyKind::Number(wanted)) => {
                 sure(is_stored(from) || own.is_float() && !wanted.is_float() && self.is_negative_literal(from))
             }

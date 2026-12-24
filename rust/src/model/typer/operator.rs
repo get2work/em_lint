@@ -3,8 +3,8 @@ use super::convert::common_number;
 use super::{Answer, Call, Choice, Init, Place, Shape, Typer, Use, Value};
 use crate::model::library::Chosen;
 use crate::model::problem::{Kind, Parts, Problem};
-use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found, Live, ScopeKind};
-use crate::model::syntax::{Arm, Constant, ExprId, ExprKind, Literal, TypeNodeId};
+use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found, Init as Written, Live, ScopeKind};
+use crate::model::syntax::{Arm, Constant, ExprId, ExprKind, Literal, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, Number, Overloads, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -187,7 +187,26 @@ impl Typer {
 
     fn binary_outcome(&mut self, op: Op, left: &Value, right: &Value) -> Outcome {
         let outcome = self.model_outcome(op, left, right);
-        self.settled(outcome, op, left, Some(right))
+        let outcome = self.settled(outcome, op, left, Some(right));
+        let is_unknown = outcome == Outcome::Unknown || matches!(outcome, Outcome::Yes(ty) if ty.is_unknown());
+        if is_unknown && self.gives_number(op, left, right) && !self.may_be_declared(op, left, Some(right)) {
+            return Outcome::Yes(QTy::INT32);
+        }
+        outcome
+    }
+
+    /// `vec3 + vec2` is an `int32` for the compiler, and so is `mat4 * vec3`.
+    fn gives_number(&self, op: Op, left: &Value, right: &Value) -> bool {
+        const VECTORS: [&str; 3] = ["vec2", "vec3", "vec4"];
+        let kind = |value: &Value| VECTORS.iter().position(|name| self.is_of(value.ty, name));
+        match op {
+            Op::Plus | Op::Minus => kind(left).zip(kind(right)).is_some_and(|(a, b)| a != b),
+            Op::Star => {
+                self.is_of(left.ty, "mat4") && matches!(kind(right), Some(1 | 2))
+                    || self.is_of(left.ty, "quat") && kind(right) == Some(1)
+            }
+            _ => false,
+        }
     }
 
     fn settled(&mut self, outcome: Outcome, op: Op, left: &Value, right: Option<&Value>) -> Outcome {
@@ -202,6 +221,14 @@ impl Typer {
         {
             return outcome;
         }
+        if self.may_be_declared(op, left, right) {
+            Outcome::Unknown
+        } else {
+            Outcome::No
+        }
+    }
+
+    fn may_be_declared(&mut self, op: Op, left: &Value, right: Option<&Value>) -> bool {
         let other = right.map(|right| right.ty);
         let by_script = [op, Op::Equal, Op::Spaceship]
             .iter()
@@ -211,11 +238,7 @@ impl Typer {
                 && (!matches!(self.converted_operand(value), Converted::Nothing) || self.converts_to_class(value.ty))
         });
         let can_grow = self.program.extent == Extent::Part;
-        if can_grow || by_script || converts || self.has_far_operator(op, [Some(left.ty), other]) {
-            Outcome::Unknown
-        } else {
-            Outcome::No
-        }
+        can_grow || by_script || converts || self.has_far_operator(op, [Some(left.ty), other])
     }
 
     fn converts_to_class(&mut self, ty: QTy) -> bool {
@@ -227,7 +250,7 @@ impl Typer {
     }
 
     /// Declared in a namespace for one of these types. Which places see it is not decided here.
-    fn has_far_operator(&mut self, op: Op, operands: [Option<QTy>; 2]) -> bool {
+    pub(super) fn has_far_operator(&mut self, op: Op, operands: [Option<QTy>; 2]) -> bool {
         let decls = self.free_operator_decls(Symbol::operator(op)).to_vec();
         let far = |decl: &DeclId| self.program.scope_of(self.program.decl(*decl).scope).kind != ScopeKind::File;
         let decls: Vec<DeclId> = decls.into_iter().filter(far).collect();
@@ -698,6 +721,9 @@ impl Typer {
         let operand = self.value(value, Use { written, address: op == Op::Amp, ..Use::default() });
         let at = self.start(value);
         if op == Op::Amp {
+            if self.refuse_arms(value) {
+                return Value::UNKNOWN;
+            }
             self.need_named_instance(value, &operand);
             if operand.shape == Shape::Literal && self.number_of(operand.ty).is_some() {
                 let parts = Parts { types: [Some(operand.ty), None], ..Parts::default() };
@@ -873,9 +899,15 @@ impl Typer {
         }
         match op {
             Op::And | Op::Or => return self.logical_value(op, (&a, left), (&b, right)),
-            Op::Comma => return self.sequence_value(&a, &b),
+            Op::Comma => {
+                self.refuse_arms(left);
+                return self.sequence_value(&a, &b);
+            }
             Op::ArrowStar | Op::DotStar => return Value::UNKNOWN,
             _ => {}
+        }
+        if self.refuse_arms(left) || self.refuse_arms(right) {
+            return Value::UNKNOWN;
         }
         if self.is_function_in_number(op, &a, &b) || self.is_null_order(op, &a, &b) {
             self.report(self.start(left), Problem::Operand { op, left: a.ty, right: Some(b.ty) }, &[a, b]);
@@ -1028,14 +1060,93 @@ impl Typer {
             let place = if a.place == b.place { a.place } else { Place::Temporary };
             return Value { place, ..Value::temporary(a.ty.with_const(b.ty.constant), Shape::Computed) };
         }
+        let are_objects = self.are_object_arms(&a, &b);
+        let binds = usage.wanted.is_none_or(|to| self.types.referred(to).1.is_some());
+        let is_number = |arm: &Value| matches!(self.types.kind(arm.ty.id), TyKind::Number(_) | TyKind::Enum(_));
+        let numbers = is_number(&a) && is_number(&b);
         match self.arms_type(&a, &b, false) {
+            Answer::Yes(ty) if are_objects && (self.is_script_class(ty) || self.is_class_pointer(ty)) => {
+                Value::object(ty, Shape::Computed)
+            }
+            Answer::Yes(_) if are_objects && binds && !numbers => Value::UNKNOWN,
             Answer::Yes(ty) => Value::temporary(ty, Shape::Computed),
+            Answer::No if are_objects && binds => Value::UNKNOWN,
             Answer::No => {
                 self.report(self.start(yes), Problem::Arms { yes: a.ty, no: b.ty }, &[a, b]);
                 Value::UNKNOWN
             }
             Answer::Unknown => Value::UNKNOWN,
         }
+    }
+
+    pub(super) fn refuse_arms(&mut self, expr: ExprId) -> bool {
+        let ExprKind::Conditional { yes, no, .. } = self.program.expr_kind(expr) else { return false };
+        if self.refuse_arms(yes) || self.refuse_arms(no) {
+            return true;
+        }
+        let (a, b) = (self.value(yes, Use::default()), self.value(no, Use::default()));
+        let open = self.is_open(a.ty) || self.is_open(b.ty);
+        if open || a.ty.id == b.ty.id || !self.are_object_arms(&a, &b) || !self.arms_type(&a, &b, false).is_no() {
+            return false;
+        }
+        self.report(self.start(yes), Problem::Arms { yes: a.ty, no: b.ty }, &[a, b])
+    }
+
+    fn are_object_arms(&self, yes: &Value, no: &Value) -> bool {
+        let [x, y] = [yes, no].map(|arm| self.types.kind(arm.ty.id));
+        let bound = |kind| {
+            matches!(
+                kind,
+                TyKind::Class(..) | TyKind::Number(_) | TyKind::Enum(_) | TyKind::Pointer(_) | TyKind::Delegate(_)
+            )
+        };
+        yes.place == Place::Object && no.place == Place::Object && bound(x) && bound(y)
+    }
+
+    fn is_class_pointer(&self, ty: QTy) -> bool {
+        matches!(self.types.kind(ty.id), TyKind::Pointer(to) if matches!(self.types.kind(to.id), TyKind::Class(..)))
+    }
+
+    pub(super) fn binds_arms(&self, to: QTy, yes: &Value, no: &Value) -> bool {
+        let is_pointer = |arm: &Value| matches!(self.types.kind(arm.ty.id), TyKind::Pointer(_));
+        self.types.referred(to).1.is_some()
+            && self.is_class_value(yes) == self.is_class_value(no)
+            && !(is_pointer(yes) && is_pointer(no))
+    }
+
+    /// A variable `T&` takes any two objects, but not `int64*` and `int32*`.
+    pub(super) fn refuse_bound_arms(&mut self, to: QTy, expr: ExprId) -> bool {
+        let (target, Some(binding)) = self.types.referred(to) else { return false };
+        let ExprKind::Conditional { yes, no, .. } = self.program.expr_kind(expr) else { return false };
+        let (a, b) = (self.value(yes, Use::default()), self.value(no, Use::default()));
+        let to_number =
+            |arm: &Value| matches!(self.types.kind(arm.ty.id), TyKind::Pointer(of) if self.number_of(of).is_some());
+        let binds = match binding {
+            Binding::Rvalue => self.is_class_value(&a) && self.is_class_value(&b),
+            Binding::Lvalue if target.constant => self.binds_arms(to, &a, &b),
+            Binding::Lvalue => !(to_number(&a) && to_number(&b)),
+        };
+        !binds && self.refuse_arms(expr)
+    }
+
+    /// `auto& r = x ? first : second;` compiles, `r.field` does not.
+    pub(super) fn refuse_unnamed_arms(&mut self, expr: ExprId) -> bool {
+        let ExprKind::Name { .. } = self.program.expr_kind(expr) else { return false };
+        let Found::Decl(id) = self.program.found(expr, &self.library) else { return false };
+        let decl = self.program.decl(id);
+        let (Some(node), Written::Value(init), DeclKind::Variable) = (decl.ty, decl.init, decl.kind) else {
+            return false;
+        };
+        let TypeNode::Reference(inner, _) = self.program.node(node) else { return false };
+        let inner = match self.program.node(inner) {
+            TypeNode::Const(inner) => self.program.node(inner),
+            other => other,
+        };
+        let at = match self.program.expr_kind(init) {
+            ExprKind::Conditional { yes, .. } if matches!(inner, TypeNode::Auto) => self.start(yes),
+            _ => return false,
+        };
+        !self.reports.iter().any(|old| old.at == at) && self.refuse_arms(init)
     }
 
     /// Two arms the compiler is known to refuse, though no rule for conversions says so.
@@ -1508,6 +1619,7 @@ mod tests {
             });
             let expr = bench.expr(ExprKind::Conditional { test, yes, no });
             let value = bench.typer.value(expr, Use::default());
+            bench.typer.refuse_arms(expr);
             (bench.typer.spell(value.ty), value.place, bench.typer.reports.len())
         };
         assert_eq!(check("bool", "int8", "int8"), ("int8".to_string(), Place::Object, 0));
@@ -1523,6 +1635,31 @@ mod tests {
         assert_eq!(check("bool", "int32*", "int64*").2, 6);
         assert_eq!(check("bool", "void", "int32").2, 7);
         assert_eq!(check("void", "int32", "int32"), ("int32".to_string(), Place::Object, 7));
+    }
+
+    #[test]
+    fn references_bind_each_arm() {
+        let mut bench = bench();
+        bench.class("T");
+        let mut check = |to: Option<&str>, yes: &str, no: &str| {
+            let wanted = to.map(|to| bench.ty(to));
+            let [test, yes, no] = ["bool", yes, no].map(|ty| {
+                let value = bench.object(ty, Shape::Name);
+                bench.fixed(value)
+            });
+            let expr = bench.expr(ExprKind::Conditional { test, yes, no });
+            bench.typer.value(expr, Use { wanted, ..Use::default() });
+            bench.typer.refuse_bound_arms(wanted.unwrap_or(QTy::VOID), expr);
+            bench.typer.reports.len()
+        };
+        assert_eq!(check(None, "S", "T"), 0);
+        assert_eq!(check(Some("S&"), "S", "T"), 0);
+        assert_eq!(check(Some("const S&"), "S", "std::string"), 0);
+        assert_eq!(check(Some("int64&"), "int64", "S"), 0);
+        assert_eq!(check(Some("S*&"), "S*", "T*"), 0);
+        assert_eq!(check(Some("const int64&"), "int64", "S"), 1);
+        assert_eq!(check(Some("int64*&"), "int64*", "int32*"), 2);
+        assert_eq!(check(Some("S"), "S", "T"), 3);
     }
 
     #[test]

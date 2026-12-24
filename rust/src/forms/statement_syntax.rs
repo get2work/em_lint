@@ -8,6 +8,10 @@ type Found = Option<(usize, String)>;
 pub fn rule_statement_syntax(unit: &Unit, state: &State) -> Vec<Finding> {
     let mut forms = Forms::new(unit, state, "stmt");
     for i in 0..forms.tokens.len() {
+        if let Some((at, message)) = foreign(&forms, i) {
+            forms.report_token(at, message);
+            continue;
+        }
         let place = Place::of(&forms, i);
         let found = match (place, forms.tokens.op(i), forms.tokens.word(i)) {
             (_, _, Some(Symbol::TEMPLATE)) => template_in_code(&forms, i),
@@ -28,6 +32,60 @@ pub fn rule_statement_syntax(unit: &Unit, state: &State) -> Vec<Finding> {
         }
     }
     forms.out
+}
+
+fn foreign(forms: &Forms, i: usize) -> Found {
+    let tokens = forms.tokens;
+    let next = i + 1;
+    if tokens.is(i, Op::OpenParen) {
+        return tuple_as_argument(forms, i);
+    }
+    let word = tokens.word(i)?;
+    if word == Symbol::GOTO && tokens.is_any_word(next, &[Symbol::CASE, Symbol::DEFAULT]) {
+        return Some((next, "expected the name of a label after `goto`".to_string()));
+    }
+    if word == Symbol::DEFER && tokens.is(next, Op::OpenBrace) && starts(forms, i) {
+        let is_outside = matches!(tokens.context(i), Block::File | Block::Namespace | Block::Type);
+        return is_outside.then(|| (i, "`defer` can stand only inside a function".to_string()));
+    }
+    type_behind_name(forms, i)
+}
+
+fn tuple_as_argument(forms: &Forms, open: usize) -> Found {
+    let tokens = forms.tokens;
+    let last = open.checked_sub(1)?;
+    if !matches!(tokens.op(last), Some(Op::Less | Op::Comma)) {
+        return None;
+    }
+    let close = tokens.partner(open)?;
+    let is_type = |k: usize| tokens.is(k - 1, Op::Comma) && tokens.parent(k) == Some(open) && forms.is_number_type(k);
+    if !(open + 2..close).any(is_type) {
+        return None;
+    }
+    const LONGEST: usize = 64;
+    let mut before = (0..=last).rev().take(LONGEST).take_while(|&k| !tokens.is(k, Op::Semicolon));
+    let less = before.find(|&k| tokens.angle(k) > Some(close))?;
+    let is_library = tokens.is_word(less.checked_sub(3)?, Symbol::STD) && tokens.is(less - 2, Op::Scope);
+    let is_direct = tokens.parent(less) == tokens.parent(open);
+    (is_library && is_direct)
+        .then(|| (open, "a tuple cannot be a template argument; use `std::pair` or `std::tuple`".to_string()))
+}
+
+fn type_behind_name(forms: &Forms, i: usize) -> Found {
+    let tokens = forms.tokens;
+    let is_field = tokens.is(i + 1, Op::Colon)
+        && tokens.is_name(i)
+        && forms.is_in_class(i)
+        && tokens.is_word(i + 2, Symbol::STD)
+        && tokens.is(i + 3, Op::Scope);
+    if !is_field || !forms.starts_statement(i) {
+        return None;
+    }
+    let last = tokens.angle(i + 5).unwrap_or(i + 4);
+    let written = &forms.unit.source_text[tokens.at(i + 2)..tokens.end(last)];
+    tokens
+        .is(last + 1, Op::Semicolon)
+        .then(|| (i, format!("the type comes before the name: write `{written} {}`", forms.text(i))))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -75,6 +133,9 @@ fn operator_in_code(forms: &Forms, i: usize, op: Op) -> Found {
     let tokens = forms.tokens;
     let last = i.wrapping_sub(1);
     match op {
+        Op::Scope if tokens.is(last, Op::OpenBracket) && tokens.word(i + 1).is_none() => {
+            Some((i + 1, "expected a name after `::`".to_string()))
+        }
         Op::Less if tokens.is_word(last, Symbol::RETURN) => Some((i, "expected a value before `<`".to_string())),
         Op::OpenParen if tokens.is(last, Op::Assign) && tokens.is(i + 1, Op::CloseParen) => {
             tokens.is(i + 2, Op::OpenBrace).then(|| (i, "a lambda starts with `[]`".to_string()))
@@ -160,6 +221,9 @@ fn word_in_code(forms: &Forms, i: usize, word: Symbol) -> Found {
 fn type_in_code(forms: &Forms, i: usize) -> Found {
     let tokens = forms.tokens;
     let last = i.wrapping_sub(1);
+    if tokens.is(i + 1, Op::Dot) && tokens.word(i + 2).is_some() {
+        return Some((i, format!("`{}` is a type and has no members", forms.text(i))));
+    }
     if starts(forms, i) && forms.is_number_type(i + 1) && tokens.is_name(i + 2) {
         return Some((i + 1, format!("expected a name after `{}`, not `{}`", forms.text(i), forms.text(i + 1))));
     }

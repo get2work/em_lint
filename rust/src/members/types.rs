@@ -58,6 +58,16 @@ fn given_from(text: &str, pairs: &BracketPairs, at: usize, names: [&str; 2]) -> 
     }
 }
 
+fn is_in_raw_text(unit: &Unit, line: usize) -> bool {
+    let written = unit.src(line);
+    let at = unit.starts[line] + written.len() - written.trim_start().len();
+    unit.text.as_bytes().get(at) != unit.source_text.as_bytes().get(at)
+}
+
+fn has_own_suffix(value: &str) -> bool {
+    !value.starts_with('"') && value.contains('_')
+}
+
 pub fn rule_type_literal(unit: &Unit, state: &State) -> Vec<Finding> {
     let mut out = Vec::new();
     let mut report = |line: usize, got: &str, want: &str, why: String| {
@@ -73,7 +83,7 @@ pub fn rule_type_literal(unit: &Unit, state: &State) -> Vec<Finding> {
         }
         let Some(init) = STR_INIT.match_(line).or_else(|| NUM_INIT.match_(line)) else { continue };
         let (want, name, value) = (&init[1], &init[2], &init[3]);
-        if dexpr_zero_match(value) || want == "bool" {
+        if dexpr_zero_match(value) || want == "bool" || has_own_suffix(value) || is_in_raw_text(unit, i) {
             continue;
         }
         let is_array = init.span(2).is_some_and(|(_, end)| line[end..].trim_start().starts_with('['));
@@ -100,7 +110,7 @@ pub fn rule_type_literal(unit: &Unit, state: &State) -> Vec<Finding> {
             let line = unit.src(i);
             let returned = if numeric { RET_STR.match_(line) } else { RET_NUM.match_(line) };
             let Some((a, b)) = returned.and_then(|m| m.span(1)) else { continue };
-            if dexpr_zero_match(&line[a..b]) {
+            if dexpr_zero_match(&line[a..b]) || has_own_suffix(&line[a..b]) || is_in_raw_text(unit, i) {
                 continue;
             }
             let at = unit.starts[i] + a;

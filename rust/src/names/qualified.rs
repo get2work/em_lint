@@ -1,3 +1,4 @@
+use super::absent::ABSENT;
 use super::listed::{listed, TAKEN};
 use super::roles::declares;
 use super::text::last_word;
@@ -31,15 +32,22 @@ fn is_refused(name: &str) -> bool {
     listed().is_refused(name) || name.strip_prefix("std::").is_some_and(|name| REFUSED.contains(name))
 }
 
+fn is_absent(owner: &str, member: &str, argument: &str) -> bool {
+    let is_refused = |only: &[&str]| only.is_empty() || only.contains(&argument);
+    ABSENT.iter().any(|&(of, name, only)| (of, name) == (owner, member) && is_refused(only))
+}
+
 pub fn rule_qualified_name(unit: &Unit, state: &State) -> Vec<Finding> {
     let unknown = Unknown::new(unit, state);
     if !unknown.is_ready() {
         return Vec::new();
     }
     let own_spaces = own_spaces(unknown.tokens);
+    let aliases = inner_aliases(&unknown);
     let mut names = Names {
         unknown,
         own_spaces,
+        aliases,
         enumerators: any_enum_names(&unit.text).collect(),
         plain_classes: HashMap::default(),
     };
@@ -64,9 +72,51 @@ fn own_spaces(tokens: &TokenIndex) -> HashSet<Symbol> {
     out
 }
 
+struct Alias {
+    scope: Vec<Symbol>,
+    target: String,
+}
+
+fn inner_aliases(unknown: &Unknown) -> HashMap<Symbol, Alias> {
+    let (tokens, facts) = (unknown.tokens, unknown.facts);
+    let (mut out, mut declared) = (HashMap::default(), HashMap::<Symbol, usize>::default());
+    for i in (0..tokens.len()).filter(|&i| tokens.is_word(i, Symbol::NAMESPACE)) {
+        if tokens.is_word(i.wrapping_sub(1), Symbol::USING) {
+            continue;
+        }
+        let Some(name) = tokens.name(i + 1) else { continue };
+        for name in (i + 1..=tokens.path_end(i + 1)).filter_map(|k| tokens.name(k)) {
+            *declared.entry(name).or_default() += 1;
+        }
+        let around = std::iter::successors(tokens.parent(i), |&open| tokens.parent(open));
+        let around: Vec<usize> = around.collect();
+        let is_plain = around.iter().all(|&open| {
+            tokens.block(open) == Some(Block::Namespace) && tokens.is_word(tokens.head(open), Symbol::NAMESPACE)
+        });
+        let end = tokens.path_end(i + 3);
+        if around.is_empty() || !is_plain || !tokens.is(i + 2, Op::Assign) || !tokens.is(end + 1, Op::Semicolon) {
+            continue;
+        }
+        let names = |&open: &usize| (tokens.head(open)..open).filter_map(|k| tokens.name(k)).collect::<Vec<_>>();
+        let scope: Vec<Symbol> = around.iter().rev().flat_map(names).collect();
+        let target = (i + 3..=end).map(|k| tokens.text(unknown.unit, k)).collect();
+        out.insert(name, Alias { scope, target });
+    }
+    out.retain(|name, alias| {
+        declared.get(name) == Some(&1)
+            && !alias.scope.is_empty()
+            && !facts.is_type(*name)
+            && !facts.is_value(*name)
+            && !facts.returns.contains_key(name)
+            && !unknown.is_added(unknown.text(*name))
+    });
+    out
+}
+
 struct Names<'u> {
     unknown: Unknown<'u>,
     own_spaces: HashSet<Symbol>,
+    aliases: HashMap<Symbol, Alias>,
     enumerators: HashSet<&'u str>,
     plain_classes: HashMap<Symbol, bool>,
 }
@@ -91,6 +141,8 @@ impl Names<'_> {
     fn read(&mut self, i: usize) {
         self.read_global_type(i);
         self.read_own_member(i);
+        self.read_alias(i);
+        self.read_absent(i);
         let (tokens, facts) = (self.unknown.tokens, self.unknown.facts);
         let before = tokens.op(i.wrapping_sub(1));
         let (Some(root), Some(member), false) = (
@@ -253,6 +305,68 @@ impl Names<'_> {
             let what = format!("unknown type `::{}`", self.unknown.text(name));
             self.unknown.tell(i, what, true, None);
         }
+    }
+
+    /// An alias of a namespace is visible in its own namespace only: `app::gu::unit_t` is refused even inside `app`.
+    fn read_alias(&mut self, i: usize) {
+        let tokens = self.unknown.tokens;
+        let start = tokens.path_start(i);
+        let Some(alias) = tokens.name(i).and_then(|name| self.aliases.get(&name)) else { return };
+        let names: Vec<Symbol> = (start..i).filter_map(|k| tokens.name(k)).collect();
+        let head = tokens.head(i);
+        let is_argument = |&k: &usize| tokens.is(k, Op::Less) && tokens.angle(k).is_some_and(|end| end > i);
+        if names.is_empty()
+            || !alias.scope.ends_with(&names)
+            || !tokens.is(i + 1, Op::Scope)
+            || [Symbol::NEW, Symbol::USING].iter().any(|&word| self.is_word(start.wrapping_sub(1), word))
+            || (head..start).any(|k| is_argument(&k))
+            || !(self.is_live(i) || self.is_plain_declaration(i, self.chain_end(i) + 1))
+        {
+            return;
+        }
+        let (name, space) = (self.unknown.text(names[names.len() - 1]), tokens.text(self.unknown.unit, i));
+        let what = format!(
+            "`{space}` is an alias inside `{name}` and cannot be reached as `{name}::{space}`; it stands for `{}`",
+            alias.target
+        );
+        self.unknown.note(i, what, true, None);
+    }
+
+    fn read_absent(&mut self, i: usize) {
+        let tokens = self.unknown.tokens;
+        let is_std = tokens.name(i).is_some_and(|name| self.unknown.text(name) == "std") && tokens.is(i + 1, Op::Scope);
+        let Some(owner) = tokens.name(i + 2).filter(|_| is_std && tokens.path_start(i) == i) else { return };
+        let list = tokens.angle(i + 3).filter(|_| tokens.is(i + 3, Op::Less));
+        let scope = list.unwrap_or(i + 2) + 1;
+        let Some(member) = tokens.word(scope + 1).filter(|_| tokens.is(scope, Op::Scope)) else { return };
+        let argument = tokens.word(i + 4).filter(|_| list == Some(i + 5)).map_or("", |word| self.unknown.text(word));
+        let (owner, member) = (self.unknown.text(owner), self.unknown.text(member));
+        let use_of = if tokens.is(scope + 2, Op::OpenParen) { format!("{member}()") } else { member.to_string() };
+        let is_read = self.is_live(i) || self.is_plain_declaration(i, scope + 2);
+        if !is_absent(owner, &use_of, argument) || self.unknown.is_added(member) || !is_read {
+            return;
+        }
+        let class = &self.unknown.unit.source_text[tokens.at(i)..tokens.end(scope - 1)];
+        self.unknown.tell(i, format!("`{class}` has no member `{member}`"), true, None);
+    }
+
+    fn is_plain_declaration(&self, i: usize, next: usize) -> bool {
+        let (tokens, head) = (self.unknown.tokens, self.unknown.tokens.head(i));
+        let is_field = tokens.parent(i).is_some_and(|open| tokens.is(open, Op::OpenBrace))
+            && tokens.is_name(next)
+            && tokens.is(next + 1, Op::Semicolon);
+        let is_type = tokens.is_name(next) || [Op::Amp, Op::Star, Op::OpenBrace].iter().any(|&op| tokens.is(next, op));
+        let is_other =
+            [Symbol::TEMPLATE, Symbol::TYPEDEF, Symbol::DELEGATE, Symbol::EXTERN, Symbol::FRIEND, Symbol::USING];
+        !tokens.is_any_word(head, &is_other)
+            && !(head..i).any(|k| tokens.is(k, Op::Assign))
+            && !self.is_unread(i)
+            && !dead_code(self.unknown.unit, self.unknown.state).is_generic(tokens.at(i))
+            && match tokens.context(i) {
+                Block::File | Block::Namespace => is_type,
+                Block::Type => is_field,
+                _ => false,
+            }
     }
 
     fn read_own_member(&mut self, i: usize) {

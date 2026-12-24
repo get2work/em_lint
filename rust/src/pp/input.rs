@@ -299,7 +299,7 @@ pub fn build(source: &Source, deep: bool, defines: &[String]) -> Result<(Unit, S
             for (first, end) in &mut branches.lines {
                 (*first, *end) = (first.saturating_sub(1), end.saturating_sub(1));
             }
-            for row in &mut branches.uses {
+            for row in branches.uses.iter_mut().chain(&mut branches.gaps) {
                 *row = row.saturating_sub(1);
             }
         }

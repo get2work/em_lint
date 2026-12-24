@@ -14,6 +14,7 @@ kinds! {
     OPERAND DECLARATION, "`[[{name}]]` needs a value in parentheses";
     ALIGNMENT DECLARATION, "an alignment must be a power of two and at most 4096, not {number}";
     OVERLAPS DECLARATION, "`{name}` at offset {number} overlaps the field `{name2}`";
+    NUMBER_WANTED DECLARATION, "`[[{name}]]` needs a plain number, not a name or a calculation";
     LAYOUT DECLARATION, "`[[{name}]]` applies to a type or a field, not to {name2}";
 }
 
@@ -62,12 +63,27 @@ pub(super) fn check(typer: &mut Typer) {
         let gap = typer.program.tokens.source.get(end as usize..token.at as usize).unwrap_or("");
         if gap.contains("[[") {
             let list = read(gap, end);
+            if k > 0 && matches!(typer.program.tokens.name(k - 1), Some(Symbol::STRUCT | Symbol::CLASS)) {
+                let is_wrong = |one: &&Attribute| {
+                    one.name == "align" && one.operand.as_ref().is_some_and(|text| is_calculated(typer, text.trim()))
+                };
+                if let Some(at) = list.iter().find(is_wrong).map(|one| one.at) {
+                    let name = typer.program.tokens.names.add("align");
+                    typer.refuse_name(at, &NUMBER_WANTED, name);
+                }
+            }
             let starts = k == 0
                 || [Op::Semicolon, Op::OpenBrace, Op::CloseBrace].iter().any(|&op| typer.program.tokens.is(k - 1, op));
-            if let Some(target) = target(typer, &decls, k).filter(|_| starts) {
-                list.iter().for_each(|one| attribute(typer, one, target));
+            let is_first = k > 1
+                && typer.program.tokens.is(k - 1, Op::Colon)
+                && matches!(
+                    typer.program.tokens.name(k - 2),
+                    Some(Symbol::PUBLIC | Symbol::PRIVATE | Symbol::PROTECTED)
+                );
+            if let Some(target) = target(typer, &decls, k).filter(|_| starts || is_first) {
+                list.iter().filter(|_| starts).for_each(|one| attribute(typer, one, target));
                 let offset = list.iter().find(|one| target == Target::Field && one.name == "offset");
-                if let Some(offset) = offset.and_then(|one| decimal(one.operand.as_ref()?.trim())) {
+                if let Some(offset) = offset.and_then(|one| whole_number(one.operand.as_ref()?.trim())) {
                     if let Some(&(_, id)) = decls.get(decls.partition_point(|&(one, _)| one <= token.at)) {
                         offsets.insert(id, offset);
                     }
@@ -82,6 +98,32 @@ pub(super) fn check(typer: &mut Typer) {
     classes.dedup();
     for class in classes {
         overlaps(typer, class, &offsets);
+    }
+}
+
+fn is_calculated(typer: &Typer, operand: &str) -> bool {
+    let in_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let is_digit = |c: char| c.is_ascii_digit();
+    let is_plain = operand.starts_with(is_digit) && operand.chars().all(in_word);
+    if operand.is_empty() || is_plain || operand.starts_with('+') || operand.contains(['\'', '"']) {
+        return false;
+    }
+    let names = operand.split(|c| !in_word(c)).filter(|word| !word.is_empty() && !word.starts_with(is_digit));
+    let program = &typer.program;
+    names.into_iter().all(|word| {
+        let Some(name) = program.tokens.names.find(word) else { return false };
+        let mut kinds = program.decls.iter().filter(|decl| decl.name == name).map(|decl| decl.kind).peekable();
+        let is_known = name.is_reserved() || kinds.peek().is_some();
+        is_known && kinds.all(|kind| !matches!(kind, DeclKind::TypeParameter | DeclKind::ValueParameter))
+    })
+}
+
+fn whole_number(text: &str) -> Option<i64> {
+    let digits = text.trim_end_matches(['u', 'U', 'l', 'L']);
+    match digits.get(..2) {
+        Some("0x" | "0X") => i64::from_str_radix(&digits[2..], 16).ok(),
+        Some("0b" | "0B") => i64::from_str_radix(&digits[2..], 2).ok(),
+        _ => decimal(digits),
     }
 }
 
@@ -298,6 +340,9 @@ fn attribute(typer: &mut Typer, one: &Attribute, target: Target) {
     let Some(operand) = one.operand.as_deref().map(str::trim) else {
         return typer.refuse(one.at, &OPERAND, both);
     };
+    if is_calculated(typer, operand) {
+        return typer.refuse(one.at, &NUMBER_WANTED, both);
+    }
     if text == "offset" {
         return;
     }

@@ -2,16 +2,16 @@ use std::cell::{OnceCell, RefCell};
 
 use super::class_table::{ClassId, Method};
 use super::hierarchy::{Ambiguity, Hierarchy};
-use super::patterns::{EXPLICIT_CALL, SEVERAL_BASES};
+use super::patterns::{EXPLICIT_CALL, SEVERAL_BASES, TYPE_WORD};
 use super::reads::{reads_value, Scope};
 use super::types::is_declared_twice;
 use crate::api::found_as_method;
 use crate::base::opinion::{is_in_template, is_received_by};
 use crate::base::{
-    back_token, byte_at, char_before, closing_paren, constexpr_arms, has_entry_point, in_span, is_word_char,
-    member_accesses, py_lstrip, py_rstrip, py_strip, slice, typed_names, unchecked_spans, uninstantiated_spans,
-    without_spaces, word_end, word_sites, Finding, HashMap, HashSet, State, Text, TextIndex, Unit, BODY_AFTER, BRACE,
-    IDENT, NUMERIC, TYPE_BODY,
+    back_token, brace_scopes, byte_at, char_before, closing_paren, constexpr_arms, has_entry_point, in_span, innermost,
+    is_word_char, member_accesses, py_lstrip, py_rstrip, py_strip, slice, typed_names, unchecked_spans,
+    uninstantiated_spans, without_spaces, word_end, word_sites, BraceScope, Finding, HashMap, HashSet, State, Text,
+    TextIndex, Unit, BODY_AFTER, BRACE, IDENT, NUMERIC, TYPE_BODY,
 };
 use crate::calls::{calls_literal_char, calls_literal_float, calls_literal_int, calls_literal_string};
 use crate::decl::signature_types;
@@ -25,6 +25,18 @@ use crate::names::{in_assigned_index, in_unread_default, name_role, name_sites, 
 
 pub(super) fn is_converted(kind: &str) -> bool {
     kind == "char" || NUMERIC.contains(kind)
+}
+
+fn is_directly_in(text: &str, scopes: &[BraceScope], at: usize, class: usize) -> bool {
+    let mut around = innermost(scopes, at);
+    while let Some(scope) = around.map(|k| &scopes[k]).filter(|scope| scope.open != class) {
+        let head = text[..scope.open].rfind([';', '{', '}']).map_or(0, |k| k + 1);
+        if TYPE_WORD.is_match(&text[head..scope.open]) {
+            return false;
+        }
+        around = scope.parent;
+    }
+    around.is_some()
 }
 
 fn same_block(text: &str, declared: usize, at: usize) -> bool {
@@ -404,17 +416,19 @@ impl<'a> Rule<'a> {
             return;
         }
         let hierarchy = self.hierarchy();
-        let mut spans: Vec<(usize, usize, ClassId)> = Vec::new();
+        let mut spans: Vec<(usize, usize, usize, ClassId)> = Vec::new();
         for (offset, statement) in unit.statements() {
             let head = py_lstrip(statement);
             let Some(m) = TYPE_BODY.match_(head) else { continue };
             if let Some(id) = hierarchy.table.id(&m[1]).filter(|&id| hierarchy.may_be_ambiguous(id)) {
-                spans.push((offset + statement.len() - head.len(), offset + statement.len(), id));
+                let start = offset + statement.len() - head.len();
+                spans.push((start, start + m.end() - 1, offset + statement.len(), id));
             }
         }
         if spans.is_empty() {
             return;
         }
+        let scopes = brace_scopes(text);
         let declared: HashSet<&str> =
             hierarchy.table.classes().iter().flat_map(|class| class.members.keys().copied()).collect();
         let dead: Vec<(usize, usize)> = constexpr_arms(&unit.text)
@@ -424,8 +438,8 @@ impl<'a> Rule<'a> {
             .collect();
         let mut out = Vec::new();
         for body in &self.tables.bodies {
-            let before = spans.partition_point(|&(start, _, _)| start < body.head);
-            let Some(&(_, stop, owner)) = before.checked_sub(1).and_then(|k| spans.get(k)) else { continue };
+            let before = spans.partition_point(|&(start, ..)| start < body.head);
+            let Some(&(_, open, stop, owner)) = before.checked_sub(1).and_then(|k| spans.get(k)) else { continue };
             if body.head >= stop {
                 continue;
             }
@@ -450,6 +464,9 @@ impl<'a> Rule<'a> {
                         continue;
                     }
                     if !behind_this(text, at) && role(at) != Role::Use || call_at(text, at + member.len()).is_some() {
+                        continue;
+                    }
+                    if !is_directly_in(text, &scopes, at, open) {
                         continue;
                     }
                     let (file, line) = unit.at(unit.line_of(at));

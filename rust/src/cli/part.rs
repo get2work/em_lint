@@ -1,8 +1,9 @@
 use std::cell::OnceCell;
 
 use super::places::{names_in, Places};
-use crate::base::tokens::{Block, Facts, TokenIndex};
-use crate::base::{Declared, Finding, HashMap, HashSet, State, Unit, IDENT};
+use crate::api::{host_type, is_host_enumerator, NAMESPACES};
+use crate::base::tokens::{Block, Facts, TokenIndex, WordClass};
+use crate::base::{Declared, Finding, HashMap, HashSet, State, Unit, IDENT, NUMERIC};
 use crate::model::words::{Op, Symbol};
 use crate::names::declares;
 use crate::pp::OpenBranches;
@@ -23,9 +24,20 @@ struct Part<'u> {
     /// `each(k, 3) stmt`: a loop, or a call without its `;`.
     calls: Vec<usize>,
     blocks: Vec<usize>,
+    declared: HashSet<&'u str>,
     open: HashSet<&'u str>,
     holders: HashSet<&'u str>,
     enums: HashSet<&'u str>,
+    steps: Vec<usize>,
+    unsure: HashSet<&'u str>,
+}
+
+struct Statement<'u> {
+    first: usize,
+    value: usize,
+    has_brackets: bool,
+    is_deduced: bool,
+    declared: Vec<&'u str>,
 }
 
 pub fn trust_the_including_file(unit: &Unit, state: &State, guessed: &mut [Finding], proven: &mut [Finding]) {
@@ -33,8 +45,8 @@ pub fn trust_the_including_file(unit: &Unit, state: &State, guessed: &mut [Findi
     if left.is_empty() {
         return;
     }
-    let part = Part::new(unit, state);
     let branches = state.cached(OpenBranches::default);
+    let part = Part::new(unit, state, branches);
     for f in &mut left {
         f.advisory = part.depends_on_a_macro(f, branches);
     }
@@ -60,14 +72,18 @@ fn words(message: &str) -> impl Iterator<Item = &str> {
 }
 
 impl<'u> Part<'u> {
-    fn new(unit: &'u Unit, state: &'u State) -> Part<'u> {
+    fn new(unit: &'u Unit, state: &'u State, branches: &OpenBranches) -> Part<'u> {
         let places = Places::new(unit);
         let tokens = places.tokens;
         let (open, holders, enums) = (HashSet::default(), HashSet::default(), HashSet::default());
-        let (macros, calls, blocks) = (Vec::new(), Vec::new(), Vec::new());
-        let mut part = Part { unit, state, places, tokens, macros, calls, blocks, open, holders, enums };
+        let (macros, calls, blocks, steps) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (declared, unsure) = (HashSet::default(), HashSet::default());
+        let mut part =
+            Part { unit, state, places, tokens, macros, calls, blocks, declared, open, holders, enums, steps, unsure };
+        part.read_declared();
         part.read_macros();
         part.read_enums();
+        part.read_unsure(branches);
         part
     }
 
@@ -85,6 +101,281 @@ impl<'u> Part<'u> {
             && (is_call || !state.known.contains(name))
             && !state.macros.contains(name)
             && !state.api.contains(name)
+    }
+
+    fn is_free_word(&self, i: usize) -> bool {
+        self.tokens.is_name(i) || self.tokens.word(i).is_some() && matches!(self.text(i), "as" | "is" | "in")
+    }
+
+    fn is_foreign(&self, i: usize) -> bool {
+        let (tokens, state, name) = (self.tokens, self.state, self.text(i));
+        let is_of_the_host = || {
+            host_type(name).is_some()
+                || is_host_enumerator(name)
+                || NAMESPACES.iter().any(|one| one.name == name)
+                || state.api.contains(name) && tokens.is(i + 1, Op::OpenParen)
+        };
+        let is_accessor = matches!(name, "get" | "set")
+            && (tokens.context(i) == Block::Type || matches!(tokens.op(i + 1), Some(Op::OpenBrace | Op::FatArrow)));
+        self.is_free_word(i)
+            && !name.starts_with("__")
+            && !NUMERIC.contains(name.strip_suffix("_t").unwrap_or(name))
+            && !matches!(name, "size_t" | "value")
+            && !(name == "out" && tokens.word(i + 1).is_some())
+            && !tokens.has_class(i, WordClass::VALUE)
+            && !is_accessor
+            && !matches!(tokens.op(i.wrapping_sub(1)), Some(Op::Scope | Op::Dot | Op::Arrow | Op::Tilde))
+            && !tokens.is(i + 1, Op::Scope)
+            && !tokens.is_word(i.wrapping_sub(1), Symbol::NAMESPACE)
+            && !self.declared.contains(name)
+            && !state.macros.contains(name)
+            && !is_of_the_host()
+    }
+
+    /// `known` and the names of the file also hold `vec_of` from `static vec_of(int64) all;`.
+    fn read_declared(&mut self) {
+        for i in 0..self.tokens.len() {
+            let name = self.text(i);
+            if self.is_free_word(i) && !self.declared.contains(name) && self.is_declared(i) {
+                self.declared.insert(name);
+            }
+        }
+    }
+
+    fn is_declared(&self, i: usize) -> bool {
+        const NAMED: [Symbol; 10] = [
+            Symbol::TYPENAME,
+            Symbol::GOTO,
+            Symbol::STRUCT,
+            Symbol::CLASS,
+            Symbol::UNION,
+            Symbol::INTERFACE,
+            Symbol::ENUM,
+            Symbol::USING,
+            Symbol::NAMESPACE,
+            Symbol::CONCEPT,
+        ];
+        let (unit, tokens, facts) = (self.unit, self.tokens, Facts::of(self.unit));
+        let (last, next) = (i.wrapping_sub(1), i + 1);
+        if tokens.word(next).is_some() && !tokens.is_word(next, Symbol::FINAL) || tokens.is(next, Op::Scope) {
+            return false;
+        }
+        let is_enumerator = tokens.context(i) == Block::Enum
+            && matches!(tokens.op(last), Some(Op::OpenBrace | Op::Comma))
+            && matches!(tokens.op(next), Some(Op::CloseBrace | Op::Comma | Op::Assign));
+        if tokens.is_any_word(last, &NAMED) || is_enumerator || self.names_an_object_of_a_type(i) {
+            return true;
+        }
+        const SPECIFIERS: [Symbol; 5] =
+            [Symbol::CONST, Symbol::STATIC, Symbol::INLINE, Symbol::CONSTEXPR, Symbol::VIRTUAL];
+        const BEFORE_A_TYPE: [Op; 7] =
+            [Op::Semicolon, Op::OpenBrace, Op::CloseBrace, Op::OpenParen, Op::Comma, Op::Less, Op::Colon];
+        let is_mark = |&k: &usize| {
+            matches!(tokens.op(k), Some(Op::Star | Op::Amp | Op::And)) || tokens.is_any_word(k, &SPECIFIERS)
+        };
+        let Some(k) = (0..tokens.path_start(i)).rev().find(|k| !is_mark(k)) else { return false };
+        let is_code = !matches!(tokens.context(i), Block::File | Block::Namespace | Block::Type);
+        let close = tokens.partner(next).filter(|_| tokens.is(next, Op::OpenParen));
+        let is_call =
+            is_code && close.is_some_and(|close| !matches!(tokens.op(close + 1), Some(Op::Semicolon | Op::Comma)));
+        if tokens.word(k).is_some() {
+            let is_type = tokens.has_class(k, WordClass::BUILTIN)
+                || tokens.is_any_word(k, &[Symbol::AUTO, Symbol::VOID])
+                || tokens.name(k).is_some_and(|name| facts.is_type(name) || host_type(self.text(k)).is_some())
+                || tokens.path_start(k) < k;
+            let starts = |k: usize| match (tokens.word(k), tokens.op(k)) {
+                (Some(word), _) => SPECIFIERS.contains(&word),
+                (None, op) => op.is_none_or(|op| BEFORE_A_TYPE.contains(&op)),
+            };
+            let is_unknown_type = || {
+                tokens.is_name(k)
+                    && !tokens.has_class(k, WordClass::VALUE)
+                    && !self.declared.contains(self.text(k))
+                    && starts(k.wrapping_sub(1))
+            };
+            let is_body = close.is_some_and(|close| tokens.is(close + 1, Op::OpenBrace));
+            return is_type && (!is_call || is_body) || !is_call && is_unknown_type();
+        }
+        let ends_a_type = tokens.is(k, Op::Ellipsis) || tokens.is(k, Op::Greater) && tokens.angle(k).is_some();
+        ends_a_type && !is_call
+            || !(is_call || tokens.is(last, Op::Comma) && close.is_some() && !is_code)
+                && tokens.word(last).is_none()
+                && declares(unit, tokens.at(i), tokens.end(i) - tokens.at(i))
+    }
+
+    fn names_an_object_of_a_type(&self, i: usize) -> bool {
+        let (tokens, last) = (self.tokens, i.wrapping_sub(1));
+        let block =
+            tokens.partner(last).filter(|_| tokens.is(last, Op::CloseBrace)).and_then(|open| tokens.block(open));
+        matches!(block, Some(Block::Type | Block::Enum))
+            && !tokens.is(i + 1, Op::OpenParen)
+            && tokens.word(i + 1).is_none()
+    }
+
+    fn is_in_a_list(&self, brace: usize) -> bool {
+        let up = self.tokens.parent(brace);
+        self.tokens.block(brace) != Some(Block::Lambda) && up.is_some_and(|up| !self.holds_statements(up))
+    }
+
+    fn is_loose(&self, i: usize) -> bool {
+        let (tokens, last) = (self.tokens, i.wrapping_sub(1));
+        let follows_a_value = tokens.ends_operand(last)
+            || matches!(tokens.op(last), Some(Op::CloseParen | Op::CloseBracket))
+            || tokens.is_word(last, Symbol::RETURN);
+        let is_parameter = tokens.is_name(i + 1)
+            && tokens.is(i + 2, Op::CloseParen)
+            && matches!(tokens.context(i), Block::File | Block::Namespace | Block::Type);
+        self.is_foreign(i) && (follows_a_value || !(is_parameter || self.is_type_of_a_declaration(i)))
+    }
+
+    fn holds_statements(&self, open: usize) -> bool {
+        self.tokens.block(open).is_some_and(|block| block != Block::Init)
+    }
+
+    fn outermost(&self, i: usize) -> usize {
+        let up = |&k: &usize| self.tokens.parent(k).filter(|&open| !self.holds_statements(open));
+        std::iter::successors(Some(i), up).last().unwrap_or(i)
+    }
+
+    fn statement(&self, i: usize) -> Vec<usize> {
+        let (tokens, last, mut out) = (self.tokens, self.outermost(i), Vec::new());
+        let (mut k, level) = (tokens.head(last), tokens.parent(last));
+        while k < tokens.len() {
+            let ends = tokens.is(k, Op::Semicolon) && tokens.parent(k) == level
+                || tokens.is(k, Op::CloseBrace) && tokens.partner(k) == level
+                || k > last && self.holds_statements(k) && tokens.block(k) != Some(Block::Lambda);
+            if ends && k >= last {
+                break;
+            }
+            out.push(k);
+            k = tokens.partner(k).filter(|_| self.holds_statements(k)).unwrap_or(k) + 1;
+        }
+        out
+    }
+
+    fn is_in_a_foreign_call(&self, i: usize) -> bool {
+        let mut around = std::iter::successors(self.tokens.parent(i), |&open| self.tokens.parent(open));
+        around.any(|open| self.tokens.is(open, Op::OpenParen) && self.is_foreign(open.wrapping_sub(1)))
+    }
+
+    fn follows_a_foreign_name(&self, i: usize) -> bool {
+        let tokens = self.tokens;
+        let mut place = Some(i);
+        while let Some(at) = place {
+            let mut k = at;
+            loop {
+                if self.is_foreign(k) {
+                    return true;
+                }
+                let Some(last) = k.checked_sub(1) else { break };
+                k = match tokens.op(last) {
+                    Some(Op::Semicolon | Op::Comma | Op::OpenParen | Op::OpenBracket | Op::OpenBrace) => break,
+                    Some(Op::CloseBrace) => match tokens.partner(last) {
+                        Some(open) if self.is_in_a_list(open) || !self.holds_statements(open) => open,
+                        _ => break,
+                    },
+                    Some(Op::CloseParen | Op::CloseBracket) => tokens.partner(last).unwrap_or(last),
+                    _ => last,
+                };
+            }
+            let closes = matches!(tokens.op(at), Some(Op::CloseParen | Op::CloseBracket | Op::CloseBrace));
+            let open = if closes { tokens.partner(at) } else { None }.or_else(|| tokens.parent(at));
+            place = open.filter(|&open| self.is_in_a_list(open) || !self.holds_statements(open));
+        }
+        self.is_in_a_foreign_call(i)
+    }
+
+    fn read_statement(&self, i: usize) -> Statement<'u> {
+        const NAMED: [Symbol; 6] =
+            [Symbol::STRUCT, Symbol::CLASS, Symbol::UNION, Symbol::INTERFACE, Symbol::ENUM, Symbol::USING];
+        const DEDUCED: [Symbol; 6] =
+            [Symbol::AUTO, Symbol::CONST, Symbol::CONSTEXPR, Symbol::DECLTYPE, Symbol::USING, Symbol::TYPEDEF];
+        let (unit, tokens, all) = (self.unit, self.tokens, self.statement(i));
+        let is_declared = |&i: &usize| {
+            tokens.is_name(i)
+                && !tokens.is(i + 1, Op::Scope)
+                && (tokens.is_any_word(i.wrapping_sub(1), &NAMED)
+                    || declares(unit, tokens.at(i), tokens.end(i) - tokens.at(i)))
+        };
+        let has_brackets = all.iter().any(|&k| tokens.is(k, Op::OpenBracket) || self.text(k) == "array");
+        Statement {
+            first: all.first().copied().unwrap_or(i),
+            value: all.iter().copied().find(|&k| tokens.is(k, Op::Assign)).unwrap_or(usize::MAX),
+            has_brackets,
+            is_deduced: has_brackets || all.iter().any(|&k| tokens.is_any_word(k, &DEDUCED)),
+            declared: all.iter().copied().filter(is_declared).map(|i| self.text(i)).collect(),
+        }
+    }
+
+    fn may_change_a_declaration(&self, i: usize, statement: &Statement) -> bool {
+        let tokens = self.tokens;
+        const ALIASES: [Symbol; 4] = [Symbol::USING, Symbol::TYPEDEF, Symbol::DELEGATE, Symbol::TEMPLATE];
+        if tokens.is_any_word(statement.first, &ALIASES) {
+            return true;
+        }
+        let is_code = !matches!(tokens.context(i), Block::File | Block::Namespace | Block::Type);
+        let around = std::iter::successors(tokens.parent(i), |&open| tokens.parent(open));
+        let mut around = around.take_while(|&open| !self.holds_statements(open));
+        around.any(|open| {
+            let last = open.wrapping_sub(1);
+            if !tokens.is(open, Op::OpenParen) {
+                return statement.has_brackets;
+            }
+            tokens.is(last, Op::CloseBracket)
+                || tokens.partner(last).is_some_and(|open| tokens.holds_declarator(open))
+                || !is_code && open < statement.value
+        })
+    }
+
+    fn read_unsure(&mut self, branches: &OpenBranches) {
+        let (unit, tokens) = (self.unit, self.tokens);
+        let mut statements: HashMap<usize, Statement> = HashMap::default();
+        let mut names: Vec<&str> = Vec::new();
+        for i in (0..tokens.len()).filter(|&i| self.is_loose(i)) {
+            let last = self.outermost(i);
+            let statement = statements.entry(tokens.head(last)).or_insert_with(|| self.read_statement(i));
+            if self.may_change_a_declaration(i, statement) {
+                names.append(&mut statement.declared);
+                let constructed = last.wrapping_sub(1);
+                names.extend(tokens.is_name(constructed).then(|| self.text(constructed)));
+            }
+        }
+        let start = |row: usize| unit.starts.get(row).map_or(tokens.len(), |&at| tokens.count_before(at));
+        let rows = branches.lines.iter().copied().chain(branches.uses.iter().map(|&row| (row, row + 1)));
+        let gaps = branches.gaps.iter().map(|&row| start(row)).filter(|&i| i < tokens.len());
+        let mut seen = HashSet::default();
+        for i in rows.flat_map(|(first, end)| start(first)..start(end)).chain(gaps) {
+            let head = tokens.head(self.outermost(i));
+            names.append(&mut statements.entry(head).or_insert_with(|| self.read_statement(i)).declared);
+            let closed = tokens.partner(i).filter(|_| tokens.is(i, Op::CloseBrace));
+            let Some(open) = closed.or_else(|| tokens.parent(i)) else { continue };
+            if matches!(tokens.block(open), Some(Block::Type | Block::Enum)) && seen.insert(open) {
+                names.append(&mut self.read_statement(open).declared);
+                if tokens.block(open) == Some(Block::Enum) {
+                    let end = tokens.partner(open).unwrap_or(open);
+                    names.extend((open..end).filter(|&k| tokens.is_name(k)).map(|k| self.text(k)));
+                }
+            }
+        }
+        if names.is_empty() {
+            return;
+        }
+        let mut sites: HashMap<&str, Vec<usize>> = HashMap::default();
+        for i in (0..tokens.len()).filter(|&i| tokens.is_name(i)) {
+            sites.entry(self.text(i)).or_default().push(i);
+        }
+        while let Some(name) = names.pop() {
+            if !self.unsure.insert(name) {
+                continue;
+            }
+            for &i in sites.get(name).into_iter().flatten() {
+                let head = tokens.head(self.outermost(i));
+                let statement = statements.entry(head).or_insert_with(|| self.read_statement(i));
+                if statement.is_deduced || i < statement.value {
+                    names.append(&mut statement.declared);
+                }
+            }
+        }
     }
 
     /// `Thing v;` or `Thing* go();` with a type of the including file.
@@ -166,6 +457,9 @@ impl<'u> Part<'u> {
                 }
             } else if starts && is_code && close.is_some() && begins {
                 self.calls.push(i);
+            }
+            if starts && is_code && self.is_foreign(i) && (close.is_some() || tokens.is(next, Op::Semicolon)) {
+                self.steps.push(i);
             }
             if is_macro || is_upper(self.text(i)) {
                 self.macros.push(i);
@@ -259,16 +553,26 @@ impl<'u> Part<'u> {
     fn depends_on_a_macro(&self, finding: &Finding, branches: &OpenBranches) -> bool {
         let line = self.places.on_line(&finding.file, finding.line);
         if finding.rule == "balance" {
-            return !self.macros.is_empty();
+            return !(self.macros.is_empty() && self.calls.is_empty() && self.steps.is_empty());
         }
+        let places: Vec<usize> = match finding.offsets.as_slice() {
+            [] => line.clone(),
+            offsets => offsets.iter().map(|&at| self.tokens.count_before(at)).collect(),
+        };
         let named = |names: &HashSet<&str>| words(&finding.message).any(|word| names.contains(word));
         if SYNTAX_RULES.contains(&finding.rule) {
+            let needs_a_block = [" outside of a ", " only inside a "].iter().any(|text| finding.message.contains(text));
             return self.is_near(&self.macros, &line)
-                || finding.message.contains(" outside of a loop") && self.is_near(&self.calls, &line)
-                || finding.message.ends_with(" is not a template") && named(&self.open);
+                || needs_a_block && self.follows_a_step(&line)
+                || finding.message.starts_with("template ") && self.reads_a_foreign_name(finding, &places)
+                || places.iter().any(|&i| self.follows_a_foreign_name(i) || self.is_beside_a_lone_enumerator(i))
+                || finding.message.ends_with(" is not a template") && named(&self.open)
+                || finding.offsets.iter().any(|&at| self.may_bring_its_end(self.tokens.count_before(at)));
         }
         let on_line = |names: &HashSet<&str>| line.iter().any(|&i| names.contains(self.text(i)));
         named(&self.open)
+            || self.reads_a_foreign_name(finding, &places)
+            || self.names_a_type_of_the_host(finding)
             || WHOLE_TYPE_RULES.contains(&finding.rule)
                 && [&self.open, &self.holders].iter().any(|names| named(names) || on_line(names))
             || ENUM_RULES.contains(&finding.rule) && (named(&self.enums) || on_line(&self.enums))
@@ -277,8 +581,58 @@ impl<'u> Part<'u> {
                 && self.may_leave(&line, branches)
             || finding.rule == "scope"
                 && finding.message.contains(" is already declared")
-                && line.iter().any(|&i| i > 0 && self.is_unexplained(i - 1) && self.is_named(finding, i))
+                && (self.follows_a_step(&line)
+                    || line.iter().any(|&i| i > 0 && self.is_unexplained(i - 1) && self.is_named(finding, i)))
+            || finding.message.contains(" is no suffix: ")
             || line.iter().any(|&i| self.is_in_a_block(finding, i))
+    }
+
+    fn is_beside_a_lone_enumerator(&self, i: usize) -> bool {
+        let tokens = self.tokens;
+        let is_alone = |&k: &usize| {
+            tokens.is_name(k) && (0..tokens.len()).filter(|&n| tokens.word(n) == tokens.word(k)).count() == 1
+        };
+        tokens.context(i) == Block::Enum && [i, i.wrapping_sub(1)].iter().any(is_alone)
+    }
+
+    fn reads_a_foreign_name(&self, finding: &Finding, places: &[usize]) -> bool {
+        let is_unsure = |k: usize| self.tokens.is_name(k) && self.unsure.contains(self.text(k));
+        words(&finding.message).any(|word| self.unsure.contains(word))
+            || places.iter().any(|&i| {
+                self.is_in_a_foreign_call(i) || self.statement(i).into_iter().any(|k| self.is_loose(k) || is_unsure(k))
+            })
+    }
+
+    fn names_a_type_of_the_host(&self, finding: &Finding) -> bool {
+        let message = finding.message.as_str();
+        let called = message.split(' ').filter(|word| word.contains("()"));
+        let quoted = message.split('`').skip(1).step_by(2);
+        let is_free = |text: &str, start: usize, name: &str| {
+            !text[..start].ends_with(['.', ':', '>']) && host_type(name).is_some() && !self.declared.contains(name)
+        };
+        called.chain(quoted).any(|text| IDENT.find_iter(text).any(|word| is_free(text, word.start(), word.as_str())))
+    }
+
+    fn follows_a_step(&self, line: &[usize]) -> bool {
+        let tokens = self.tokens;
+        let body = |i: usize| {
+            let around = std::iter::successors(tokens.parent(i), |&open| tokens.parent(open));
+            let is_outer = |&open: &usize| matches!(tokens.context(open), Block::File | Block::Namespace | Block::Type);
+            around.take_while(|&open| tokens.block(open) != Some(Block::Type)).find(is_outer)
+        };
+        let Some(&last) = line.last() else { return false };
+        let own: HashSet<_> = line.iter().filter_map(|&i| body(i)).collect();
+        self.steps.iter().chain(&self.calls).any(|&i| i < last && body(i).is_some_and(|body| own.contains(&body)))
+    }
+
+    fn may_bring_its_end(&self, i: usize) -> bool {
+        let tokens = self.tokens;
+        let Some(last) = i.checked_sub(1) else { return false };
+        let name = tokens.partner(last).filter(|_| tokens.is(last, Op::CloseParen)).unwrap_or(i).wrapping_sub(1);
+        let in_list = tokens.parent(i).is_some_and(|up| tokens.block(up) == Some(Block::Init));
+        let is_macro = |k: usize| self.is_unexplained(k) && !tokens.is(k + 1, Op::OpenBrace);
+        in_list && (is_macro(name) || is_macro(i))
+            || tokens.is_word(name.wrapping_sub(1), Symbol::DEFER) && is_macro(name)
     }
 
     fn is_named(&self, finding: &Finding, i: usize) -> bool {
@@ -301,10 +655,10 @@ impl<'u> Part<'u> {
         let opens = |&k: &usize| tokens.is(k, Op::OpenBrace);
         let own = (first..=last).filter(opens).filter_map(|k| tokens.partner(k)).max();
         let end = own.or_else(|| (last..tokens.len()).find(opens).and_then(|k| tokens.partner(k))).unwrap_or(last);
-        let next = self.macros.partition_point(|&i| i < first);
+        let is_inside = |places: &[usize]| places.get(places.partition_point(|&i| i < first)).is_some_and(|&i| i < end);
         let (from, to) = (tokens.line(self.unit, first), tokens.line(self.unit, end));
         let use_at = branches.uses.partition_point(|&row| row < from);
-        self.macros.get(next).is_some_and(|&i| i < end) || branches.uses.get(use_at).is_some_and(|&row| row <= to)
+        is_inside(&self.macros) || is_inside(&self.calls) || branches.uses.get(use_at).is_some_and(|&row| row <= to)
     }
 
     /// `with(x) { x.go(); }`: the macro may declare another `x`.

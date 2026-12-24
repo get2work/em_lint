@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crate::api::{angle_end, found_as_method, is_host_enumerator, range_intersects};
+use crate::base::opinion::is_received_by;
 use crate::base::{
     byte_at, char_before, char_count, identifiers, is_word_char, py_lstrip, py_rstrip, py_strip, slice, HashMap,
     HashSet, KEYWORDS, NOT_A_STATEMENT_HEAD, UNEVALUATED,
@@ -287,6 +288,9 @@ impl<'m, 'u> Semantics<'m, 'u> {
             return self.log.skip(pos, "possible free function");
         }
         if fields.is_some() || is_numeric(kind) || *kind == "std::nullptr_t" {
+            if !self.log.in_template && !is_received_by(self.log.unit, pos, kind, true) {
+                return self.log.skip(pos, "unconfirmed member");
+            }
             self.log.emit(pos, "inference", format!("no member `{field}` on type `{kind}`"));
             return DValue::unknown();
         }
@@ -737,9 +741,11 @@ impl<'m, 'u> Semantics<'m, 'u> {
             return;
         }
         let word = first_word(source);
-        if !env.has(word) && !NOT_A_STATEMENT_HEAD.contains(word) {
+        let is_variable = env.has(word);
+        let may_be_type = !is_variable || !env.is_lambda(word) && env.value(word).is_some_and(|it| it.kind.is_empty());
+        if may_be_type && !NOT_A_STATEMENT_HEAD.contains(word) {
             let names_code = |name: &&str| env.is_lambda(name) || model.functions.contains_key(*name);
-            if let Some(pointer) = pointer_declarator(lhs).filter(names_code) {
+            if let Some(pointer) = pointer_declarator(lhs).filter(names_code).filter(|_| !is_variable) {
                 env.set(Ty::from(pointer), self.log.skip(start, "unsupported local declarator"));
                 return;
             }
@@ -758,7 +764,7 @@ impl<'m, 'u> Semantics<'m, 'u> {
             let callable = model.functions.contains_key(declaration)
                 || model.is_api(declaration)
                 || matches!(declaration, "sizeof" | "alignof" | "noexcept" | "decltype");
-            if let Some(inner) = call_of_name(lhs).filter(|name| !callable && env.has(name)) {
+            if let Some(inner) = call_of_name(lhs).filter(|name| !is_variable && !callable && env.has(name)) {
                 env.set(Ty::from(inner), self.log.skip(start, "possible parenthesized declaration"));
                 return;
             }

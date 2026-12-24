@@ -1,6 +1,7 @@
 use super::listed::listed;
 use super::undeclared::skips_names;
 use crate::api::METHODS;
+use crate::base::opinion::means_function;
 use crate::base::tokens::{Block, Facts, TokenIndex, WordClass};
 use crate::base::{HashMap, State, Unit, KEYWORDS, NUMERIC};
 use crate::flow::{dead_code, in_default_argument};
@@ -254,6 +255,9 @@ impl Reader<'_> {
                 && (start == call.i || self.is_named_by(start, call.i, &first.scope))
                 && (start < call.i || self.is_reached(call, &first.scope, is_method))
                 && self.is_live(call.i, state)
+                && means_function(self.unit, self.tokens.at(call.i), |at| {
+                    uses.prototypes.iter().any(|one| takes(one, call.given) && self.tokens.at(one.i) == at)
+                })
         });
         let found = calls.map(|call| {
             let given = uses.prototypes.iter().find(|one| takes(one, call.given)).unwrap_or(first);

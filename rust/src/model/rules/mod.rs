@@ -7,6 +7,7 @@ mod constants;
 mod copies;
 mod declarations;
 mod format;
+mod forwarded;
 mod imports;
 mod jumps;
 mod lambdas;
@@ -18,8 +19,8 @@ mod templates;
 mod tests;
 
 use super::problem::{Kind, Parts, Problem};
-use super::program::{Decl, DeclId, DeclKind, Flags, Init, Live, Program, ScopeId, ScopeKind};
-use super::syntax::{ExprId, TypeNode, TypeNodeId};
+use super::program::{Decl, DeclId, DeclKind, Extent, Flags, Init, Live, Program, ScopeId, ScopeKind};
+use super::syntax::{ExprId, ExprKind, Span, TypeNode, TypeNodeId};
 use super::typer::{Answer, Context, Typer, Use, Value};
 use super::types::{Owner, QTy, TyKind};
 use super::words::{Op, Symbol};
@@ -54,6 +55,16 @@ pub fn check(typer: &mut Typer) {
     lambdas::check(typer);
     constants::check(typer);
     code::check(typer, &mut classes);
+    drop_unread(typer, known);
+}
+
+pub fn check_instances(typer: &mut Typer) {
+    let known = typer.reports.len();
+    code::check_instances(typer, &mut classes::Classes::default());
+    drop_unread(typer, known);
+}
+
+fn drop_unread(typer: &mut Typer, known: usize) {
     let unread = typer.default_arguments();
     let mut own = typer.reports.split_off(known);
     own.retain(|report| {
@@ -369,6 +380,27 @@ impl Typer {
             | TypeNode::Array(inner, _) => self.first_part(inner),
             _ => None,
         }
+    }
+
+    fn is_named_outside(&self, name: Symbol) -> bool {
+        let names = || {
+            let is_outside =
+                |decl: &&Decl| matches!(self.program.scope_of(decl.scope).kind, ScopeKind::File | ScopeKind::Namespace);
+            self.program.decls.iter().filter(is_outside).map(|decl| decl.name).collect()
+        };
+        self.program.extent == Extent::Part || self.named_outside.get_or_init(names).contains(&name)
+    }
+
+    fn exprs_within(&self, span: Span) -> impl Iterator<Item = (ExprKind, Span)> + '_ {
+        let start = |id: &ExprId| self.program.expr_span(*id).start;
+        let all = self.sorted_exprs.get_or_init(|| {
+            let mut all: Vec<ExprId> = (0..self.program.exprs.len() as u32).map(ExprId).collect();
+            all.sort_by_key(start);
+            all
+        });
+        let from = all.partition_point(|id| start(id) < span.start);
+        let inside = all[from..].iter().map(|id| self.program.exprs[id.0 as usize]);
+        inside.take_while(move |(_, own)| own.start < span.end).filter(move |(_, own)| own.end <= span.end)
     }
 
     fn is_inside_function(&self, scope: ScopeId) -> bool {

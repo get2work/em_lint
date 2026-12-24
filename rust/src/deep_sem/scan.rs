@@ -618,10 +618,12 @@ pub(super) fn declared_name(head: &str) -> Option<&str> {
     }
     let plain = first == before.len() && before.len() < start;
     let open = skip_space(before, first, before.len());
-    let angled = byte_at(before, open) == b'<'
-        && before.len() > open + 1
-        && before.ends_with('>')
-        && !before[open..].contains([';', '(', ')']);
+    let last = before.rfind('>').unwrap_or(0);
+    let inner = before[last..].trim_start_matches('>').trim_start();
+    let is_path = inner.starts_with("::") && !inner.ends_with(':');
+    let is_type = inner.chars().all(|c| is_word_char(c) || is_space(c) || c == ':') && (inner.is_empty() || is_path);
+    let angled =
+        byte_at(before, open) == b'<' && last > open + 1 && is_type && !before[open..].contains([';', '(', ')']);
     (plain || angled).then(|| &head[start..])
 }
 

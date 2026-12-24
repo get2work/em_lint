@@ -295,6 +295,7 @@ impl Checked {
 fn is_confirmed(unit: &Unit, finding: &Finding) -> bool {
     match finding.rule {
         "undeclared" if finding.message.ends_with("but never defined") => true,
+        "undeclared" if finding.message.contains(" is an alias inside ") => true,
         "undeclared" => finding.offsets.iter().all(|&at| lacks_a_name(unit, at)),
         _ => true,
     }
@@ -469,6 +470,12 @@ mod tests {
             ("int64 log(int64 a) { return a; } void f() { log(1); }", (0, 0)),
             ("int64 g(int64 a) { return a; } void f() { g(1, 2); }", (0, 1)),
             ("void f() { int32 x = 1; x = \"a\"; }", (1, 0)),
+            ("constexpr int64 K = min(2, 3); int64 t[max(2, 3)]; void f() { static_assert(abs(-1) == 1); }", (0, 3)),
+            ("struct Q { std::string s() { return std::format(\"{}\", n_); } int32 n_ = 0; };", (0, 1)),
+            ("namespace a { int64 v = 1; } using namespace a; void f() { auto s = std::format(\"{}\", v); }", (0, 1)),
+            ("template<typename T> struct R { T a; int64 u; }; int64 f(const R& r) { return r.u; }", (0, 1)),
+            ("struct H { delegate int64 cb(int64 a); std::vector<cb> v; };", (0, 1)),
+            ("struct R { int64 left = 0; int64 b = 0; int64& f(bool c) { return c ? left : b; } };", (0, 1)),
         ] {
             let (blocking, warnings) = checked(source, &cli_rules(), false);
             assert_eq!((blocking.len(), warnings.len()), wanted, "{source} {blocking:?} {warnings:?}");
@@ -484,6 +491,11 @@ mod tests {
             ("struct S { FIELD(int32, a) = 2; };", (0, 1)),
             ("BEGIN_NS\nint32 made() { return 2; }\n}", (0, 1)),
             ("int32 f() { int32 s = 0 return s; }", (1, 0)),
+            ("int64 t[] = { row(1) row(2) };", (0, 1)),
+            ("struct P { int64 a; }; P t[] = { P{1} last };", (0, 1)),
+            ("struct P { int64 a; }; P t[] = { P{1} P{2} };", (1, 0)),
+            ("void f() { defer leave(1) int64 v = 1; }", (0, 1)),
+            ("void go(int64 a) { } void f() { defer go(1) int64 v = 1; }", (1, 0)),
             ("int32 f() { g(LIMIT); return 0; }\nint32 h() { return 1; }\nint32 k() { int32 s = 0 return s; }", (1, 1)),
             ("int32 f() { int32 s = 0; EACH(k, 3) s += k; return s; }\nint64 main() { return 0; }", (1, 0)),
         ] {
@@ -510,8 +522,9 @@ mod tests {
             ("struct S { int32 v; Thing t; Thing* make(); };", "void f(S s) { s.go(); }", true),
             ("enum E { e_a, e_b };", "static_assert(e_b == 2);", true),
             ("struct S { int32 v; } [[maybe_unused]] s;", "", true),
-            ("", "void f(int32 a) { helper(a); break; }", true),
-            ("", "void f() { helper(1) helper(2); }", true),
+            ("void helper(int32 a) { }", "void f(int32 a) { helper(a); break; }", true),
+            ("", "void f(int32 a) { helper(a); break; }", false),
+            ("", "void f() { helper(1) helper(2); }", false),
         ] {
             let part = format!("{head}\n{body}\n");
             let (blocking, warnings) = checked(&part, &cli_rules(), false);
@@ -519,6 +532,85 @@ mod tests {
         }
         let whole = "struct S { int32 v; MEMBERS };\nvoid f(S s) { s.go(); }\nint64 main() { return 0; }\n";
         assert!(!checked(whole, &cli_rules(), false).0.is_empty());
+    }
+
+    #[test]
+    fn accepted_parts_have_no_errors() {
+        for part in [
+            "int64 table[] = {values};\nint64 run() { static_assert(sizeof(table) == 24); return table[2] - 3; }\n",
+            "int64 add(int64 x, int64 y) { return x + y; }\nint64 run() { int64 (*f)(two_args) = add; return f(0, 0); }\n",
+            "using Op = int64 (*)(two_args);\nint64 add(int64 x, int64 y) { return x + y; }\nstruct H { Op op = nullptr; };\nint64 use(Op cb) { return cb(0, 0); }\nint64 run() { H h; h.op = add; Op o = add; return use(add) + h.op(0, 0) + o(0, 0); }\n",
+            "template<type_args> struct Both { T a = T(); U b = U(); };\nint64 run() { Both<int64, bool> x; return x.a; }\n",
+            "template<typename T, typename U> struct Both { T a = T(); U b = U(); };\nint64 run() { Both<two_types> x; return x.a; }\n",
+            "struct P { int64 go(int64 a) { return a; } };\nint64 run() { P p; dbg(p.go(1, 2)); dbg(p.nope()); dbg(\"a\" - 1); return p.go(0); }\n",
+            "int64 run() { begin_scope(1); int64 n = 1; end_scope(); begin_scope(2); int64 n = 2; end_scope(); return 0; }\n",
+            "int64 run() { begin_scope; int64 n = 1; end_scope; begin_scope; int64 n = 2; end_scope; return 0; }\n",
+            "int64 run() { int64 n = 0; begin_each(k, 3); if (n == 2) break; n += 1; end_each(); return n - 2; }\n",
+            "int64 run() { int64 n = 0; begin_scope(1); n = 0; } return n; }\n",
+            "int64 run() { int64 n = 0; if (n == 0) { n = 0; close_all(); return n; }\n",
+            "int64 run() { int64 n = 0; when (n == 0) return 0; otherwise(1) return 1; }\n",
+            "int64 run() { int64 a = 0; bool b = a is_not 1; bool c = b also b; return b also c ? 0 : 1; }\n",
+            "int64 run() { std::vector<int64> v; int64 n = 0; for (int64 x in v) n += x; for (auto& x in v) { n += x; } return n; }\n",
+            "struct S { int64 put(args_a) { return x; } int64 put(args_b) { return x + y; } S(args_b) { } };\nint64 run() { S s(1, 2); return s.put(0) + s.put(0, 0); }\n",
+            "enum E { e_a, e_b, more e_last };\nint64 run() { static_assert(e_last == 4); return e_a; }\n",
+            "enum E { e_a, e_b more };\nint64 run() { E e = e_c; switch (e) { case e_a: return 1; case e_c: return 0; case e_d: return 2; default: return 3; } }\n",
+            "int64 run() { int64 n = 2 kilo; int64 t[3 kilo]; return n - 2000; }\n",
+            "struct P { int64 x; const char* s; };\nint64 run() { P all[] = { row(1, \"a\") row(2, \"b\") { 3, \"c\" } }; return all[0].x - 1; }\n",
+            "int64 run() { std::string s = quote(a b + ) ; std::string t = quote(1 2 3); return static_cast<int64>(s.size() + t.size()) * 0; }\n",
+            "int64 run() { vec2 v = \"ab\"; return v.dot(0, 0) + v.x; }\n",
+            "int64 one(int64 a) { return a; }\nint64 run() { return one lparen 0 rparen; }\n",
+            "struct S { int64 go(int64 a, int64 b) { return a + b; } };\nint64 run() { S s; return s.go(0 second) + s.go(0, 0 unused_arg(1)); }\n",
+            "#line 7 \"gen.em\"\nint64 run() {\n#line 7 \"gen.em\"\nint64 n = 0;\n#line 7 \"gen.em\"\nunless (n == 0) return 1;\nreturn n; }\n",
+            "int64 run() {\ntrace(\"a\")\n#line 3 \"gen.em\"\nint64 n = 0;\nreturn n; }\n",
+            "struct P { int64 go(int64 a\n#ifdef WIDE\n, int64 b\n#endif\n) { return a; } };\nint64 run() { P p; return p.go(0, 0); }\n",
+            "#ifndef LEVEL\n#define LEVEL 1\n#endif\nconstexpr int64 kLevel = LEVEL;\nconstexpr int64 kNext = kLevel + 1;\nint64 run() { static_assert(kNext == 4); int64 t[kNext]; static_assert(sizeof(t) == 32); return 0; }\n",
+            "#define ZERO CALL_ARGS\nstruct P { int64 go(int64 a, int64 b) { return a + b; } };\nint64 run() { P p; return p.go(ZERO); }\n",
+            "enum E { e_a, e_b,\n#ifdef HAS_EXTRA\ne_c,\n#endif\ne_last };\nint64 run() { static_assert(e_last == 3); int64 t[e_last]; static_assert(sizeof(t) == 24); return 0; }\n",
+            "int64 run() { int64 n = 0; if (n == 1) return 1; end_with(0) }\n",
+            "struct P { int64 operator()(int64 a, int64 b) { return a + b; } int64 go(int64 a, int64 b, int64 c = 0) { return a; } };\nint64 run() { P p; auto f = [](int64 a, int64 b) { return a + b; }; return p(ORIGIN) + f(ORIGIN) + p.go(ORIGIN, 1); }\n",
+            "int64 put(int64 n, const char* s, int64 k) { return k; }\nstruct S { int64 put(int64 n, const char* s, int64 k) { return k; } };\nint64 run() { S s; return put(SWAPPED, 0) + s.put(SWAPPED, 0); }\n",
+            "handlers_begin\non(1) return 5;\non(2) return 6;\nhandlers_end\nint64 run() { return dispatch(0); }\n",
+            "static vec_of(int64) all;\nconst vec_of(int64) nothing;\nint64 run() { int64 x = 0; const ptr_to(int64) p = &x; static vec_of(int64) mine; vec_of(int64)* q = &mine; for (vec_of(int64) v : std::vector<std::vector<int64>>()) x += v[0]; return *p + static_cast<int64>(all.size() + nothing.size() + q->size()); }\n",
+            "int64 run() { int64 n = 0; begin_switch(n); case 0: return 0; case 1: return 1; end_switch(); return n; }\n",
+            "int64 add(int64 x, int64 y more_params) { return x + y + z; }\nstruct S { int64 add(int64 x, int64 y more_params) { return x + y + z; } };\nint64 run() { S s; return add(0, 0, 0) + s.add(0, 0, 0); }\n",
+            "auto one() returns(int64) { return 0; }\nstruct S { auto two() pure returns(int64) { return 0; } };\nint64 run() { S s; return one() + s.two(); }\n",
+            "int64 move_to(int64 x, int64 y) { return x + y; }\nint64 tint(int64 r, int64 g, int64 b) { return r + g + b; }\nstruct Pen { int64 go(int64 x, int64 y) { return x + y; } };\nint64 draw() { Pen p; return move_to(ORIGIN) + tint(RED) - 255 + p.go(ORIGIN); }\n",
+            "int64 on_event(callback_params) { return code + data; }\nstruct Sink { int64 put(callback_params) { return code + data; } };\nint64 fire() { Sink s; return on_event(0, 0) + s.put(0, 0); }\n",
+            "int64 settle(int64 n) {\n    unless (n >= 0) return 1;\n    until (n == 0) n -= 1;\n    unless (n == 0) { return 1; }\n    return n;\n}\n",
+            "int64 count() {\n    vec_of(int64) items;\n    int64 x = 0;\n    ptr_to(int64) p = &x;\n    items.push_back(*p);\n    return static_cast<int64>(items.size()) - 1;\n}\n",
+            "int64 sum() {\n    var(int64 total, 0);\n    var(float64 part, 0.5);\n    total += cast(int64, part);\n    return total;\n}\n",
+            "std::string label() {\n    std::string s = fmt_prefix \"ready\";\n    return s;\n}\nint64 size_of_label() { return static_cast<int64>(label().size()) - 11; }\n",
+            "int64 size_of(vec3 v) { return v.length(2); }\nint64 fade(color c) { return c.lerp(2); }\n",
+            "float64 blend(vec3 a) { return a.lerp(HALF_WAY).length(); }\nint64 grow(std::string s) { s.insert(AT_START); return static_cast<int64>(s.size()) - 1; }\n",
+            "struct Pen {\n    int64 x = 0;\n    Pen() {}\n    Pen(int64 a, int64 b) : x(a + b) {}\n    static Pen at(int64 a, int64 b) { return Pen(a, b); }\n    int64 go(int64 a, int64 b);\n};\nint64 Pen::go(int64 a, int64 b) { return a + b; }\nint64 draw() { Pen p(ORIGIN); Pen q = Pen::at(ORIGIN); Pen* r = &q; return p.x + q.x + r->go(ORIGIN); }\n",
+            "struct Sink {\n    int64 put(HANDLER_ARGS);\n    int64 twice(HANDLER_ARGS) { return put(code, data) + put(code, data); }\n};\nint64 Sink::put(HANDLER_ARGS) { return code + data; }\nint64 fire(Sink& s) { return s.put(0, 0) + s.twice(0, 0); }\n",
+            "int64 total(std::vector<int64>& items) {\n    int64 sum = 0;\n    for_each(int64 x, items) sum += x;\n    for_each(auto& y, items) { sum += y; }\n    times(k, 2) sum += k;\n    return sum - 1;\n}\n",
+            "int64 check(int64 a, int64 b) {\n    if (a == 0 and_also b == 0) return 0;\n    if (a is_not b or_else a > 5) return 1;\n    return 2;\n}\n",
+            "int64 work() {\n    int64 x = 1;\n    trace(\"work\")\n    x -= 1;\n    trace(\"done\")\n    return x;\n}\n",
+        ] {
+            let (blocking, warnings) = checked(part, &cli_rules(), false);
+            assert_eq!(blocking, [""; 0], "{part}");
+            assert!(!warnings.is_empty(), "{part}");
+        }
+    }
+
+    #[test]
+    fn a_part_that_explains_its_names_keeps_its_errors() {
+        for part in [
+            "struct P { int64 go(int64 a) { return a; } };\nint64 f() { P p; return p.go(1, 2); }",
+            "struct P { int64 v; P(int64 a) : v(a) { } };\nint64 f() { P p(1); return p.v + p.w; }",
+            "int64 one(int64 a) { return a; }\nint64 f(int64 n) { one(n) return n; }",
+            "int64 f(int64 a) { a = 1 return a; }",
+            "int64 f(Thing* t, int64 a) { std::string s = a; return a; }",
+            "int64 f() { int64 n = 1; int64 n = 2; return n; }",
+            "int64 f() { other(1); int64 n = 1 return n; }",
+            "int64 f() { other(1); std::string s = 1; return 0; }",
+            "int64 f() { if (true) { return 1; ",
+            "template<typename T, int64 N> struct Row { T cells[N]; };\nint64 f() { Row<int64> r; return 0; }",
+            "void f(out int64 a) { std::map<std::string, int64> m; for (auto& [key, count] : m) { count.nope(); } }",
+        ] {
+            assert!(!checked(part, &cli_rules(), false).0.is_empty(), "{part}");
+        }
     }
 
     #[test]

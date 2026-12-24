@@ -15,6 +15,30 @@
 
 - A type model and eight rules: `convert`, `operand`, `const`, `access`, `class`, `constant`, `declaration` and `literal`. The linter now reports many more of the mistakes the Enma compiler refuses.
 - Checks run on several threads. A script of 142 files and 116,000 lines takes about 0.6 seconds; the Python version needs about 15.
+- `stmt` reports syntax of other languages: `name: std::string;` in a class, `std::vector<(int64, bool)>`, `goto case 1;` in methods and lambdas, `= [1.0, 2.0]` and `t[::-1]`, and `defer { … }` outside a function.
+- `call-type` checks more calls of the host and of `std`: `true` or a number for a host enum (`keybind_t.bind`, `cpu_t.reg_write64`), text for the font of `get_text_size`, `std::get<T>` of a type the variant does not hold, `std::get<3>` of three parts, and an own function called `get`, whose results the compiler counts as those of `std::get`.
+- `operand` and `convert` know the iterators of `std::find` and of constant maps (`it == -1`, `"found " + it`), that `v[1, 2]` is `v[2]`, and that `vec3 + vec2` is no vector.
+- `constant` knows that functions of the host and of `std` such as `pow`, `floor` and `min` are not `constexpr`, and that fields of parameters, references and `size()` of a `const` array or string are known only at run time.
+- `class` reports copies of `sound_t`, `cpu_t`, `lock_guard` and other host types that cannot be copied, also as a result and inside containers, and objects of classes that leave an inherited pure method open.
+- `scope` reports a lambda with an `auto` parameter that uses a captured variable and is handed to a template method of another class: the compiler does not find the variable there.
+- `convert` reports names that a `T&&` parameter cannot take: a field declared below the method, or a variable of another namespace.
+- `declaration` reports `[[offset(…)]]` and `[[align(…)]]` with a name or a calculation, overlapping fields with hexadecimal offsets, class templates without their arguments (`const Ring& r`, then `r.items`), and `V& v = pool.get<V>(1);` where `get` is a method that is no template.
+- `undeclared` reports an alias of a namespace used from outside its own namespace, members that a class template of `std` does not have, functions of a namespace called without it, and unknown exceptions such as `std::out_of_bounds`.
+- `member` reports methods called without an object (`Noise::sample()`), fields used in a lambda that captures no `this`, members of literals and arrays, and `create_dropdown`, `add_row` and `title` of host types that do not have them.
+- `access` reports private fields read inside larger expressions, such as `"x" + std::to_string(a.b)`.
+- `literal` reports an unknown suffix (`60.0_cm`).
+
+### Fixed
+
+These errors of the first Rust version were wrong, because the compiler accepts the code:
+
+- `call-type`: calls of an own function with a reference parameter and the name of a host function, such as `void log(int64& counter)`, were ambiguous; `std::format` refused a pair or an optional that has its own `to_string`.
+- `intrinsics` took a global `float32` for a variable of the same name in a namespace, a field, or one declared in a condition or by a structured binding.
+- `operand` and `const`: `Base& b = flag ? k1 : k2;`, a comma expression returned by reference, and `switch` with only a `default` on a class with `operator==`.
+- `convert`: functions that differ only by an enum and its number, lambdas that return only `nullptr`, and default arguments that no call uses.
+- `separator` and `declaration`: the plain name of a class template inside a class derived from it (`struct Slot : Cell<int64> { Cell copy(); };`).
+- `type-literal` read own literals (`7_s`) as numbers, and lines inside raw strings as code. `member` judged the methods of a nested class as those of the outer one. `undeclared` took a call through a function pointer field for a method without a body.
+- In files without `main`, more findings that depend on a macro of the including file are warnings.
 
 ### Changes to existing rules
 

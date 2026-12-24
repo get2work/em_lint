@@ -2,6 +2,7 @@ use super::facts::{globals, Globals};
 use super::patterns::{INTRINSICS_CAST_ATOM, INTRINSICS_CONSTRUCT_HEAD, INTRINSICS_C_CAST_HEAD, INTRINSICS_MACRO};
 use super::scopes::{directive_lines, Reader, Scopes};
 use super::text::{calls_literal_float, calls_namespace_functions, is_name, split_args, strip_parens, Aliases};
+use crate::base::opinion::mixes_floats;
 use crate::base::{
     byte_at, char_before, in_span, is_word_char, py_lstrip, py_rstrip, py_strip, span_index, HashSet, Shared,
     SpanIndex, State, Unit, TYPE_BODY,
@@ -131,7 +132,10 @@ pub fn check_intrinsics<'u>(unit: &'u Unit, state: &State) -> Vec<(&'u Shared<st
             let call = &calls[index];
             let [left, right] = call.arguments.map(|(a, b)| argument_type(&text[a..b], scopes, &globals));
             let (file, line) = unit.at(call.line);
-            if (left, right) == (Some("float32"), Some("float64")) && seen.insert((unit.file_id(call.line), line)) {
+            if (left, right) == (Some("float32"), Some("float64"))
+                && mixes_floats(unit, call.at)
+                && seen.insert((unit.file_id(call.line), line))
+            {
                 out.push((file, line, MESSAGE.to_string()));
             }
         });

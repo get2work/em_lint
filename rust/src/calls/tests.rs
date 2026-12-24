@@ -67,3 +67,22 @@ fn std_max() {
     accepted("void f(float32 a, float64 b) { std::max(b, a); std::min(a, b); { int32 a = 1; std::max(a, b); } }");
     accepted("struct s_t { float32 a; void f(float64 b) { std::max(1.0f, b); } };");
 }
+
+#[test]
+#[cfg(feature = "model")]
+fn std_max_takes_the_nearest_declaration() {
+    let source = |code: &str| format!("float32 a = 1.0f;\n{code}\nint64 main() {{ return 0; }}\n");
+    for code in [
+        "namespace n { float64 a = 0.5; float64 f(float64 b) { return std::max(a, b); } }",
+        "namespace { struct s_t { float64 a = 0.5; float64 f(float64 b) { return std::max(a, b); } }; }",
+        "union u_t { float64 a; float64 f(float64 b) { return std::max(a, b); } };",
+        "struct s_t final { float64 a = 0.5; float64 f(float64 b) { return std::max(a, b); } };",
+        "float64 f(float64 b) { if (float64 a = b) return std::max(a, b); return b; }",
+        "float64 f(float64 b) { if (float64 a = b; a > 1.0) return std::max(a, b); return b; }",
+        "float64 f(std::pair<float64, float64> p) { auto [a, b] = p; return std::max(a, b); }",
+        "float64 f(std::map<float64, float64> m) { for (auto& [a, b] : m) return std::max(a, b); return 0.0; }",
+    ] {
+        assert_eq!(found(&source(code)), Vec::<String>::new(), "{code}");
+    }
+    assert_eq!(found(&source("void f(float64 b) { std::max(a, b); }")).len(), 1);
+}

@@ -24,6 +24,7 @@ pub(super) struct Reader<'u> {
     pub told: HashSet<usize>,
     choices: HashSet<usize>,
     numbers: OnceCell<HashSet<Symbol>>,
+    with_statements: OnceCell<HashSet<usize>>,
     terms: HashSet<usize>,
 }
 
@@ -65,6 +66,7 @@ impl<'u> Reader<'u> {
             choices: HashSet::default(),
             terms: HashSet::default(),
             numbers: OnceCell::new(),
+            with_statements: OnceCell::new(),
         }
     }
 
@@ -291,16 +293,46 @@ impl<'u> Reader<'u> {
                 _ => &[],
             };
         }
-        if !tokens.is_name(last) || !tokens.is_certain_call(last + 1) || tokens.text(self.unit, last).starts_with("__")
-        {
+        let is_deferred = tokens.is_word(tokens.path_start(last).wrapping_sub(1), Symbol::DEFER);
+        let is_call = tokens.is_certain_call(last + 1) || is_deferred;
+        if !tokens.is_name(last) || !is_call || tokens.text(self.unit, last).starts_with("__") {
             return &[];
         }
         let runs = !matches!(tokens.context(last + 1), Block::File | Block::Namespace | Block::Type);
         match (place.is_call, place.is_flat && runs) {
             (true, _) => OPERAND,
+            _ if self.is_listed(place) => OPERAND,
             (_, true) => STATEMENT,
             _ => &[],
         }
+    }
+
+    fn is_listed(&self, place: &Place) -> bool {
+        let tokens = self.tokens;
+        let with_statements = || {
+            let ends = (0..tokens.len()).filter(|&k| tokens.is(k, Op::Semicolon));
+            ends.filter_map(|k| tokens.parent(k)).collect()
+        };
+        let has_statements = |up: &usize| self.with_statements.get_or_init(with_statements).contains(up);
+        place.up.is_some_and(|up| tokens.block(up) == Some(Block::Init) && !has_statements(&up))
+    }
+
+    fn after_element(&self, i: usize, place: &Place) -> &'static [Second] {
+        let tokens = self.tokens;
+        let made = tokens.partner(i).filter(|_| tokens.is(i, Op::CloseBrace));
+        let is_made = made.is_some_and(|open| {
+            tokens.block(open) == Some(Block::Init)
+                && (tokens.is_name(open.wrapping_sub(1)) || self.starts_element(open))
+        });
+        let is_name = tokens.is_name(i) && !tokens.has_class(i, WordClass::VALUE) && self.starts_element(i);
+        match (is_made || is_name) && self.is_listed(place) {
+            true => OPERAND,
+            false => &[],
+        }
+    }
+
+    fn starts_element(&self, i: usize) -> bool {
+        self.is_any(i.wrapping_sub(1), &[Op::OpenBrace, Op::Comma])
     }
 
     fn after_literal(&self, i: usize, place: &Place) -> &'static [Second] {
@@ -519,8 +551,9 @@ impl<'u> Reader<'u> {
         for i in 0..self.tokens.len().saturating_sub(1) {
             let Some(kind) = self.second(i + 1) else { continue };
             let place = self.place(i + 1);
-            if !self.refused_after(i, &place).contains(&kind) || self.is_member_pointer(i + 1) || self.starts_arm(i + 1)
-            {
+            let is_refused =
+                self.refused_after(i, &place).contains(&kind) || self.after_element(i, &place).contains(&kind);
+            if !is_refused || self.is_member_pointer(i + 1) || self.starts_arm(i + 1) {
                 continue;
             }
             let bracket = place.up.filter(|&up| !self.tokens.is(up, Op::OpenBrace));
@@ -572,6 +605,22 @@ impl<'u> Reader<'u> {
         }
     }
 
+    fn square_list(&mut self, open: usize, in_call: bool) {
+        let tokens = self.tokens;
+        let before = open - 1;
+        let starts = tokens.is(before, Op::Assign) && !tokens.is_word(before.wrapping_sub(1), Symbol::OPERATOR)
+            || tokens.is_word(before, Symbol::RETURN)
+            || in_call && self.is_any(before, &[Op::OpenParen, Op::Comma]);
+        let Some(close) = tokens.partner(open).filter(|_| starts) else { return };
+        let is_value = tokens.is_number(open + 1) || tokens.is_literal(open + 1);
+        if is_value
+            || self.is_any(close + 1, &[Op::Semicolon, Op::Comma, Op::CloseParen])
+                && !tokens.is(open + 1, Op::OpenBracket)
+        {
+            self.tell("stmt", open, "`[` starts a lambda here; a list of values is written in `{ }`");
+        }
+    }
+
     fn starts_capture(&self, k: usize) -> bool {
         let first = |k: usize| self.is_any(k.wrapping_sub(1), &[Op::OpenBracket, Op::Comma]);
         first(k) || self.tokens.is(k.wrapping_sub(1), Op::Amp) && first(k.wrapping_sub(1))
@@ -592,6 +641,7 @@ impl<'u> Reader<'u> {
                 continue;
             }
             let in_call = tokens.parent(i).is_some_and(|up| tokens.is_certain_call(up));
+            self.square_list(i, in_call);
             if in_call
                 && tokens.is_number(i - 1)
                 && tokens.is(i + 1, Op::CloseBracket)

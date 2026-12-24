@@ -102,6 +102,7 @@ pub struct OpenBranches {
     /// Lines with a macro that the including file may define in another way.
     pub uses: Vec<usize>,
     pub skipped: HashSet<String>,
+    pub gaps: Vec<usize>,
 }
 
 impl OpenBranches {
@@ -563,6 +564,8 @@ impl<'s> Session<'s> {
                         let names = IDENT.find_iter(text).map(|name| name.as_str());
                         let names = names.filter(|name| !KEYWORDS.contains(name)).map(str::to_string);
                         self.branches.skipped.extend(names);
+                        let row = self.row();
+                        self.branches.gaps.push(row);
                     }
                     self.emit_lines(span)?;
                 }

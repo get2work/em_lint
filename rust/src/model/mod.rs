@@ -44,6 +44,9 @@ fn analyze_tokens(tokens: Tokens, extent: Extent) -> Typer {
     rules::check(&mut typer);
     typer.walk_instances();
     typer.walk_templates();
+    // Last, because it remembers the values it asks for, and a remembered value reports nothing.
+    rules::check_instances(&mut typer);
+    typer.drop_conversions_made_elsewhere();
     typer
 }
 
@@ -252,6 +255,8 @@ mod tests {
             "struct A { }; bool operator==(const A& a, const A& b) { return true; } void f(A a) { bool b = a == 1; }",
             "void f(vec2 a) { vec2 b = a - \"x\"; }",
             "void f() { auto (a, b) = min(1, 2); }",
+            "std::string f(std::pair<int64, int64> p) { return std::format(\"{}\", p); }",
+            "std::string f(std::optional<int64> o) { return std::format(\"{}\", o); }",
             "int32 f(int32 a = 1, int32 b) { return a + b; }",
             "enum { N = 0 ERROR_LIST(ONE) }; static_assert(N == 4);",
             "template<typename T = int32, int32 N> struct S { T a[N]; };",

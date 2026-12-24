@@ -10,6 +10,12 @@ type Found = Option<(usize, String)>;
 pub fn rule_statement_forms(unit: &Unit, state: &State) -> Vec<Finding> {
     let mut forms = Forms::new(unit, state, "stmt");
     for i in 0..forms.tokens.len() {
+        if let Some(message) = bare_array(&forms, i) {
+            if forms.is_checked(i) && !is_in_lambda_parameters(&forms, i) {
+                forms.report_token(i, message);
+            }
+            continue;
+        }
         let found = match forms.tokens.word(i) {
             Some(Symbol::FOR) => for_condition(&forms, i),
             Some(Symbol::IF | Symbol::WHILE) => condition(&forms, i),
@@ -90,6 +96,20 @@ fn condition(forms: &Forms, i: usize) -> Found {
 fn operand(forms: &Forms, i: usize) -> Option<(usize, usize)> {
     let close = forms.tokens.partner(i + 1).filter(|_| forms.tokens.is(i + 1, Op::OpenParen))?;
     Some((i + 2, close))
+}
+
+fn bare_array(forms: &Forms, i: usize) -> Option<String> {
+    let tokens = forms.tokens;
+    if !tokens.is_any_word(i, &[Symbol::SIZEOF, Symbol::ALIGNOF]) {
+        return None;
+    }
+    let (first, close) = operand(forms, i)?;
+    let open = close.checked_sub(2).filter(|&open| open > first)?;
+    let is_bare = tokens.is(open, Op::OpenBracket) && tokens.is(open + 1, Op::CloseBracket);
+    (is_bare && !tokens.is(open - 1, Op::CloseBracket)).then(|| {
+        let array = &forms.unit.source_text[tokens.at(first)..tokens.end(close - 1)];
+        format!("`{}` needs a number of elements in `{array}`", forms.text(i))
+    })
 }
 
 fn is_function(forms: &Forms, name: Symbol, i: usize) -> bool {

@@ -216,10 +216,17 @@ pub(super) fn ds_decl(text: &str, aliases: &dyn Aliases, known: Known, unnamed: 
 
 pub(super) fn ds_opaque_name(text: &str) -> Option<Ty> {
     let mut text = Cow::Borrowed(text);
+    while let Some(open) = text.strip_prefix("alignas").and_then(|_| text.find('(')) {
+        text = Cow::Owned(py_lstrip(after_paren(&text, open)).to_string());
+    }
     if let Some(open) = decltype_open(&text) {
         text = Cow::Owned(format!("decltype {}", after_paren(&text, open)));
     }
-    let head = replace_words(before_initializer(&text), &["static", "extern", "constexpr", "const", "volatile"], " ");
+    let head = replace_words(
+        before_initializer(&text),
+        &["static", "extern", "constexpr", "const", "volatile", "typename"],
+        " ",
+    );
     declared_name(py_strip(&head)).map(Ty::from)
 }
 

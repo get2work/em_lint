@@ -24,6 +24,8 @@ impl Typer {
                 self.value(value, Use::default());
                 if by_reference {
                     self.drop_private_reads(count, &[value], false);
+                } else {
+                    self.refuse_arms(value);
                 }
             }
         }

@@ -1,5 +1,7 @@
+use std::cell::OnceCell;
+
 use crate::base::tokens::{Block, Facts, TokenIndex, WordClass};
-use crate::base::{Finding, State, Unit};
+use crate::base::{Finding, HashSet, State, Unit};
 use crate::flow::{dead_code, DeadCode};
 use crate::model::words::{Op, Symbol};
 use crate::names::in_unread_default;
@@ -36,12 +38,14 @@ struct Check<'u> {
     state: &'u State,
     tokens: &'u TokenIndex,
     dead: &'u DeadCode,
+    derived: OnceCell<HashSet<Symbol>>,
     out: Vec<Finding>,
 }
 
 pub fn rule_template_args(unit: &Unit, state: &State) -> Vec<Finding> {
     let tokens = TokenIndex::of(unit);
-    let mut check = Check { unit, state, tokens, dead: dead_code(unit, state), out: Vec::new() };
+    let dead = dead_code(unit, state);
+    let mut check = Check { unit, state, tokens, dead, derived: OnceCell::new(), out: Vec::new() };
     let own = own_types(tokens, Facts::of(unit));
     for i in 0..tokens.len() {
         let Some(name) = tokens.name(i) else { continue };
@@ -54,6 +58,17 @@ pub fn rule_template_args(unit: &Unit, state: &State) -> Vec<Finding> {
         }
     }
     check.out
+}
+
+fn derived_types(tokens: &TokenIndex) -> HashSet<Symbol> {
+    let heads = tokens.blocks().filter(|&(_, block)| block == Block::Type).map(|(brace, _)| tokens.head(brace)..brace);
+    let is_class = |k: &usize| tokens.is_any_word(*k, &[Symbol::STRUCT, Symbol::CLASS]);
+    let named = |mut head: std::ops::Range<usize>| {
+        let class = head.clone().rev().find(is_class)?;
+        head.start = class;
+        head.any(|k| tokens.is(k, Op::Colon)).then(|| tokens.name(class + 1)).flatten()
+    };
+    heads.filter_map(named).collect()
 }
 
 fn own_types(tokens: &TokenIndex, facts: &Facts) -> Vec<Option<Own>> {
@@ -192,9 +207,14 @@ impl Check<'_> {
         let (tokens, name) = (self.tokens, self.tokens.name(i));
         let mut up = tokens.parent(i);
         while let Some(open) = up {
+            // A class also has the bare name of a template its base comes from, however far above.
+            let is_derived = |k: usize| {
+                let derived = self.derived.get_or_init(|| derived_types(tokens));
+                tokens.name(k).is_some_and(|name| derived.contains(&name))
+            };
             let is_owner = |&k: &usize| {
                 let end = tokens.angle(k + 1).filter(|_| tokens.is(k + 1, Op::Less)).unwrap_or(k);
-                tokens.name(k) == name
+                (tokens.name(k) == name || is_derived(k))
                     && (tokens.is(end + 1, Op::Scope)
                         || tokens.is_word(k.wrapping_sub(1), Symbol::STRUCT)
                         || tokens.is_word(k.wrapping_sub(1), Symbol::CLASS))

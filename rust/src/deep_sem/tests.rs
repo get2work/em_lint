@@ -68,6 +68,29 @@ fn blanks_around_a_dot_change_nothing() {
 }
 
 #[test]
+fn a_local_of_any_type_hides_a_global() {
+    for declared in [
+        "T<int32, int32>::E copy;",
+        "const T<int32, int32>::E& copy = t.e;",
+        "T<int32, int32> :: E copy{1};",
+        "typename T<int32, int32>::E copy;",
+        "T<int32, int32>::E first, copy;",
+        "T<int32, int32>::E copy(t.e);",
+        "alignas(16) M copy;",
+        "using n::P; P copy;",
+    ] {
+        let source = format!(
+            "float64 copy = 1.0;\ntemplate<typename K, typename V> struct T {{ struct E {{ int32 v; }}; E e; }};\n\
+             struct M {{ int32 v; }}; namespace n {{ struct P {{ int32 v; }}; }}\n\
+             void f(T<int32, int32>& t) {{ {declared} copy.v; }}\n\
+             template<typename Q> void g(Q t) {{ {declared} copy.v; }}\nvoid h() {{ g(1); }}\n"
+        );
+        assert!(analyze(&source).0.is_empty(), "{declared} {:?}", analyze(&source).0);
+    }
+    assert_eq!(analyze("float64 copy = 1.0;\nvoid f() { copy.v; }\n").0.len(), 1);
+}
+
+#[test]
 fn an_existing_finding_wins() {
     let source = "int32 main() {\nint32 a = 1;\na.y;\nreturn 0;\n}\n";
     assert_eq!(analyze(source).0, ["3:inference: no member `y` on type `int32`"]);

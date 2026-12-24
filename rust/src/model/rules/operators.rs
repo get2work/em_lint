@@ -119,15 +119,36 @@ fn defaulted(typer: &mut Typer, decl: &Decl, param: DeclId) -> bool {
 
 /// Where a method needs the field itself and not its value, the compiler takes its name for a key of the host.
 pub(super) fn is_key_field(typer: &mut Typer, expr: ExprId) -> Option<Symbol> {
+    key_field(typer, expr, false)
+}
+
+fn key_field(typer: &mut Typer, expr: ExprId, of_class: bool) -> Option<Symbol> {
     let ExprKind::Name { path, .. } = typer.program.expr_kind(expr) else { return None };
     let Found::Decl(id) = typer.program.found(expr, &typer.library) else { return None };
     let decl = *typer.program.decl(id);
-    let field = decl.kind == DeclKind::Field && !decl.flags.has(Flags::STATIC) && path.end == path.start + 1;
+    let is_static = decl.flags.has(Flags::STATIC);
+    let kept = !is_static || of_class && !decl.flags.has(Flags::CONSTEXPR);
+    let field = decl.kind == DeclKind::Field && kept && path.end == path.start + 1;
     if !field || !is_key(typer, decl.name) {
         return None;
     }
     let ty = typer.declared(id);
-    (!typer.is_open(ty) && !matches!(typer.types.kind(ty.id), TyKind::Array(..))).then_some(decl.name)
+    (!typer.types.is_open(ty) && !matches!(typer.types.kind(ty.id), TyKind::Array(..))).then_some(decl.name)
+}
+
+/// One such field, static or not, makes a value of the whole `a ? x : y`.
+pub(super) fn key_choice(typer: &mut Typer, expr: ExprId) -> Option<Symbol> {
+    let ExprKind::Conditional { yes, no, .. } = typer.program.expr_kind(expr) else {
+        return key_field(typer, expr, true);
+    };
+    key_choice(typer, yes).or_else(|| key_choice(typer, no))
+}
+
+pub(super) fn is_key_in_every_arm(typer: &mut Typer, expr: ExprId) -> bool {
+    match typer.program.expr_kind(expr) {
+        ExprKind::Conditional { yes, no, .. } => is_key_in_every_arm(typer, yes) && is_key_in_every_arm(typer, no),
+        _ => key_field(typer, expr, true).is_some(),
+    }
 }
 
 const HOST_ENUMS: &[&str] = &[
@@ -154,11 +175,7 @@ const HOST_ENUMS: &[&str] = &[
 
 fn is_key(typer: &Typer, name: Symbol) -> bool {
     let text = typer.program.tokens.names.text(name);
-    let hidden = typer.program.decls.iter().any(|decl| {
-        let scope = typer.program.scope_of(decl.scope).kind;
-        decl.name == name && matches!(scope, ScopeKind::File | ScopeKind::Namespace)
-    });
-    !hidden && HOST_ENUMS.iter().any(|of| typer.library.find(&format!("{of}::{text}")).is_some())
+    HOST_ENUMS.iter().any(|of| typer.library.find(&format!("{of}::{text}")).is_some()) && !typer.is_named_outside(name)
 }
 
 pub(super) fn key_bound(typer: &mut Typer, value: ExprId) {
@@ -189,7 +206,27 @@ pub(super) fn bound(typer: &mut Typer, value: ExprId, to: QTy) {
     if target.constant {
         return;
     }
-    key_bound(typer, value);
+    let ExprKind::Conditional { .. } = typer.program.expr_kind(value) else { return key_bound(typer, value) };
+    let span = typer.program.expr_span(value);
+    if let Some(name) = key_choice(typer, value).filter(|_| !typer.reported_in(span.start, span.end)) {
+        typer.refuse_name(span.start, &KEY_BOUND, name);
+    }
+}
+
+pub(super) fn initialized(typer: &mut Typer, init: Init, to: QTy) {
+    let list = match init {
+        Init::Value(value) => return bound(typer, value, to),
+        Init::Paren(list) => list,
+        Init::Braces(value) => match typer.program.expr_kind(value) {
+            ExprKind::Braces { items, designated: false } => items,
+            _ => return,
+        },
+        Init::None => return,
+    };
+    let Some(value) = typer.program.list::<ExprId>(list).next().filter(|_| list.len() == 1) else { return };
+    if let ExprKind::Conditional { .. } = typer.program.expr_kind(value) {
+        bound(typer, value, to);
+    }
 }
 
 pub(super) fn address(typer: &mut Typer, expr: ExprId, operand: ExprId) {

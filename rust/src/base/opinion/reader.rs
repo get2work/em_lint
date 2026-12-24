@@ -6,8 +6,8 @@ use crate::base::{HashMap, HashSet, Unit};
 use crate::model::library::LibraryName;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, ScopeId, ScopeKind};
 use crate::model::syntax::{Arm, ExprId, ExprKind, List, Path, Span, StmtId, StmtKind, TypeNode};
-use crate::model::typer::{Answer, Init as How, Typer, Use, Value};
-use crate::model::types::{Owner, QTy, TyId, TyKind};
+use crate::model::typer::{Answer, Init as How, Member, Typer, Use, Value};
+use crate::model::types::{Number, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 use crate::model::Analysis;
 
@@ -69,6 +69,8 @@ impl<'t> Reader<'t> {
                     self.out.open_calls.extend(open);
                     let refused = self.refused_arguments(callee, args);
                     self.out.refused_arguments.extend(refused);
+                    let mixed = self.mixed_floats(callee, args);
+                    self.out.mixed_floats.extend(mixed);
                 }
                 ExprKind::Member { base, path, arrow } => self.member(base, path, arrow),
                 _ => {}
@@ -177,6 +179,9 @@ impl<'t> Reader<'t> {
         let places = self.places(path);
         let Some(&at) = places.last() else { return };
         self.is_later(path, scope, &found, at);
+        if let Found::Functions(all) = &found {
+            self.functions(at, all.iter().copied());
+        }
         match found {
             Found::Nothing => return,
             Found::Unknown => return self.out.unsure.extend(places),
@@ -228,10 +233,23 @@ impl<'t> Reader<'t> {
         let meaning = if is_of_the_host { Meaning::Library } else { Meaning::Other };
         self.out.names.insert(part.at as usize, meaning);
         if self.is_known_type(object.ty) {
-            let has_member = matches!(self.typer.member(&object, part.name, arrow), Answer::Yes(_));
+            let found = self.typer.member(&object, part.name, arrow);
+            let has_member = matches!(found, Answer::Yes(_));
+            match found {
+                Answer::Yes(Member::Field { .. }) => drop(self.out.objects.insert(part.at as usize)),
+                Answer::Yes(Member::Methods(set)) => {
+                    self.functions(part.at as usize, set.list.iter().filter_map(|one| one.decl));
+                }
+                _ => {}
+            }
             let class = self.typer.spell(object.ty);
             self.out.receivers.insert(part.at as usize, Receiver { class, has_member });
         }
+    }
+
+    fn functions(&mut self, at: usize, all: impl Iterator<Item = DeclId>) {
+        let program = &self.typer.program;
+        self.out.functions.insert(at, all.map(|id| program.decl(id).at as usize).collect());
     }
 
     fn is_known_type(&self, ty: QTy) -> bool {
@@ -557,6 +575,18 @@ impl<'t> Reader<'t> {
                 && !matches!(self.typer.program.expr_kind(arg), ExprKind::This)
         });
         is_open.then_some(at)
+    }
+
+    fn mixed_floats(&mut self, callee: ExprId, args: List) -> Option<usize> {
+        let ExprKind::Name { path, .. } = self.typer.program.expr_kind(callee) else { return None };
+        let Found::Library(_) = self.typer.program.found(callee, &self.typer.library) else { return None };
+        let at = self.typer.program.path(path).first()?.at as usize;
+        let args: Vec<ExprId> = self.typer.program.list(args).collect();
+        let kinds = args.into_iter().map(|arg| {
+            let ty = self.typer.value(arg, Use::default()).ty;
+            self.typer.types.kind(self.typer.types.referred(ty).0.id)
+        });
+        kinds.eq([Number::Float32, Number::Float64].map(TyKind::Number)).then_some(at)
     }
 
     /// `N` or `N + 1` behind `template<int32 N>`: its type is known without the arguments of the template.

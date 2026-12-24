@@ -7,7 +7,7 @@ use super::{Answer, Init, Typer, Value};
 use crate::base::HashMap;
 use crate::model::library::LibraryName;
 use crate::model::program::{DeclId, Flags};
-use crate::model::types::{Candidate, Overloads, Owner, QTy, Signature, TyKind};
+use crate::model::types::{Binding, Candidate, Overloads, Owner, QTy, Signature, TyKind};
 
 pub(super) const LINEAR: usize = 8;
 pub(super) const MOST: usize = 500;
@@ -129,6 +129,23 @@ impl Typer {
             [only] if self.makes_owner(only, call.explicit) => return self.chosen(only),
             _ => {}
         }
+        if set.complete {
+            if let Some(exact) = self.exact_beside_hidden(&possible, sequences) {
+                return exact;
+            }
+        }
+        let binds_itself = |trial: &&Trial| {
+            let params = self.types.signature(trial.written.signature).params.iter();
+            trial.written.decl.is_some()
+                && params.zip(call.args).any(|(&param, arg)| {
+                    let (of, binding) = self.types.referred(param);
+                    binding == Some(Binding::Lvalue) && of.id == arg.ty.id
+                })
+        };
+        // `void log(int64& n)` beside `log(int64)` of the host is accepted.
+        if possible.iter().any(|trial| trial.written.library.is_some()) && possible.iter().any(binds_itself) {
+            return Choice::Unknown;
+        }
         let count = call.args.len();
         let open = possible.iter().any(|trial| trial.fit == Fit::Unknown);
         if possible.iter().any(|trial| !trial.is_compared) {
@@ -154,6 +171,26 @@ impl Typer {
             _ if set.complete => self.agreed(&possible),
             _ => Choice::Unknown,
         }
+    }
+
+    fn exact_beside_hidden(&self, possible: &[&Trial], sequences: &[Sequence]) -> Option<Choice> {
+        let (hidden, known): (Vec<&Trial>, Vec<&Trial>) = possible.iter().copied().partition(|trial| {
+            let signature = self.types.signature(trial.written.signature);
+            let is_open = signature.variadic && signature.params.is_empty() && signature.result.is_unknown();
+            trial.written.library.is_some() && trial.written.templates == 1 && is_open
+        });
+        let is_exact = |trial: &&Trial| {
+            trial.fit == Fit::Yes
+                && trial.is_compared
+                && sequences[trial.sequences.clone()].iter().all(Sequence::is_exact)
+        };
+        let exact: Vec<&Trial> = known.into_iter().filter(is_exact).collect();
+        let result = |trial: &Trial| self.types.signature(trial.completed.signature).result;
+        let first = *exact.first().filter(|_| !hidden.is_empty())?;
+        exact
+            .iter()
+            .all(|trial| trial.completed.templates == 0 && result(trial) == result(first))
+            .then(|| self.chosen(first))
     }
 
     fn agreed(&self, possible: &[&Trial]) -> Choice {
@@ -272,7 +309,7 @@ impl Typer {
             _ => false,
         };
         if is_element && matches!(one.library, Some(LibraryName::Type(_))) {
-            return true;
+            return false;
         }
         self.is_host(one)
             && match self.types.kind(arg.ty.id) {
