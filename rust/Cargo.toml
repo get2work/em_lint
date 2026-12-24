@@ -1,0 +1,47 @@
+[package]
+name = "em_lint"
+version = "0.4.0"
+edition = "2021"
+description = "Offline static linter for Enma scripts"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "em_lint"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[[example]]
+name = "base_probe"
+path = "src/base/probe.rs"
+
+[features]
+default = ["cli", "model", "forms"]
+pp = []
+cli = ["pp", "api", "syntax", "decl", "names", "flow", "members", "calls", "deep_sem", "deep_expr"]
+api = []
+syntax = []
+decl = []
+names = []
+flow = []
+members = []
+calls = []
+deep_sem = []
+deep_expr = []
+model = ["flow", "members", "api"]
+forms = ["model", "names", "decl", "pp"]
+trace = ["model", "cli"]
+
+[dependencies]
+memchr = "2"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

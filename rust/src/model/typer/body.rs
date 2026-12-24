@@ -1,0 +1,1694 @@
+use super::{Answer, Call, Choice, Context, Init as How, Member, Place, Several, Shape, Typer, Use, Value};
+use crate::model::library::LibraryName;
+use crate::model::problem::{Callee, Kind, Parts, Problem, Report};
+use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
+use crate::model::syntax::{Constant, ExprId, ExprKind, List, Literal, StmtId, StmtKind, TypeNode, TypeNodeId};
+use crate::model::types::{Binding, Candidate, Number, Owner, QTy, TyId, TyKind};
+use crate::model::words::{Op, Symbol};
+
+pub(super) static NO_INITIALIZER: Kind = Kind {
+    rule: "convert",
+    text: "`{name}` is `auto` and needs an initializer to get its type from",
+    live: &[Live::Always],
+    silent: None,
+};
+static VOID_VARIABLE: Kind =
+    Kind { rule: "convert", text: "`{name}` cannot be a variable of type `void`", live: &[Live::Always], silent: None };
+static BINDING_COUNT: Kind = Kind {
+    rule: "convert",
+    text: "{type} has {number} fields, but {number2} names are bound to it",
+    live: &[Live::Always],
+    silent: None,
+};
+static RETURN_COUNT: Kind = Kind {
+    rule: "return",
+    text: "the function returns {number} values, but this `return` gives {number2}; write `return (a, b);`",
+    live: &[Live::Always],
+    silent: None,
+};
+static NO_PARTS: Kind = Kind {
+    rule: "convert",
+    text: "{type} has no fields or elements to bind names to",
+    live: &[Live::Always],
+    silent: None,
+};
+static SWITCH: Kind = Kind {
+    rule: "operand",
+    text: "`switch` needs an integer or enum, not {type}",
+    live: &[Live::Always],
+    silent: None,
+};
+static CASE: Kind =
+    Kind { rule: "operand", text: "a `case` for {type2} cannot be {type}", live: &[Live::Always], silent: None };
+
+static PRIVATE_FIELD: Kind = Kind {
+    rule: "convert",
+    text: "`{name}` of {type} is private, so its fields cannot be bound to names",
+    live: &[Live::Always],
+    silent: None,
+};
+static SPLIT_FIELDS: Kind = Kind {
+    rule: "convert",
+    text: "the fields of {type} come from two classes, so they cannot be bound to names",
+    live: &[Live::Always],
+    silent: None,
+};
+static ONE_VALUE: Kind = Kind {
+    rule: "convert",
+    text: "`{name}` is `auto`, so its list takes exactly one value",
+    live: &[Live::Always],
+    silent: None,
+};
+static TWO_RESULTS: Kind = Kind {
+    rule: "return",
+    text: "an earlier `return` gives {type}, this one {type2}, so `auto` has no single type",
+    live: &[Live::Always],
+    silent: None,
+};
+static MIXED_LIST: Kind = Kind {
+    rule: "convert",
+    text: "`{name}` is `auto`, but its list holds {type} and {type2}",
+    live: &[Live::Always],
+    silent: None,
+};
+const NOT_ITERATED: &[&str] = &[
+    "color",
+    "json_value",
+    "mat4",
+    "quat",
+    "std::error_code",
+    "std::optional",
+    "std::pair",
+    "std::queue",
+    "std::shared_ptr",
+    "std::stack",
+    "std::unique_ptr",
+    "std::vector_iterator",
+    "vec2",
+    "vec3",
+    "vec4",
+];
+static NO_POINTER: Kind = Kind {
+    rule: "convert",
+    text: "`{name}` is `auto*`, but its value is {type}, not a pointer",
+    live: &[Live::Always],
+    silent: None,
+};
+
+enum Wanted {
+    Deduced,
+    Known(QTy),
+    Nothing,
+}
+
+impl Typer {
+    pub fn walk(&mut self) {
+        let constructors: Vec<DeclId> = (0..self.program.decls.len() as u32)
+            .map(DeclId)
+            .filter(|&id| {
+                let decl = self.program.decl(id);
+                let empty = decl.flags.has(Flags::DEFAULTED) && decl.params.is_empty();
+                decl.kind == DeclKind::Constructor && (decl.body.is_some() || empty)
+            })
+            .collect();
+        for k in 0..self.program.decls.len() {
+            let id = DeclId(k as u32);
+            let decl = self.program.decl(id);
+            if decl.live != Live::Always {
+                continue;
+            }
+            match decl.kind {
+                DeclKind::Field if decl.init == Init::None || self.is_always_given(id, &constructors) => {}
+                DeclKind::Variable | DeclKind::Field => {
+                    let scope = self.program.scope_of(decl.scope).kind;
+                    if matches!(scope, ScopeKind::File | ScopeKind::Namespace | ScopeKind::Class) {
+                        let context = self.context_of(id);
+                        self.within(context, |typer| typer.local(id));
+                    }
+                }
+                DeclKind::Function
+                | DeclKind::Constructor
+                | DeclKind::Destructor
+                | DeclKind::Conversion
+                | DeclKind::Operator(_) => {
+                    self.walk_function(id);
+                }
+                DeclKind::Enumerator => {
+                    let (init, context) = (decl.init, self.context_of(id));
+                    self.within(context, |typer| typer.visit_init(init));
+                }
+                _ => {}
+            }
+        }
+        self.drop_unread();
+        self.drop_calls_of_a_fragment();
+    }
+
+    /// Only names are certain in a template. The rules take a body without types for one nobody checks, so they run before.
+    pub fn walk_templates(&mut self) {
+        for k in 0..self.program.decls.len() {
+            let id = DeclId(k as u32);
+            let decl = self.program.decl(id);
+            let function = matches!(
+                decl.kind,
+                DeclKind::Function
+                    | DeclKind::Constructor
+                    | DeclKind::Destructor
+                    | DeclKind::Conversion
+                    | DeclKind::Operator(_)
+            );
+            // `int64 Box<int64>::get() { return own; }` stands in the scope of `Box`, but may use fields of `Box<int64>`.
+            let scope = self.program.scope_of(decl.scope);
+            let class = scope.owner.map(|owner| self.program.decl(owner));
+            let inside = class.is_some_and(|class| class.arguments.is_none() && class.live == Live::WhenInstantiated)
+                || class.is_some_and(|class| class.arguments.is_none() && !class.templates.is_empty());
+            let generic = !decl.templates.is_empty() || inside && scope.named(decl.name).any(|one| one == id);
+            if function && generic && decl.live == Live::WhenInstantiated && decl.body.is_some() {
+                self.walk_function(id);
+            }
+        }
+    }
+
+    pub(super) fn has_main(&self) -> bool {
+        let file = self.program.scope_of(Program::FILE);
+        self.program.tokens.names.find("main").is_some_and(|name| file.named(name).next().is_some())
+    }
+
+    /// A file for `#include` may call functions its includer declares under the name of a host function.
+    fn drop_calls_of_a_fragment(&mut self) {
+        let unknown =
+            |report: &Report| matches!(report.problem, Problem::Other { kind, .. } if kind.rule == "undeclared");
+        if self.has_main() || !self.reports.iter().any(unknown) {
+            return;
+        }
+        let library = &self.library;
+        self.reports.retain(|report| match report.problem {
+            Problem::Count { callee: Callee::Library(LibraryName::Function(k)), .. }
+            | Problem::Argument { callee: Callee::Library(LibraryName::Function(k)), .. }
+            | Problem::NoOverload { callee: Callee::Library(LibraryName::Function(k)), .. }
+            | Problem::Ambiguous { callee: Callee::Library(LibraryName::Function(k)), .. } => {
+                library.function_name(k).contains("::")
+            }
+            _ => true,
+        });
+    }
+
+    pub fn walk_function(&mut self, function: DeclId) {
+        if self.bodies.contains_key(&function) {
+            return;
+        }
+        self.bodies.insert(function, QTy::UNKNOWN);
+        let decl = *self.program.decl(function);
+        let context = if decl.kind == DeclKind::Lambda {
+            Context { lambda: Some(function), ..self.context }
+        } else {
+            Context { function: Some(function), ..self.context_of(function) }
+        };
+        let around = std::mem::take(&mut self.returned);
+        let result = self.within(context, |typer| {
+            if decl.kind != DeclKind::Lambda {
+                typer.defaults(decl.params);
+            }
+            if decl.kind == DeclKind::Constructor {
+                typer.member_inits(function);
+            }
+            let Some(body) = decl.body else { return QTy::UNKNOWN };
+            typer.statement(body);
+            typer.deduced(decl.ty)
+        });
+        self.returned = around;
+        self.bodies.insert(function, result);
+    }
+
+    pub(super) fn context_of(&mut self, id: DeclId) -> Context {
+        let decl = self.program.decl(id);
+        let (live, flags, constructor) = (decl.live, decl.flags, decl.kind == DeclKind::Constructor);
+        let class = self.class_around(decl.scope).or_else(|| {
+            let around = decl.inner.and_then(|inner| self.program.scope_of(inner).parent)?;
+            self.class_around(around)
+        });
+        let class = class.filter(|_| !flags.has(Flags::FRIEND));
+        let object = class.filter(|_| !flags.has(Flags::STATIC));
+        let this = object.map(|class| self.own_type(class).with_const(flags.has(Flags::CONST) && !constructor));
+        Context { live, class, this, ..Context::default() }
+    }
+
+    fn class_around(&self, scope: ScopeId) -> Option<DeclId> {
+        let scope = self.program.scope_of(scope);
+        scope.owner.filter(|_| scope.kind == ScopeKind::Class)
+    }
+
+    fn own_type(&mut self, class: DeclId) -> QTy {
+        let decl = self.program.decl(class);
+        if decl.arguments.is_some() {
+            return QTy::UNKNOWN;
+        }
+        let count = decl.templates.len() as u16;
+        let args: Vec<QTy> = (0..count).map(|k| self.types.id(TyKind::Parameter(k)).plain()).collect();
+        self.types.class(Owner::Script(class), &args).plain()
+    }
+
+    /// The compiler checks the parts of a default argument only where a call uses it.
+    fn unused_value(&mut self, value: ExprId) {
+        let needs_wanted = match self.program.expr_kind(value) {
+            ExprKind::Name { path, .. } => self.program.path(path).len() == 1,
+            kind => matches!(kind, ExprKind::Literal(_) | ExprKind::Lambda { .. } | ExprKind::Braces { .. }),
+        };
+        if !needs_wanted {
+            let count = self.reports.len();
+            let context = Context { live: Live::WhenInstantiated, ..self.context };
+            self.within(context, |typer| typer.value(value, Use::default()));
+            self.reports.truncate(count);
+        }
+    }
+
+    /// The compiler never looks at `std::string s = 2;` if every constructor of the class gives `s` another value.
+    fn is_always_given(&self, field: DeclId, constructors: &[DeclId]) -> bool {
+        let Decl { scope, name, .. } = *self.program.decl(field);
+        let mut own =
+            constructors.iter().map(|&id| self.program.decl(id)).filter(|decl| decl.scope == scope).peekable();
+        let gives = |decl: &Decl| {
+            self.program.list::<ExprId>(decl.inits).any(|init| {
+                let ExprKind::MemberInit { path, .. } = self.program.expr_kind(init) else { return false };
+                let last = self.program.path(path).last().map(|part| part.name);
+                last == Some(name)
+                    || last == self.program.scope_of(scope).owner.map(|class| self.program.decl(class).name)
+            })
+        };
+        own.peek().is_some() && own.all(gives)
+    }
+
+    /// The default value of a reference is checked only where its type can never fit.
+    fn checks_default(&mut self, to: QTy, value: ExprId) -> bool {
+        let (of, Some(binding)) = self.types.referred(to) else {
+            let pointer = matches!(self.types.kind(to.id), TyKind::Pointer(of) if !matches!(self.types.kind(of.id), TyKind::Function(_)));
+            let from = if pointer { self.value(value, Use::default()).ty } else { QTy::UNKNOWN };
+            return !matches!(self.types.kind(from.id), TyKind::Number(_) | TyKind::Class(..));
+        };
+        let literal = matches!(self.program.expr_kind(value), ExprKind::Literal(_));
+        let written = literal && binding == Binding::Lvalue && !of.constant;
+        let from = self.value(value, Use::default());
+        match self.types.kind(of.id) {
+            TyKind::Number(_) => written || literal && matches!(self.types.kind(from.ty.id), TyKind::Array(..)),
+            TyKind::Pointer(_) => written,
+            TyKind::Class(..) => {
+                let fits = !self.convert(&from, of.without_const(), How::Copy).is_no();
+                written || self.is_open(from.ty) || from.ty.id != TyId::NULL && !fits
+            }
+            _ => binding == Binding::Lvalue && of.constant,
+        }
+    }
+
+    fn defaults(&mut self, params: List) {
+        for k in 0..params.len() {
+            let Some(param) = self.program.list::<DeclId>(params).nth(k) else { return };
+            let init = self.program.decl(param).init;
+            if matches!(init, Init::Value(value) if self.program.matches.contains_key(&value)) {
+                continue;
+            }
+            if let Init::Value(value) = init {
+                self.unused_value(value);
+            }
+            let count = self.reports.len();
+            if init != Init::None {
+                self.local(param);
+            }
+            if let Init::Value(value) = init {
+                let start = self.start(value);
+                let new = self.reports.split_off(count);
+                let to = self.declared(param);
+                let reference = !self.checks_default(to, value);
+                self.reports.extend(new.into_iter().filter(|report| report.at <= start && !reference));
+            }
+        }
+    }
+
+    fn deduced(&mut self, result: Option<TypeNodeId>) -> QTy {
+        let Some(node) = result.filter(|&node| self.has_auto(node)) else { return QTy::UNKNOWN };
+        let returned = std::mem::take(&mut self.returned);
+        let Some(&(_, first)) = returned.first() else { return QTy::VOID };
+        if returned.iter().any(|(_, value)| self.is_open(value.ty)) {
+            return QTy::UNKNOWN;
+        }
+        if first.ty.id == QTy::VOID.id {
+            return if returned.iter().all(|(_, value)| value.ty.id == first.ty.id) { QTy::VOID } else { QTy::UNKNOWN };
+        }
+        let result = self.deduce_auto(node, &first);
+        let same = returned[1..].iter().all(|(_, value)| self.deduce_auto(node, value) == result);
+        if same {
+            return result;
+        }
+        let pointed = |ty: QTy| match self.types.kind(ty.id) {
+            TyKind::Pointer(to) => Some(to),
+            _ => None,
+        };
+        let odd = returned[1..].iter().find(|(_, value)| match (pointed(first.ty), pointed(value.ty)) {
+            (Some(one), Some(other)) => one.id == other.id && one.constant != other.constant,
+            _ => first.ty.id == TyId::NULL && self.number_of(value.ty).is_some(),
+        });
+        if let Some(&(at, value)) = odd {
+            let parts = Parts { types: [Some(first.ty), Some(value.ty)], ..Parts::default() };
+            self.report(at, Problem::Other { kind: &TWO_RESULTS, parts }, &[value]);
+        }
+        QTy::UNKNOWN
+    }
+
+    pub fn returns(&mut self, function: DeclId) -> QTy {
+        let decl = self.program.decl(function);
+        if decl.live != Live::Always || decl.body.is_none() {
+            return QTy::UNKNOWN;
+        }
+        self.walk_function(function);
+        self.bodies.get(&function).copied().unwrap_or(QTy::UNKNOWN)
+    }
+
+    pub(super) fn has_auto(&self, node: TypeNodeId) -> bool {
+        match self.program.node(node) {
+            TypeNode::Auto => true,
+            TypeNode::Const(inner)
+            | TypeNode::Pointer(inner)
+            | TypeNode::Reference(inner, _)
+            | TypeNode::Array(inner, _) => self.has_auto(inner),
+            _ => false,
+        }
+    }
+
+    pub fn statement(&mut self, stmt: StmtId) {
+        match self.program.stmt_kind(stmt) {
+            StmtKind::Local(locals) => self.each(locals, |typer, local| typer.local(DeclId(local))),
+            StmtKind::Bindings { locals, value } => {
+                let value = self.value(value, Use::default());
+                self.bind(locals, value);
+            }
+            StmtKind::Expr(expr) => {
+                self.value(expr, Use::default());
+            }
+            StmtKind::Return(value) => self.returned_value(value, self.program.stmts[stmt.0 as usize].1.start),
+            StmtKind::Block(list) => {
+                // The compiler never reads a `defer` behind the `return` of its block.
+                let mut returned = false;
+                for k in list.start..list.end {
+                    let inner = StmtId(self.program.lists[k as usize]);
+                    let kind = self.program.stmt_kind(inner);
+                    if !(returned && matches!(kind, StmtKind::Defer(_))) {
+                        self.statement(inner);
+                    }
+                    returned |= matches!(kind, StmtKind::Return(_));
+                }
+            }
+            StmtKind::If { first, test, yes, no, constant } => {
+                self.condition(first, test, true);
+                let chosen = if constant { test.and_then(|test| self.known_truth(test)) } else { None };
+                self.arm(yes, constant && chosen != Some(true), chosen.is_none());
+                if let Some(no) = no {
+                    self.arm(no, constant && chosen != Some(false), chosen.is_none());
+                }
+            }
+            StmtKind::While { first, test, body } => {
+                self.condition(first, test, false);
+                self.statement(body);
+            }
+            StmtKind::Do { body, test } => {
+                self.statement(body);
+                self.condition(None, Some(test), false);
+            }
+            StmtKind::For { first, test, step, body } => {
+                if let Some(first) = first {
+                    self.statement(first);
+                }
+                if test.is_some() {
+                    self.condition(None, test, false);
+                }
+                if let Some(step) = step {
+                    self.value(step, Use::default());
+                }
+                self.statement(body);
+            }
+            StmtKind::Each { locals, bindings, range, body } => {
+                self.each_of(locals, bindings, range);
+                self.statement(body);
+            }
+            StmtKind::Switch { first, test, body } => self.switch(first, test, body),
+            StmtKind::Case(Some(value)) | StmtKind::Throw(Some(value)) | StmtKind::Assert(value) => {
+                self.value(value, Use::default());
+            }
+            StmtKind::Try { body, handlers } => {
+                self.statement(body);
+                self.each(handlers, |typer, handler| typer.handler(StmtId(handler)));
+            }
+            StmtKind::Defer(inner) => self.statement(inner),
+            StmtKind::Opaque => self.returned.push((0, Value::UNKNOWN)),
+            StmtKind::Case(None) | StmtKind::Throw(None) | StmtKind::Quiet => {}
+        }
+    }
+
+    fn each(&mut self, list: List, run: impl Fn(&mut Typer, u32)) {
+        for k in list.start..list.end {
+            run(self, self.program.lists[k as usize]);
+        }
+    }
+
+    /// `catch (const std::string& e) { e = e; }` compiles.
+    fn caught(&mut self, locals: List) {
+        for local in self.program.list::<DeclId>(locals).collect::<Vec<_>>() {
+            let ty = self.declared(local);
+            let (of, binding) = self.types.referred(ty);
+            let of = of.without_const();
+            let ty = binding.map_or(of, |binding| self.types.reference(of, binding));
+            self.set_declared(local, ty);
+        }
+    }
+
+    fn handler(&mut self, handler: StmtId) {
+        let StmtKind::Block(list) = self.program.stmt_kind(handler) else { return self.statement(handler) };
+        for k in list.start..list.end {
+            let stmt = StmtId(self.program.lists[k as usize]);
+            let caught = k == list.start && k + 1 < list.end;
+            match self.program.stmt_kind(stmt) {
+                StmtKind::Local(locals) if caught => self.caught(locals),
+                _ => self.statement(stmt),
+            }
+        }
+    }
+
+    fn known_truth(&mut self, test: ExprId) -> Option<bool> {
+        Some(match self.constant(test)? {
+            Constant::Int(value) => value != 0,
+            Constant::Float(value) => value != 0.0,
+        })
+    }
+
+    fn arm(&mut self, body: StmtId, dead: bool, unsure: bool) {
+        if !dead {
+            return self.statement(body);
+        }
+        if self.context.arguments.is_some() {
+            self.returned.push((0, Value::UNKNOWN));
+            return;
+        }
+        let live = if self.context.live == Live::Always { Live::Discarded } else { self.context.live };
+        let count = self.returned.len();
+        self.within(Context { live, ..self.context }, |typer| typer.statement(body));
+        if self.returned.len() > count {
+            self.returned.truncate(count);
+            if unsure {
+                self.returned.push((0, Value::UNKNOWN));
+            }
+        }
+    }
+
+    fn condition(&mut self, first: Option<StmtId>, test: Option<ExprId>, is_if: bool) {
+        if let Some(first) = first {
+            self.statement(first);
+        }
+        let Some((value, at)) = self.tested(first, test) else { return };
+        if !is_if && matches!(self.types.kind(value.ty.id), TyKind::Closure(lambda) if !self.has_captures(lambda)) {
+            return;
+        }
+        if value.ty.id != QTy::VOID.id && self.truth(&value).is_no() {
+            self.report(at, Problem::Condition { ty: value.ty }, &[value]);
+        }
+    }
+
+    fn tested(&mut self, first: Option<StmtId>, test: Option<ExprId>) -> Option<(Value, u32)> {
+        if let Some(test) = test {
+            return Some((self.value(test, Use::default()), self.start(test)));
+        }
+        let StmtKind::Local(locals) = self.program.stmt_kind(first?) else { return None };
+        let local = self.program.list::<DeclId>(locals).last()?;
+        let ty = self.declared(local);
+        Some((Value::object(self.types.referred(ty).0, Shape::Name), self.program.decl(local).at))
+    }
+
+    fn switch(&mut self, first: Option<StmtId>, test: Option<ExprId>, body: StmtId) {
+        if let Some(first) = first {
+            self.statement(first);
+        }
+        let tested = self.tested(first, test);
+        self.statement(body);
+        let Some((value, at)) = tested.filter(|(value, _)| !self.is_open(value.ty)) else { return };
+        let fits = match self.types.kind(value.ty.id) {
+            TyKind::Number(number) => !number.is_float(),
+            TyKind::Enum(_) => true,
+            TyKind::Pointer(_) | TyKind::Array(..) | TyKind::Null => false,
+            TyKind::Class(..) => return self.class_cases(body, value, at),
+            _ => return,
+        };
+        if !fits {
+            let parts = Parts { types: [Some(value.ty), None], ..Parts::default() };
+            self.report(at, Problem::Other { kind: &SWITCH, parts }, &[value]);
+            return;
+        }
+        for case in self.cases(body) {
+            let label = self.value(case, Use::default());
+            let scoped = |ty: QTy| match self.types.kind(ty.id) {
+                TyKind::Enum(owner) => self.is_scoped(owner) == Some(true),
+                _ => false,
+            };
+            let wrong = match self.types.kind(label.ty.id) {
+                TyKind::Array(..) => label.shape == Shape::Literal,
+                TyKind::Pointer(_) => {
+                    label.shape == Shape::Name && matches!(self.types.kind(value.ty.id), TyKind::Number(_))
+                }
+                TyKind::Null => true,
+                TyKind::Number(_) => scoped(value.ty),
+                TyKind::Enum(_) => {
+                    let other = scoped(value.ty) && value.ty.id != label.ty.id;
+                    scoped(label.ty) && (other || matches!(self.types.kind(value.ty.id), TyKind::Number(_)))
+                }
+                _ => false,
+            };
+            if wrong {
+                let parts = Parts { types: [Some(label.ty), Some(value.ty)], ..Parts::default() };
+                self.report(self.start(case), Problem::Other { kind: &CASE, parts }, &[label]);
+            }
+        }
+    }
+
+    fn class_cases(&mut self, body: StmtId, value: Value, at: u32) {
+        let conversions = self.conversions(value.ty);
+        if !conversions.complete || !conversions.list.is_empty() && !self.is_of(value.ty, "std::string") {
+            return;
+        }
+        let held =
+            ["std::vector", "std::deque", "std::list", "std::map", "std::set", "std::unordered_map", "json_value"];
+        let refused = self.is_script_class(value.ty) || held.iter().any(|name| self.is_of(value.ty, name));
+        if refused && self.cases(body).is_empty() {
+            let parts = Parts { types: [Some(value.ty), None], ..Parts::default() };
+            self.report(at, Problem::Other { kind: &SWITCH, parts }, &[value]);
+            return;
+        }
+        for case in self.cases(body) {
+            let label = self.value(case, Use::default());
+            if self.operator(Op::Equal, &value, Some(&label)).is_no() {
+                let problem = Problem::Operand { op: Op::Equal, left: value.ty, right: Some(label.ty) };
+                self.report(self.start(case), problem, &[value, label]);
+                return;
+            }
+        }
+    }
+
+    fn cases(&self, body: StmtId) -> Vec<ExprId> {
+        let StmtKind::Block(list) = self.program.stmt_kind(body) else { return Vec::new() };
+        self.program
+            .list::<StmtId>(list)
+            .filter_map(|stmt| match self.program.stmt_kind(stmt) {
+                StmtKind::Case(value) => value,
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn wanted_result(&mut self) -> Wanted {
+        let Some(function) = self.context.lambda.or(self.context.function) else { return Wanted::Deduced };
+        match self.program.decl(function).ty {
+            Some(node) if self.has_auto(node) => Wanted::Deduced,
+            Some(_) => {
+                let ty = self.declared(function);
+                Wanted::Known(self.for_instance(ty))
+            }
+            None if self.program.decl(function).kind == DeclKind::Lambda => Wanted::Deduced,
+            None => Wanted::Nothing,
+        }
+    }
+
+    fn returned_count(&self, expr: ExprId) -> Option<(u32, u32)> {
+        let function = self.context.function.filter(|_| self.context.lambda.is_none())?;
+        let most = *self.program.several.get(&self.program.decl(function).ty?)?;
+        if self.several_results(expr).is_some_and(|(_, count)| count == most) {
+            return Some((most, 1));
+        }
+        let given = *self.program.yields.get(&expr)?;
+        (most != given).then_some((most, given))
+    }
+
+    fn returned_value(&mut self, value: Option<ExprId>, at: u32) {
+        let wanted = self.wanted_result();
+        let Some(expr) = value else {
+            self.returned.push((at, Value::temporary(QTy::VOID, Shape::Computed)));
+            return;
+        };
+        let at = self.start(expr);
+        if let Some((most, given)) = self.returned_count(expr) {
+            self.value(expr, Use::default());
+            let parts = Parts { numbers: [most.into(), given.into()], ..Parts::default() };
+            self.report(at, Problem::Other { kind: &RETURN_COUNT, parts }, &[]);
+            return;
+        }
+        if let (Wanted::Known(to), None, ExprKind::Braces { items, designated: false }) =
+            (&wanted, self.context.lambda, self.program.expr_kind(expr))
+        {
+            let (to, items) = (*to, self.program.list(items).collect::<Vec<ExprId>>());
+            if matches!(items[..], [one] if self.refuses_copy_in_braces(to, one, at)) {
+                return;
+            }
+        }
+        match wanted {
+            Wanted::Known(to) if to.id != QTy::VOID.id => {
+                if self.refuses_moved(to, expr) {
+                    self.report(at, Problem::BindTemporary { to }, &[]);
+                    return;
+                }
+                let from = self.value(expr, Use { wanted: Some(to), ..Use::default() });
+                if self.is_lost(expr, &from, to) {
+                    self.report(at, Problem::BindTemporary { to }, &[from]);
+                } else if !self.is_other_object(&from, to) {
+                    self.initialise(to, &[expr], How::Return, at);
+                }
+            }
+            Wanted::Deduced => {
+                self.value(expr, Use::default());
+            }
+            Wanted::Known(_) | Wanted::Nothing => {
+                let from = self.value(expr, Use::default());
+                let kind = self.types.kind(from.ty.id);
+                let function = self.context.function.map(|function| self.program.decl(function).kind);
+                let asked = !matches!(wanted, Wanted::Nothing)
+                    || matches!(function, Some(DeclKind::Constructor | DeclKind::Destructor));
+                let refused = asked
+                    && matches!(
+                        kind,
+                        TyKind::Number(_)
+                            | TyKind::Null
+                            | TyKind::Pointer(_)
+                            | TyKind::Array(..)
+                            | TyKind::Braces(_)
+                            | TyKind::Class(..)
+                            | TyKind::Enum(_)
+                    );
+                if refused {
+                    self.report(at, Problem::Convert { how: How::Return, from: from.ty, to: QTy::VOID }, &[from]);
+                }
+            }
+        }
+        let value = self.value(expr, Use::default());
+        self.returned.push((at, value));
+    }
+
+    /// Only the forms the compiler is known to refuse: an own conversion operator may still give a lasting object.
+    fn is_lost(&self, expr: ExprId, from: &Value, to: QTy) -> bool {
+        let (target, Some(binding)) = self.types.referred(to) else { return false };
+        let made = target.constant || binding == Binding::Rvalue;
+        match (self.types.kind(from.ty.id), self.types.kind(target.id)) {
+            (TyKind::Number(_), TyKind::Number(_)) => {
+                let own = self.program.expr_kind(expr);
+                matches!(own, ExprKind::Literal(_) | ExprKind::Binary { .. })
+                    || made && (from.ty.id != target.id || from.place == Place::Temporary)
+            }
+            (TyKind::Enum(owner), TyKind::Number(_)) => made && self.is_scoped(owner) == Some(false),
+            (TyKind::Null, TyKind::Class(..)) => made && self.is_of(target, "std::string"),
+            (TyKind::Array(..), TyKind::Class(Owner::Library(k), _)) => {
+                from.shape == Shape::Literal && self.library.type_name(k) == "std::string"
+            }
+            (TyKind::Class(..), TyKind::Class(..)) => {
+                let text = self.is_of(from.ty, "std::string") && self.is_of(target, "std::string");
+                text && (from.place == Place::Temporary || from.place == Place::Moved && !made)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_fresh(&self, value: &Value) -> bool {
+        let kind = self.types.kind(value.ty.id);
+        let kept = match value.shape {
+            Shape::Field => value.place != Place::Moved,
+            Shape::Index | Shape::Pointee => true,
+            _ => false,
+        };
+        value.place != Place::Object
+            && !kept
+            && !self.is_open(value.ty)
+            && matches!(
+                kind,
+                TyKind::Number(_) | TyKind::Null | TyKind::Enum(_) | TyKind::Pointer(_) | TyKind::Class(..)
+            )
+    }
+
+    fn is_no_pointer(&mut self, value: &Value) -> bool {
+        match self.types.kind(value.ty.id) {
+            TyKind::Number(_) => value.shape != Shape::Literal && !value.ty.constant,
+            TyKind::Enum(owner) => self.is_scoped(owner) == Some(true),
+            TyKind::Class(Owner::Script(_), _) => {
+                let conversions = self.conversions(value.ty);
+                conversions.complete && conversions.list.is_empty()
+            }
+            TyKind::Class(Owner::Library(k), _) => {
+                matches!(
+                    self.library.type_name(k),
+                    "std::string" | "std::vector" | "std::vector_iterator" | "std::unique_ptr"
+                )
+            }
+            _ => false,
+        }
+    }
+
+    /// `const B& f() { return a; }` compiles for an `A a`: the compiler does not compare these types.
+    fn is_other_object(&self, from: &Value, to: QTy) -> bool {
+        let (target, Some(_)) = self.types.referred(to) else { return false };
+        let is_class = matches!(self.types.kind(from.ty.id), TyKind::Class(..));
+        is_class && from.place == Place::Object && from.ty.id != target.id
+    }
+
+    pub fn local(&mut self, id: DeclId) {
+        let decl = *self.program.decl(id);
+        if !matches!(decl.kind, DeclKind::Variable | DeclKind::Field | DeclKind::Parameter) {
+            return;
+        }
+        let named = |kind| Problem::Other { kind, parts: Parts { names: [decl.name; 2], ..Parts::default() } };
+        let Some(node) = decl.ty else {
+            self.visit_init(decl.init);
+            return;
+        };
+        if let (TypeNode::Reference(..), Init::Value(expr)) = (self.program.node(node), decl.init) {
+            if matches!(self.program.expr_kind(expr), ExprKind::Member { .. }) {
+                let count = self.reports.len();
+                self.value(expr, Use::default());
+                self.drop_private_reads(count, &[expr], true);
+                self.drop_arrows_in(count, expr);
+            }
+        }
+        if self.has_auto(node) {
+            let found = self.visit_init(decl.init);
+            if let Some(problem) = self.auto_problem(node, decl.name, decl.init, found) {
+                self.report(found.map_or(decl.at, |(_, at)| at), problem, &[]);
+                return;
+            }
+            let plain = matches!(self.program.node(node), TypeNode::Auto) && matches!(decl.init, Init::Value(_));
+            if let Some((_, ty)) = found.filter(|_| plain).and_then(|(value, _)| self.typeless_name(&value, |_| true)) {
+                self.typeless.insert(id, (Several::Copied, ty));
+            }
+            match found {
+                Some((value, at)) if value.ty.id == QTy::VOID.id => {
+                    self.report(at, Problem::VoidValue, &[value]);
+                }
+                None if decl.init == Init::None && decl.kind == DeclKind::Variable => {
+                    self.report(decl.at, named(&NO_INITIALIZER), &[]);
+                }
+                _ => {}
+            }
+            return;
+        }
+        let to = self.declared(id);
+        if to.id == QTy::VOID.id {
+            self.report(decl.at, named(&VOID_VARIABLE), &[]);
+            self.visit_init(decl.init);
+            return;
+        }
+        let given = match decl.init {
+            Init::Value(expr) => Some(expr),
+            Init::Paren(args) => self.program.list(args).next(),
+            _ => None,
+        };
+        if let (Some(expr), TyKind::Pointer(of), DeclKind::Variable) = (given, self.types.kind(to.id), decl.kind) {
+            if !of.constant && matches!(self.program.expr_kind(expr), ExprKind::Literal(_)) {
+                let from = self.value(expr, Use::default());
+                if matches!(self.types.kind(from.ty.id), TyKind::Array(own, _) if own.id == of.id) {
+                    self.report(self.start(expr), Problem::ConstLost { from: from.ty, to }, &[from]);
+                    return;
+                }
+            }
+        }
+        if decl.kind == DeclKind::Variable {
+            self.need_methods(to);
+            if let Init::Value(expr) | Init::Braces(expr) = decl.init {
+                if let ExprKind::Braces { items, designated: false } = self.program.expr_kind(expr) {
+                    let items: Vec<ExprId> = self.program.list(items).collect();
+                    if matches!(items[..], [one] if self.refuses_copy_in_braces(to, one, self.start(expr))) {
+                        return;
+                    }
+                }
+            }
+        }
+        if let (DeclKind::Variable, Init::Value(expr)) = (decl.kind, decl.init) {
+            if self.number_of(to).is_some() && self.refuses_several(expr) {
+                return;
+            }
+            if self.refuses_moved(to, expr) {
+                self.report(self.start(expr), Problem::BindTemporary { to }, &[]);
+                return;
+            }
+        }
+        match decl.init {
+            Init::None => {
+                // `const int32 A::k;` only repeats a field that has its value in the class.
+                let first = self.program.tokens.at_offset(decl.at);
+                let repeats = to.constant && first > 0 && self.program.tokens.is(first - 1, Op::Scope);
+                if decl.kind == DeclKind::Variable && !decl.flags.has(Flags::EXTERN) && !repeats {
+                    self.default_init(to, decl.name, decl.at);
+                }
+            }
+            Init::Value(expr) => {
+                let fits = self.initialise(to, &[expr], How::Copy, self.start(expr));
+                let from = self.value(expr, Use::default());
+                let text = from.shape == Shape::Literal && matches!(self.types.kind(from.ty.id), TyKind::Array(..));
+                if fits && text && to.id == QTy::BOOL.id && decl.flags.has(Flags::CONSTEXPR) {
+                    self.report(
+                        self.start(expr),
+                        Problem::Convert { how: How::Copy, from: from.ty, to: QTy::BOOL },
+                        &[from],
+                    );
+                }
+            }
+            Init::Paren(args) => {
+                let args: Vec<ExprId> = self.program.list(args).collect();
+                if !args.is_empty() && args.iter().all(|&arg| self.may_be_parameter(arg)) {
+                    return;
+                }
+                if decl.kind == DeclKind::Variable && self.refuses_member(to, &args, false) {
+                    return;
+                }
+                self.initialise(to, &args, How::Direct, decl.at);
+            }
+            Init::Braces(expr) => {
+                let ExprKind::Braces { items, .. } = self.program.expr_kind(expr) else { return };
+                let items: Vec<ExprId> = self.program.list(items).collect();
+                self.initialise(to, &items, How::Braces, self.start(expr));
+            }
+        }
+    }
+
+    /// `int32& r = std::move(i);`
+    fn refuses_moved(&mut self, to: QTy, expr: ExprId) -> bool {
+        let (target, Some(Binding::Lvalue)) = self.types.referred(to) else { return false };
+        !target.constant && !self.is_open(target) && self.moved_value(expr).is_some_and(|ty| ty == target)
+    }
+
+    /// The type of `x` in `= std::move(x)`
+    fn moved_object(&mut self, init: Init) -> Option<QTy> {
+        let Init::Value(expr) = init else { return None };
+        self.moved_value(expr)
+    }
+
+    fn moved_value(&mut self, expr: ExprId) -> Option<QTy> {
+        let ExprKind::Call { callee, args } = self.program.expr_kind(expr) else { return None };
+        let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
+        let named = matches!(self.program.path(path), [space, name]
+            if space.name == Symbol::STD && self.program.tokens.names.text(name.name) == "move");
+        let arg = self.program.list::<ExprId>(args).next().filter(|_| named && args.len() == 1)?;
+        let value = self.value(arg, Use::default());
+        (matches!(value.shape, Shape::Name | Shape::Field) && value.place == Place::Object && !self.is_open(value.ty))
+            .then_some(value.ty)
+    }
+
+    fn auto_problem(
+        &mut self,
+        node: TypeNodeId,
+        name: Symbol,
+        init: Init,
+        found: Option<(Value, u32)>,
+    ) -> Option<Problem> {
+        let other = |kind, ty| Problem::Other {
+            kind,
+            parts: Parts { names: [name; 2], types: [ty, None], ..Parts::default() },
+        };
+        if let (TypeNode::Auto, Init::Value(list)) = (self.program.node(node), init) {
+            let ExprKind::Braces { items, designated: false } = self.program.expr_kind(list) else { return None };
+            let values = self.arguments(items, false);
+            let first = values.first()?.ty;
+            let is_text = |ty: QTy| matches!(self.types.kind(ty.id), TyKind::Array(..));
+            let is_plain = |ty: QTy| {
+                matches!(
+                    self.types.kind(ty.id),
+                    TyKind::Number(_) | TyKind::Enum(_) | TyKind::Array(..) | TyKind::Class(..)
+                )
+            };
+            if values.iter().any(|value| self.is_open(value.ty) || !is_plain(value.ty)) {
+                return None;
+            }
+            let odd = values.iter().find(|value| value.ty.id != first.id && !(is_text(value.ty) && is_text(first)))?;
+            let parts = Parts { names: [name; 2], types: [Some(first), Some(odd.ty)], ..Parts::default() };
+            return Some(Problem::Other { kind: &MIXED_LIST, parts });
+        }
+        if let (TypeNode::Auto, Init::Braces(list)) = (self.program.node(node), init) {
+            let ExprKind::Braces { items, designated: false } = self.program.expr_kind(list) else { return None };
+            return (items.len() > 1 && self.arguments(items, false).len() == items.len())
+                .then(|| other(&ONE_VALUE, None));
+        }
+        let (value, _) = found?;
+        if let Some(moved) = self.moved_object(init) {
+            let reference = matches!(self.program.node(node), TypeNode::Reference(inner, Binding::Lvalue)
+                if matches!(self.program.node(inner), TypeNode::Auto));
+            if reference && !moved.constant {
+                return Some(Problem::BindTemporary { to: self.types.reference(moved, Binding::Lvalue) });
+            }
+        }
+        let is_auto = |inner| matches!(self.program.node(inner), TypeNode::Auto);
+        match self.program.node(node) {
+            TypeNode::Reference(inner, Binding::Lvalue) if is_auto(inner) && self.is_fresh(&value) => {
+                return Some(Problem::BindTemporary { to: self.types.reference(value.ty, Binding::Lvalue) });
+            }
+            TypeNode::Pointer(inner) if is_auto(inner) && self.is_no_pointer(&value) => {
+                return Some(other(&NO_POINTER, Some(value.ty)));
+            }
+            _ => {}
+        }
+        let literal = value.expr.map(|expr| self.program.expr_kind(expr));
+        let Some(ExprKind::Literal(Literal::Number(_, number))) = literal else { return None };
+        match self.program.node(node) {
+            TypeNode::Reference(inner, Binding::Lvalue) if matches!(self.program.node(inner), TypeNode::Auto) => {
+                let to = self.types.reference(value.ty, Binding::Lvalue);
+                Some(Problem::BindTemporary { to })
+            }
+            TypeNode::Pointer(inner) if matches!(self.program.node(inner), TypeNode::Auto) => {
+                let wrong = matches!(number, Some(Constant::Int(1..) | Constant::Int(..=-1) | Constant::Float(_)));
+                wrong.then(|| other(&NO_POINTER, Some(value.ty)))
+            }
+            _ => None,
+        }
+    }
+
+    /// `Box h(Box());` declares a function.
+    fn may_be_parameter(&self, arg: ExprId) -> bool {
+        matches!(self.program.expr_kind(arg), ExprKind::Construct { args, braces: false, .. } if args.is_empty())
+    }
+
+    pub(super) fn visit_init(&mut self, init: Init) -> Option<(Value, u32)> {
+        let list = match init {
+            Init::None => return None,
+            Init::Value(expr) => return Some((self.value(expr, Use::default()), self.start(expr))),
+            Init::Paren(list) => list,
+            Init::Braces(expr) => match self.program.expr_kind(expr) {
+                ExprKind::Braces { items, .. } => items,
+                _ => return None,
+            },
+        };
+        let mut last = None;
+        for value in self.arguments(list, false) {
+            last = value.expr.map(|expr| (value, self.start(expr)));
+        }
+        last.filter(|_| list.len() == 1)
+    }
+
+    fn each_of(&mut self, locals: List, bindings: bool, range: ExprId) {
+        let value = self.value(range, Use::default());
+        let element = match self.range_element(&value) {
+            Answer::Yes(element) => self.value_of(element, Shape::Pointee),
+            Answer::No => {
+                self.report(self.start(range), Problem::Iterate { ty: value.ty }, &[value]);
+                Value::UNKNOWN
+            }
+            Answer::Unknown => Value::UNKNOWN,
+        };
+        if bindings {
+            return self.bind(locals, element);
+        }
+        let Some(local) = self.program.list::<DeclId>(locals).next() else { return };
+        let decl = *self.program.decl(local);
+        match decl.ty {
+            Some(node) if self.has_auto(node) => {
+                let ty = if self.is_open(element.ty) { QTy::UNKNOWN } else { self.deduce_auto(node, &element) };
+                self.set_declared(local, ty);
+            }
+            Some(_) => {
+                let to = self.declared(local);
+                self.expect(&element, to, How::Copy, self.start(range));
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn range_element(&mut self, range: &Value) -> Answer<QTy> {
+        let lvalue = |typer: &mut Typer, ty: QTy| Answer::Yes(typer.types.reference(ty, Binding::Lvalue));
+        match self.types.kind(range.ty.id) {
+            TyKind::Array(of, _) => lvalue(self, of.with_const(range.ty.constant)),
+            TyKind::Number(_) | TyKind::Pointer(_) | TyKind::Null => Answer::No,
+            TyKind::Functions(_) => Answer::No,
+            TyKind::Enum(owner) if self.is_scoped(owner).is_some() => Answer::No,
+            TyKind::Braces(list) => {
+                let ExprKind::Braces { items, designated: false } = self.program.expr_kind(list) else {
+                    return Answer::Unknown;
+                };
+                let values = self.arguments(items, false);
+                let Some(first) = values.first().map(|value| value.ty.without_const()) else { return Answer::Unknown };
+                if self.is_open(first) || values.iter().any(|value| value.ty.without_const() != first) {
+                    return Answer::Unknown;
+                }
+                lvalue(self, first.with_const(true))
+            }
+            TyKind::Class(owner, args) => {
+                if let Owner::Library(k) = owner {
+                    let args = self.types.args(args).clone();
+                    let constant = range.ty.constant;
+                    let of = match (self.library.type_name(k), args.first()) {
+                        ("std::vector", Some(&of)) if of.id == QTy::BOOL.id => return Answer::Unknown,
+                        ("std::vector" | "std::list" | "std::deque" | "std::array", Some(&of)) => {
+                            of.with_const(constant)
+                        }
+                        ("std::initializer_list" | "std::set" | "std::unordered_set", Some(&of)) => of.with_const(true),
+                        ("std::map" | "std::unordered_map", Some(&key)) if args.len() > 1 => {
+                            let Some(LibraryName::Type(pair)) = self.library.find("std::pair") else {
+                                return Answer::Unknown;
+                            };
+                            let parts = [key.with_const(true), args[1]];
+                            self.types.class(Owner::Library(pair), &parts).plain().with_const(constant)
+                        }
+                        ("std::string", _) => QTy::number(Number::Char).with_const(constant),
+                        ("std::string_view", _) => QTy::number(Number::Char).with_const(true),
+                        (name, _) if NOT_ITERATED.contains(&name) && !self.has_free_begin() => return Answer::No,
+                        _ => return self.iterated(range),
+                    };
+                    return lvalue(self, of);
+                }
+                self.iterated(range)
+            }
+            _ => Answer::Unknown,
+        }
+    }
+
+    fn iterated(&mut self, range: &Value) -> Answer<QTy> {
+        let set = match self.member(range, Symbol::BEGIN, false) {
+            Answer::Yes(Member::Methods(set)) => set,
+            Answer::No if self.is_script_class(range.ty) && !self.has_free_begin() => return Answer::No,
+            _ => return Answer::Unknown,
+        };
+        let call = Call { object: Some(range), explicit: &[], args: &[], how: How::Argument };
+        let Choice::One { result, .. } = self.choose(&set, call) else { return Answer::Unknown };
+        let iterator = self.value_of(result, Shape::Call);
+        match self.types.kind(iterator.ty.id) {
+            TyKind::Pointer(to) => Answer::Yes(self.types.reference(to, Binding::Lvalue)),
+            TyKind::Class(..) => match self.operator(Op::Star, &iterator, None) {
+                Answer::Yes(ty) => Answer::Yes(ty),
+                _ => Answer::Unknown,
+            },
+            _ => Answer::Unknown,
+        }
+    }
+
+    pub(super) fn is_script_class(&self, ty: QTy) -> bool {
+        matches!(self.types.kind(ty.id), TyKind::Class(Owner::Script(_), _))
+    }
+
+    fn has_free_begin(&self) -> bool {
+        let is_free = |decl: &Decl| self.program.scope_of(decl.scope).kind != ScopeKind::Class;
+        self.program.decls.iter().any(|decl| decl.name == Symbol::BEGIN && is_free(decl))
+    }
+
+    pub(super) fn own_fields(&self, class: DeclId) -> Vec<DeclId> {
+        let Some(inner) = self.program.decl(class).inner else { return Vec::new() };
+        let is_field = |&id: &DeclId| {
+            let decl = self.program.decl(id);
+            decl.kind == DeclKind::Field && !decl.flags.has(Flags::STATIC)
+        };
+        self.program.scope_of(inner).decls().filter(is_field).collect()
+    }
+
+    fn hidden_fields(&mut self, ty: QTy) -> Option<(&'static Kind, Symbol)> {
+        let TyKind::Class(Owner::Script(class), _) = self.types.kind(ty.id) else { return None };
+        if self.program.tokens.names.find("tuple_size").is_some() {
+            return None;
+        }
+        let fields = self.own_fields(class);
+        for &field in &fields {
+            if self.accessible(field, ty).is_no() {
+                return Some((&PRIVATE_FIELD, self.program.decl(field).name));
+            }
+        }
+        for (base, ..) in self.bases(ty).yes().unwrap_or_default() {
+            let TyKind::Class(Owner::Script(base), _) = self.types.kind(base.id) else { continue };
+            if !fields.is_empty() && !self.own_fields(base).is_empty() {
+                return Some((&SPLIT_FIELDS, Symbol::NONE));
+            }
+        }
+        None
+    }
+
+    fn several_call(&mut self, call: ExprId) -> Option<(Several, Vec<TypeNodeId>)> {
+        let ExprKind::Call { callee, .. } = self.program.expr_kind(call) else { return None };
+        let qualified = match self.program.expr_kind(callee) {
+            ExprKind::Member { .. } => false,
+            ExprKind::Name { path, .. } => self.program.path(path).len() == 2,
+            _ => return None,
+        };
+        let called = self.value(callee, Use::default());
+        let TyKind::Functions(set) = self.types.kind(called.ty.id) else { return None };
+        let [Candidate { decl: Some(id), .. }] = self.types.set(set).list[..] else { return None };
+        let decl = *self.program.decl(id);
+        let results = *self.program.results.get(&decl.ty?)?;
+        let in_namespace = qualified && self.program.scope_of(decl.scope).kind == ScopeKind::Namespace;
+        let several = if in_namespace { Several::InNamespace } else { Several::Other };
+        (self.context.live == Live::Always && self.context.arguments.is_none())
+            .then(|| (several, self.program.list(results).collect()))
+    }
+
+    pub(super) fn typeless_name(&self, value: &Value, fits: fn(Several) -> bool) -> Option<(Symbol, QTy)> {
+        let expr = value.expr?;
+        let ExprKind::Name { .. } = self.program.expr_kind(expr) else { return None };
+        let Found::Decl(id) = self.program.found(expr, &self.library) else { return None };
+        let &(several, ty) = self.typeless.get(&id)?;
+        fits(several).then(|| (self.program.decl(id).name, ty))
+    }
+
+    fn bind(&mut self, locals: List, value: Value) {
+        let names: Vec<DeclId> = self.program.list(locals).collect();
+        let Some(&first) = names.first() else { return };
+        let at = self.program.decl(first).at;
+        let is_array = matches!(self.types.kind(value.ty.id), TyKind::Array(..));
+        let whole = match self.program.decl(first).ty {
+            Some(node) if is_array => value.ty.with_const(matches!(self.program.node(node), TypeNode::Const(_))),
+            Some(node) if !self.is_open(value.ty) => {
+                let ty = self.deduce_auto(node, &value);
+                self.types.referred(ty).0
+            }
+            _ => value.ty,
+        };
+        if let Some((kind, name)) = self.hidden_fields(whole) {
+            let parts = Parts { names: [name; 2], types: [Some(value.ty), None], ..Parts::default() };
+            self.report(at, Problem::Other { kind, parts }, &[value]);
+            for &name in &names {
+                self.set_declared(name, QTy::UNKNOWN);
+            }
+            return;
+        }
+        let parts = match self.parts(whole) {
+            Answer::Unknown if names.len() == 2 && self.is_text_or_vector(whole) => Answer::No,
+            Answer::Unknown if names.len() == 3 && self.is_of(whole, "std::string") => Answer::No,
+            other => other,
+        };
+        let parts = match parts {
+            Answer::Yes(parts) => parts,
+            Answer::No if self.program.extent == Extent::Part && value.shape == Shape::Call => Vec::new(),
+            Answer::No => {
+                let parts = Parts { types: [Some(value.ty), None], ..Parts::default() };
+                self.report(at, Problem::Other { kind: &NO_PARTS, parts }, &[value]);
+                Vec::new()
+            }
+            Answer::Unknown => Vec::new(),
+        };
+        if !parts.is_empty() && parts.len() != names.len() && self.counts_fields(whole) {
+            let numbers = [parts.len() as i64, names.len() as i64];
+            let parts = Parts { types: [Some(value.ty), None], numbers, ..Parts::default() };
+            self.report(at, Problem::Other { kind: &BINDING_COUNT, parts }, &[value]);
+        }
+        let plain = self.program.decl(first).ty.is_some_and(|node| matches!(self.program.node(node), TypeNode::Auto));
+        let several = value.expr.filter(|_| plain).and_then(|call| self.several_call(call));
+        for (k, &name) in names.iter().enumerate() {
+            if let Some((several, node)) =
+                several.as_ref().and_then(|(several, nodes)| Some((*several, *nodes.get(k)?)))
+            {
+                let ty = self.resolve(node);
+                self.typeless.insert(name, (several, ty));
+            }
+            let known = if parts.len() == names.len() { parts[k] } else { QTy::UNKNOWN };
+            self.set_declared(name, known);
+        }
+    }
+
+    fn is_text_or_vector(&self, ty: QTy) -> bool {
+        matches!(self.types.kind(ty.id), TyKind::Class(Owner::Library(k), _)
+            if matches!(self.library.type_name(k), "std::string" | "std::vector" | "std::set"))
+    }
+
+    fn counts_fields(&self, ty: QTy) -> bool {
+        match self.types.kind(ty.id) {
+            TyKind::Class(Owner::Library(k), _) => {
+                matches!(self.library.type_name(k), "std::pair" | "std::tuple" | "std::array")
+            }
+            TyKind::Class(..) | TyKind::Array(..) => true,
+            _ => false,
+        }
+    }
+
+    fn parts(&mut self, ty: QTy) -> Answer<Vec<QTy>> {
+        const MOST: u64 = 256;
+        match self.types.kind(ty.id) {
+            TyKind::Number(_) | TyKind::Pointer(_) | TyKind::Null => Answer::No,
+            TyKind::Enum(owner) if self.is_scoped(owner) == Some(true) => Answer::No,
+            TyKind::Array(of, Some(count)) if (1..=MOST).contains(&count) => {
+                Answer::Yes(vec![of.with_const(ty.constant); count as usize])
+            }
+            TyKind::Class(Owner::Library(k), args) => {
+                let args = self.types.args(args).clone();
+                match self.library.type_name(k) {
+                    "std::pair" | "std::tuple" if !args.is_empty() => {
+                        Answer::Yes(args.iter().map(|arg| arg.with_const(ty.constant)).collect())
+                    }
+                    "std::array" => match args.get(1).map(|count| self.types.kind(count.id)) {
+                        Some(TyKind::Constant(count)) if (1..=MOST as i64).contains(&count) => {
+                            Answer::Yes(vec![args[0].with_const(ty.constant); count as usize])
+                        }
+                        _ => Answer::Unknown,
+                    },
+                    _ => Answer::Unknown,
+                }
+            }
+            TyKind::Class(Owner::Script(class), _) => {
+                let adapted = self.program.tokens.names.find("tuple_size").is_some();
+                if adapted || !self.program.bases_of(class).is_empty() {
+                    return Answer::Unknown;
+                }
+                let Some(fields) = self.fields(ty).filter(|fields| !fields.is_empty()) else { return Answer::Unknown };
+                let access = |&(field, _): &(DeclId, QTy)| {
+                    self.program.decl(field).access == crate::model::program::Access::Public
+                };
+                if !fields.iter().all(access) {
+                    return Answer::Unknown;
+                }
+                let constant = |field: QTy| match self.types.kind(field.id) {
+                    TyKind::Reference(..) => field,
+                    _ => field.with_const(ty.constant),
+                };
+                Answer::Yes(fields.into_iter().map(|(_, field)| constant(field)).collect())
+            }
+            _ => Answer::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::syntax::Span;
+    use crate::model::testing::Bench;
+
+    impl Bench {
+        fn stmt(&mut self, kind: StmtKind) -> StmtId {
+            self.typer.program.stmt(kind, Span::default())
+        }
+
+        fn number(&mut self, value: i128) -> ExprId {
+            self.expr(ExprKind::Literal(Literal::Number(Number::Int32, Some(Constant::Int(value)))))
+        }
+
+        fn auto_function(&mut self, returns: &[Option<ExprId>]) -> DeclId {
+            let returns: Vec<StmtId> = returns.iter().map(|&value| self.stmt(StmtKind::Return(value))).collect();
+            let list = self.typer.program.add_list(returns);
+            let body = self.stmt(StmtKind::Block(list));
+            let function = self.declare(DeclKind::Function, "f", Program::FILE);
+            let auto = self.typer.program.type_node(TypeNode::Auto);
+            let decl = &mut self.typer.program.decls[function.0 as usize];
+            (decl.ty, decl.body) = (Some(auto), Some(body));
+            function
+        }
+    }
+
+    #[test]
+    fn a_body_is_walked_once() {
+        let mut bench = Bench::new();
+        let one = bench.number(1);
+        let function = bench.auto_function(&[Some(one)]);
+        bench.typer.returned.push((7, Value::UNKNOWN));
+        bench.typer.walk_function(function);
+        assert_eq!(bench.typer.returned, [(7, Value::UNKNOWN)]);
+        bench.typer.bodies.insert(function, QTy::BOOL);
+        bench.typer.walk();
+        assert_eq!(bench.typer.returns(function), QTy::BOOL);
+    }
+
+    #[test]
+    fn returns_without_values_are_void() {
+        let mut bench = Bench::new();
+        let function = bench.auto_function(&[None]);
+        assert_eq!(bench.typer.returns(function), QTy::VOID);
+    }
+
+    #[test]
+    fn a_text_that_was_not_understood_hides_the_result() {
+        let mut bench = Bench::new();
+        let function = bench.auto_function(&[None]);
+        let body = bench.stmt(StmtKind::Opaque);
+        bench.typer.program.decls[function.0 as usize].body = Some(body);
+        assert_eq!(bench.typer.returns(function), QTy::UNKNOWN);
+    }
+
+    #[test]
+    fn caught_references_need_no_initializer() {
+        let mut bench = Bench::new();
+        let local = bench.declare(DeclKind::Variable, "e", Program::FILE);
+        let reference = bench.typer.program.type_node(TypeNode::Auto);
+        let reference = bench.typer.program.type_node(TypeNode::Reference(reference, Binding::Lvalue));
+        bench.typer.program.decls[local.0 as usize].ty = Some(reference);
+        let locals = bench.typer.program.add_list([local]);
+        let (first, body) = (bench.stmt(StmtKind::Local(locals)), bench.stmt(StmtKind::Quiet));
+        let list = bench.typer.program.add_list([first, body]);
+        let handler = bench.stmt(StmtKind::Block(list));
+        let handlers = bench.typer.program.add_list([handler]);
+        let whole = bench.stmt(StmtKind::Try { body, handlers });
+        bench.typer.statement(whole);
+        assert!(bench.messages().is_empty());
+        bench.typer.statement(first);
+        assert_eq!(bench.messages().len(), 1);
+    }
+
+    #[test]
+    fn elements_of_ranges() {
+        let mut bench = Bench::new();
+        for (range, wanted) in [
+            ("std::vector<int32>", "int32&"),
+            ("const std::vector<int32>", "const int32&"),
+            ("std::set<int32>", "const int32&"),
+            ("std::map<int32, bool>", "std::pair<const int32, bool>&"),
+            ("float64[4]", "float64&"),
+        ] {
+            let (value, wanted) = (bench.object(range, Shape::Name), bench.ty(wanted));
+            assert_eq!(bench.typer.range_element(&value).yes(), Some(wanted), "{range}");
+        }
+        for range in ["int32", "int32*"] {
+            let value = bench.object(range, Shape::Name);
+            assert!(bench.typer.range_element(&value).is_no());
+        }
+    }
+
+    #[test]
+    fn bindings_take_fields_and_count_them() {
+        let mut bench = Bench::new();
+        let class = bench.class("P");
+        bench.field(class, "a", "int32");
+        bench.field(class, "b", "bool");
+        let names = ["x", "y", "z"].map(|name| bench.declare(DeclKind::Binding, name, Program::FILE));
+        let value = bench.object("P", Shape::Name);
+        let two = bench.typer.program.add_list(names[..2].iter().copied());
+        bench.typer.bind(two, value);
+        assert_eq!(
+            names[..2].iter().map(|&name| bench.typer.declared(name)).collect::<Vec<_>>(),
+            [QTy::INT32, QTy::BOOL]
+        );
+        assert!(bench.messages().is_empty());
+        let three = bench.typer.program.add_list(names);
+        bench.typer.bind(three, value);
+        let number = bench.object("int32", Shape::Name);
+        bench.typer.bind(two, number);
+        assert_eq!(
+            bench.messages(),
+            ["`P` has 2 fields, but 3 names are bound to it", "`int32` has no fields or elements to bind names to"]
+        );
+    }
+
+    #[test]
+    fn dead_arms_lose_their_returns() {
+        let mut bench = Bench::new();
+        let (yes, no) = (bench.number(1), bench.number(2));
+        let (yes, no) = (bench.stmt(StmtKind::Return(Some(yes))), bench.stmt(StmtKind::Return(Some(no))));
+        bench.typer.arm(yes, false, false);
+        bench.typer.arm(no, true, false);
+        assert_eq!(bench.typer.returned.len(), 1);
+        bench.typer.arm(no, true, true);
+        assert_eq!(bench.typer.returned[1].1, Value::UNKNOWN);
+    }
+
+    const CLASSES: &str = "struct S { int32 a; float64 b; std::string t; };\nstruct P2 { int32 a; int32 b; };\n\
+        struct C { int32 n; C(int32 a, int32 b) { n = a; } };\nstruct X { int32 n; explicit X(int32 a) { n = a; } };\n\
+        struct D : P2 { int32 c; };\nclass V { int32 n; public: int32 m; };\nenum E { e_a, e_b };\n\
+        enum class K { a, b };\n";
+
+    fn found(source: &str) -> Vec<String> {
+        let unit = crate::base::Unit::new(&format!("{CLASSES}{source}"), "t.em").expect("readable");
+        let library = crate::model::library::Library::load();
+        let program = Program::build(&unit, &crate::base::State::default(), &library);
+        let mut typer = Typer::new(program, library);
+        typer.walk();
+        typer.reports.iter().map(|one| crate::model::render::message(&typer, &one.problem)).collect()
+    }
+
+    fn check(rows: &[(&str, &str)]) {
+        for (source, wanted) in rows {
+            let wanted: &[&str] = if wanted.is_empty() { &[] } else { &[*wanted] };
+            assert_eq!(found(source), wanted, "{source}");
+        }
+    }
+
+    #[test]
+    fn lists_of_real_programs() {
+        check(&[
+            ("void f() { S x{1, 2.0, \"a\", 4}; }", "4 values for `S`, which takes 3"),
+            ("void f() { S x{\"a\", 2.0, \"a\"}; }", "cannot convert a string literal to `int32`"),
+            ("void f() { S x{1.5, 2.0, \"a\"}; }", "`float64` does not fit `int32` in braces without loss; cast it"),
+            ("void f() { S x{.b = 1.0, .a = 1}; }", "`.a` must stand in the order of the fields"),
+            ("void f() { S x{.a = 1, 2.0}; }", "a list in braces names all fields with `.field =` or none of them"),
+            ("void f() { C x; }", "`C` needs constructor arguments"),
+            ("void f() { C x{}; }", "`C` needs constructor arguments"),
+            ("void f() { X x = {1}; }", "the constructor of `X` for this value is `explicit`; write it as a call"),
+            ("void f() { S x{1, 2.0, \"a\"}; S y{}; S z = {.b = 1.0}; C c{1, 2}; X e{1}; V v; }", ""),
+            ("void f() { D x{1, 2, 3, 4}; }", "4 values for `D`, which takes 3"),
+            ("void f() { D x = {{1, 2}, 3}; D y = {{1}, 3}; D z = {1, 2, 3}; }", ""),
+            ("struct B { B() { } }; void f() { C c(B()); }", ""),
+        ]);
+    }
+
+    #[test]
+    fn variables_of_real_programs() {
+        check(&[
+            ("void f() { auto x; }", "`x` is `auto` and needs an initializer to get its type from"),
+            ("void f() { const int32 x; }", "`x` is const and needs an initializer"),
+            ("void f() { int32& r; }", "`r` is a reference and needs an initializer"),
+            ("void f() { try { } catch (std::exception& e) { } catch (...) { } }", ""),
+            (
+                "void f(std::unique_ptr<S> u) { std::unique_ptr<S> w = u; }",
+                "`std::unique_ptr<S>` cannot be copied; use `std::move`",
+            ),
+            ("int32 key = \"text\";", "cannot convert a string literal to `int32`"),
+            ("constexpr bool K = \"text\";", "cannot convert a string literal to `bool`"),
+            ("const bool K = \"text\";", ""),
+        ]);
+    }
+
+    #[test]
+    fn assignments_of_real_programs() {
+        let computed = "the target of the assignment is a value of type `int32`, not an object";
+        check(&[
+            ("void f() { int32 a = 0; 5 = a; }", computed),
+            ("void f() { int32 a = 0; (a) = 1; }", ""),
+            ("void f() { if constexpr (false) { 5 = 2; } }", ""),
+            ("P2 make() { P2 w; return w; } void f() { P2 w; make() = w; }", ""),
+            ("void f() { int32 r[2]; r = r; }", "an array cannot be assigned; copy its elements"),
+            ("void f() { S x; int32 z{}; z = x; }", "cannot convert `S` to `int32`"),
+            ("void f() { int32 x = 1; std::string z{}; z = x; }", ""),
+            ("void f() { int32 x = 1; delete x; }", "`int32` is not a pointer, so it cannot be deleted"),
+            ("void f() { S* p = new S(); delete p; }", ""),
+        ]);
+    }
+
+    #[test]
+    fn returns_of_real_programs() {
+        check(&[
+            ("void f() { return true; }", "returns `bool`, but the result is `void`"),
+            ("void f() { return \"\"; }", "returns a string literal, but the result is `void`"),
+            ("int32 f() { return \"a\"; }", "returns a string literal, but the result is `int32`"),
+            ("P2 f() { return {1, 2}; } void g() { return; }", ""),
+        ]);
+    }
+
+    #[test]
+    fn statements_of_real_programs() {
+        check(&[
+            ("void f() { switch (1.5) { case 1: break; } }", "`switch` needs an integer or enum, not `float64`"),
+            (
+                "void f() { int32 x = 1; switch (x) { case \"a\": break; } }",
+                "a `case` for `int32` cannot be a string literal",
+            ),
+            ("void f() { switch (e_a) { case 5: break; } }", ""),
+            ("void f() { for (auto x : 5) { } }", "cannot loop over `int32`"),
+            ("void f() { auto [a, b, c] = P2{1, 2}; }", "`P2` has 2 fields, but 3 names are bound to it"),
+            ("void f() { auto [a, b] = 5; }", "`int32` has no fields or elements to bind names to"),
+            ("void f() { if constexpr (false) { S s = 1; } }", ""),
+            ("void f() { if (false) { S s = 1; } }", "cannot convert `int32` to `S`"),
+            ("void f() { std::map<int32, S> m; for (auto [k, v] : m) { int32 n = k; } }", ""),
+            (
+                "void f() { std::map<int32, S> m; for (auto [k, v] : m) { int32 n = v; } }",
+                "cannot convert `S` to `int32`",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn answers_about_switch_and_delete() {
+        let switch = |ty: &str| format!("`switch` needs an integer or enum, not {ty}");
+        let no_pointer = |ty: &str| format!("`{ty}` is not a pointer, so it cannot be deleted");
+        check(&[
+            ("void f() { int32 x = 1; int32* p = &x; switch (p) { default: break; } }", &switch("`int32*`")),
+            ("void f() { switch (nullptr) { default: break; } }", &switch("`nullptr`")),
+            ("void f() { int32 r[2]; switch (r) { default: break; } }", &switch("`int32[2]`")),
+            ("void f() { bool b = true; switch (b) { case true: break; } }", ""),
+            (
+                "void f() { int32 x = 1; switch (x) { case nullptr: break; } }",
+                "a `case` for `int32` cannot be `nullptr`",
+            ),
+            ("void f() { int32 x = 1; switch (x) { case K::a: break; } }", "a `case` for `int32` cannot be `K`"),
+            ("void f() { int32 x = 1; switch (x) { case e_a: break; } }", ""),
+            ("void f() { K k = K::a; switch (k) { case 1: break; } }", "a `case` for `K` cannot be `int32`"),
+            ("void f() { delete nullptr; }", ""),
+            ("void f() { std::unique_ptr<S> u; delete u; }", &no_pointer("std::unique_ptr<S>")),
+            ("void f() { int32 r[2]; delete r; }", &no_pointer("int32[2]")),
+            ("void f() { std::string s; delete s; }", &no_pointer("std::string")),
+        ]);
+    }
+
+    #[test]
+    fn answers_about_targets() {
+        let no_object = |ty: &str| format!("the target of the assignment is a value of type `{ty}`, not an object");
+        let arrays = "an array cannot be assigned; copy its elements";
+        check(&[
+            ("void f() { e_a = e_b; }", &no_object("E")),
+            ("void f() { K::a = K::b; }", &no_object("K")),
+            ("int32 one() { return 1; } void f() { one = one; }", "a function cannot be assigned to"),
+            ("void f() { nullptr = nullptr; }", &no_object("nullptr")),
+            (
+                "void f() { std::string s; \"a\" = s; }",
+                "the target of the assignment is a value of type a string literal, not an object",
+            ),
+            ("P2 make() { P2 p; return p; } void f() { make() = make(); }", ""),
+            ("P2 make() { P2 p; return p; } void f() { make().a = 1; }", &no_object("int32")),
+            (
+                "struct B { P2 own; operator P2&() { return own; } };\n\
+                 void f(bool c) { P2 a; B b; (!c ? a : b).a = 1; }",
+                "",
+            ),
+            ("void f() { int32 r[2]; r = 5; }", ""),
+            ("void f() { int32 r[2]; int32 q[3]; r = q; }", arrays),
+            ("void f() { int32 r[2]; r = {1, 2}; }", arrays),
+            ("void f() { P2 s; s = {1, 2}; }", ""),
+            ("void f() { int32 x = 1; x = {2}; }", ""),
+            (
+                "struct Q { int32 n; const int32 k = 1; void operator=(const Q& o) { n = o.n; } };\n\
+                void f() { Q a{}; Q b{}; a = b; }",
+                "",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn answers_about_constructors() {
+        check(&[
+            ("struct M { int32 n; M() : n(\"a\") {} };", "cannot convert a string literal to `int32`"),
+            (
+                "struct M { int32 n; M() : n{1.5} {} };",
+                "`float64` does not fit `int32` in braces without loss; cast it",
+            ),
+            ("struct M { int32 n; M() : n(1, 2) {} };", "2 values for `int32`, which takes 1"),
+            ("struct M { C c; M() : c(1) {} };", "call to `C` passes 1 argument(s), but it takes 2"),
+            ("struct M { C c; M() {} };", "`C` needs constructor arguments"),
+            ("struct M { C c{1, 2}; M() {} };", ""),
+            ("struct M { C c; M() : c(1, 2) {} };", ""),
+            ("struct M { C c; M(int32 a) : c(a, a) {} M() : M(1) {} };", ""),
+            ("struct M { int32& r; M(int32& a) : r(a) {} };", ""),
+            ("struct M : C { M() : C(1) {} };", "call to `C` passes 1 argument(s), but it takes 2"),
+            ("struct M : C { M() {} };", "`C` needs constructor arguments"),
+            ("using T = C; struct M : C { M() : T(1, 2) {} };", ""),
+            ("struct M { C c; using Self = M; M(int32 a) : c(a, a) {} M() : Self(1) {} };", ""),
+            ("struct M : C { M() : C(1, 2) {} };", ""),
+            ("struct M { P2 s; M() : s(1, 2) {} };", ""),
+            ("struct M { int32 n; M() : n() {} };", ""),
+        ]);
+    }
+
+    #[test]
+    fn answers_about_lists() {
+        check(&[
+            ("void f() { P2 s(1); }", ""),
+            ("void f() { D d(1, 2); }", "cannot convert `int32` to `P2`"),
+            ("void f() { char r[2] = \"abc\"; }", "the text needs 4 characters with its end mark, but the array has 2"),
+            ("void f() { char r[4] = \"abc\"; }", ""),
+            ("void f() { int32 x{{1}}; }", "a list inside a list cannot give one value of type `int32`"),
+            ("void f() { K x = {1}; }", "cannot convert `int32` to `K`"),
+            ("void f() { bool b{1}; }", ""),
+            ("void f() { bool b{2}; }", "`int32` does not fit `bool` in braces without loss; cast it"),
+            ("void f() { float32 x{1}; }", ""),
+            (
+                "void f() { int32 n = 3; float32 x{n}; }",
+                "`int32` does not fit `float32` in braces without loss; cast it",
+            ),
+            ("void f() { int32* p = {nullptr}; }", ""),
+            ("void f() { P2* p = new P2{1, 2, 3}; }", "3 values for `P2`, which takes 2"),
+            ("void f() { P2* p = new P2(1); }", ""),
+            ("void f() { C* p = new C(); }", "`C` needs constructor arguments"),
+            ("void f() { C* p = new C; }", "`C` needs constructor arguments"),
+            ("void f() { C* p = new C[2]; }", "`C` needs constructor arguments"),
+            ("void f() { int32* p = new int32(\"a\"); }", "cannot convert a string literal to `int32`"),
+            ("void f() { int32* p = new int32(1, 2); }", "2 values for `int32`, which takes 1"),
+            ("void f() { int32* p = new int32[2]{1, 2}; }", ""),
+        ]);
+    }
+
+    #[test]
+    fn answers_about_variables() {
+        check(&[
+            ("struct Q { int32 x = 0; int32 y = 0; }; void f() { const Q q; }", ""),
+            ("void f() { const std::string s; }", ""),
+            ("void f() { int32* const p; }", "`p` is const and needs an initializer"),
+            ("void f() { const int32 r[2]; }", "`r` is const and needs an initializer"),
+            ("void f() { int32&& r; }", "`r` is a reference and needs an initializer"),
+            ("void f() { auto x{1}; }", ""),
+            ("void f() { auto x{1, 2}; }", "`x` is `auto`, so its list takes exactly one value"),
+            ("void f() { auto& r = 5; }", "`int32&` needs an object with a name, not a temporary value"),
+            ("void f() { const auto& r = 5; }", ""),
+            ("void f() { auto* p = 5; }", "`p` is `auto*`, but its value is `int32`, not a pointer"),
+            ("void f() { auto x = {1, 2}; }", ""),
+        ]);
+    }
+
+    #[test]
+    fn answers_about_bindings_and_loops() {
+        let no_loop = |ty: &str| format!("cannot loop over `{ty}`");
+        check(&[
+            ("void f() { P2 s; auto [a] = s; }", "`P2` has 2 fields, but 1 names are bound to it"),
+            (
+                "void f() { D d{1, 2, 3}; auto [a, b, c] = d; }",
+                "the fields of `D` come from two classes, so they cannot be bound to names",
+            ),
+            ("void f() { V v; auto [a, b] = v; }", "`n` of `V` is private, so its fields cannot be bound to names"),
+            ("class I { int32 n; public: void f() { I i; auto [a] = i; } };", ""),
+            ("void f() { int32 r[2] = {1, 2}; auto [a, b] = r; }", ""),
+            (
+                "void f() { int32 r[2] = {1, 2}; auto [a, b, c] = r; }",
+                "`int32[2]` has 2 fields, but 3 names are bound to it",
+            ),
+            (
+                "void f() { int32* p = nullptr; auto [a, b] = p; }",
+                "`int32*` has no fields or elements to bind names to",
+            ),
+            (
+                "void f() { std::vector<int32> v; auto [a, b] = v; }",
+                "`std::vector<int32>` has no fields or elements to bind names to",
+            ),
+            (
+                "void f() { std::array<int32, 2> r; auto [a, b, c] = r; }",
+                "`std::array<int32, 2>` has 2 fields, but 3 names are bound to it",
+            ),
+            ("void f() { P2 s; for (auto x : s) { } }", &no_loop("P2")),
+            ("int32* begin(P2& p) { return &p.a; } void f() { P2 s; for (auto x : s) { } }", ""),
+            ("void f() { for (auto x : nullptr) { } }", &no_loop("nullptr")),
+            ("void f() { for (auto x : K::a) { } }", &no_loop("K")),
+            ("void f() { for (auto x : \"abc\") { } }", ""),
+            ("void f() { std::queue<int32> v; for (auto x : v) { } }", &no_loop("std::queue<int32>")),
+        ]);
+    }
+
+    #[test]
+    fn answers_about_results() {
+        check(&[
+            ("void f() { return nullptr; }", "returns `nullptr`, but the result is `void`"),
+            ("void n() { } void f() { return n(); }", ""),
+            ("void f() { return {}; }", "returns a list in braces, but the result is `void`"),
+            ("int32& f() { return 5; }", "`int32&` needs an object with a name, not a temporary value"),
+            ("int32& f() { static int32 x = 1; return x; }", ""),
+            (
+                "const std::string& f() { return \"a\"; }",
+                "`const std::string&` needs an object with a name, not a temporary value",
+            ),
+            ("std::vector<P2> all; const std::vector<std::string>& f() { return all; }", ""),
+            ("P2 one; C f() { return one; }", "returns `P2`, but the result is `C`"),
+            ("const int32& f() { return 5; }", "`const int32&` needs an object with a name, not a temporary value"),
+            ("float64 g; int32& f() { return g; }", "returns `float64`, but the result is `int32&`"),
+            ("C g(1, 2); int32& f() { return g; }", ""),
+            ("void f(int32* p) { return p; }", "returns `int32*`, but the result is `void`"),
+            ("struct M { M() { return nullptr; } };", "returns `nullptr`, but the result is `void`"),
+            ("void f(int32 x, int32* p) { switch (x) { case p: break; } }", "a `case` for `int32` cannot be `int32*`"),
+            ("void f() { auto* p = 0; auto& r = \"a\"; }", ""),
+            (
+                "void f() { std::tuple<int32, int32> t; auto [a, b, c] = t; }",
+                "`std::tuple<int32, int32>` has 2 fields, but 3 names are bound to it",
+            ),
+            ("void f() { later(1); log(1, \"a\", 2); }", "there is no function `later`"),
+            ("void f() { log(1, 2, 3); }", "call to `log` passes 3 argument(s), but it takes 1"),
+            ("struct M { M() { return 1; } };", "returns `int32`, but the result is `void`"),
+            ("struct M { ~M() { return 1; } };", "returns `int32`, but the result is `void`"),
+            ("void f() { auto g = [](int32 a = \"a\") { return a; }; g(1); }", ""),
+            ("int32 f(int32 a = \"a\") { return a; }", "cannot convert a string literal to `int32`"),
+            ("auto f() { return; }", ""),
+        ]);
+    }
+
+    #[test]
+    fn unnamed_unions_leave_the_fields_unknown() {
+        check(&[("struct U { union { int32 a; float32 b; }; int32 c; }; void f() { U u{1, 2, 3}; }", "")]);
+    }
+}

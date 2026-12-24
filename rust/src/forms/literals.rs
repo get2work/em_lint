@@ -1,0 +1,109 @@
+use super::Forms;
+use crate::base::{Finding, State, Unit};
+
+const ESCAPES: &[u8] = b"abfnrtv01234567x?'\"\\";
+
+pub fn rule_literal(unit: &Unit, state: &State) -> Vec<Finding> {
+    let mut forms = Forms::new(unit, state, "literal");
+    for (&start, &end) in unit.literal_starts.iter().zip(&unit.literal_ends) {
+        let in_attribute = unit.text.as_bytes()[start] != b'0';
+        if in_attribute || unit.line(unit.line_of(start)).starts_with('#') {
+            continue;
+        }
+        if unit.source_text[..start].ends_with(|c: char| c == '_' || c.is_alphanumeric()) {
+            continue;
+        }
+        if let Some(message) = mistake(&unit.source_text[start..end]) {
+            forms.report(start, message);
+        }
+    }
+    for i in 0..forms.tokens.len() {
+        if !forms.tokens.is_number(i) {
+            continue;
+        }
+        if let Some(message) = too_large(forms.text(i)) {
+            forms.report_token(i, message);
+        }
+    }
+    forms.out
+}
+
+fn mistake(literal: &str) -> Option<String> {
+    let (wide, rest) = match literal.strip_prefix('L') {
+        Some(rest) => (true, rest),
+        None => (false, literal),
+    };
+    let is_char = rest.starts_with('\'');
+    if !is_char && !rest.starts_with('"') {
+        return None;
+    }
+    let inner = rest.get(1..rest.len() - 1)?;
+    if let Some(message) = wrong_escape(inner, wide) {
+        return Some(message);
+    }
+    if !is_char {
+        return None;
+    }
+    if let Some(escaped) = inner.strip_prefix('\\') {
+        let short = escaped.starts_with(['a', 'b', 'f', 'n', 'r', 't', 'v', '?', '\'', '"', '\\']);
+        let more = short && !wide && escaped.len() > 1;
+        return more.then(|| "a character literal holds one character".to_string());
+    }
+    if inner.contains('\\') {
+        return None;
+    }
+    let mut chars = inner.chars();
+    match (chars.next(), chars.next()) {
+        (None, _) => Some("a character literal needs a character".to_string()),
+        (Some(_), Some(_)) => Some("a character literal holds one character".to_string()),
+        (Some(c), None) if !wide && !c.is_ascii() => Some(format!("`{c}` does not fit one `char`; write `L'{c}'`")),
+        _ => None,
+    }
+}
+
+fn wrong_escape(inner: &str, wide: bool) -> Option<String> {
+    let mut rest = inner;
+    while let Some(at) = memchr::memchr(b'\\', rest.as_bytes()) {
+        let escape = &rest[at..];
+        let letter = escape[1..].chars().next()?;
+        let mut length = 1 + letter.len_utf8();
+        match letter {
+            'u' | 'U' => return Some(format!("`\\{letter}` is not supported; write the bytes as `\\xHH`")),
+            'x' => {
+                length += escape[2..].bytes().take_while(u8::is_ascii_hexdigit).count();
+                if length == 2 {
+                    return Some("`\\x` needs a hexadecimal digit".to_string());
+                }
+                let (most, target) = if wide { (4, "`wchar`") } else { (2, "byte") };
+                if escape[2..length].trim_start_matches('0').len() > most {
+                    return Some(format!("`{}` does not fit one {target}", &escape[..length]));
+                }
+            }
+            '0'..='7' => {
+                length = 1 + escape[1..].bytes().take(3).take_while(|b| matches!(b, b'0'..=b'7')).count();
+                if !wide && u32::from_str_radix(&escape[1..length], 8).is_ok_and(|value| value > 0xFF) {
+                    return Some(format!("`{}` does not fit one byte", &escape[..length]));
+                }
+            }
+            ' '..='~' if ESCAPES.contains(&(letter as u8)) => {}
+            _ if !letter.is_control() => return Some(format!("unknown escape sequence `\\{letter}`")),
+            _ => {}
+        }
+        rest = &escape[length..];
+    }
+    None
+}
+
+fn too_large(number: &str) -> Option<String> {
+    let digits = number.strip_suffix(['f', 'F', 'L', 'l']).unwrap_or(number);
+    let is_decimal = digits.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'));
+    if !is_decimal || !digits.contains(['.', 'e', 'E']) {
+        return None;
+    }
+    if number.ends_with(['f', 'F']) {
+        let value: f32 = digits.parse().ok()?;
+        return value.is_infinite().then(|| format!("`{number}` is too large for a `float32`"));
+    }
+    let value: f64 = digits.parse().ok()?;
+    value.is_infinite().then(|| format!("`{number}` is too large for a number"))
+}

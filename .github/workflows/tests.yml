@@ -1,4 +1,4 @@
-name: CLI tests
+name: tests
 
 on: [push, pull_request]
 
@@ -6,7 +6,29 @@ permissions:
   contents: read
 
 jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cargo test --locked
+        working-directory: rust
+      - run: cargo build --release --locked
+        working-directory: rust
+      - uses: actions/upload-artifact@v7
+        with:
+          name: em_lint-${{ matrix.os }}
+          path: |
+            rust/target/release/em_lint
+            rust/target/release/em_lint.exe
+          if-no-files-found: error
   test:
+    needs: build
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -14,11 +36,18 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: em_lint-${{ matrix.os }}
+          path: bin
+      - if: runner.os == 'Linux'
+        run: chmod +x bin/em_lint
       - run: python -B -m unittest discover -s tests -p "test_*.py"
       - run: python -I -S -B em_lint.py --self-test
+      - run: python -I -S -B reference/em_lint.py --self-test

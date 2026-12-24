@@ -1,0 +1,2690 @@
+use std::rc::Rc;
+
+use super::operator::Converted;
+use super::overload::LINEAR;
+use super::{Answer, Call, Choice, Init, Several, Shape, Typer, Use, Value};
+use crate::base::HashSet;
+use crate::model::index::ARGUMENT_DEPENDENT;
+use crate::model::library::LibraryName;
+use crate::model::problem::{Callee, Kind, Parts, Problem};
+use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init as Start, Live, ScopeId, ScopeKind};
+use crate::model::syntax::{ExprId, ExprKind, List, Part, TypeNodeId};
+use crate::model::types::{Binding, Candidate, Number, Overloads, Owner, QTy, SignatureId, TyId, TyKind};
+use crate::model::words::{Op, Symbol};
+
+static PROPERTY_ARGUMENT: Kind = Kind {
+    rule: "call-type",
+    text:
+        "a template finds no type for the property `{name}`; copy it to a variable first or write the type in `<...>`",
+    live: &[Live::Always],
+    silent: None,
+};
+pub(super) static UNKNOWN_FUNCTION: Kind =
+    Kind { rule: "undeclared", text: "there is no function `{name}`", live: &[Live::Always], silent: None };
+
+const COMPLETE_IF_AMBIGUOUS: &[&str] = &[
+    "abs",
+    "acos",
+    "acosh",
+    "asin",
+    "asinh",
+    "atan",
+    "atanh",
+    "cbrt",
+    "ceil",
+    "clamp",
+    "cos",
+    "cosh",
+    "exp",
+    "fabs",
+    "floor",
+    "log",
+    "log10",
+    "log2",
+    "max",
+    "min",
+    "round",
+    "sin",
+    "sinh",
+    "sqrt",
+    "std::to_string",
+    "tan",
+    "tanh",
+];
+const COMPLETE_IF_NOTHING_FITS: &[&str] = &[
+    "abs",
+    "acos",
+    "acosh",
+    "asin",
+    "asinh",
+    "atan",
+    "atan2",
+    "atanh",
+    "cbrt",
+    "ceil",
+    "clamp",
+    "copy_to_clipboard",
+    "cos",
+    "cosh",
+    "exp",
+    "fabs",
+    "floor",
+    "http_get",
+    "lerp",
+    "log",
+    "log10",
+    "log2",
+    "max",
+    "min",
+    "pow",
+    "println",
+    "ref_process",
+    "round",
+    "sin",
+    "sinh",
+    "sqrt",
+    "std::clamp",
+    "std::filesystem::exists",
+    "std::join",
+    "std::max",
+    "std::min",
+    "std::pad_left",
+    "std::pad_right",
+    "std::reverse",
+    "std::sort",
+    "std::split",
+    "std::stod",
+    "std::stoi",
+    "std::stoll",
+    "std::stoull",
+    "std::swap",
+    "std::to_lower",
+    "std::to_string",
+    "std::trim",
+    "tan",
+    "tanh",
+];
+
+static TYPELESS: Kind = Kind {
+    rule: "call-type",
+    text: "`{name2}` finds no type for `{name}`, which comes from a function with several results; copy it to a variable with a written type first",
+    live: &[Live::Always],
+    silent: None,
+};
+static NO_FORMAT: Kind =
+    Kind { rule: "call-type", text: "`std::format` cannot write {type}", live: &[Live::Always], silent: None };
+static CONDITION: Kind = Kind {
+    rule: "call-type",
+    text: "the condition is called with 1 element, but it takes {number} argument(s)",
+    live: &[Live::Always],
+    silent: None,
+};
+static COMPARISON: Kind = Kind {
+    rule: "call-type",
+    text: "the comparison is called with 2 elements, but it takes {number} argument(s)",
+    live: &[Live::Always],
+    silent: None,
+};
+
+impl Typer {
+    pub(super) fn call_value(&mut self, expr: ExprId, callee: ExprId, args: List) -> Value {
+        let called = self.value(callee, Use { called: true, ..Use::default() });
+        let part = self.called_part(callee);
+        let (name, at) = part.map_or((Symbol::NONE, self.start(expr)), |part| (part.name, part.at));
+        let set = match self.callable(&called) {
+            Answer::Yes(set) => set,
+            Answer::No if !matches!(called.shape, Shape::Name | Shape::Field | Shape::Call) => {
+                self.arguments(args, true);
+                return Value::UNKNOWN;
+            }
+            Answer::No => {
+                let values = self.arguments(args, false);
+                if self.is_open_name(callee)
+                    && (self.program.may_find_by_argument(name, None)
+                        || self.library_beside_arguments(name, &values).is_some())
+                {
+                    return Value::UNKNOWN;
+                }
+                self.report(at, Problem::NotCallable { ty: called.ty, name }, &[called]);
+                return Value::UNKNOWN;
+            }
+            Answer::Unknown => {
+                let count = self.reports.len();
+                let values = self.arguments(args, true);
+                self.drop_nested_reports(count, callee, args);
+                if self.is_open_name(callee) && self.program.found(callee, &self.library) == Found::Nothing {
+                    if let Some(value) = self.found_by_argument(callee, name, &values) {
+                        return value;
+                    }
+                }
+                if let TyKind::Closure(lambda) = self.types.kind(called.ty.id) {
+                    let set = self.candidates(&[lambda], &[]);
+                    if let Some(one) = set.list.first().copied() {
+                        let call = Call { object: None, explicit: &[], args: &values, how: Init::Argument };
+                        self.need_instance(&set, &one, call);
+                    }
+                }
+                let expands = |expr: ExprId| matches!(self.program.expr_kind(expr), ExprKind::Expand(_));
+                let counted = self.is_local_name(callee) && !self.program.list(args).any(expands);
+                if let (TyKind::Closure(lambda), true) = (self.types.kind(called.ty.id), counted) {
+                    let given = values.len() as u16;
+                    let needed = self.parameters_needed(lambda);
+                    if let Some((least, most)) = needed.filter(|&(least, most)| given < least || given > most) {
+                        let callee = Callee::Value(name);
+                        let problem = Problem::Count { callee, member: Symbol::NONE, given, least, most: Some(most) };
+                        self.report(at, problem, &[called]);
+                        return Value::UNKNOWN;
+                    }
+                }
+                if self.is_undeclared(callee) {
+                    let parts = Parts { names: [name, Symbol::NONE], ..Parts::default() };
+                    self.report(at, Problem::Other { kind: &UNKNOWN_FUNCTION, parts }, &[]);
+                }
+                return Value::UNKNOWN;
+            }
+        };
+        let first = self.program.list::<ExprId>(args).next();
+        if let Some(first) = first.filter(|_| self.checks_arrow(callee, name)) {
+            self.value(first, Use::default());
+        }
+        let count = self.reports.len();
+        let values = self.arguments(args, self.is_library_template(&set, args.len()));
+        self.drop_nested_reports(count, callee, args);
+        if self.reports.len() > count {
+            let args: Vec<ExprId> = self.program.list(args).collect();
+            self.drop_bound_reads(count, &set, &args);
+        }
+        let explicit: Vec<TypeNodeId> =
+            part.and_then(|part| part.args).map(|list| self.program.list(list).collect()).unwrap_or_default();
+        let explicit: Vec<QTy> = explicit.into_iter().map(|node| self.resolve(node)).collect();
+        let end = self.start(callee);
+        let mut set = self.with_other_functions(set, callee, name, &values, end);
+        let is_function = matches!(self.types.kind(called.ty.id), TyKind::Functions(_));
+        let object = if is_function { self.objects.get(&callee).copied() } else { Some(called) };
+        let expanded = self.program.list(args).any(|arg| matches!(self.program.expr_kind(arg), ExprKind::Expand(_)));
+        let call = Call { object: object.as_ref(), explicit: &explicit, args: &values, how: Init::Argument };
+        let mut choice = if expanded { Choice::Unknown } else { self.choose(&set, call) };
+        let is_settled = matches!(choice, Choice::Argument { .. })
+            && set.list.len() == 1
+            && values.iter().all(|value| self.space_of(value.ty).is_none());
+        let is_wrong =
+            matches!(choice, Choice::Count { .. } | Choice::Argument { .. } | Choice::Const | Choice::Nothing);
+        if is_wrong && !is_settled {
+            let wider = self.with_other_functions(set.clone(), callee, name, &values, u32::MAX);
+            if wider.list.len() > set.list.len() {
+                choice = self.choose(&wider, call);
+                set = wider;
+            }
+        }
+        if matches!(choice, Choice::Count { .. }) {
+            let wider = self.with_functions_behind(&set, callee);
+            if wider.list.len() > set.list.len() {
+                choice = self.choose(&wider, call);
+                set = wider;
+                if !matches!(choice, Choice::Count { .. }) {
+                    return Value::UNKNOWN;
+                }
+            }
+        }
+        // The compiler counts no arguments here: `[](int32 a) { return a; }(1, 2)` compiles.
+        let checked = matches!(choice, Choice::One { .. } | Choice::Argument { .. });
+        let written = matches!(self.program.expr_kind(callee), ExprKind::Lambda { .. });
+        let lasting = matches!(choice, Choice::Argument { .. }) && self.is_lasting_lambda(callee, &called);
+        let behind = matches!(self.types.kind(called.ty.id), TyKind::Delegate(_))
+            && matches!(self.program.expr_kind(callee), ExprKind::Unary { op: Op::Star, .. });
+        if written && !checked || lasting || behind {
+            return self.only_result(&set).map_or(Value::UNKNOWN, |ty| self.value_of(ty, Shape::Call));
+        }
+        let nothing = values.iter().find(|value| value.ty.id == QTy::VOID.id && value.shape == Shape::Call);
+        if let Some(&value) = nothing.filter(|_| self.is_library_template(&set, values.len())) {
+            self.report(value.expr.map_or(at, |expr| self.start(expr)), Problem::VoidValue, &[value]);
+            return Value::UNKNOWN;
+        }
+        if self.has_wrong_comparison(&set, &values) || self.has_wrong_text(&set, &values) {
+            return Value::UNKNOWN;
+        }
+        if let Some((at, typeless)) = self.typeless_argument(&set, call) {
+            let parts = Parts { names: [typeless, name], ..Parts::default() };
+            self.report(at, Problem::Other { kind: &TYPELESS, parts }, &[]);
+            return Value::UNKNOWN;
+        }
+        if let Some(problem) = self.keyless(call, name) {
+            self.report(at, problem, &[called]);
+            return Value::UNKNOWN;
+        }
+        if let Some(ty) = self.unmade_element(&set, call, name) {
+            self.report(at, Problem::NoDefault { ty }, &[called]);
+            return Value::UNKNOWN;
+        }
+        if let Some((problem, one)) = self.unfit_element(&set, call, name, at) {
+            self.report(one.expr.map_or(at, |expr| self.start(expr)), problem, &[one, called]);
+            return Value::UNKNOWN;
+        }
+        if self.is_wrong_insert(call, name) {
+            let (callee, member) = self.callee_of(&set, name);
+            let problem = Problem::NoOverload { callee, member, given: 2 };
+            self.report(at, problem, &[called]);
+            return Value::UNKNOWN;
+        }
+        if let Some((to, one)) =
+            self.wrong_element(call, name).filter(|(to, one)| !self.takes_converted(name, one, *to))
+        {
+            let (callee, member) = self.callee_of(&set, name);
+            let problem = Problem::Argument { callee, member, index: 0, param: Symbol::NONE, from: one.ty, to };
+            self.report(one.expr.map_or(at, |expr| self.start(expr)), problem, &[one, called]);
+            return Value::UNKNOWN;
+        }
+        if let Some((at, name)) = self.undeduced_property(&choice, &set, call, name) {
+            let parts = Parts { names: [name; 2], ..Parts::default() };
+            self.report(at, Problem::Other { kind: &PROPERTY_ARGUMENT, parts }, &[]);
+            return Value::UNKNOWN;
+        }
+        match (&choice, &set.list[..]) {
+            (Choice::One { candidate, .. }, _) => self.need_instance(&set, candidate, call),
+            (Choice::Unknown, [one]) if one.decl.is_some_and(|id| self.program.decl(id).constraint.is_some()) => {
+                self.need_instance(&set, one, call)
+            }
+            (Choice::Unknown, []) if !expanded => self.need_open_instance(callee, values.len()),
+            _ => {}
+        }
+        let of_several = |one: &Candidate| {
+            let ty = one.decl.and_then(|decl| self.program.decl(decl).ty);
+            ty.is_some_and(|ty| self.program.several.contains_key(&ty))
+        };
+        if set.list.len() > 1 && set.list.iter().any(of_several) {
+            return Value::UNKNOWN;
+        }
+        let of_template = set.list.iter().any(|one| one.templates > 0);
+        if matches!(choice, Choice::Nothing) && values.iter().any(|value| self.is_loosely_typed(value, of_template)) {
+            return Value::UNKNOWN;
+        }
+        if let Choice::One { candidate, .. } = &choice {
+            if self.mixes_numbers(&set, candidate, &values) {
+                return Value::UNKNOWN;
+            }
+        }
+        match choice {
+            Choice::One { candidate, result } if self.is_forwarded_auto(&candidate, result) => Value::UNKNOWN,
+            Choice::One { result, .. } => self.value_of(result, Shape::Call),
+            Choice::Unknown if !expanded && self.lacks_fixed_arguments(callee, values.len(), at, called) => {
+                Value::UNKNOWN
+            }
+            Choice::Unknown => self.only_result(&set).map_or(Value::UNKNOWN, |ty| self.value_of(ty, Shape::Call)),
+            Choice::Count { .. } | Choice::Argument { .. } if self.is_class_too(&set) => Value::UNKNOWN,
+            Choice::Count { .. } if self.has_outer_defaults(&set, values.len()) => Value::UNKNOWN,
+            Choice::Ambiguous if set.list.iter().any(|one| matches!(one.library, Some(LibraryName::Type(_)))) => {
+                self.only_result(&set).map_or(Value::UNKNOWN, |ty| self.value_of(ty, Shape::Call))
+            }
+            _ if !self.is_proven(&set) || self.is_unused_default(at) || self.may_fit_in_std(&set, name, call) => {
+                Value::UNKNOWN
+            }
+            _ => {
+                let (callee, member) = self.callee_of(&set, name);
+                if let Some(problem) = self.choice_problem(&choice, callee, member, call) {
+                    let wrong = match choice {
+                        Choice::Argument { index, .. } => values.get(usize::from(index)).copied(),
+                        _ => None,
+                    };
+                    let at = wrong.and_then(|value| value.expr).map_or(at, |expr| self.start(expr));
+                    let operand = wrong.or(values.first().copied()).unwrap_or(Value::UNKNOWN);
+                    self.report(at, problem, &[operand, called]);
+                }
+                Value::UNKNOWN
+            }
+        }
+    }
+
+    fn is_open_name(&self, callee: ExprId) -> bool {
+        matches!(self.program.expr_kind(callee), ExprKind::Name { path, .. }
+            if self.program.path(path).len() == 1 && !path.global)
+    }
+
+    /// The compiler accepts an unknown name in `f(m, m.read(a + nope))` with a template parameter as the type of `m`.
+    /// Of an argument `object.field` for a reference the compiler checks all but the last step.
+    fn drop_bound_reads(&mut self, count: usize, set: &Overloads, args: &[ExprId]) {
+        for (k, &arg) in args.iter().enumerate() {
+            let bound = |one: &&Candidate| {
+                let param = self.types.signature(one.signature).params.get(k);
+                param.is_some_and(|&param| self.types.referred(param).1.is_some())
+            };
+            let Some(first) = set.list.iter().find(bound) else { continue };
+            let arrows = first.library.is_none();
+            self.drop_private_reads(count, &[arg], arrows);
+        }
+    }
+
+    fn drop_nested_reports(&mut self, count: usize, callee: ExprId, args: List) {
+        if self.reports.len() == count || self.context.live != Live::WhenInstantiated {
+            return;
+        }
+        let args: Vec<ExprId> = self.program.list(args).collect();
+        if !self.is_dependent(callee, 0) && !args.iter().any(|&arg| self.is_dependent(arg, 0)) {
+            return;
+        }
+        let nested = |&&arg: &&ExprId| self.is_dependent(arg, 0);
+        let nested: Vec<_> = args.iter().filter(nested).map(|&arg| self.program.expr_span(arg)).collect();
+        let mut at = 0;
+        self.reports.retain(|report| {
+            at += 1;
+            at <= count || !nested.iter().any(|span| (span.start..span.end).contains(&report.at))
+        });
+    }
+
+    fn is_dependent(&self, expr: ExprId, depth: u32) -> bool {
+        if depth > 24 || self.values[expr.0 as usize].is_some_and(|value| self.types.is_generic(value.ty)) {
+            return true;
+        }
+        let inner = |expr| self.is_dependent(expr, depth + 1);
+        match self.program.expr_kind(expr) {
+            ExprKind::Name { .. } => {
+                let found = matches!(self.program.found(expr, &self.library), Found::Decl(_));
+                found && self.values[expr.0 as usize].is_some_and(|value| self.is_open(value.ty))
+            }
+            ExprKind::Member { base, .. } => inner(base),
+            ExprKind::Unary { value, .. } => inner(value),
+            ExprKind::Binary { left, right, .. } => inner(left) || inner(right),
+            ExprKind::Conditional { test, yes, no } => inner(test) || inner(yes) || inner(no),
+            ExprKind::Construct { args, .. } => self.program.list(args).any(inner),
+            ExprKind::Lambda(_) | ExprKind::Braces { .. } | ExprKind::Opaque => true,
+            ExprKind::Index { base, args } | ExprKind::Call { callee: base, args } => {
+                inner(base) || self.program.list(args).any(inner)
+            }
+            _ => false,
+        }
+    }
+
+    /// `format("{}", text)` finds `std::format` through the type of `text`.
+    fn library_beside_arguments(&self, name: Symbol, values: &[Value]) -> Option<LibraryName> {
+        let found = self.library.find(&format!("std::{}", self.program.tokens.names.text(name)))?;
+        let in_std = |value: &Value| {
+            let ty = match self.types.kind(value.ty.id) {
+                TyKind::Pointer(to) | TyKind::Array(to, _) => to,
+                _ => value.ty,
+            };
+            match self.types.kind(ty.id) {
+                TyKind::Class(Owner::Library(k), _) => self.library.type_name(k).starts_with("std::"),
+                _ => self.is_open(ty),
+            }
+        };
+        values.iter().any(in_std).then_some(found)
+    }
+
+    /// `None` if no argument brings a function of this name.
+    fn found_by_argument(&mut self, callee: ExprId, name: Symbol, values: &[Value]) -> Option<Value> {
+        let end = self.start(callee);
+        let typed = matches!(self.program.expr_kind(callee), ExprKind::Name { path, .. }
+            if self.program.path(path).iter().any(|part| part.args.is_some()));
+        let none = Overloads { list: Rc::from([]), complete: true };
+        let mut set = self.with_other_functions(none, callee, name, values, end);
+        if set.list.is_empty() {
+            let LibraryName::Function(k) = self.library_beside_arguments(name, values)? else {
+                return Some(Value::UNKNOWN);
+            };
+            set = self.library.functions(k, &mut self.types);
+        }
+        let call = Call { object: None, explicit: &[], args: values, how: Init::Argument };
+        Some(match self.choose(&set, call) {
+            Choice::One { candidate, result } if !self.is_forwarded_auto(&candidate, result) => {
+                self.need_instance(&set, &candidate, call);
+                self.value_of(result, Shape::Call)
+            }
+            Choice::Unknown => self.only_result(&set).map_or(Value::UNKNOWN, |ty| self.value_of(ty, Shape::Call)),
+            choice @ (Choice::Count { .. } | Choice::Argument { .. } | Choice::Nothing)
+                if set.complete && !typed && self.is_proven(&set) && self.has_main() =>
+            {
+                let (named, member) = self.callee_of(&set, name);
+                if let Some(problem) = self.choice_problem(&choice, named, member, call) {
+                    self.report(self.start(callee), problem, &[values.first().copied().unwrap_or(Value::UNKNOWN)]);
+                }
+                Value::UNKNOWN
+            }
+            _ => Value::UNKNOWN,
+        })
+    }
+
+    /// `object.level` or, in a method, `level`.
+    fn plain_property(&self, arg: &Value) -> Option<(u32, Symbol)> {
+        let expr = arg.expr?;
+        let at = self.start(expr);
+        match self.program.expr_kind(expr) {
+            ExprKind::Member { path, arrow: false, .. } if arg.shape == Shape::Call => {
+                Some((at, self.program.path(path).last()?.name))
+            }
+            ExprKind::Name { path, .. } => match self.program.found(expr, &self.library) {
+                Found::Decl(id) if self.program.decl(id).kind == DeclKind::Property => {
+                    Some((at, self.program.path(path).last()?.name))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `std::min(object.level, 1)` finds no type for a property `level`, `std::min<int64>(object.level, 1)` does.
+    fn undeduced_property(&self, choice: &Choice, set: &Overloads, call: Call, name: Symbol) -> Option<(u32, Symbol)> {
+        if let Some(LibraryName::Function(k)) = set.list.first().and_then(|one| one.library) {
+            if self.library.function_name(k) == "std::format" {
+                return call.args.iter().skip(1).find_map(|arg| self.plain_property(arg));
+            }
+        }
+        let Choice::One { candidate, .. } = choice else { return None };
+        if matches!(candidate.library, Some(LibraryName::Function(k)) if self.library.function_name(k) == "std::exchange")
+        {
+            return None;
+        }
+        // `list.insert(it, object.property)` compiles, `emplace_back` does not.
+        let inserts = call.object.is_some() && self.program.tokens.names.text(name) == "insert";
+        if !call.explicit.is_empty() || inserts {
+            return None;
+        }
+        let written = set
+            .list
+            .iter()
+            .find(|one| one.templates > 0 && (one.decl, one.library) == (candidate.decl, candidate.library))?;
+        let params = &self.types.signature(written.signature).params;
+        let property = |arg: &Value| {
+            let expr = arg.expr.filter(|_| arg.shape == Shape::Call)?;
+            let ExprKind::Member { path, .. } = self.program.expr_kind(expr) else { return None };
+            Some((self.start(expr), self.program.path(path).last()?.name))
+        };
+        let pattern = |param: QTy| self.types.referred(param).0.id;
+        call.args.iter().zip(params.iter()).filter(|(_, &param)| self.types.is_generic(param)).find_map(
+            |(arg, &param)| {
+                let mut others = call.args.iter().zip(params.iter());
+                let known = others.any(|(other, &one)| pattern(one) == pattern(param) && property(other).is_none());
+                property(arg).filter(|_| !known)
+            },
+        )
+    }
+
+    /// `my_f()` makes an object if `my_f` is a class as well as a function.
+    fn is_class_too(&self, set: &Overloads) -> bool {
+        set.list.iter().filter_map(|one| one.decl).map(|id| self.program.decl(id)).any(|decl| {
+            let mut same = self.program.scope_of(decl.scope).named(decl.name);
+            decl.kind == DeclKind::Function && same.any(|id| self.program.decl(id).kind == DeclKind::Class)
+        })
+    }
+
+    /// `static auto l = [](int32 a) { };` takes `l("a")`, only the number of arguments is checked.
+    fn is_lasting_lambda(&self, callee: ExprId, called: &Value) -> bool {
+        if !matches!(self.types.kind(called.ty.id), TyKind::Closure(_)) {
+            return false;
+        }
+        let Found::Decl(id) = self.program.found(callee, &self.library) else { return false };
+        self.program.decl(id).flags.has(Flags::STATIC)
+    }
+
+    pub(super) fn is_undeclared(&self, callee: ExprId) -> bool {
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return false };
+        let [part] = self.program.path(path) else { return false };
+        let find = |at: u32| self.program.find(&[part.name], path.global, scope, at, &self.library);
+        let is_local = |decl: DeclId| {
+            matches!(self.program.scope_of(self.program.decl(decl).scope).kind, ScopeKind::Block | ScopeKind::Function)
+        };
+        let text = self.program.tokens.names.text(part.name);
+        let is_operator = text
+            .strip_prefix("operator")
+            .is_some_and(|sign| !sign.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+        let known = is_operator || part.name.is_reserved() || self.program.may_find_by_argument(part.name, None);
+        !known
+            && !self.is_unused_default(part.at)
+            && find(part.at) == Found::Nothing
+            && match find(u32::MAX) {
+                Found::Nothing => true,
+                Found::Decl(later) => is_local(later),
+                _ => false,
+            }
+            && !text.starts_with("__")
+    }
+
+    // The compiler reads default arguments only when a call needs them, and friends see names of their class.
+    fn is_unused_default(&self, at: u32) -> bool {
+        let Some(function) = self.context.lambda.or(self.context.function) else { return false };
+        let decl = self.program.decl(function);
+        let first = self.program.list::<ExprId>(decl.inits).next().filter(|_| decl.kind == DeclKind::Constructor);
+        let start =
+            first.map(|init| self.start(init)).or(decl.body.map(|body| self.program.stmts[body.0 as usize].1.start));
+        decl.flags.has(Flags::FRIEND) || start.is_some_and(|start| at < start)
+    }
+
+    fn lacks_fixed_arguments(&mut self, callee: ExprId, given: usize, at: u32, called: Value) -> bool {
+        let Found::Functions(list) = self.program.found(callee, &self.library) else { return false };
+        let [function] = list[..] else { return false };
+        let is_pack = |param: &DeclId| self.program.decl(*param).flags.has(Flags::PACK);
+        let params: Vec<DeclId> = self.program.list(self.program.decl(function).params).collect();
+        let Some(fixed) = params.iter().position(is_pack) else { return false };
+        let has_default = params[..fixed].iter().any(|&param| self.program.decl(param).init != Start::None);
+        if given >= fixed || has_default || self.program.may_find_by_argument(self.program.decl(function).name, None) {
+            return false;
+        }
+        let callee = Callee::Script(function);
+        let problem =
+            Problem::Count { callee, member: Symbol::NONE, given: given as u16, least: fixed as u16, most: None };
+        self.report(at, problem, &[Value::UNKNOWN, called])
+    }
+
+    // The compiler reports these inside of `std::sort`, `std::min` and `std::max`, which call it with two elements.
+    fn has_wrong_comparison(&mut self, set: &Overloads, values: &[Value]) -> bool {
+        let Some(LibraryName::Function(k)) = set.list.first().and_then(|one| one.library) else { return false };
+        let last = match (self.library.function_name(k), values) {
+            ("std::max" | "std::min", &[one, _]) | ("std::clamp", &[one, _, _]) if self.is_script_class(one.ty) => {
+                let same = values.iter().all(|value| value.ty.id == one.ty.id);
+                if !same || !self.operator(Op::Less, &one, Some(&one)).is_no() {
+                    return false;
+                }
+                let problem = Problem::Operand { op: Op::Less, left: one.ty, right: Some(one.ty) };
+                return self.report(one.expr.map_or(0, |expr| self.start(expr)), problem, &[one, one]);
+            }
+            ("std::sort", &[first] | &[first, _]) if self.sorted_element(&first, values.len()).is_some() => {
+                let Some(element) = self.sorted_element(&first, values.len()) else { return false };
+                let value = Value { expr: first.expr, ..element };
+                return self.is_script_class(element.ty) && self.has_wrong_operand(Op::Less, element, &value);
+            }
+            ("std::find", &[first, _, value]) => {
+                return self.element_of(&first).is_some_and(|one| self.has_wrong_operand(Op::Equal, one, &value));
+            }
+            ("std::accumulate", &[first, _, value]) => {
+                return self.element_of(&first).is_some_and(|one| self.has_wrong_operand(Op::Plus, one, &value));
+            }
+            ("std::fill", &[first, _, value]) => {
+                let plain = value.shape == Shape::Literal
+                    && (self.number_of(value.ty).is_some()
+                        || matches!(self.types.kind(value.ty.id), TyKind::Array(..)));
+                let element = self.element_of(&first).filter(|one| plain && self.is_script_class(one.ty));
+                let (Some(element), Some(expr)) = (element, value.expr) else { return false };
+                return self
+                    .assignment_problem(element.ty, &value, expr)
+                    .is_some_and(|problem| self.report(self.start(expr), problem, &[value]));
+            }
+            ("std::sort" | "std::min" | "std::max" | "std::find_if" | "std::count_if", [_, _, last]) => *last,
+            ("std::sort", [range, last]) if self.is_vector(range.ty) => *last,
+            _ => return false,
+        };
+        let is_condition = self.library.function_name(k).ends_with("_if");
+        let (wanted, kind) = if is_condition { (1, &CONDITION) } else { (2, &COMPARISON) };
+        let at = last.expr.map_or(0, |expr| self.start(expr));
+        match self.callable(&last) {
+            Answer::No => self.report(at, Problem::NotCallable { ty: last.ty, name: Symbol::NONE }, &[last]),
+            Answer::Yes(own) if own.complete => {
+                let [one] = own.list[..] else { return false };
+                let signature = Rc::clone(self.types.signature(one.signature));
+                let count = signature.params.len();
+                if one.templates > 0 {
+                    return false;
+                }
+                if signature.required <= wanted && (count >= usize::from(wanted) || signature.variadic) {
+                    if !is_condition && count == 2 && signature.result.id == QTy::VOID.id {
+                        return self.report(at, Problem::VoidValue, &[last]);
+                    }
+                    return self.has_wrong_element_type(&values[0], &signature.params, is_condition, &last);
+                }
+                let parts = Parts { numbers: [count as i64, 0], ..Parts::default() };
+                self.report(at, Problem::Other { kind, parts }, &[last])
+            }
+            _ => false,
+        }
+    }
+
+    /// The first argument of `std::format` has to be a text.
+    fn element_of(&self, iterator: &Value) -> Option<Value> {
+        let TyKind::Class(Owner::Library(k), args) = self.types.kind(iterator.ty.id) else { return None };
+        let element = *self.types.args(args).first()?;
+        (self.library.type_name(k) == "std::vector_iterator" && !self.is_open(element))
+            .then(|| Value::object(element, Shape::Computed))
+    }
+
+    fn sorted_element(&self, first: &Value, given: usize) -> Option<Value> {
+        let (name, args) = match self.types.kind(first.ty.id) {
+            TyKind::Class(Owner::Library(k), args) => (self.library.type_name(k), args),
+            TyKind::Array(of, _) | TyKind::Pointer(of) if given == 2 && !self.is_open(of) => {
+                return Some(Value::object(of, Shape::Computed));
+            }
+            _ => return None,
+        };
+        let holds = match given {
+            1 => name == "std::vector",
+            _ => matches!(name, "std::vector_iterator" | "std::deque_iterator"),
+        };
+        let element = self.types.args(args).first().copied().filter(|&one| holds && !self.is_open(one))?;
+        Some(Value::object(element, Shape::Computed))
+    }
+
+    /// `std::sort` and `std::find` compare `element < value` and `element == value`, `std::accumulate` adds `value + element`.
+    fn has_wrong_operand(&mut self, op: Op, element: Value, value: &Value) -> bool {
+        let (left, right) = if op == Op::Plus { (*value, element) } else { (element, *value) };
+        let has_operator = self.operators(op, left.ty, Some(right.ty)).list.iter().any(|one| one.decl.is_some());
+        let own = |one: &Value| match self.types.kind(one.ty.id) {
+            TyKind::Class(..) => true,
+            TyKind::Enum(owner) => self.is_scoped(owner) == Some(true),
+            _ => false,
+        };
+        let number = |one: &Value| self.number_of(one.ty).is_some();
+        // `std::find(all.begin(), all.end(), 1)` compiles for a class without `==`.
+        let is_class = matches!(self.types.kind(left.ty.id), TyKind::Class(..));
+        if !(own(&left) && (own(&right) || number(&right) && (op == Op::Plus || !is_class || has_operator))
+            || number(&left) && own(&right))
+        {
+            return false;
+        }
+        let from_number = number(&left);
+        let result = self.operator(op, &left, Some(&right));
+        let at = value.expr.map_or(0, |expr| self.start(expr));
+        match result {
+            Answer::Yes(sum) if op == Op::Plus && from_number && self.is_of(sum, "std::string") => {
+                let problem = Problem::Convert { how: Init::Assign, from: sum, to: left.ty };
+                return self.report(at, problem, &[left, right]);
+            }
+            Answer::No => {}
+            _ => return false,
+        }
+        let problem = Problem::Operand { op, left: left.ty, right: Some(right.ty) };
+        self.report(value.expr.map_or(0, |expr| self.start(expr)), problem, &[left, right])
+    }
+
+    fn has_wrong_element_type(&mut self, iterator: &Value, params: &[QTy], condition: bool, last: &Value) -> bool {
+        let Some(element) = self.element_of(iterator) else { return false };
+        for &param in &params[..if condition { 1 } else { 2 }.min(params.len())] {
+            let classes = [element.ty, self.types.referred(param).0]
+                .map(|ty| matches!(self.types.kind(ty.id), TyKind::Class(..)));
+            if classes.contains(&true) && self.convert(&element, param, Init::Argument).is_no() {
+                let problem = Problem::Convert { how: Init::Argument, from: element.ty, to: param };
+                return self.report(last.expr.map_or(0, |expr| self.start(expr)), problem, &[element]);
+            }
+        }
+        false
+    }
+
+    fn has_wrong_text(&mut self, set: &Overloads, values: &[Value]) -> bool {
+        let Some(LibraryName::Function(k)) = set.list.first().and_then(|one| one.library) else { return false };
+        let Some(first) = values.first().filter(|_| self.library.function_name(k) == "std::format") else {
+            return false;
+        };
+        let asked = match self.types.kind(first.ty.id) {
+            TyKind::Class(Owner::Script(_), _) | TyKind::Enum(_) | TyKind::Null => true,
+            TyKind::Pointer(to) => {
+                matches!(self.types.kind(to.id), TyKind::Number(number) if !matches!(number, Number::Char | Number::Wchar))
+            }
+            TyKind::Functions(_) => true,
+            TyKind::Array(of, _) => self.types.kind(of.id) == TyKind::Number(Number::Wchar),
+            _ => ["std::vector", "std::wstring", "vec2"].iter().any(|name| self.is_of(first.ty, name)),
+        };
+        for value in &values[1..] {
+            let object =
+                !self.is_open(value.ty) && ["std::pair", "std::optional"].iter().any(|name| self.is_of(value.ty, name));
+            if object || matches!(self.types.kind(value.ty.id), TyKind::Functions(_)) {
+                let parts = Parts { types: [Some(value.ty), None], ..Parts::default() };
+                let at = value.expr.map_or(0, |expr| self.start(expr));
+                return self.report(at, Problem::Other { kind: &NO_FORMAT, parts }, &[*value]);
+            }
+        }
+        let to = self.library.read("std::string_view", &mut self.types);
+        let other = matches!(self.types.kind(first.ty.id), TyKind::Null | TyKind::Functions(_) | TyKind::Array(..));
+        if !asked || !other && !self.convert(first, to, Init::Argument).is_no() {
+            return false;
+        }
+        let name = self.program.tokens.names.find("format").unwrap_or(Symbol::NONE);
+        let callee = Callee::Library(LibraryName::Function(k));
+        let problem = Problem::Argument { callee, member: name, index: 0, param: Symbol::NONE, from: first.ty, to };
+        self.report(first.expr.map_or(0, |expr| self.start(expr)), problem, &[*first])
+    }
+
+    /// `std::optional<std::string>.value_or(x)` takes any `x` that converts to `const char*`, other methods do not.
+    fn takes_converted(&mut self, name: Symbol, from: &Value, to: QTy) -> bool {
+        let of_library = matches!(self.types.kind(self.types.referred(to).0.id), TyKind::Class(Owner::Library(_), _));
+        let of_script = matches!(self.types.kind(from.ty.id), TyKind::Class(Owner::Script(_), _));
+        self.program.tokens.names.text(name) == "value_or"
+            && of_library
+            && of_script
+            && !matches!(self.converted_operand(from), Converted::Nothing)
+    }
+
+    fn keyless(&mut self, called: Call, name: Symbol) -> Option<Problem> {
+        let (object, first) = (called.object?.ty, called.args.first()?);
+        let key = self.key_of(object)?;
+        let TyKind::Class(Owner::Library(k), _) = self.types.kind(object.id) else { return None };
+        let name = self.program.tokens.names.text(name);
+        let listed = matches!(self.types.kind(first.ty.id), TyKind::Braces(_));
+        let asked = match self.library.type_name(k) {
+            "std::set" => matches!(name, "insert" | "find" | "count" | "contains" | "erase"),
+            "std::map" if listed => name == "insert",
+            "std::map" => matches!(name, "emplace" | "find" | "count" | "contains" | "erase" | "at"),
+            "std::unordered_map" => name == if listed { "insert" } else { "find" },
+            _ => name == "insert",
+        };
+        if asked && (listed || first.ty.id == key.id) {
+            self.unusable_key(object)
+        } else {
+            None
+        }
+    }
+
+    fn typeless_argument(&self, set: &Overloads, call: Call) -> Option<(u32, Symbol)> {
+        if self.typeless.is_empty() || !call.explicit.is_empty() {
+            return None;
+        }
+        let named = |value: &Value, fits: fn(Several) -> bool| {
+            let (name, _) = self.typeless_name(value, fits)?;
+            Some((self.start(value.expr?), name))
+        };
+        let first = set.list.first()?;
+        if let Some(LibraryName::Function(k)) = first.library {
+            return match self.library.function_name(k) {
+                "std::format" => call.args.iter().skip(1).find_map(|value| named(value, |_| true)),
+                "std::max" | "std::min" => {
+                    let all =
+                        call.args.iter().all(|value| named(value, |several| several != Several::Copied).is_some());
+                    call.args.first().filter(|_| all).and_then(|value| named(value, |_| true))
+                }
+                _ => None,
+            };
+        }
+        let params = &self.types.signature(first.signature).params;
+        let deduced = matches!(params[..], [param] if matches!(self.types.kind(param.id), TyKind::Parameter(_)));
+        match call.args {
+            [value] if set.list.len() == 1 && first.templates == 1 && deduced => {
+                named(value, |several| several != Several::Copied)
+            }
+            _ => None,
+        }
+    }
+
+    fn unfit_element(&mut self, set: &Overloads, called: Call, name: Symbol, at: u32) -> Option<(Problem, Value)> {
+        let (first, one) = match *called.args {
+            [one] => (None, one),
+            [first, one] => (Some(first), one),
+            _ => return None,
+        };
+        let made = match set.list.first().and_then(|one| one.library) {
+            Some(LibraryName::Function(k)) => {
+                let makes = matches!(self.library.function_name(k), "std::make_unique" | "std::make_shared");
+                called.explicit.first().copied().filter(|_| makes)
+            }
+            _ => {
+                let ty = called.object?.ty;
+                let TyKind::Class(_, args) = self.types.kind(ty.id) else { return None };
+                let adds = self.program.tokens.names.text(name) == "emplace_back" && self.is_vector(ty);
+                self.types.args(args).first().copied().filter(|_| adds)
+            }
+        }?;
+        self.unfit_for(made, first.as_ref(), &one, at).map(|problem| (problem, one))
+    }
+
+    fn unmade_element(&mut self, set: &Overloads, called: Call, name: Symbol) -> Option<QTy> {
+        let given = called.args.len();
+        if let Some(LibraryName::Function(k)) = set.list.first().and_then(|one| one.library) {
+            let makes = matches!(self.library.function_name(k), "std::make_unique" | "std::make_shared");
+            return called.explicit.first().filter(|_| makes && given == 0).and_then(|&ty| self.unmade(ty));
+        }
+        let ty = called.object?.ty;
+        let made = match (self.program.tokens.names.text(name), given) {
+            ("resize", 1) => self.is_vector(ty) || self.is_of(ty, "std::deque"),
+            ("emplace_back", 0) => self.is_vector(ty),
+            _ => false,
+        };
+        let TyKind::Class(_, args) = self.types.kind(ty.id) else { return None };
+        let element = self.types.args(args).first().copied().filter(|_| made)?;
+        self.unmade(element)
+    }
+
+    /// `v.push_back(1)` for a `std::vector<K>` of an enum, and `o.value_or("a")` for a `std::optional<int32>`.
+    /// `text.insert(0, 'a')`: only texts and `(position, count, character)` are taken.
+    fn is_wrong_insert(&self, call: Call, name: Symbol) -> bool {
+        let (Some(object), &[first, second]) = (call.object, call.args) else { return false };
+        let text = self.is_of(object.ty, "std::string") || self.is_of(object.ty, "std::wstring");
+        let literal = |value: &Value| value.shape == Shape::Literal && self.number_of(value.ty).is_some();
+        text && self.program.tokens.names.text(name) == "insert" && literal(&first) && literal(&second)
+    }
+
+    fn wrong_element(&mut self, called: Call, name: Symbol) -> Option<(QTy, Value)> {
+        let (ty, &[one]) = (called.object?.ty, called.args) else { return None };
+        let TyKind::Class(_, args) = self.types.kind(ty.id) else { return None };
+        let element = self.types.args(args).first().copied()?;
+        let asked = match self.program.tokens.names.text(name) {
+            "push_back" => self.is_vector(ty) && matches!(self.types.kind(element.id), TyKind::Enum(_)),
+            "value_or" => {
+                let text = one.shape == Shape::Literal && matches!(self.types.kind(one.ty.id), TyKind::Array(..));
+                let class = self.is_script_class(one.ty);
+                let string = self.is_of(one.ty, "std::string");
+                let number = self.number_of(one.ty).is_some();
+                self.is_of(ty, "std::optional")
+                    && match self.types.kind(element.id) {
+                        TyKind::Number(Number::Bool) => text || class,
+                        TyKind::Number(_) => text || class || string || one.ty.id == TyId::NULL,
+                        TyKind::Class(Owner::Script(_), _) => class || string,
+                        _ => self.is_of(element, "std::string") && (class || number),
+                    }
+            }
+            _ => false,
+        };
+        (asked && self.convert(&one, element, Init::Argument).is_no()).then_some((element, one))
+    }
+
+    /// A function of `std` is found through an argument of a class of `std`.
+    fn may_fit_in_std(&mut self, set: &Overloads, name: Symbol, call: Call) -> bool {
+        let Some(LibraryName::Function(k)) = set.list.first().and_then(|one| one.library) else { return false };
+        let of_std = |value: &Value| {
+            matches!(self.types.kind(value.ty.id), TyKind::Class(Owner::Library(k), _)
+                if self.library.type_name(k).starts_with("std::"))
+        };
+        if self.library.function_name(k).contains("::") || !call.args.iter().any(of_std) {
+            return false;
+        }
+        let full = format!("std::{}", self.program.tokens.names.text(name));
+        let Some(LibraryName::Function(other)) = self.library.find(&full) else { return false };
+        let others = self.library.functions(other, &mut self.types);
+        let choice = self.choose(&others, call);
+        !self.is_proven(&others) || !matches!(choice, Choice::Count { .. } | Choice::Argument { .. } | Choice::Nothing)
+    }
+
+    fn is_vector(&self, ty: QTy) -> bool {
+        self.is_of(ty, "std::vector")
+    }
+
+    pub(super) fn is_of(&self, ty: QTy, name: &str) -> bool {
+        matches!(self.types.kind(ty.id), TyKind::Class(Owner::Library(k), _) if self.library.type_name(k) == name)
+    }
+
+    fn called_part(&self, callee: ExprId) -> Option<Part> {
+        match self.program.expr_kind(callee) {
+            ExprKind::Name { path, .. } | ExprKind::Member { path, .. } => self.program.path(path).last().copied(),
+            _ => None,
+        }
+    }
+
+    fn callee_of(&self, set: &Overloads, name: Symbol) -> (Callee, Symbol) {
+        match set.list.first() {
+            Some(Candidate { decl: Some(decl), .. })
+                if name == Symbol::NONE
+                    || !matches!(self.program.decl(*decl).kind, DeclKind::Lambda | DeclKind::Delegate) =>
+            {
+                (Callee::Script(*decl), Symbol::NONE)
+            }
+            Some(Candidate { library: Some(library @ LibraryName::Type(_)), .. }) => (Callee::Library(*library), name),
+            Some(Candidate { library: Some(library), .. }) => (Callee::Library(*library), Symbol::NONE),
+            _ => (Callee::Value(name), Symbol::NONE),
+        }
+    }
+
+    /// `std::max(a.prop, 9)` compiles for any number type: a template sees no type for a property,
+    /// for `value` of a `set` and for the result of a delegate.
+    fn reads_property(&mut self, expr: ExprId, depth: u32) -> bool {
+        if depth > 8 {
+            return true;
+        }
+        match self.program.expr_kind(expr) {
+            ExprKind::Member { base, .. } => {
+                self.value(expr, Use::default()).shape == Shape::Call || self.reads_property(base, depth + 1)
+            }
+            ExprKind::Name { .. } => {
+                let Found::Decl(id) = self.program.found(expr, &self.library) else { return false };
+                let decl = *self.program.decl(id);
+                let of_set = |owner: DeclId| self.program.decl(owner).at == decl.at;
+                match (decl.kind, decl.init) {
+                    (DeclKind::Property, _) => true,
+                    (DeclKind::Parameter, _) => self.program.scope_of(decl.scope).owner.is_some_and(of_set),
+                    (DeclKind::Variable, Start::Value(first)) => {
+                        let is_auto = decl.ty.is_some_and(|node| self.has_auto(node));
+                        is_auto && self.reads_property(first, depth + 1)
+                    }
+                    _ => false,
+                }
+            }
+            ExprKind::Call { callee, .. } => {
+                let called = self.value(callee, Use::default()).ty;
+                let is_delegate = matches!(self.types.kind(called.id), TyKind::Delegate(_));
+                is_delegate
+                    || matches!(self.program.expr_kind(callee), ExprKind::Member { base, .. }
+                        if self.reads_property(base, depth + 1))
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.reads_property(left, depth + 1) || self.reads_property(right, depth + 1)
+            }
+            ExprKind::Unary { value, .. } => self.reads_property(value, depth + 1),
+            ExprKind::Index { base, .. } => self.reads_property(base, depth + 1),
+            _ => false,
+        }
+    }
+
+    /// `auto y = object.property;` and `c ? 0 : long_value`: the compiler gives these another type than expected.
+    fn is_loosely_typed(&mut self, value: &Value, of_template: bool) -> bool {
+        if self.typeless_name(value, |_| true).is_some()
+            || of_template && value.expr.is_some_and(|expr| self.reads_property(expr, 0))
+        {
+            return true;
+        }
+        let Some(ExprKind::Conditional { yes, no, .. }) = value.expr.map(|expr| self.program.expr_kind(expr)) else {
+            return false;
+        };
+        self.value(yes, Use::default()).ty.id != self.value(no, Use::default()).ty.id
+    }
+
+    /// `std::pow(float32, uint8)` gives a float64: which overload the compiler takes is known for equal types only.
+    fn mixes_numbers(&self, set: &Overloads, candidate: &Candidate, values: &[Value]) -> bool {
+        let plain = |one: &Candidate| one.templates == 0 && matches!(one.library, Some(LibraryName::Function(_)));
+        if set.list.len() < 2 || !set.list.iter().all(plain) {
+            return false;
+        }
+        let result = |one: &Candidate| self.types.signature(one.signature).result;
+        if set.list.iter().all(|one| result(one) == result(candidate)) {
+            return false;
+        }
+        let params = &self.types.signature(candidate.signature).params;
+        values.iter().zip(params.iter()).any(|(value, &param)| {
+            let param = self.types.referred(param).0;
+            matches!(self.types.kind(param.id), TyKind::Number(_)) && value.ty.id != param.id
+        })
+    }
+
+    fn only_result(&self, set: &Overloads) -> Option<QTy> {
+        if set.list.iter().any(|one| self.is_forwarded_auto(one, self.types.signature(one.signature).result)) {
+            return None;
+        }
+        let mut results = set.list.iter().map(|one| self.types.signature(one.signature).result);
+        let first = results.next().filter(|&ty| set.complete && !self.is_open(ty))?;
+        results.all(|other| other == first).then_some(first)
+    }
+
+    // `auto&&` as a result is `T&` for an object, and `signature` has only the type it was written with.
+    fn is_forwarded_auto(&self, one: &Candidate, result: QTy) -> bool {
+        let Some(node) = one.decl.and_then(|decl| self.program.decl(decl).ty) else { return false };
+        self.types.referred(result).1 == Some(Binding::Rvalue) && self.has_auto(node)
+    }
+
+    fn is_proven(&self, set: &Overloads) -> bool {
+        !set.list.iter().any(|one| {
+            let unread = one.decl.is_some()
+                && one.templates > 0
+                && self.types.signature(one.signature).params.iter().any(|&param| self.types.is_open(param));
+            unread
+        })
+    }
+
+    fn has_outer_defaults(&self, set: &Overloads, given: usize) -> bool {
+        let mut decls = set.list.iter().filter_map(|one| one.decl.map(|decl| *self.program.decl(decl)));
+        decls.any(|own| {
+            let class = self.program.scope_of(own.scope).kind == ScopeKind::Class;
+            class
+                && self.program.decls.iter().any(|other| {
+                    let same = (other.scope, other.name, other.params.len()) == (own.scope, own.name, own.params.len());
+                    let mut omitted = self.program.list::<DeclId>(other.params).skip(given);
+                    same && given <= own.params.len()
+                        && omitted.all(|param| self.program.decl(param).init != Start::None)
+                })
+        })
+    }
+
+    /// `scope` with the namespaces that count as the same one because they are `inline`.
+    fn inline_spaces(&self, scope: ScopeId) -> Vec<ScopeId> {
+        let is_inline = |scope: ScopeId| {
+            let owner = self.program.scope_of(scope).owner;
+            owner.is_some_and(|owner| self.program.decl(owner).flags.has(Flags::INLINE))
+        };
+        let mut outer = scope;
+        while let Some(parent) = self.program.scope_of(outer).parent.filter(|_| is_inline(outer)) {
+            outer = parent;
+        }
+        let mut spaces = vec![outer];
+        let mut k = 0;
+        while k < spaces.len() {
+            for &(inner, _) in &self.program.scope_of(spaces[k]).opened {
+                if is_inline(inner) && !spaces.contains(&inner) {
+                    spaces.push(inner);
+                }
+            }
+            k += 1;
+        }
+        spaces
+    }
+
+    fn with_other_functions(
+        &mut self,
+        set: Overloads,
+        callee: ExprId,
+        name: Symbol,
+        args: &[Value],
+        end: u32,
+    ) -> Overloads {
+        let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return set };
+        if self.program.path(path).len() != 1 {
+            return set;
+        }
+        let space = |kind: ScopeKind| matches!(kind, ScopeKind::File | ScopeKind::Namespace);
+        let own = set.list.first().and_then(|one| one.decl).map(|decl| self.program.decl(decl).scope);
+        if own.is_some_and(|scope| !space(self.program.scope_of(scope).kind)) {
+            return set;
+        }
+        let mut scopes: Vec<ScopeId> = own.into_iter().collect();
+        for value in args {
+            for scope in self.space_of(value.ty).map(|scope| self.inline_spaces(scope)).unwrap_or_default() {
+                if !scopes.contains(&scope) {
+                    scopes.push(scope);
+                }
+            }
+        }
+        let mut more: Vec<DeclId> = Vec::new();
+        let known: HashSet<DeclId> = set.list.iter().skip(LINEAR).filter_map(|one| one.decl).collect();
+        for scope in scopes {
+            for id in self.program.scope_of(scope).named(name) {
+                let decl = self.program.decl(id);
+                let listed = known.contains(&id) || set.list.iter().take(LINEAR).any(|one| one.decl == Some(id));
+                if decl.kind == DeclKind::Function && decl.at < end && !decl.flags.has(Flags::SPECIALIZED) && !listed {
+                    more.push(id);
+                }
+            }
+        }
+        more.retain(|&id| match self.signature(id) {
+            Answer::Yes(signature) => !set.list.iter().any(|one| one.signature == signature),
+            _ => true,
+        });
+        if more.is_empty() {
+            return set;
+        }
+        let more = self.candidates(&more, &[]);
+        Overloads {
+            list: set.list.iter().chain(more.list.iter()).copied().collect(),
+            complete: set.complete && more.complete,
+        }
+    }
+
+    /// The compiler counts the arguments for declarations behind the call too, but compares types only with those in front.
+    fn with_functions_behind(&mut self, set: &Overloads, callee: ExprId) -> Overloads {
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return set.clone() };
+        let names: Vec<Symbol> = self.program.path(path).iter().map(|part| part.name).collect();
+        let Some(&name) = names.last() else { return set.clone() };
+        let mut all: Vec<DeclId> = set.list.iter().filter_map(|one| one.decl).collect();
+        let count = all.len();
+        let mut met: HashSet<DeclId> = all.iter().copied().collect();
+        // A plain name stays in the namespace where the call found it, also if a nearer one declares it further down.
+        let mut scope = match all.first() {
+            Some(&first) if names.len() == 1 && !path.global => self.program.decl(first).scope,
+            _ => scope,
+        };
+        while let Some(parent) = self.program.scope_of(scope).parent.filter(|_| self.program.is_merged(scope)) {
+            scope = parent;
+        }
+        if let Found::Functions(found) = self.program.find(&names, path.global, scope, u32::MAX, &self.library) {
+            all.extend(found.into_iter().filter(|&id| met.insert(id)));
+        }
+        let is_space =
+            |scope: ScopeId| matches!(self.program.scope_of(scope).kind, ScopeKind::File | ScopeKind::Namespace);
+        let mut spaces: Vec<ScopeId> = Vec::new();
+        for &id in &all {
+            let space = self.program.decl(id).scope;
+            if is_space(space) && !spaces.contains(&space) {
+                spaces.push(space);
+            }
+        }
+        let mut k = 0;
+        while k < spaces.len() {
+            for &(opened, at) in &self.program.scope_of(spaces[k]).opened {
+                if at != ARGUMENT_DEPENDENT && !spaces.contains(&opened) {
+                    spaces.push(opened);
+                }
+            }
+            for id in self.program.scope_of(spaces[k]).named(name) {
+                let decl = self.program.decl(id);
+                let is_function = decl.kind == DeclKind::Function && !decl.flags.has(Flags::SPECIALIZED);
+                if is_function && met.insert(id) {
+                    all.push(id);
+                }
+            }
+            k += 1;
+        }
+        let more = self.candidates(&all[count..], &[]);
+        Overloads {
+            list: set.list.iter().chain(more.list.iter()).copied().collect(),
+            complete: set.complete && more.complete,
+        }
+    }
+
+    fn space_of(&self, ty: QTy) -> Option<ScopeId> {
+        let mut ty = ty;
+        let owner = loop {
+            match self.types.kind(ty.id) {
+                TyKind::Pointer(to) | TyKind::Array(to, _) => ty = to,
+                TyKind::Class(Owner::Script(owner), _) | TyKind::Enum(Owner::Script(owner)) => break owner,
+                _ => return None,
+            }
+        };
+        let mut scope = self.program.decl(owner).scope;
+        while !matches!(self.program.scope_of(scope).kind, ScopeKind::File | ScopeKind::Namespace) {
+            scope = self.program.scope_of(scope).parent?;
+        }
+        Some(scope)
+    }
+
+    fn is_library_template(&self, set: &Overloads, given: usize) -> bool {
+        let mut fitting = set.list.iter().filter(|one| {
+            let signature = self.types.signature(one.signature);
+            given >= signature.required.into() && (signature.variadic || given <= signature.params.len())
+        });
+        set.list.iter().all(|one| one.library.is_some())
+            && fitting.all(|one| match one.library {
+                Some(LibraryName::Type(k)) => one.templates > 0 || self.library.parameter_count(k).1 != Some(0),
+                _ => one.templates > 0 || self.types.signature(one.signature).variadic,
+            })
+    }
+
+    /// `v.push_back(object->x)` compiles, `v.resize(object->x)` does not.
+    fn checks_arrow(&self, callee: ExprId, name: Symbol) -> bool {
+        let text = self.program.tokens.names.text(name);
+        match self.program.expr_kind(callee) {
+            ExprKind::Name { path, .. } => {
+                text == "move" && matches!(self.program.path(path), [space, _] if space.name == Symbol::STD)
+            }
+            ExprKind::Member { .. } => {
+                let vector = self.objects.get(&callee).is_some_and(|object| self.is_vector(object.ty));
+                vector && matches!(text, "resize" | "at" | "assign")
+            }
+            _ => false,
+        }
+    }
+
+    /// How many values `f()` returns, if `f` is declared as `(int64, bool) f()`
+    pub(super) fn several_results(&self, call: ExprId) -> Option<(Symbol, u32)> {
+        let ExprKind::Call { callee, .. } = self.program.expr_kind(call) else { return None };
+        let Found::Functions(list) = self.program.found(callee, &self.library) else { return None };
+        let &[id] = &list[..] else { return None };
+        let decl = self.program.decl(id);
+        Some((decl.name, *self.program.several.get(&decl.ty?)?))
+    }
+
+    /// `auto g = [](auto x) { ... };` in a function: at file level the compiler takes any number of arguments.
+    fn is_local_name(&self, callee: ExprId) -> bool {
+        let ExprKind::Name { .. } = self.program.expr_kind(callee) else { return false };
+        let Found::Decl(id) = self.program.found(callee, &self.library) else { return false };
+        let decl = self.program.decl(id);
+        decl.kind == DeclKind::Variable && self.program.scope_of(decl.scope).kind == ScopeKind::Block
+    }
+
+    fn parameters_needed(&self, lambda: DeclId) -> Option<(u16, u16)> {
+        let decl = self.program.decl(lambda);
+        let params: Vec<&Decl> = self.program.list(decl.params).map(|id: DeclId| self.program.decl(id)).collect();
+        let fixed = params.iter().all(|param| !param.flags.has(Flags::PACK));
+        let least = params.iter().filter(|param| param.init == Start::None).count();
+        (fixed && !params.is_empty() && !decl.flags.has(Flags::VARIADIC)).then_some((least as u16, params.len() as u16))
+    }
+
+    pub fn callable(&mut self, value: &Value) -> Answer<Overloads> {
+        let (signature, decl) = match self.types.kind(value.ty.id) {
+            TyKind::Functions(set) => return Answer::Yes(self.types.set(set).clone()),
+            TyKind::Delegate(decl) => (self.signature(decl).yes(), Some(decl)),
+            TyKind::Closure(lambda) => (self.closure(lambda).yes(), Some(lambda)),
+            TyKind::Function(id) => (Some(id), None),
+            TyKind::Pointer(to) => match self.types.kind(to.id) {
+                TyKind::Number(_) | TyKind::Enum(_) if value.shape == Shape::Name => return Answer::No,
+                TyKind::Class(..) if value.shape == Shape::Name && !self.is_open(to) => return Answer::No,
+                TyKind::Function(id) => (Some(id), None),
+                _ => (None, None),
+            },
+            TyKind::Number(_) | TyKind::Enum(_) => return Answer::No,
+            TyKind::Class(..) => return self.call_operators(value.ty),
+            _ => (None, None),
+        };
+        signature.map_or(Answer::Unknown, |signature| Answer::Yes(single(signature, decl)))
+    }
+
+    fn call_operators(&mut self, ty: QTy) -> Answer<Overloads> {
+        if self.is_open(ty) {
+            return Answer::Unknown;
+        }
+        let set = self.operators(Op::Call, ty, None);
+        if !set.list.is_empty() {
+            return Answer::Yes(set);
+        }
+        let conversions = self.conversions(ty);
+        let (answered, is_library) = match self.types.kind(ty.id) {
+            TyKind::Class(Owner::Library(k), _) => (self.library.is_answered(k, "call"), true),
+            _ => (true, false),
+        };
+        if answered && set.complete && conversions.complete && (conversions.list.is_empty() || is_library) {
+            Answer::No
+        } else {
+            Answer::Unknown
+        }
+    }
+
+    pub fn arguments(&mut self, args: List, library_template: bool) -> Vec<Value> {
+        let args: Vec<ExprId> = self.program.list(args).collect();
+        args.into_iter()
+            .map(|arg| self.value(arg, Use { library_argument: library_template, ..Use::default() }))
+            .collect()
+    }
+
+    /// The library data lacks overloads: `pow(1.0f, 2)` compiles, although it lists equal types only.
+    fn is_open_overload(&self, choice: &Choice, callee: Callee, args: &[Value]) -> bool {
+        let of_library = match callee {
+            Callee::Type(ty) => matches!(self.types.kind(ty.id), TyKind::Class(Owner::Library(_), _)),
+            Callee::Library(LibraryName::Type(_)) => true,
+            _ => false,
+        };
+        // `std::string("a", i64, i64)` compiles, no constructor was ever refused as ambiguous.
+        if of_library && matches!(choice, Choice::Ambiguous) {
+            return true;
+        }
+        let Callee::Library(LibraryName::Function(k)) = callee else { return false };
+        let complete = match choice {
+            Choice::Ambiguous if ["atan2", "pow"].contains(&self.library.function_name(k)) => {
+                let is_enum = |value: &Value| matches!(self.types.kind(value.ty.id), TyKind::Enum(_));
+                let is_float = |value: &Value| self.number_of(value.ty).is_some_and(Number::is_float);
+                return !args.iter().any(is_enum) || args.iter().any(is_float);
+            }
+            Choice::Ambiguous => COMPLETE_IF_AMBIGUOUS,
+            Choice::Nothing => COMPLETE_IF_NOTHING_FITS,
+            _ => return false,
+        };
+        !complete.contains(&self.library.function_name(k))
+    }
+
+    pub fn choice_problem(&mut self, choice: &Choice, callee: Callee, member: Symbol, call: Call) -> Option<Problem> {
+        if self.is_open_overload(choice, callee, call.args) {
+            return None;
+        }
+        let given = call.args.len() as u16;
+        Some(match *choice {
+            Choice::One { .. } | Choice::Unknown => return None,
+            Choice::Count { least, most } => Problem::Count { callee, member, given, least, most },
+            Choice::Argument { candidate, index, to } => {
+                let from = &call.args[index as usize];
+                match self.conversion_problem(from, to, call.how) {
+                    Problem::Convert { .. } => {}
+                    other => return Some(other),
+                }
+                let names = candidate.decl.map(|decl| self.program.decl(decl).params);
+                let decl = names.and_then(|names| self.program.list::<DeclId>(names).nth(index as usize));
+                let param = decl.map_or(Symbol::NONE, |decl| self.program.decl(decl).name);
+                Problem::Argument { callee, member, index, param, from: from.ty, to }
+            }
+            Choice::Const => {
+                let name = match callee {
+                    Callee::Script(decl) => self.program.decl(decl).name,
+                    _ => member,
+                };
+                Problem::ConstCall { base: call.object?.ty, name }
+            }
+            Choice::Nothing => Problem::NoOverload { callee, member, given },
+            Choice::Ambiguous => Problem::Ambiguous { callee, member },
+        })
+    }
+}
+
+fn single(signature: SignatureId, decl: Option<DeclId>) -> Overloads {
+    let one = Candidate { signature, decl, library: None, first: 0, templates: 0, explicit: false, on_object: false };
+    Overloads { list: Rc::from([one]), complete: true }
+}
+
+#[cfg(test)]
+pub(in crate::model::typer) mod tests {
+    use crate::base::{literal_ranges, mask_literals};
+    use crate::model::library::Library;
+    use crate::model::program::Program;
+    use crate::model::tokens::Tokens;
+    use crate::model::typer::Typer;
+    use crate::model::{index, parse, render};
+
+    pub(in crate::model::typer) fn messages_of_instances(text: &str) -> Vec<String> {
+        let mut typer = typed(text);
+        typer.walk_instances();
+        typer.reports.iter().map(|report| render::message(&typer, &report.problem)).collect()
+    }
+
+    fn messages(text: &str) -> Vec<String> {
+        let typer = typed(text);
+        typer.reports.iter().map(|report| render::message(&typer, &report.problem)).collect()
+    }
+
+    #[test]
+    fn names_bound_to_several_results() {
+        let head = "struct R { int64 a; }; struct S { (float64, float64) range() { return (1.0, 2.0); } };
+            (float64, float64) range() { return (1.0, 2.0); } (R, R) cut() { R a; return (a, a); }
+            namespace n { struct I { int64 a; }; (R, R) cut() { R a; return (a, a); } (I, I) own() { I a; return (a, a); } }";
+        for (text, count) in [
+            ("void f(S s) { auto (a, b) = s.range(); std::format(\"{}\", a); }", 1),
+            ("void f() { auto (a, b) = range(); std::format(\"{}\", a); }", 1),
+            ("void f() { auto [a, b] = range(); auto c = a; std::format(\"{}\", c); }", 1),
+            ("void f() { auto (a, b) = range(); std::format(\"{}\", a + 1.0); }", 0),
+            ("template<class T> void own(T x) { } void f() { auto (a, b) = range(); own(a); }", 1),
+            ("template<class T> void own(T x) { } void f() { auto (a, b) = range(); own<float64>(a); }", 0),
+            ("template<class T> void own(T x) { } template<class T> void f(T s) { auto (a, b) = s.range(); own(a); }", 0),
+            ("void f() { auto (a, b) = range(); std::max(a, b); }", 1),
+            ("void f() { auto (a, b) = range(); std::to_string(a); }", 0),
+            ("void f(S s) { auto (a, b) = s.range(); float64 c = a; std::format(\"{}\", c); }", 0),
+            ("void f() { auto (a, b) = n::own(); std::vector<n::I> v = {a, b}; }", 1),
+            ("void f() { auto (a, b) = n::cut(); std::vector<R> v = {a, b}; }", 0),
+            ("void f() { auto (a, b) = cut(); std::vector<R> v = {a, b}; }", 0),
+        ] {
+            assert_eq!(messages(&format!("{head} {text}")).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn defaults_of_templates_are_read_when_a_call_leaves_them_out() {
+        let head = "struct A { int64 a; }; A g_a; int64 one(int64 x) { return x; }";
+        for (text, count) in [
+            ("template<class T> void t(T x, int64 p = g_a.nope) { } void f() { t(1); }", 1),
+            ("template<class T> void t(T x, int64 p = g_a.nope) { } void f() { t(1); t(2); }", 1),
+            ("template<class T> void t(T x, int64 p = one(1, 2)) { } void f() { t(1); }", 1),
+            ("template<class T> void t(T x, int64 p = one(1, 2)) { } void f() { t(1, 2); }", 0),
+            ("template<class T> void t(T x, int64 p = one(1, 2)) { }", 0),
+            ("template<class T> void t(T x, int64 p = one(1)) { } void f() { t(1); }", 0),
+            ("template<class T> void t(T x, T p = T()) { } void f() { t(1); t(g_a); }", 0),
+            ("template<class T> void t(T x, int64* p = 1) { } void f() { t(1); }", 0),
+            ("template<class T> void t(T x, int64& p = 1) { } void f() { t(1); }", 1),
+            ("template<class T> void t(T x, const int64& p = 1) { } void f() { t(1); }", 0),
+            ("void f(int64 n) { match (n) { case 1 => { one(1, 2); }, _ => { } }; }", 1),
+        ] {
+            assert_eq!(messages_of_instances(&format!("{head} {text}")).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn properties_in_a_format() {
+        let head = "struct S { int64 v; property int64 p { get { return v; } } int64 get() { return v; }
+            void own() { USE; } }; S g_s;";
+        for (text, count) in [
+            ("std::format(\"{}\", p)", 1),
+            ("std::format(\"{} {}\", 1, g_s.p)", 1),
+            ("std::format(\"{}\", g_s.v)", 0),
+            ("std::format(\"{}\", g_s.get())", 0),
+            ("std::format(\"{}\", g_s.p + 1)", 0),
+            ("std::format(\"{}\", static_cast<int64>(g_s.p))", 0),
+            ("int64 q = g_s.p; std::format(\"{}\", q)", 0),
+        ] {
+            assert_eq!(messages(&head.replace("USE", text)).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn places_nobody_reads() {
+        let head = "struct A { int64 a; int64 b; }; template<class T> struct S { };";
+        for (text, count) in [
+            ("template<> struct S<int64> { struct I { void m() { A a = 1; } }; };", 0),
+            ("template<> struct S<int64> { struct I { void m() { A a = 1; } }; }; S<int64> s;", 1),
+            ("template<> struct S<int64> { struct I { void m() { auto a; A b{1, .b = 2}; } }; };", 2),
+            ("template<> struct S<int64> { void m() { A a = 1; } }; struct D { S<int64>* p; };", 0),
+            ("template<> struct S<int64> { void m() { A a = 1; } }; S<int64>* p = nullptr;", 1),
+            ("template<> struct S<int64> { void m() { A a = 1; } }; template<class T> void f(T x) { S<int64> s; }", 0),
+            ("template<> struct S<int64> { void m() { A a = 1; } }; void f() { if constexpr (false) { S<int64> s; } }", 0),
+            ("template<> struct S<int64>; template<> struct S<int64> { void m() { A a = 1; } };", 0),
+            ("template<> struct S<int64> { A a = 1; }; void f(S<int64>& s) { }", 0),
+            ("template<> struct S<int64> { A a = 1; }; void f() { S<int64> s; }", 1),
+            ("struct P { property int64 p { get { struct I { void m() { A a = 1; } }; return 1; } } };", 0),
+            ("struct P { property int64 p { get { A a = 1; return 1; } } };", 1),
+            ("void f() { struct I { void m() { A a = 1; } }; }", 1),
+        ] {
+            assert_eq!(messages(&format!("{head} {text}")).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn mistakes_in_functions_found_by_argument() {
+        let head = "namespace n { struct X { }; void take(X x) { } } int64 main() { return 0; }";
+        for (text, count) in [
+            ("void f(std::string s) { find(s, \"_\"); }", 1),
+            ("void f(std::string s) { split(s, 1); }", 1),
+            ("void f(std::string s) { split(s, \"a\"); }", 0),
+            ("void f(n::X x) { take(x, 1); }", 1),
+            ("void f(n::X x) { take(x); }", 0),
+            ("namespace n { template<typename R, typename T> R as_t(T x) { return R(); } } void f(n::X x) { as_t<int32>(x); }", 0),
+            ("void f() { auto* p = std::make_unique<int32>(4); }", 1),
+            ("void f() { this.x = 1; }", 1),
+            ("struct S { int32 x; void f() { this->x = 1; } friend void g(S s) { s.x = 1; } };", 0),
+        ] {
+            assert_eq!(messages(&format!("{head} {text}")).len(), count, "{text}");
+        }
+        assert_eq!(messages("void f(std::string s) { find(s, \"_\"); }").len(), 0);
+    }
+
+    #[test]
+    fn places_the_compiler_skips() {
+        let head =
+            "struct A { int32 a; }; A g_a; int32 g_i = 1; std::vector<int32> v; int32 one(int32 x) { return x; }";
+        for (text, count) in [
+            ("class H { int32 hid = 0; }; void f(H& h) { std::format(\"{}\", h.hid); }", 0),
+            ("class H { int32 hid = 0; }; void f(H& h) { one(h.hid); }", 1),
+            ("class H { int32 hid = 0; }; void f(H& h) { const int32& a = h.hid; }", 0),
+            ("class H { int32 hid = 0; }; void f(H& h) { int32 a = h.hid; }", 1),
+            ("class H { int32 hid = 0; }; void two(const int32& x) { } void f(H& h) { two(h.hid); }", 0),
+            ("class H { int32 hid = 0; }; void f(H& h) { h.hid[0] = 1; }", 0),
+            ("void set(int32& x, int32 y) { } void f() { set(g_a->a, 1); }", 0),
+            ("void set(int32& x, int32 y) { } void f() { set(g_a.a, g_a->a); }", 1),
+            ("void set(int32& x, int32 y) { } void f() { set(nope, 1); }", 1),
+            ("void set(A& x) { } void f() { set(*g_a); }", 1),
+            ("void set(int32& x) { } void f() { set(g_a.nope); }", 1),
+            ("void set(int32& x) { } void f() { void (*p)(int32&) = set; p(g_a->a); }", 0),
+            ("struct U { U(int32& x) { } }; void f() { U u(g_a->a); }", 0),
+            ("void f() { static int32 r[3]; r[g_a->a] = 1; }", 0),
+            ("void f() { int32 r[3]; r[g_a->a] = 1; }", 1),
+            ("void get(const int32& x) { } void f() { get(g_a->a); }", 0),
+            ("void f() { g_a.nope[0] = 1; }", 0),
+            ("void f() { (g_a.nope.x[0]) = 1; }", 0),
+            ("void f() { one(1, 2)[0] = 1; }", 0),
+            ("void f() { v[one(\"a\")] = 1; }", 0),
+            ("void f() { nope[0] = 1; }", 1),
+            ("void f() { g_a.nope[0] += 1; }", 1),
+            ("void f() { g_a.nope[0].x = 1; }", 1),
+            ("void f() { (one(1, 2), v)[0] = 1; }", 1),
+            ("void f() { g_i[0] = 1; }", 1),
+            ("void f() { if constexpr (false) { g_a.nope; g_i.x; } }", 0),
+            ("void f(A a) { if constexpr (false) { a.nope; } }", 1),
+            ("void f() { if constexpr (false) { A a; a.nope; int32 i = 1; i.x; } }", 2),
+        ] {
+            assert_eq!(messages(&format!("{head} {text}")).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn programs_that_lead_back_to_themselves() {
+        let used = "void f() { A a; a.x = 1; a.m(); A b(a); b = a; a == b; nope; }";
+        for text in [
+            "struct A : A, A, A, A, A { };",
+            "struct B; struct A : B { int64 x; }; struct B : A { int64 y; void g() { q(); } };",
+            "struct B; struct C; struct A : B, C { }; struct B : C, A { }; struct C : A, B { virtual void m() = 0; };",
+            "struct B; struct D : B { }; struct B : B { }; struct A : D { };",
+            "struct A : A::B { struct B : A { }; };",
+            "template<class T> struct W : W<T> { }; using A = W<int64>;",
+            "template<class T> struct W : W<W<T>> { }; using A = W<int64>;",
+            "template<class T> struct W : W<std::pair<T, T>> { }; using A = W<int64>;",
+            "template<class T> struct D : T { }; struct A : D<A> { };",
+            "template<class T> struct A1 { A1<std::pair<T, T>> in; void m() { in.in.in.m(); } }; using A = A1<int64>;",
+            "using A = B; using B = A;",
+            "inline namespace a { using namespace a; using namespace a; } struct A { void m() { a::x = 1; } };",
+            "inline namespace a { } inline namespace b { using namespace a; } inline namespace a { using namespace b; } struct A { void m() { a::x = b::y; } };",
+            "struct A { A x; };",
+            "template<class T> void g(T x) { g(std::make_pair(x, x)); } struct A { void m() { g(1); } };",
+        ] {
+            assert!(!messages_of_instances(&format!("{text} {used}")).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn programs_that_double_with_every_line() {
+        let lines = |first: &str, line: &dyn Fn(usize) -> String, last: &str| {
+            let middle: String = (1..60).map(line).collect();
+            messages_of_instances(&format!("{first} {middle} {last}"))
+        };
+        let used = "void f(T59 a) { T59 b = a; T59 c; b = a; a == b; auto l = [a]() { }; nope; }";
+        let alias = |k: usize| format!("using T{k} = std::pair<T{0}, T{0}>; ", k - 1);
+        assert!(!lines("using T0 = int64;", &alias, used).is_empty());
+        let fields = |k: usize| format!("struct T{k} {{ T{0} a; T{0} b; }}; ", k - 1);
+        assert!(!lines("struct T0 { int64 a; };", &fields, used).is_empty());
+        let bases = |k: usize| {
+            format!("struct L{k} : T{0} {{ }}; struct R{k} : T{0} {{ }}; struct T{k} : L{k}, R{k} {{ }}; ", k - 1)
+        };
+        assert!(!lines("struct T0 { int64 a; };", &bases, used).is_empty());
+        let defaults =
+            |k: usize| format!("template<class A = T{0}<>, class B = T{0}<>> struct T{k} {{ A a; B b; }}; ", k - 1);
+        assert!(
+            !lines("template<class A = int64> struct T0 { A a; };", &defaults, "void f(T59<> a) { nope; }").is_empty()
+        );
+    }
+
+    #[test]
+    fn calls_without_a_name() {
+        let lambda = "struct S { auto make() { return [](int32 x) { return x; }; } }; void f(S s) { s.make()(); }";
+        assert_eq!(messages(lambda), ["call to `lambda` passes 0 argument(s), but it takes 1"]);
+        let delegate = "delegate int32 two(int32 a, int32 b); void f(std::vector<two> many) { many[0](1); }";
+        assert_eq!(messages(delegate), ["call to `two` passes 1 argument(s), but it takes 2"]);
+    }
+
+    #[test]
+    fn templates_nobody_calls() {
+        let count = |text: &str| {
+            let mut typer = typed(text);
+            typer.walk_templates();
+            typer.reports.len()
+        };
+        let head = "int32 g_n = 1; template<typename M> int32 one(M& m, uint64 a) { return 1; }";
+        for (text, wanted) in [
+            ("m.r(m.r(t + NOPE));", 0),
+            ("one(m, m.r(NOPE));", 0),
+            ("one(m, t + m.r(NOPE));", 0),
+            ("one(m, *m.r(NOPE));", 0),
+            ("one(m, m.r(1) ? NOPE : 1);", 0),
+            ("one(m, [&]() { return NOPE; }());", 0),
+            ("m.r(t + NOPE);", 1),
+            ("one(m, static_cast<uint64>(m.r(NOPE)));", 1),
+            ("auto q = t + m.r(NOPE);", 1),
+            ("m.r(1).r(NOPE);", 1),
+            ("m.size();", 0),
+            ("g_n.size();", 0),
+            ("auto n = g_n + 1; n.size();", 0),
+            ("float64 n = 1; n.size();", 1),
+            ("auto n = 1; n.x;", 1),
+        ] {
+            assert_eq!(
+                count(&format!("{head} template<typename M> void f(M& m, uint64 t) {{ {text} }}")),
+                wanted,
+                "{text}"
+            );
+        }
+    }
+
+    fn typed(text: &str) -> Typer {
+        let ranges = literal_ranges(text).unwrap();
+        let literals: Vec<_> = ranges.iter().map(|&(a, b)| (a as u32, b as u32)).collect();
+        let mut program = Program::new(Tokens::read(&mask_literals(text, &ranges), text, &literals));
+        let library = Library::load();
+        index::declare_file(&mut program, &library);
+        parse::bodies(&mut program, &library);
+        let mut typer = Typer::new(program, library);
+        typer.walk();
+        typer
+    }
+
+    fn refused(head: &str, body: &str, message: &str) {
+        assert_eq!(messages(&format!("{head} void q0() {{ {body} }}")), [message], "{body}");
+    }
+
+    fn accepted(head: &str, body: &str) {
+        assert_eq!(messages(&format!("{head} void q0() {{ {body} }}")), [""; 0], "{body}");
+    }
+
+    const OWN: &str = "struct S { int32 f; }; int32 one(int32 a) { return a; } int32 opt(int32 a, int32 b = 1); \
+         S get() { return S{1}; }";
+
+    #[test]
+    fn own_functions() {
+        accepted(OWN, "one(1); opt(1); opt(1, 2); int32 z = get().f; one(get().f);");
+        refused(OWN, "one();", "call to `one` passes 0 argument(s), but it takes 1");
+        refused(OWN, "opt(1, 2, 3);", "call to `opt` passes 3 argument(s), but it takes 1 to 2");
+        refused(OWN, "S x; one(x);", "argument 1 (`a`) of `one` is `S`, but `int32` is wanted");
+        refused(OWN, "int32 z = get();", "cannot convert `S` to `int32`");
+        refused(OWN, "nope(1);", "there is no function `nope`");
+        accepted(OWN, "one(nope_t{});");
+    }
+
+    #[test]
+    fn packs_need_their_fixed_arguments() {
+        let head = "template<typename... Ts> void group(int32 key, Ts... items) { }";
+        accepted(head, "group(1); group(1, 2, 3);");
+        refused(head, "group();", "call to `group` passes 0 argument(s), but it takes at least 1");
+    }
+
+    #[test]
+    fn access_of_friends_and_bound_fields() {
+        let head = "class L { int32 hid = 0; std::string s; public: int32 seen = 0; };
+            struct Z { Z(const int32& x) { } }; void ref(const int32& x) { }";
+        for text in [
+            "Z z(h.hid);",
+            "Z z{h.hid};",
+            "const int32& a(h.hid);",
+            "const int32& a{h.hid};",
+            "auto l = [&a = h.hid]() { };",
+            "println(h.s);",
+            "ref(true ? h.hid : h.seen);",
+        ] {
+            assert_eq!(messages(&format!("{head} void f(L& h) {{ {text} }}")), Vec::<String>::new(), "{text}");
+        }
+        for text in
+            ["int32 a = h.hid;", "auto l = [a = h.hid]() { };", "ref(h.hid + 1);", "std::vector<int32> a(h.hid);"]
+        {
+            assert_eq!(messages(&format!("{head} void f(L& h) {{ {text} }}")).len(), 1, "wrong: {text}");
+        }
+        let early = "class V; class T { public: int32 peek(V& v); int32 look(V& v); };";
+        let peek = "int32 T::peek(V& v) { return v.gold; }";
+        for (text, count) in [
+            ("class V { int32 gold = 1; friend class T; };", 0),
+            ("class V { int32 gold = 1; friend int32 T::peek(V& v); };", 0),
+            ("class V { int32 gold = 1; friend class U; };", 1),
+            ("class V { int32 gold = 1; };", 1),
+        ] {
+            assert_eq!(messages(&format!("{early} {text} {peek}")).len(), count, "{text}");
+        }
+        let coin = "class C { int32 v = 0; friend bool operator<(const C& a, const C& b); };";
+        assert!(messages(&format!("{coin} bool operator<(const C& a, const C& b) {{ return a.v < b.v; }}")).is_empty());
+        assert_eq!(messages(&format!("{coin} bool less(const C& a, const C& b) {{ return a.v < b.v; }}")).len(), 2);
+    }
+
+    #[test]
+    fn declarations_in_the_style_of_c() {
+        for text in [
+            "struct A { int32 static n; }; int32 A::n = 4; int32 f() { return A::n; }",
+            "struct A { int32 const static k = 4; }; int32 f() { int32 v[A::k] = {}; return v[0]; }",
+            "struct A { static const int32 k = 3; }; const int32 A::k; int32 f() { return A::k; }",
+            "typedef enum D { N, E } D, *P, L[2]; int32 f() { L all = {N, E}; P p = all; D d = *p; return d; }",
+            "typedef struct { int32 x; } Pt, *Ref; int32 f(Ref p) { Pt q = {1}; return p->x + q.x; }",
+            "typedef struct S { int32 x; } *Ref; int32 f(Ref p) { return p->x; }",
+            "int32 f() { const struct { int32 a; } t[] = { {1}, {2} }; return t[1].a; }",
+            "int32 f() { static const struct { int32 lo, hi; } r = {1, 9}; return r.hi; }",
+            "static const struct { int32 lo; } r = {1}; int32 f() { return r.lo; }",
+            "struct S { int32 a; }; void f() { S s; s.~S(); S* p = &s; p->~S(); }",
+            "template<typename T> void kill(T* p) { p->~T(); } void f() { int32 a = 1; kill(&a); }",
+        ] {
+            assert_eq!(messages_of_instances(text), Vec::<String>::new(), "{text}");
+        }
+        for text in
+            ["typedef struct { int32 x; } Pt, *Ref; int32 f(Ref p) { return p.x; }", "void f() { const int32 k; }"]
+        {
+            assert_eq!(messages_of_instances(text).len(), 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn bodies_of_templates_left_out_of_the_choice() {
+        let rest = "template<class T> int32 f(const T& t, ...) { return 1; } void g() { f(1.5); }";
+        let twins = "template<class T> constexpr bool has_v = sizeof(T) == 1;
+            template<class T> std::enable_if_t<has_v<T>, int32> f(const T& t) { return t.size(); }
+            template<class T> std::enable_if_t<!has_v<T>, int32> f(const T& t) { return 1; } void g() { f(1.5); }";
+        assert_eq!(messages_of_instances(twins), Vec::<String>::new());
+        for head in [
+            "template<class T> std::enable_if_t<sizeof(T) == 1, int32> f(const T& t)",
+            "template<class T> int32 f(const T& t, std::enable_if_t<sizeof(T) == 1>* p = nullptr)",
+            "template<class T, class = std::void_t<decltype(T().size())>> int32 f(const T& t)",
+            "template<class T> auto f(const T& t) -> decltype(t.size())",
+            "template<class T> typename T::value_type f(const T& t)",
+            "template<class T> int32 f(const T& t) requires requires { t.size(); }",
+            "template<class T> requires (sizeof(T) == 1) int32 f(const T& t)",
+            "template<class T> concept Sized = requires(T t) { t.size(); }; template<Sized T> int32 f(const T& t)",
+        ] {
+            let text = format!("{head} {{ return t.size(); }} {rest}");
+            assert_eq!(messages_of_instances(&text), Vec::<String>::new(), "{text}");
+        }
+        assert_eq!(
+            messages_of_instances("template<class T> int32 f(const T& t) { return t.size(); } void g() { f(1.5); }")
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn values_added_by_a_later_declaration() {
+        let decls = "int32 f(int32 a, int32 b, int32 c = 1); int32 f(int32 a, int32 b = 1, int32 c);";
+        for (call, count) in [("f(1)", 0), ("f(1, 2)", 0), ("f()", 1), ("f(1, 2, 3, 4)", 1)] {
+            let text = format!("{decls} void g() {{ {call}; }} int32 f(int32 a, int32 b, int32 c) {{ return a; }}");
+            assert_eq!(messages(&text).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn results_of_own_assignments() {
+        for (text, count) in [
+            ("struct S { void operator+=(int32 a) { } }; void f(S& s) { return s += 1; }", 0),
+            ("struct S { void operator=(int32 a) { } }; void f(S& s) { return s = 1; }", 0),
+            ("struct S { S& operator+=(int32 a) { return *this; } }; void f(S& s) { return s += 1; }", 1),
+            ("struct S { int32 a; }; void f(S& s, S& t) { return s = t; }", 1),
+        ] {
+            assert_eq!(messages(text).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn library_calls_with_several_ways() {
+        for text in [
+            "void f(int64 n) { std::string x(\"a\", n, n); }",
+            "void f(std::wstring& o, int64 n) { std::wstring x{std::move(o), n}; }",
+            "struct C { operator const char*() const { return \"a\"; } }; void f(std::optional<std::string>& o, C c) { o.value_or(c); }",
+        ] {
+            assert_eq!(messages(text), Vec::<String>::new(), "{text}");
+        }
+        assert_eq!(messages("void f() { std::string s{1, 2.5, 3}; }").len(), 1);
+    }
+
+    #[test]
+    fn friends_of_derived_classes() {
+        let base = "struct B { protected: int32 v = 1; int32 g() { return v; } private: int32 p = 1; };";
+        for (text, count) in [
+            ("struct D : B { friend int32 peek(D& d); }; int32 peek(D& d) { return d.v; }", 0),
+            ("struct D : B { friend int32 peek(D& d); }; int32 peek(D& d) { return d.g(); }", 0),
+            ("struct D : B { friend int32 peek(D* d) { return d->v; } };", 0),
+            ("struct D : B { friend bool operator==(const D& a, const D& b) { return a.v == b.v; } };", 0),
+            ("struct M : B { }; struct D : M { friend int32 peek(D& d); }; int32 peek(D& d) { return d.v; }", 0),
+            ("struct D : B { friend int32 peek(D& d); }; int32 peek(D& d) { return d.p; }", 1),
+            ("struct D : B { friend struct F; }; struct F { int32 peek(D& d) { return d.v; } };", 1),
+            ("struct D : B { }; int32 peek(D& d) { return d.v; }", 1),
+        ] {
+            assert_eq!(messages(&format!("{base} {text}")).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn copies_in_nested_lambdas() {
+        for (text, count) in [
+            ("void f() { int32 n = 0; auto a = [n] { auto b = [n]() mutable { n++; }; }; }", 0),
+            ("void f() { std::vector<int32> n; auto a = [=] { auto b = [=]() mutable { n.push_back(1); }; }; }", 0),
+            ("void f() { int32 n = 0; auto a = [n] { auto b = [&n] { n++; }; }; }", 1),
+            ("void f() { int32 n = 0; auto a = [n] { n++; }; }", 1),
+        ] {
+            assert_eq!(messages(text).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn constant_pointers_beside_plain_ones() {
+        for text in [
+            "struct B { }; struct D : B { }; void h(const B* p) { } void h(B* p) { } void f(D* p, const D* q) { h(p); h(q); }",
+            "void h(const void* p) { } void h(void* p) { } void f(int32* p, const int32* q) { h(p); h(q); }",
+        ] {
+            assert_eq!(messages(text), Vec::<String>::new(), "{text}");
+        }
+    }
+
+    #[test]
+    fn library_operands_with_operators_of_the_script() {
+        let own = "namespace n { std::string operator*(const std::string& s, int32 k) { return s; }";
+        for (text, count) in [
+            (format!("{own} std::string f(std::string s) {{ return s * 2; }} }}"), 0),
+            (format!("{own} }} using namespace n; void f(std::string s) {{ s * 2; }}"), 0),
+            (format!("{own} }} using n::operator*; void f(std::string s) {{ s * 2; }}"), 0),
+            ("namespace n { struct A { }; A operator*(const A& a, A k) { return a; } } void f(std::string s) { s * 2; }".into(), 1),
+            ("struct N { operator std::string() const { return \"a\"; } }; void f(std::string s, N n) { s += n; }".into(), 0),
+            ("struct W { operator vec2() const { return vec2(1, 2); } }; void f(vec2 v, W w) { v += w; v = v + w; }".into(), 0),
+            ("struct N { }; void f(std::string s, N n) { s += n; }".into(), 1),
+            ("void f(std::error_code c) { bool b = c != std::errc::invalid_argument; }".into(), 0),
+        ] {
+            assert_eq!(messages(&text).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn private_texts_as_operands() {
+        let class = "class C { std::string s; int32 n = 0; };";
+        for (text, count) in [
+            ("bool operator==(const C& a, const C& b) { return a.s == b.s; }", 0),
+            ("bool f(const C& a, const C& b) { return a.s < b.s; }", 0),
+            ("bool f(const C& a, const C& b) { return a.n == b.n; }", 2),
+            ("void f(const C& a) { std::string t = a.s + \"a\"; }", 1),
+        ] {
+            assert_eq!(messages(&format!("{class} {text}")).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn returned_owners_of_derived_classes() {
+        let classes = "struct N { virtual int32 run() = 0; }; struct C : N { }; struct O { };
+            struct S : C { int32 run() override { return 1; } }; using P = std::unique_ptr<N>;";
+        for (text, count) in [
+            ("P f() { auto a = std::make_unique<S>(); return a; }", 0),
+            ("std::unique_ptr<C> f() { auto a = std::make_unique<S>(); return a; }", 0),
+            ("P f(std::unique_ptr<S> a) { return a; }", 0),
+            ("P f(std::unique_ptr<S> a) { return std::move(a); }", 0),
+            ("std::shared_ptr<N> f() { auto a = std::make_shared<S>(); return a; }", 0),
+            ("P f() { return std::make_unique<O>(); }", 1),
+            ("std::shared_ptr<O> f() { return std::make_shared<S>(); }", 1),
+        ] {
+            assert_eq!(messages(&format!("{classes} {text}")).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn declarations_the_parser_reads_in_part() {
+        for text in [
+            "void f() { struct { int32 a; } const list[] = { {1}, {2} }; for (const auto& one : list) { int32 k = one.a; } }",
+            "void f() { struct { int32 a; } static list[2]; list[0].a = 1; }",
+            "void f() { struct P { int32 a; } const one = {1}, *two = &one; int32 k = one.a + two->a; }",
+            "void f() { enum { A, B } const kind = A; int32 k = kind; }",
+            "struct { int32 a; } const g_list[] = { {1} }; void f() { int32 k = g_list[0].a; }",
+            "void f() { int32 (a)(6); int32 (b){a}; int32 (c) = b; int32 k = a + b + c; }",
+            "template<bool B> struct A { bool v = B; }; void f() { A<(1 > 0) && (2 > 1)> a; a.v = false; }",
+            "template<int32 N> struct A { int32 v = N; }; constexpr int32 K = 2; void f() { A<K < 3 ? 1 : 2> a; a.v = 1; }",
+            "struct A { int32 f(int32 (x)); }; int32 A::f(int32 (x)) { return x; } void g() { A().f(2); }",
+            "struct A { int32 (x)(int32 a) { return a; } int32 h() { return x(1); } }; void g() { A a; a.h(); a.x(2); }",
+            "struct A { int32 h() { return 1; } }; int32 (g)(int32 a, int32 b) { return A().h() + g(a, b); }",
+            "struct S { int32 n = 1; static int32 m(S& s) { int32 S::*p = &S::n; return s.*p; } };",
+            "void f() { int32 r = 0; for (int32 i = 0; bool ok = i < 3; ++i) { r += ok; } bool ok = true; r += ok; }",
+            "struct S { }; void f() { S (*p){nullptr}; S (*q); q = p; }",
+            "int32 list[3]; void f() { int32 (&r)[3]{list}; r[0] = 1; }",
+            "void f() { int32 a = 1; defer -a; }",
+            "struct S { struct interface { int32 a = 1; }; interface own; }; void f(S s) { s.own.a = 2; }",
+            "enum F { X, Y }; struct A { friend enum F pick(const A& a, enum F b) { return b; } }; void f(A a) { pick(a, Y); }",
+            "struct S { S() { } S(int32 a, int32 b) { } }; void f() { S a({1, 2}); S({1, 2}); }",
+            "struct S { virtual int32 f() { return 1; } int32 v = 1; }; S a; S b{a};",
+            "constexpr int32 N = 2; template<int32 M> struct V { int32 v = M; }; int32 f(V<N >= 1> a, int32 n) { return n; }
+                void g() { V<N >= 1> a; f(a, 1); }",
+            "struct N { int32 left = 0; int32 right = 0; void go(bool c) { int32&& s = c ? left : right; int32&& t = left; } };",
+            "void f() { std::wstring j = std::join({L\"x\", L\"y\"}, L\"/\"); }",
+            "void g(float32& x) { } void f() { auto z = lerp(1.0f, 2.0f, 0.5f); g(z); }",
+            "auto f(float32 x, uint8 n) { if (n == 0) return 1.0; return std::pow(x, n); }",
+            "template<class T> T big(T a, T b) { return a; } void f(int64 a) { big(a < 0 ? 0 : a, 5); }",
+            "(int64, int64) min(int64 x, int64 y) { return (x, y); } void g() { auto (a, b) = min(1, 2); int64 c = a + b; }",
+            "(int64, int64) get() { return (1, 2); } void g() { int64 a; int64 b; (a, b) = get(); }",
+            "struct A { int64 n = 1; property int64 p { get { return n; } } }; void g(A& a) { auto y = a.p; std::max(y, 2); }",
+            "template<bool B> struct D { int32 v = B; }; void f() { D<true && true> c; c.v = 1; }",
+            "template<class T> struct B { T v; int32 n() { return v.size(); } }; template<> int32 B<int32>::n() { return v; }
+                void f() { B<int32> b; b.n(); }",
+            "namespace z { struct I { }; bool operator<(const std::vector<I>& a, const std::vector<I>& b) { return true; } }
+                void f(std::vector<z::I> a) { bool b = a < a; }",
+            "void f() { enum { a = 1 }; int32 (*h)() = [] { return a; }; }",
+            "template<class T> int32 g(T k) { { int32 x = 1; } return x; } void f() { bool b = noexcept(g(1)); }",
+        ] {
+            assert_eq!(messages(text), Vec::<String>::new(), "{text}");
+        }
+        for (text, count) in [
+            ("struct S { int32 n = 1; static int32 m() { return n; } };", 1),
+            ("void f() { int32 (a)(6); nope = a; }", 1),
+        ] {
+            assert_eq!(messages(text).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn templates_that_see_no_type_for_an_argument() {
+        let head = "delegate std::string say_t(int64 x); template<class T> void both(T a, T b) { }
+            struct A { int64 num = 1; property int64 prop { get { return num; } set { num = USE; } } };";
+        for (value, text, count) in [
+            ("value", "std::max(a.prop, 9);", 0),
+            ("value", "std::clamp(a.prop, 0, 9);", 0),
+            ("value", "both(a.prop, 1);", 0),
+            ("value", "both(a.prop + 1, 1);", 0),
+            ("value", "auto y = a.prop; std::max(y, 2);", 0),
+            ("value", "both(d(1), \"a\");", 0),
+            ("value", "int64 k = 1; std::exchange(k, a.prop);", 0),
+            ("std::clamp(value, 0, 9)", "", 0),
+            ("std::min(value, 5)", "", 0),
+            ("value", "println(a.prop);", 1),
+            ("value", "std::max(a.num, 9);", 1),
+            ("value", "both(a.num, 1);", 1),
+        ] {
+            let head = head.replace("USE", value);
+            let found = messages(&format!("{head} void f(A& a, say_t d) {{ {text} }}"));
+            assert_eq!(found.len(), count, "{value} {text} {found:?}");
+        }
+    }
+
+    #[test]
+    fn operators_called_by_name() {
+        let space = "namespace c { struct N { int32 v; }; N operator-(const N& a, const N& b) { return a; } }";
+        assert_eq!(messages(&format!("{space} void f(c::N a) {{ c::N b = operator-(a, a); }}")), [""; 0]);
+        assert_eq!(messages("void f() { operator_x(1); }"), ["there is no function `operator_x`"]);
+    }
+
+    #[test]
+    fn values_read_through_a_pointer_in_a_cast() {
+        let head = "struct P { int32 x = 1; int32* q = nullptr; };";
+        for text in [
+            "int64 f(P* p) { int64 a(int64(*p->q)); a += 1; return a; }",
+            "int64 f(P s) { int64 a(int64(*s.q)); a = 1; return a; }",
+            "int64 f(int32* p) { int64 a(int64(*p + 1)); a = 1; return a; }",
+            "void g(int64(*call)(int32), int64(*list)[2], int64(*one)) { } int64 f(int64(*p)(int32)) { return p(1); }",
+        ] {
+            assert_eq!(messages(&format!("{head} {text}")), Vec::<String>::new(), "{text}");
+        }
+        let one = "template<class T> requires (sizeof(T) == 4) && requires(T a) { a + a; } int32 f(T a) { return 1; }";
+        let other = one.replace('4', "8");
+        assert_eq!(messages(&format!("{one} {other}")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn static_methods_beside_others_of_the_name() {
+        let class = "struct W { void put(const std::string& a) { }
+            static int32 put(std::string p, const std::string& n) { return 1; } };";
+        for (text, count) in [
+            ("void f() { int32 k = W::put(\"a\", std::string(\"a\")); }", 0),
+            ("int32 f(bool b) { return b ? 1 : W::put(\"a\", std::string(\"a\")); }", 0),
+            ("void f(W w) { int32 k = w.put(\"a\"); }", 1),
+        ] {
+            assert_eq!(messages(&format!("{class} {text}")).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn objects_made_from_a_moved_one() {
+        let class = "struct A { int32 v = 1; A() { } A(int32 a, int32 b) { } };";
+        for text in [
+            "void f() { A a; A b(std::move(a)); auto c = A(std::move(b)); A* d = new A(std::move(c)); }",
+            "struct E { A k; E(A n) : k(std::move(n)) { } };",
+            "struct D : A { D(A a) : A(std::move(a)) { } };",
+            "void f(std::vector<A>& l, std::unique_ptr<A> p) { A b(std::move(l[0])); A c(std::move(*p)); }",
+        ] {
+            assert_eq!(messages(&format!("{class} {text}")), Vec::<String>::new(), "{text}");
+        }
+        assert_eq!(messages(&format!("{class} void f() {{ A a(1); A b(1, 2, 3); }}")).len(), 2);
+    }
+
+    #[test]
+    fn vectors_times_numbers() {
+        for name in ["vec2", "vec3", "vec4"] {
+            for (text, count) in [("v * f", 1), ("v * 2.0f", 1), ("v * d", 0), ("v * 2.0", 0), ("v * 2", 1)] {
+                let text = format!("void f({name} v, float32 f, float64 d) {{ auto r = {text}; }}");
+                assert_eq!(messages(&text).len(), count, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_numbers_in_library_functions() {
+        accepted("", "float32 a = 1.0f; float64 b = 2.0; std::pow(a, 2); std::pow(a, b); pow(a, 2); std::atan2(a, b);");
+        accepted("", "float32 a = 1.0f; float64 b = 2.0; std::fmod(a, b); std::hypot(b, 1);");
+        refused("", "uint64 a = 1; abs(a);", "call to `abs` is ambiguous: more than one overload fits equally well");
+    }
+
+    #[test]
+    fn methods_of_the_host() {
+        accepted("", "vec2 v; v.add(v); println(\"a\");");
+        refused("", "vec2 v; v.add();", "call to `vec2.add` passes 0 argument(s), but it takes 1");
+        refused("", "later(1); auto later = [](int32 a) { };", "there is no function `later`");
+    }
+
+    #[test]
+    fn functions_after_the_call_and_in_other_namespaces() {
+        let later = "void f(int32 a) { } void q1() { f(1, 2); } void f(int32 a, int32 b) { }";
+        accepted(later, "");
+        accepted("int32 f(int64 a) { return 1; } void q1() { f(1); } int32 f(float64 a) { return 1; }", "");
+        accepted(
+            "struct P { }; void put(const P& p) { } namespace n { void put(int32 a) { } void g(P p) { put(p); } }",
+            "",
+        );
+        accepted("struct A { void set(int32 a, int32 b); }; void A::set(int32 a, int32 b = 0) { }", "A a; a.set(1);");
+        accepted("void h(int32 a = nope()) { }", "");
+    }
+
+    #[test]
+    fn later_functions_help_only_with_another_count() {
+        let head = "void a(int32 x) { }";
+        assert_eq!(
+            messages(&format!("{head} void use() {{ a(\"t\"); }} void a(const char* x) {{ }}")),
+            ["argument 1 (`x`) of `a` is a string literal, but `int32` is wanted"]
+        );
+        accepted("void a(int32 x) { a(x, 1); } void a(int32 x, int32 y) { }", "");
+        let one = "void g(int32 a) { }";
+        let two = "void g(int32 a, int32 b) { }";
+        for text in [
+            format!("namespace n {{ {one} }} void f() {{ n::g(1, 2); }} namespace n {{ {two} }}"),
+            format!("namespace a::b {{ {one} }} void f() {{ a::b::g(1, 2); }} namespace a::b {{ {two} }}"),
+            format!("namespace n {{ {one} }} namespace m = n; void f() {{ m::g(1, 2); }} namespace n {{ {two} }}"),
+            format!("namespace a {{ inline namespace v {{ {one} }} }} void f() {{ a::g(1, 2); }} namespace a {{ {two} }}"),
+            format!("namespace {{ {one} }} void f() {{ g(1, 2); }} namespace {{ {two} }}"),
+            format!("namespace m {{ {two} }} namespace n {{ {one} }} void f() {{ n::g(1, 2); }} namespace n {{ using m::g; }}"),
+        ] {
+            accepted(&text, "");
+        }
+        let nearer = format!("{one} namespace n {{ void f() {{ g(1, 2); }} {two} }}");
+        assert_eq!(messages(&nearer), ["call to `g` passes 2 argument(s), but it takes 1"]);
+        for (behind, given, wanted) in
+            [(one.replace("int32 a", "const char* a"), "\"x\"", None), (two.to_string(), "1, 2, 3", Some("1 to 2"))]
+        {
+            let text = format!("namespace n {{ {one} }} void f() {{ n::g({given}); }} namespace n {{ {behind} }}");
+            let wanted = wanted
+                .map_or("argument 1 (`a`) of `n::g` is a string literal, but `int32` is wanted".to_string(), |count| {
+                    format!("call to `n::g` passes 3 argument(s), but it takes {count}")
+                });
+            assert_eq!(messages(&text), [wanted]);
+        }
+    }
+
+    #[test]
+    fn library_classes_with_an_answer() {
+        let own = "struct A { int32 x; }; enum class K { a };";
+        refused("", "std::string s; auto z = s();", "`s` is `std::string` and cannot be called");
+        refused("", "std::string s; bool z = s == 'a';", "no `==` for `std::string` and `char`");
+        refused(
+            "",
+            "std::deque<int32> a; std::deque<int32> b; bool z = a == b;",
+            "no `==` for `std::deque<int32>` and `std::deque<int32>`",
+        );
+        refused(
+            "",
+            "std::vector<int32> v(\"a\");",
+            "no overload of `std::vector<int32>` takes arguments of these types",
+        );
+        refused(own, "std::string s(K::a);", "no overload of `std::string` takes arguments of these types");
+        accepted("", "std::string s; s = 5; s = 'a'; s += 1.5; std::string t(3, 5); bool z = s == nullptr;");
+        accepted("", "std::optional<int32> o; bool z = o == \"a\"; std::vector<int32> v(1.5);");
+        accepted("void take(std::initializer_list<int32> l) { }", "take({1, 2}); std::vector<int32> v{1, 2};");
+    }
+
+    #[test]
+    fn library_classes_without_an_answer() {
+        accepted("", "std::error_code t; std::error_code u; auto z = t < u;");
+        let own = "enum class K { a, b }; struct M { K k; M() : k(1) { } };";
+        accepted(own, "K k[2] = {1};");
+        refused(own, "K k = 1;", "cannot convert `int32` to `K`");
+        accepted("enum class K { a };", "vec2 t; bool a = t == K::a; auto b = t + \"a\"; auto c = t - 5;");
+        accepted("bool operator==(const std::error_code& a, int32 b) { return true; }", "std::error_code e; e == 5;");
+        accepted("", "std::string s; s.append(\"a\", 1, 1);");
+        accepted("int32 one(int32 a) { return a; } void h(int32 x, int32 y = one(1, 2)) { }", "");
+        accepted("", "std::pair<const char*, int64> p(\"a\", 1);");
+        refused("", "std::vector<int32> v; std::string z = *v.begin();", "cannot convert `int32` to `std::string`");
+    }
+
+    #[test]
+    fn values_for_an_enum_field() {
+        let field = |rest: &str| format!("enum class K {{ a }}; enum E {{ e_a }}; struct A {{ int32 x; }}; {rest}");
+        for text in
+            ["struct M { K k; M() : k(1) { } };", "struct M { K k = 1; };", "struct M { E k; M() : k(K::a) { } };"]
+        {
+            accepted(&field(text), "");
+        }
+        accepted(&field("struct M { K k; };"), "M m{1}; K k[2] = {nullptr}; K one{e_a};");
+        refused(&field("struct M { K k; M() : k(\"a\") { } };"), "", "cannot convert a string literal to `K`");
+        refused(&field("struct M { E k = nullptr; };"), "", "cannot convert `nullptr` to `E`");
+        refused(&field("struct M { K k; };"), "M m{A{1}};", "cannot convert `A` to `K`");
+        refused(&field(""), "K k = nullptr;", "cannot convert `nullptr` to `K`");
+        refused(&field(""), "K k{1.5};", "`float64` does not fit `K` in braces without loss; cast it");
+    }
+
+    #[test]
+    fn numbers_and_texts_as_fields() {
+        let own = "enum class K { a }; struct A { int32 x; };";
+        for text in [
+            "struct M { int32 k; M() : k(K::a) { } };",
+            "struct M { float64 k = K::a; };",
+            "struct M { bool k = nullptr; };",
+            "struct M { std::string k; M() : k(A{1}) { } };",
+        ] {
+            accepted(&format!("{own} {text}"), "");
+        }
+        refused(&format!("{own} struct M {{ int32 k; M() : k{{K::a}} {{ }} }};"), "", "cannot convert `K` to `int32`");
+        refused(own, "int32 k = K::a;", "cannot convert `K` to `int32`");
+    }
+
+    #[test]
+    fn elements_and_the_functions_over_them() {
+        let own = "struct A { int32 x; }; enum class K { a }; std::vector<int32> v; std::vector<A> all;";
+        accepted(own, "std::find(v.begin(), v.end(), \"a\"); std::accumulate(v.begin(), v.end(), std::string());");
+        accepted(own, "std::find_if(v.begin(), v.end(), [](int64 a) { return true; });");
+        accepted(
+            "struct A { int32 x; bool operator<(const A& o) const { return x < o.x; } };",
+            "std::vector<A> v; std::sort(v.begin(), v.end());",
+        );
+        refused(own, "std::sort(all.begin(), all.end());", "no `<` for `A` and `A`");
+        refused(own, "std::map<A, int32> m; A a; m[a] = 1;", "no `<` for `A` and `A`");
+        refused(own, "std::find(v.begin(), v.end(), K::a);", "no `==` for `int32` and `K`");
+        refused(own, "std::accumulate(v.begin(), v.end(), A{1});", "no `+` for `A` and `int32`");
+        refused(
+            own,
+            "std::find_if(v.begin(), v.end(), []() { return true; });",
+            "the condition is called with 1 element, but it takes 0 argument(s)",
+        );
+        refused(own, "auto r = std::max(A{1}, A{2});", "no `<` for `A` and `A`");
+    }
+
+    #[test]
+    fn pointers_in_lists() {
+        let own = "struct A { int32 x; }; enum class K { a }; int64 n = 1; void take(std::vector<int32*> v) { }              std::vector<int32*> made() { return {1, 2}; } struct M { int32* p; std::vector<int32*> v = {1}; }; using v_t = std::vector<int32*>; struct O { int32* p; };";
+        for body in [
+            "std::vector<int32*> v = {1};",
+            "std::vector<int32*> v = {\"a\", 5};",
+            "std::vector<int32*> v = {K::a}; v = {n};",
+            "std::vector<A*> v = {1, 2}; std::set<int32*> s = {1}; std::deque<int32*> d = {\"a\"};",
+            "bool b[2] = {nullptr}; take({1, 2}); std::vector<std::vector<int32*>> w = {{1}}; v_t t = {\"a\"};",
+        ] {
+            accepted(own, body);
+        }
+        refused(
+            own,
+            "std::vector<int32*> v = {A{1}};",
+            "no overload of `std::vector<int32*>` takes arguments of these types",
+        );
+        refused(
+            own,
+            "std::vector<bool> v = {nullptr};",
+            "no overload of `std::vector<bool>` takes arguments of these types",
+        );
+        for body in
+            ["int32* p{1};", "int32* p = {1};", "int32* r[2] = {1};", "O m{1};", "std::array<int32*, 2> r = {1};"]
+        {
+            refused(own, body, "cannot convert `int32` to `int32*`");
+        }
+        refused("struct M { int32* p; M() : p{1} { } };", "", "cannot convert `int32` to `int32*`");
+    }
+
+    #[test]
+    fn values_nobody_looks_at() {
+        for text in [
+            "void f(const char*& p = static_cast<char*>(nullptr)) { }",
+            "bool f(vec2&& p = std::vector<vec2>{vec2(3.0, 1.0)}[0]) { return true; }",
+            "struct Z { std::string s = 2; Z(std::string a) : s(a) { } };",
+            "struct A { int32 x; virtual ~A() { } }; void f(const nope_t& n) { A* a = new A(n.a); }",
+            "namespace n { namespace a { int64 p(int64 v) { return 1; } } namespace b { int64 p(float64 v) { return 2; } } \
+             using namespace a; using namespace b; } using namespace n; int64 f() { int64 i = 1; return p(i) + p(1.5); }",
+            "std::pair<int32, int32> f(std::pair<int32, int32>& p) { return std::pair<int32, int32>(p->first, 1); }",
+            "int32 f() { return [](int32 a, int32 b) { return a; }(1); }",
+            "struct Z { std::string s; bool f() { return std::optional<std::string>(this.s).has_value(); } };",
+            "void f() { try { throw std::string(\"a\"); } catch (const std::string& e) { e = e; } }",
+            "int32 g(int32 a) { return a; } void f() { int32 t[2]; t[0] = g; std::vector<int32> v(2); v[0] = g; }",
+            "void n() { } struct Z { int32 t = n(); }; struct Y { int32 t; }; void f() { Y y{n()}; }",
+            "void f() { int32* p = new int64[4]; }",
+            "template<typename T> struct S { T v; explicit(sizeof(T) > 4) S(T a) : v(a) { } }; void f() { S<int32> s = 5; }",
+            "namespace n { struct S { int64 a = 1; }; int64 normal(const S& s) { return s.a; } } int64 f() { n::S s; return normal(s); }",
+            "(int64, bool) g() { return (1, true); } void f() { auto (a, b) = g(); g(); }",
+            "void f() { auto l = (int64 x) => x * x; }",
+            "void f(float32 x) { uint32 s = std::bit_cast<uint32>(-3.14f) >> 31; uint32 t = static_cast<uint32>(x); }",
+            "int64 f() { return 0; defer { nope(1); } }",
+            "struct S { int32 f; }; void f(S s, std::vector<int32> v) { std::vector<int32> t(2, s->f); v.push_back(s->f); }",
+            "struct A { int32 a; }; void f(A* p) { A r(*p); new A(*p); A q{*p}; A s(std::move(*p)); }",
+            "void f(int32 i) { std::string z = match (i) { 1 => \"a\", _ => \"b\" }; auto y = match (i) { 1 => \"a\", _ => \"b\" }; }",
+            "void f(std::string s) { s.insert(0, \"a\"); s.insert(0, 1, 'a'); }",
+            "namespace a { int32 n = 1; int32 f() { return 1; } } namespace b { int32 n = 2; } using namespace a; int32 g() { return n + f() + b::n; }",
+            "namespace a { int32 f(); } namespace a { int32 f() { return 1; } } using namespace a; void g() { f(); }",
+            "void f(std::string s) { const auto& r = std::move(s); auto& t = \"a\"; }",
+            "enum class K { a }; void f() { std::vector<K> v = {K::a}; std::vector<K> w{{1}, {2}}; }",
+            "struct S { std::vector<int32> m; }; void f(S& s) { s->m[0] = 1; }",
+            "std::string f(std::string s) { return format(\"{}\", s); }",
+            "struct A { int32 a; }; void f() { auto z = std::make_unique<A>(nullptr); }",
+            "struct A { bool a; }; void f(A* p) { auto z = std::make_unique<A>(p); }",
+            "struct A { std::string a; }; void f() { auto z = std::make_unique<A>(\"a\"); }",
+            "struct Q { Q(const std::string& x) { } }; void f() { auto z = std::make_unique<Q>(\"a\"); }",
+            "void f() { auto l = []() { return 1; }; auto z = l == 1; bool y = 1 != l; }",
+            "struct M { int32 raw[4]; }; void f(M& g) { int32 k = 0; k = g->raw[0]; }",
+            "template<typename T> struct N { }; template<> struct N<int32> { void m() { nope(); } }; void f() { N<bool> n; }",
+            "void f(bool b) { auto z = b ? 0 : \"a\"; }",
+            "void f(bool b) { auto z = b ? false : \"a\"; }",
+            "void f(bool b, int32* p) { auto z = b ? 1 - 1 : p; }",
+            "struct A { int32 a; }; void f(A& a) { std::vector<A> v; v.emplace_back(a); }",
+            "struct Z { template<typename T> Z(T x) { } }; void f() { Z z = []() { return 1; }; }",
+            "struct Z { Z(std::function<int32()> x) { } }; void f() { Z z = []() { return 1; }; }",
+            "void f(std::string s) { for (std::string line : split(s, \"a\")) { } }",
+            "namespace n { struct S { int64 a; }; int64 get_a(S s) { return s.a; } } int64 f() { n::S s; return get_a(s); }",
+            "namespace n { inline namespace v { struct S { int64 a; }; } int64 get_a(S s) { return s.a; } } int64 f() { n::S s; return get_a(s); }",
+            "namespace n { struct S { int64 a; }; inline namespace v { int64 get_a(S s) { return s.a; } } } int64 f() { n::S s; return get_a(s); }",
+            "auto g_g = [](auto x) { return x; }; void f() { g_g(); g_g(1, 2); }",
+            "void f() { auto g = [](auto x, auto... y) { return x; }; g(); }",
+            "void f() { auto l = (int64& x) => 1; auto k = (auto x) => 1; }",
+            "void f(uint32 u, bool b) { int64 r{u}; uint8 k{b}; int32 c{'a'}; uint64 z{static_cast<int64>(1)}; }",
+            "void f() { const int64 c = 1; uint64 r{c}; uint64 q{sizeof(c)}; }",
+            "struct A { int32 a; }; A f(A* p) { return A(p); }",
+            "struct S { int32 f; }; void f(S s) { std::tuple<int32, int32> t(s->f, 1); }",
+            "struct S { int64 v; property int64 p { get { return v; } } }; void f() { S s; auto l = [=]() mutable { return s.p; }; }",
+            "enum class K { a }; void f() { std::array<K, 2> v = {1, 2}; K w[2] = {1, 2}; }",
+            "void f() { auto g = [](auto... a) { return 1; }; g(); auto h = [](auto a = 1) { return a; }; h(); }",
+            "struct V { virtual ~V() { } int32 v; }; struct Z { V v{V()}; }; void f() { auto v = V{V()}; V* p = new V{V()}; V w(v); }",
+            "void h(const char* t = 5) { } void k(int32* t = 5) { }",
+            "struct g { }; template<typename T> T g(const T& a, int32 b = 1) { return a; } void f() { g(); }",
+            "void f() { struct L { int32 x = {{1}}; }; }",
+            "void f() { std::shared_ptr<int64> p; std::shared_ptr<const int64> q = p; }",
+            "constexpr int32 n(int32 a) { return a; } void f() { int64 o[n(2)] = {}; o[0]++; const int64 p[n(2)] = {1, 2}; o[1] = p[1]; }",
+            "int32 g[2][3]; void h(const int32* a) { } void f() { h(&g[0][1]); h(g[1]); }",
+            "void f(std::vector<int32> v) { std::vector<int32> t = v[0]; }",
+            "delegate void d_t(); void f(std::string s) { auto l = [s]() -> d_t { return s; }; }",
+            "struct Z { std::vector<vec2>& a() & { return v; } const std::vector<vec2>& a() const& { return v; }              std::vector<vec2> v; }; void f() { Z z; z.a(1)[0] = vec2(); }",
+            "struct Z { void h(const int32& t = nullptr) { } void k(int32& t = 1.5f * 2) { } };",
+            "struct Z { void h(int32* const& t = 5) { } void k(const std::string& t = nullptr) { } };",
+            "struct P { int64 v; property int64 p { get { return v; } } }; template<typename T> T g(T a) { return a; }              void h(int64 a) { } void f(P p) { g<int64>(p.p); h(p.p); int64 a = p.p; g(a); std::abs(p.p); std::min(a, p.p); }",
+            "struct A { int32 x; }; delegate void d_t(A a); struct Z { d_t d; }; void f(Z z) { z.d(std::vector<A>()); }",
+        ] {
+            assert_eq!(messages(text), [""; 0], "{text}");
+        }
+        for text in [
+            "struct Z { std::string s = 2; Z(std::string a) : s(a) { } Z() { } };",
+            "struct Z { std::string s = 2; };",
+            "struct P { int64 v; property int64 p { get { return v; } } }; void f(P p) { std::min(p.p, p.p); }",
+            "struct P { int64 v; property int64 p { get { return v; } } }; void f(P p) { std::make_pair(p.p, 1); }",
+            "struct Z { std::string s = 2; Z() = default; Z(int32 a) : s(\"a\") { } };",
+            "void f(const vec2& v = 1.0 * vec2(3.0, 2.25)) { }",
+            "struct Z { void h(const int32& t = \"a\") { } };",
+            "int32 g(int32 a) { return a; } struct Z { int32 t = g; };",
+            "void n() { } void f() { int32 t[2]; t[0] = n(); }",
+            "void f() { int32* p = new int64(4); }",
+            "void f(int32 v) { std::vector<int32> t = v; }",
+            "struct S { int32 f; }; void f(S s) { std::vector<int32> t(s->f); }",
+            "struct S { int32 f; }; void f(S s) { std::string t(s->f, 'a'); }",
+            "struct S { int32 f; }; void f(S* s, std::vector<int32> v) { v.resize(s.f); }",
+            "struct A { int32 a; }; void f(A* p) { A r(p); }",
+            "struct A { int32 a; }; void f(std::string s) { new A(s); }",
+            "struct A { private: int32 a; }; void f(A* p) { A r{*p}; }",
+            "struct V { virtual ~V() { } int32 v; }; V f() { return {V()}; }",
+            "void f(std::string s) { auto& r = std::move(s); }",
+            "void f() { auto& r = std::make_pair(1, 2).first; }",
+            "void f(int64 i) { uint64 r{i}; }",
+            "void f(std::string s) { s.insert(0, 'a'); }",
+            "int64 f() { defer { nope(1); } return 0; }",
+            "void f() { uint32 s = reinterpret_cast<uint32>(-3.14f) >> 31; }",
+            "struct S { std::vector<int32> m; }; void f(S& s) { s->m.push_back(0); }",
+            "void f(std::string s) { std::string z = split(s, \"a\"); }",
+            "struct A { int32 a; }; void f(std::string s) { auto z = std::make_unique<A>(s); }",
+            "struct A { int32 a; int32 b; }; void f(std::string s) { auto z = std::make_unique<A>(1, s); }",
+            "struct A { int32 a; }; struct Z { A a; }; void f() { auto z = std::make_unique<Z>(nullptr); }",
+            "struct B { int32 b; }; struct Q { Q(const std::string& x) { } }; void f(B b) { auto z = std::make_unique<Q>(b); }",
+            "void f() { auto l = []() { return 1; }; auto z = l / 1; }",
+            "template<typename T> struct N { }; template<> struct N<int32> { void m() { nope(); } }; void f() { N<int32> n; }",
+            "struct A { int32 a; }; void f(bool b, A* p, int32 i) { auto z = b ? i % 2 : p; }",
+            "struct Q { Q(int32 x) { } }; void f(std::string s) { auto z = std::make_shared<Q>(s); }",
+            "struct Q { Q(int32 x) { } }; void f() { std::vector<Q> v; v.emplace_back(\"a\"); }",
+            "struct Z { Z(const char* x) { } }; void f() { Z z = []() { return 1; }; }",
+            "enum class K { a }; void f() { std::vector<K> v{1, 2}; }",
+            "float64 f(float64 w) { auto z = w > 0.0 ? w + w : \"none\"; return 1; }",
+            "void f(std::string s) { auto z = s / 0; }",
+            "void f() { format(\"{}\", 1); }",
+"void f(std::string s) { ::format(\"{}\", s); }",
+            "struct S { int32 v; explicit(true) S(int32 a) : v(a) { } }; void f() { S s = 5; }",
+            "(int64, bool) g() { return (1, true); } void f() { int64 a = g(); }",
+            "(int64, bool) g() { return (1, true); } void f() { int64 a; bool b; (a, b) = g(); }",
+            "struct S { int32 v; }; void f(std::vector<S> v) { std::sort(v.begin(), v.end(), (const S& a, const S& b) => a.v < b.v); }",
+            "struct S { int32 f; }; struct Z { S t; }; void n() { } void f() { Z z{n()}; }",
+            "void f(int32 i) { int32 z = match (i) { 1 => \"a\", _ => \"b\" }; }",
+            "struct S { int32 f; }; std::optional<uint8> f() { return S{1}; }",
+            "namespace a { int32 n = 1; } namespace b { int32 n = 2; } using namespace a; using namespace b; int32 f() { return n; }",
+            "namespace a { int32 f() { return 1; } } namespace b { int32 f() { return 2; } } using namespace a; using namespace b; void g() { f(); }",
+            "enum class K { a }; void f() { std::vector<K> v = {1, 2}; }",
+            "void f() { auto g = [](const auto& a) { return a; }; g(); }",
+            "void f() { auto g = [](auto a) { return a; }; g(1, 2); }",
+            "void f() { auto g = [](auto a, int32 b = 1) { return a; }; g(); }",
+            "void f() { auto l = (const int64 x) => 1; }",
+            "void f() { auto l = (int64 y, const auto& x) => 1; }",
+            "void f(int32 i) { uint64 r{i}; }",
+            "void f(int64 i) { uint64 r{i + 1}; }",
+            "void f(uint8 i) { char r{i}; }",
+            "struct A { int32 a; }; A f(std::string s) { return A(s); }",
+            "struct A { int32 a; }; void f() { auto r = A(\"a\"); }",
+            "struct S { int32 f; }; void f(S s) { color t(s->f, 1, 1, 1); }",
+            "struct S { int32 f; }; void f(S s) { std::list<int32> t(s->f); }",
+            "struct S { int32 f; }; void f(S s) { std::string t(1, s->f); }",
+            "struct S { int64 v; property int64 p { get { return v; } } }; void f(const S& s) { int64 k = s.p; }",
+            "struct S { int64 v; property int64 p { set { v = value; } } }; void f(S s) { int64 k = s.p; }",
+            "struct S { int32 f; }; void f(S s) { auto& r = std::move(s.f); }",
+            "void f(int32 i) { int32& r = std::move(i); }",
+            "std::string g; std::string& f() { return std::move(g); }",
+            "enum E { a }; void f() { std::vector<E> v = {1}; }",
+            "struct V { virtual ~V() { } int32 v; }; void f() { V v; V w{v}; }",
+            "struct A { int32 a; }; struct B { int32 b; }; void g(A a) { } void f() { g(new B()); }",
+            "void f(int32 i) { while ([&]() { return i; }) { } }",
+            "void f(int32 i) { int32 z = i - [&]() { return i; }; }",
+            "void f(int32 i) { auto z = match (i) { 1 => 1, 2 => 2, _ => \"a\" }; }",
+            "std::array<int32, 2> f(std::string s) { return s; }",
+            "struct A { int32 a; }; void g(std::optional<int32> z) { } void f() { g(std::optional<A>()); }",
+            "void f() { std::shared_ptr<int64> p; std::shared_ptr<int32> q = p; }",
+            "struct Z { void h(int32& t = 5) { } };",
+            "struct Z { void h(int32*& t = nullptr) { } };",
+            "struct Z { void h(std::string&& t = 5) { } };",
+            "std::array<int32, 2> f(std::pair<int32, int32>& p) { return std::array<int32, 2>{p->first, 1}; }",
+        ] {
+            assert_eq!(messages(text).len(), 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn lambdas_pointers_and_arms() {
+        let own = "struct A { int32 a; }; struct B { int32 b; }; struct D : A { }; struct C { int32 c; C(int32 x) { c = x; } };             enum class K : uint8 { a }; int32 i = 1; std::string str; A g_a; bool b = true; int32* ip = &i;             int64 twice(int64 a) { return a; } int32 other(int32 a) { return a; } void take_b(bool a) { }             void take_s(const std::string& a) { } void take_p(std::shared_ptr<A> p) { } \
+            struct V { virtual ~V() { } }; struct W : V { int64 n = 1; }; template<typename T> struct box { T v; \
+            box(T a) : v(a) { } static box make(T a) { return box(a); } static void same(T a) { } T get() const { return v; } };";
+        for body in [
+            "bool q = []() { return 1; }; if ([]() { return 1; }) { } take_b([&]() { return i; }); int64 r; r = [&]() { return i; };",
+            "auto z = b ? nullptr : 0; int32 y = b ? 0 : nullptr; auto x = b ? std::optional<int32>(1) : 1;",
+            "auto z = match (i) { 1 => [&](int32 a) { return i; }, _ => [&](int32 a) { return i + 1; } };",
+            "auto z = match (i) { 1 => str, _ => \"a\" }; auto y = match (i) { 1 => g_a, _ => D{} };",
+            "auto z = match (i) { 1 => twice, _ => other }; auto y = match (i) { 1 => nullptr, _ => ip };",
+            "std::shared_ptr<A> p = std::make_shared<D>(); p = std::make_shared<D>(); take_p(std::make_shared<D>()); p = std::make_unique<A>();",
+            "std::array<std::string, 2> t = {nullptr, \"a\"}; std::array<C, 2> u = {5, C(1)}; std::array<K, 2> v = {1, K::a};",
+            "box<vec2>::same(vec2()); int32 k = box<int32>::make(1).get(); V v; V w{v}; std::vector<C> u = {1, 2};",
+            "int64 (*const q)(int64) = 0; int64 (*p)(int64) = 0; p = 0;",
+            "std::optional<bool> o; o = \"a\"; std::optional<int32> p; p = 5; p.value_or(1.5);",
+        ] {
+            accepted(own, body);
+        }
+        for body in [
+            "bool q = [&]() { return i; };",
+            "if ([&]() { return i; }) { }",
+            "auto q = i * []() { return 1; };",
+            "std::string q = []() { return 1; };",
+            "take_s([]() { return 1; });",
+            "C q{[]() { return 1; }};",
+            "K q = []() { return 1; };",
+            "int32* q = []() { return 1; };",
+            "auto z = b ? std::vector<int32>() : std::array<int32, 2>{0, 1};",
+            "auto z = match (i) { 1 => str, _ => 5 };",
+            "auto z = match (i) { 1 => nullptr, _ => 0 };",
+            "auto z = b ? [&](int32 a) { return i; } : [&](int32 a) { return i; };",
+            "auto z = b ? twice : other;",
+            "auto z = b ? &g_a : ip;",
+            "int64 z = b ? nullptr : 0;",
+            "uint64 (*q)(int64) = b ? twice : twice;",
+            "int64 (*q)(int64) = 5;",
+            "A* q = twice;",
+            "std::shared_ptr<int32> p = std::make_shared<int64>(1);",
+            "std::shared_ptr<D> p; p = std::make_shared<A>();",
+            "take_p(std::make_shared<B>());",
+            "std::unique_ptr<A> p = std::make_shared<A>();",
+            "std::array<std::string, 2> t = {5, \"a\"};",
+            "std::array<C, 2> t = {g_a, C(1)};",
+            "std::optional<int32> o; o = K::a;",
+            "std::optional<K> o; o = 5;",
+            "std::optional<A> o; o.value_or(str);",
+            "box<vec2>::same(str);",
+            "box<int32>::make(\"a\");",
+            "V v{V()};",
+            "W w = {W()};",
+            "std::array<int64, 2> t = 5;",
+            "std::array<int32, 2> t = {nullptr, 5};",
+            "std::optional<int32> t = std::make_pair(1, 2);",
+            "std::unique_ptr<A> t; bool c = t < nullptr;",
+            "std::vector<A> v = {1, 2};",
+        ] {
+            assert_eq!(messages(&format!("{own} void q0() {{ {body} }}")).len(), 1, "{body}");
+        }
+    }
+
+    #[test]
+    fn several_results_and_match_blocks() {
+        for text in [
+            "(int64, bool) f(int64 n) { return (n, true); }",
+            "(int64, bool) f() { auto g = []() { return 1; }; return (g(), true); }",
+            "void f(int32* p = match (3) { 1 => std::string(\"a\"), _ => std::string(\"b\") }) { }",
+            "void f(int32 a) { match (a) { 1 => { int32 c = 2; a = c; }, _ => { a = 3; } } }",
+            "void f(int32 a) { auto z = match (a) { n => n + 1 }; }",
+            "struct S { int64 v; property int64 p { get { return v; } set { v = value; } } }; void f(S s) { s.p = 1; s.p++; }",
+            "struct S { int64 v; property S& p { get { return *this; } } }; void f(S s) { s.p.v = 1; }",
+            "struct S { int64 v; property int64 p { get { return v; } } }; void f() { S s; auto l = [&]() { return s.p; }; }",
+            "struct S { int64 v; property int64 p { get { return v; } } }; void f() { auto l = (int64 a) => { S s; return s.p; }; }",
+        ] {
+            assert_eq!(messages(text), [""; 0], "{text}");
+        }
+        for text in [
+            "(int64, bool) f(int64 n) { return n, true; }",
+            "(int64, bool) f() { return 1; }",
+            "(int64, bool) f() { return (1, true); } (int64, bool) g() { return f(); }",
+            "struct S { int64 v; property int64& p { get { return v; } } }; void f(S s) { s.p = 1; }",
+            "struct S { int64 v; property int64 p { get { return v; } } }; void f(S s) { s.p++; }",
+            "struct S { int64 v; property int64 p { get { return v; } } }; void f() { S s; auto l = (int64 a) => s.p; }",
+            "(int64, int64) f() { return (1, 2, 3); }",
+            "void f(int32 a) { match (a) { 1 => { int32 c = \"a\"; }, _ => { a = 3; } } }",
+        ] {
+            assert_eq!(messages(text).len(), 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn delegates_behind_the_wrong_arrow() {
+        let own = "delegate int32 one_t(int32 a); struct F { int32 operator()(int32 a) { return a; } }; \
+            struct S { one_t one; int32 (*fp)(int32); F fun; int32 f; void set(int32 a) { } }; S s; S* p = &s;";
+        accepted(own, "s->one(1); s->fp(1); s->fun(1); p.one(1); p.fp(1);");
+        accepted(own, "S t; auto l = [&t]() { t->set(1); }; l(); auto m = [&]() { t->set(1); }; m();");
+        for body in [
+            "S t; auto l = [t]() { t->set(1); };",
+            "s->one();",
+            "p.one();",
+            "s->set(1);",
+            "p.set(1);",
+            "p.fun(1);",
+            "s->f = 1;",
+            "s->none();",
+        ] {
+            assert_eq!(messages(&format!("{own} void q0() {{ {body} }}")).len(), 1, "{body}");
+        }
+    }
+
+    #[test]
+    fn lambdas_called_where_they_are_written() {
+        for args in ["", "1", "1, 2"] {
+            accepted("", &format!("int32 k = [](int32 a) {{ return a; }}({args});"));
+        }
+        assert_eq!(messages("void q0() { [](int32 a, int32 b) { return a; }(1, \"a\"); }").len(), 1);
+        assert_eq!(messages("void q0() { [](const std::string& a) { return 1; }(5); }").len(), 1);
+        assert_eq!(messages("void q0() { [](int32& a) { return 1; }(5); }").len(), 1);
+        accepted(
+            "delegate int32 one_t(int32 a); void nothing() { }",
+            "one_t e[1]; e[0](nothing()); one_t* p = &e[0]; (*p)();",
+        );
+        refused(
+            "delegate int32 one_t(int32 a); void nothing() { }",
+            "one_t d; d(nothing());",
+            "a call without a result is used as a value",
+        );
+        accepted("", "static auto l = [](int32 a) { return a; }; l(nullptr);");
+        assert_eq!(messages("void q0() { static auto l = [](int32 a) { return a; }; l(1, 2); }").len(), 1);
+        assert_eq!(messages("void q0() { auto l = [](int32 a) { return a; }; l(nullptr); }").len(), 1);
+    }
+
+    #[test]
+    fn single_forms() {
+        let own = "struct A { int32 a; }; struct B { int32 b; }; struct D : A { }; enum class K { a }; enum class L { a }; \
+            class P { static int32 s; P(int32 x) { } public: P() { } static P make() { return P(1); } }; A a; K k; std::unique_ptr<A> u;";
+        accepted(
+            own,
+            "const char* p = \"x\"; D d; A* b = static_cast<A*>(&d); D* c = static_cast<D*>(&a); u = nullptr; P p1;",
+        );
+        accepted(own, "switch (k) { case K::a: break; }");
+        for body in [
+            "char* p = \"x\";",
+            "switch (k) { case L::a: break; }",
+            "B* b = static_cast<B*>(&a);",
+            "u = new A();",
+            "P p(1);",
+            "int32 z = P::s;",
+        ] {
+            assert_eq!(messages(&format!("{own} void q0() {{ {body} }}")).len(), 1, "{body}");
+        }
+    }
+
+    #[test]
+    fn keys_and_containers_of_classes() {
+        let own = "struct A { int32 x; }; struct P { int32 x; bool operator<(const P& o) const { return x < o.x; } }; enum class K { a };";
+        accepted(
+            own,
+            "std::set<P> s; s.insert(P{1}); std::map<P, int32> m; m.find(P{1}); std::set<A> t; t.size(); t.clear();",
+        );
+        accepted(
+            own,
+            "std::vector<P> v; bool b = v < v; std::vector<A> w; w.empty(); std::map<int32, A> n; n.find(1);",
+        );
+        accepted(
+            "struct A { int32 x; }; bool operator<(const A& a, const A& b) { return a.x < b.x; }",
+            "std::set<A> s; s.insert(A{1});",
+        );
+        accepted(
+            "struct A { int32 x; }; struct L { bool operator()(const A& a, const A& b) const { return a.x < b.x; } };",
+            "std::set<A, L> s; s.insert(A{1});",
+        );
+        accepted("struct A { int32 x; }; namespace std { template<> struct hash<A> { uint64 operator()(const A& a) const { return 1; } }; }", "std::unordered_set<A> s; s.insert(A{1});");
+        for body in [
+            "std::set<A> s; s.insert(A{1});",
+            "std::map<A, int32> m; m.find(A{1});",
+            "std::map<A, int32> m; m.insert({A{1}, 1});",
+            "std::vector<A> v; bool b = v < v;",
+            "std::vector<A> v; std::sort(v);",
+        ] {
+            refused(own, body, "no `<` for `A` and `A`");
+        }
+        refused(
+            own,
+            "std::unordered_map<P, int32> u; u[P{1}] = 1;",
+            "`P` has no `std::hash`, so it cannot be a key here",
+        );
+        refused(own, "std::vector<A> v; bool b = v != v;", "no `==` for `A` and `A`");
+        refused(own, "std::vector<K> v = {nullptr};", "cannot convert `nullptr` to `K`");
+    }
+
+    #[test]
+    fn lists_for_library_classes() {
+        let own = "struct A { int32 x; }; int64 n = 1; int32 i = 1; std::string s; int32 fn(int32 a) { return a; }";
+        accepted(own, "std::vector<A> v{1}; std::vector<A> w = {{1}, {2}}; std::array<A, 2> a = {1, 2}; std::map<int32, int32> m = {{1, 2}};");
+        accepted(
+            own,
+            "bool b{nullptr}; bool c{true}; const int32 one = 1; bool d{one}; std::find(s.begin(), s.end(), 'a');",
+        );
+        accepted(own, "std::vector<A> v; std::find(v.begin(), v.end(), 1); auto t = std::format(\"{}\", i);");
+        refused(own, "bool b{i};", "`int32` does not fit `bool` in braces without loss; cast it");
+        refused(
+            own,
+            "std::vector<A> v = {1};",
+            "the constructor of `std::vector<A>` for this value is `explicit`; write it as a call",
+        );
+        refused(own, "std::array<A, 2> a = {1, 2, 3};", "3 values for `std::array<A, 2>`, which takes 2");
+        refused(
+            own,
+            "auto t = std::format(\"{}\", std::make_pair(1, 2));",
+            "`std::format` cannot write `std::pair<int32, int32>`",
+        );
+        refused(
+            own,
+            "std::sort(s.begin(), s.end(), [](int32 a, int32 b) { });",
+            "a call without a result is used as a value",
+        );
+        refused(
+            own,
+            "std::vector<int32> v; bool b = v.begin() == s.begin();",
+            "no `==` for `std::vector_iterator<int32>` and `char*`",
+        );
+    }
+
+    #[test]
+    fn classes_without_a_default() {
+        let own = "struct C { C(int32 a) { } }; struct M { C c; };";
+        accepted(own, "std::optional<C> o; std::vector<C> v; v.reserve(2); M m{1};");
+        let message = "`C` needs constructor arguments";
+        for body in [
+            "std::vector<C> v(3);",
+            "auto p = std::make_unique<C>();",
+            "std::pair<int32, C> p;",
+            "std::vector<C> v; v.emplace_back();",
+            "std::vector<M> v; v.resize(2);",
+            "M m{};",
+        ] {
+            refused(own, body, message);
+        }
+    }
+
+    #[test]
+    fn values_of_library_classes() {
+        let own = "struct A { int32 x; }; struct D : A { }; std::string str; int32 fn(int32 a) { return a; }";
+        accepted(own, "delete str; auto r = clamp(str, str, str); std::optional<std::string> o(A{1});");
+        accepted(own, "std::shared_ptr<D> d; std::shared_ptr<A> a = d; a = nullptr; label_t t(5); step(true, 1);");
+        accepted(own, "std::array<int32, 2> a = {1, 2}; std::any x(5); mutex m; std::queue<int32> q;");
+        refused(own, "std::string text; delete text;", "`std::string` is not a pointer, so it cannot be deleted");
+        refused(
+            own,
+            "std::shared_ptr<A> a; std::shared_ptr<D> d = a;",
+            "cannot convert `std::shared_ptr<A>` to `std::shared_ptr<D>`",
+        );
+        refused(
+            own,
+            "std::array<int32, 2> a; std::array<int32, 3> b = a;",
+            "cannot convert `std::array<int32, 2>` to `std::array<int32, 3>`",
+        );
+        refused(own, "std::array<int32, 2> a = {1, 2, 3};", "3 values for `std::array<int32, 2>`, which takes 2");
+        refused(own, "std::queue<int32> q(5);", "no overload of `std::queue<int32>` takes arguments of these types");
+        refused(own, "label_t t(\"a\");", "argument 1 of `label_t` is a string literal, but `int64` is wanted");
+        refused(own, "json_value j; j = A{1};", "cannot convert `A` to `json_value`");
+        refused(own, "sleep_ms(vec2());", "argument 1 of `sleep_ms` is `vec2`, but `int64` is wanted");
+        refused(own, "A{1}.x++;", "the target of the assignment is a value of type `int32`, not an object");
+    }
+
+    #[test]
+    fn library_forms_the_compiler_refuses() {
+        let own = "struct A { int32 x; }; enum class K { a };";
+        refused("", "std::error_code t; auto z = t < 5;", "no `<` for `std::error_code` and `int32`");
+        refused("", "std::optional<int32> t; auto z = t * 5;", "no `*` for `std::optional<int32>` and `int32`");
+        refused("", "std::vector<int32> t; auto z = -t;", "no `-` for `std::vector<int32>`");
+        refused(
+            "",
+            "std::map<int32, int32> t(5, 5);",
+            "no overload of `std::map<int32, int32>` takes arguments of these types",
+        );
+        refused(
+            "",
+            "std::string t; t.append('a');",
+            "no overload of `std::string.append` takes arguments of these types",
+        );
+        refused("", "std::runtime_error e = \"a\";", "cannot convert a string literal to `std::runtime_error`");
+        refused(
+            own,
+            "std::shared_ptr<A> p(\"a\");",
+            "no overload of `std::shared_ptr<A>` takes arguments of these types",
+        );
+        refused(own, "println(K::a);", "no overload of `println` takes arguments of these types");
+        refused("", "int32 x = 1; int32* p = &x; p();", "`p` is `int32*` and cannot be called");
+    }
+
+    #[test]
+    fn templates_of_the_library() {
+        let own = "struct A { int32 x; }; struct C { C(int32 a) { } }; void text(std::string s) { } void nothing() { }";
+        accepted(own, "std::max(1, 2); std::max({1, 2}); std::max<float64>(1, 2.5); std::clamp(1, 0, 3); text(0);");
+        refused("", "auto r = std::max(1, 2.5);", "no overload of `std::max` takes arguments of these types");
+        refused(
+            "",
+            "int64 n = 2; auto r = std::max(1, n);",
+            "no overload of `std::max` takes arguments of these types",
+        );
+        refused(
+            "",
+            "float64 a = 1.0; auto r = std::min(a);",
+            "no overload of `std::min` takes arguments of these types",
+        );
+        refused(own, "A a; std::format(a, 1);", "argument 1 of `std::format` is `A`, but `std::string_view` is wanted");
+        refused(own, "text(-0);", "argument 1 (`s`) of `text` is `int32`, but `std::string` is wanted");
+        refused(own, "text(false);", "argument 1 (`s`) of `text` is `bool`, but `std::string` is wanted");
+        refused(own, "std::map<int32, C> m; m[1];", "`C` needs constructor arguments");
+        refused(own, "std::vector<C> v; v.resize(3);", "`C` needs constructor arguments");
+        refused(own, "std::string s = \"a\"; int32 z = s + \"b\";", "cannot convert `std::string` to `int32`");
+        assert_eq!(messages(&format!("{own} void q0() {{ A a; true ? nothing() : a; }}")).len(), 1);
+    }
+
+    #[test]
+    fn objects_that_cannot_be_made() {
+        let own = "struct C { C(int32 a) { } }; struct M { C c; }; struct D { int32 a; D() = delete; }; struct N { C c; N() = default; };";
+        refused(own, "M m;", "`C` needs constructor arguments");
+        refused(own, "D d;", "the constructor of `D` for these values is deleted");
+        refused(
+            "struct B { int32 y; };",
+            "B{1}.y = 2;",
+            "the target of the assignment is a value of type `int32`, not an object",
+        );
+        refused(
+            "struct V { virtual int32 f() { return 1; } };",
+            "V v{1};",
+            "no overload of `V` takes arguments of these types",
+        );
+        refused("", "int64 n = 3; float64 f{n};", "`int64` does not fit `float64` in braces without loss; cast it");
+        accepted(own, "");
+        let moved =
+            "struct T { T(int32 x) { } T(const T& o) = delete; }; struct S { operator T() const { return T(1); } };";
+        accepted(moved, "S s; T a{s}; T b(s);");
+        assert_eq!(
+            messages("struct A { int32 x; }; struct M { A a; M() : a(1, 2) { } };"),
+            ["2 values for `A`, which takes 1"]
+        );
+        assert_eq!(
+            messages("struct C { C(int32 a) { } }; struct M { C c; M(const M& o) { } };"),
+            ["`C` needs constructor arguments"]
+        );
+    }
+
+    #[test]
+    fn values_that_are_called() {
+        let head = "delegate int32 dg(int32 a, S b); struct S { int32 f; }; dg gd; int32 (*gp)(int32); \
+             struct F { int32 operator()(int32 a) const { return a; } }; F ff;";
+        accepted(head, "S s; gd(1, s); gd(\"a\", s); gp(1); (*gp)(1); int32 z = ff(1);");
+        refused(head, "gd(1);", "call to `gd` passes 1 argument(s), but it takes 2");
+        refused(head, "gp(1, 2);", "call to `gp` passes 2 argument(s), but it takes 1");
+        refused(head, "gp(\"a\");", "argument 1 of `gp` is a string literal, but `int32` is wanted");
+        refused(head, "ff();", "call to `F::operator()` passes 0 argument(s), but it takes 1");
+        refused(head, "S x; x(1);", "`x` is `S` and cannot be called");
+        refused(head, "int32 n = 1; n();", "`n` is `int32` and cannot be called");
+    }
+
+    #[test]
+    fn lambdas_have_a_signature() {
+        let head = "struct S { int32 f; }; delegate int32 dg(int32 a); void run(dg f) { }";
+        accepted(
+            head,
+            "auto f = [](int32 a) { return a; }; int32 z = f(1); run(f); auto g = [](auto a) { return a.x; };",
+        );
+        refused(head, "auto f = [](int32 a) { return a; }; f();", "call to `f` passes 0 argument(s), but it takes 1");
+        refused(head, "auto f = [](int32 a) { return S{a}; }; int32 z = f(1);", "cannot convert `S` to `int32`");
+        assert_eq!(messages(&format!("{head} void q0() {{ run([](int32 a, int32 b) {{ return 1; }}); }}")).len(), 1);
+        refused(head, "auto f = [](int32 a) -> int32 { return S{a}; };", "returns `S`, but the result is `int32`");
+        accepted("", "auto at = [](int64& x) -> auto&& { return x; }; int64 n = 1; at(n) = 2;");
+    }
+
+    #[test]
+    fn library_templates_hide_a_wrong_arrow() {
+        let head = "struct S { int32 f; }; void take(int32 a) { }";
+        accepted(head, "S x; int32 z = std::min(1, x->f); println(std::format(\"{}\", x->f));");
+        refused(head, "S x; take(x->f);", "`S` is not a pointer; use `.`");
+        refused(head, "S x; std::to_string(x->f);", "`S` is not a pointer; use `.`");
+    }
+
+    #[test]
+    fn comparisons_of_sort() {
+        let head = "std::vector<int32> v;";
+        accepted(
+            head,
+            "std::sort(v.begin(), v.end()); std::sort(v.begin(), v.end(), [](int32 a, int32 b) { return a < b; });",
+        );
+        refused(head, "std::sort(v.begin(), v.end(), 5);", "`int32` cannot be called");
+        refused(head, "std::sort(v, 1);", "`int32` cannot be called");
+        refused(
+            head,
+            "std::sort(v.begin(), v.end(), [](int32 a) { return true; });",
+            "the comparison is called with 2 elements, but it takes 1 argument(s)",
+        );
+    }
+
+    #[test]
+    fn const_objects_need_const_methods() {
+        let head = "struct M { int32 get() const { return 1; } void put() { } };";
+        accepted(head, "M m; m.put(); const M c{}; c.get();");
+        let found = messages(&format!("{head} void q0(const M& c) {{ c.put(); }}"));
+        assert!(found.len() == 1 && found[0].contains("`put` is not a const method"), "{found:?}");
+    }
+}

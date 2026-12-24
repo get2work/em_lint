@@ -1,0 +1,319 @@
+use super::Forms;
+use crate::base::tokens::{Block, WordClass};
+use crate::base::{Finding, State, Unit};
+use crate::model::words::{Op, Symbol};
+
+type Found = Option<(usize, String)>;
+
+pub fn rule_statement_syntax(unit: &Unit, state: &State) -> Vec<Finding> {
+    let mut forms = Forms::new(unit, state, "stmt");
+    for i in 0..forms.tokens.len() {
+        let place = Place::of(&forms, i);
+        let found = match (place, forms.tokens.op(i), forms.tokens.word(i)) {
+            (_, _, Some(Symbol::TEMPLATE)) => template_in_code(&forms, i),
+            (Some(Place::Code), Some(op), _) => operator_in_code(&forms, i, op),
+            (Some(Place::Code), _, Some(word)) => word_in_code(&forms, i, word),
+            (Some(Place::File), _, Some(word)) if is_outside(&forms, i) => at_file_level(&forms, i, word)
+                .or_else(|| read_as_function(&forms, i).filter(|_| forms.tokens.is_name(i))),
+            (Some(Place::File), Some(op @ (Op::Not | Op::Decrement)), _)
+                if is_outside(&forms, i) && starts(&forms, i) =>
+            {
+                Some((i, format!("expected a declaration, not `{}`", op.text())))
+            }
+            (Some(Place::Class), _, Some(word)) => in_class(&forms, i, word),
+            _ => None,
+        };
+        if let Some((at, message)) = found {
+            forms.report_token(at, message);
+        }
+    }
+    forms.out
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    File,
+    Class,
+    Code,
+}
+
+impl Place {
+    fn of(forms: &Forms, i: usize) -> Option<Place> {
+        let mut place = Place::File;
+        for up in std::iter::successors(forms.tokens.parent(i), |&up| forms.tokens.parent(up)) {
+            place = match (forms.tokens.block(up), place) {
+                (Some(Block::Lambda), _) | (Some(Block::Type), Place::Code) => return None,
+                (Some(Block::Type), _) => Place::Class,
+                (Some(Block::Function | Block::Control | Block::Block), Place::Class) => return None,
+                (Some(Block::Function | Block::Control | Block::Block), _) => Place::Code,
+                _ => place,
+            };
+        }
+        forms.is_checked(i).then_some(place)
+    }
+}
+
+fn template_in_code(forms: &Forms, i: usize) -> Found {
+    let in_code = forms.is_in_code(i) && starts(forms, i) && forms.tokens.is(i + 1, Op::Less);
+    (in_code && !forms.is_in_dead_arm(i)).then(|| (i, "a template cannot stand inside a function".to_string()))
+}
+
+fn is_outside(forms: &Forms, i: usize) -> bool {
+    forms.tokens.parent(i).is_none_or(|up| forms.tokens.block(up) == Some(Block::Namespace))
+}
+
+fn starts(forms: &Forms, i: usize) -> bool {
+    let open = i.checked_sub(1).and_then(|last| forms.tokens.partner(last));
+    let behind_type = open.is_some_and(|open| {
+        forms.tokens.is(open, Op::OpenBrace)
+            && matches!(forms.tokens.block(open), Some(Block::Type | Block::Enum | Block::Init | Block::Lambda))
+    });
+    forms.starts_statement(i) && !behind_type
+}
+
+fn operator_in_code(forms: &Forms, i: usize, op: Op) -> Found {
+    let tokens = forms.tokens;
+    let last = i.wrapping_sub(1);
+    match op {
+        Op::Less if tokens.is_word(last, Symbol::RETURN) => Some((i, "expected a value before `<`".to_string())),
+        Op::OpenParen if tokens.is(last, Op::Assign) && tokens.is(i + 1, Op::CloseParen) => {
+            tokens.is(i + 2, Op::OpenBrace).then(|| (i, "a lambda starts with `[]`".to_string()))
+        }
+        Op::OpenParen if tokens.is_certain_call(i) => {
+            let empty = tokens.is(i + 1, Op::OpenParen) && tokens.is(i + 2, Op::CloseParen) && tokens.is_number(i + 3);
+            empty.then(|| (i + 2, "expected a value in `()`".to_string()))
+        }
+        Op::Question
+            if tokens.ends_operand(last) && tokens.starts_operand(i + 1) && tokens.is(i + 2, Op::Semicolon) =>
+        {
+            Some((i + 2, "expected `:` after this value of `?`".to_string()))
+        }
+        Op::Colon => {
+            let head = i.checked_sub(3).filter(|&head| tokens.is_word(head, Symbol::CASE))?;
+            let label = tokens.is_name(head + 1) || tokens.is_number(head + 1);
+            (label && tokens.is(last, Op::Colon)).then(|| (i, "one `:` ends a `case`".to_string()))
+        }
+        Op::Comma => {
+            let head = tokens.head(i);
+            let wrong = starts(forms, head)
+                && head + 2 == i
+                && tokens.is_name(head)
+                && tokens.is_name(head + 1)
+                && tokens.is_name(i + 1)
+                && tokens.is(i + 2, Op::Dot);
+            wrong.then(|| (i + 2, "expected `;` or `=` before `.` in a declaration".to_string()))
+        }
+        _ => None,
+    }
+}
+
+fn word_in_code(forms: &Forms, i: usize, word: Symbol) -> Found {
+    let tokens = forms.tokens;
+    let next = i + 1;
+    match word {
+        Symbol::WHILE => {
+            let empty = tokens.is(next, Op::OpenParen) && tokens.is(i + 2, Op::CloseParen);
+            empty.then(|| (i + 2, "`while` needs a condition".to_string()))
+        }
+        Symbol::ELSE => tokens.is(i.wrapping_sub(1), Op::OpenBrace).then(|| (i, "`else` without `if`".to_string())),
+        Symbol::CATCH if tokens.is(next, Op::OpenBrace) => {
+            Some((next, "`catch` needs `(...)` or the type it catches in parentheses".to_string()))
+        }
+        Symbol::CATCH => {
+            let close = tokens.partner(next).filter(|_| tokens.is(next, Op::OpenParen))?;
+            let comma = (next..close).find(|&k| tokens.parent(k) == Some(next) && tokens.is(k, Op::Comma))?;
+            let plain =
+                tokens.has_class(comma + 1, WordClass::BUILTIN) && !(next..comma).any(|k| tokens.is(k, Op::Less));
+            plain.then(|| (comma, "`catch` takes one parameter".to_string()))
+        }
+        Symbol::RETURN if tokens.is_word(next, Symbol::STRUCT) => {
+            Some((next, "expected a value after `return`, not `struct`".to_string()))
+        }
+        Symbol::AUTO => {
+            let op = tokens.op(next).filter(|op| matches!(op, Op::Plus | Op::Or))?;
+            Some((next, format!("expected a name after `auto`, not `{}`", op.text())))
+        }
+        Symbol::NOEXCEPT => {
+            let in_value = tokens.is(i.wrapping_sub(1), Op::CloseParen)
+                && tokens.is(next, Op::Star)
+                && tokens.is_word(tokens.head(i), Symbol::RETURN);
+            in_value.then(|| (i, "`noexcept` cannot stand here".to_string()))
+        }
+        Symbol::STATIC => {
+            tokens.is_number(i.wrapping_sub(1)).then(|| (i, "expected an operator or `;` before `static`".to_string()))
+        }
+        Symbol::DEFER => {
+            let counts = matches!(tokens.op(i.wrapping_sub(1)), Some(Op::Increment | Op::Decrement))
+                && tokens.is_name(i.wrapping_sub(2))
+                && tokens.is_name(next);
+            counts.then(|| (i, "expected `;` before `defer`".to_string()))
+        }
+        Symbol::DELEGATE if starts(forms, i) && tokens.has_class(next, WordClass::BUILTIN) => {
+            Some((i, "a `delegate` cannot be declared inside a function".to_string()))
+        }
+        _ if forms.is_number_type(i) || word == Symbol::VOID => type_in_code(forms, i),
+        _ if tokens.is_name(i) || matches!(forms.text(i), "as" | "is") => name_in_code(forms, i),
+        _ => None,
+    }
+}
+
+fn type_in_code(forms: &Forms, i: usize) -> Found {
+    let tokens = forms.tokens;
+    let last = i.wrapping_sub(1);
+    if starts(forms, i) && forms.is_number_type(i + 1) && tokens.is_name(i + 2) {
+        return Some((i + 1, format!("expected a name after `{}`, not `{}`", forms.text(i), forms.text(i + 1))));
+    }
+    let close = tokens.partner(i + 2).filter(|_| tokens.is(i + 2, Op::OpenParen));
+    if starts(forms, i) && tokens.is_name(i + 1) && close.is_some_and(|close| tokens.is(close + 1, Op::OpenBrace)) {
+        return Some((i + 1, "a function cannot be defined inside a function; use a lambda".to_string()));
+    }
+    let as_value = tokens.is(last, Op::Assign)
+        && tokens.is(i + 1, Op::Semicolon)
+        && !tokens.is_word(tokens.head(i), Symbol::USING)
+        && tokens.has_class(tokens.head(i), WordClass::BUILTIN);
+    as_value.then(|| (i, format!("`{}` is a type, not a value", forms.text(i))))
+}
+
+fn name_in_code(forms: &Forms, i: usize) -> Found {
+    let tokens = forms.tokens;
+    let text = forms.text(i);
+    let joined = tokens.is(i + 1, Op::OpenBracket)
+        && tokens.is(i + 2, Op::OpenBracket)
+        && tokens.is(i + 3, Op::CloseBracket)
+        && tokens.at(i + 2) == tokens.at(i + 1) + 1;
+    if joined {
+        return Some((i + 1, "`[[` starts an attribute; put a blank between the two `[`".to_string()));
+    }
+    if text == "finally" && tokens.is(i.wrapping_sub(1), Op::CloseBrace) && tokens.is(i + 1, Op::OpenBrace) {
+        return Some((i, "there is no `finally`".to_string()));
+    }
+    let cast = matches!(text, "as" | "is")
+        && tokens.is_word(i.wrapping_sub(2), Symbol::RETURN)
+        && tokens.is_name(i - 1)
+        && forms.is_number_type(i + 1);
+    cast.then(|| (i, format!("there is no `{text}` operator")))
+}
+
+fn at_file_level(forms: &Forms, i: usize, word: Symbol) -> Found {
+    let tokens = forms.tokens;
+    let next = i + 1;
+    if !starts(forms, i) {
+        return None;
+    }
+    match word {
+        Symbol::NAMESPACE if tokens.is_name(next) && tokens.is(i + 2, Op::Semicolon) => {
+            Some((i + 2, "a namespace needs `{ }`".to_string()))
+        }
+        Symbol::IF if tokens.is(next, Op::OpenParen) => Some((i, "`if` can stand only inside a function".to_string())),
+        Symbol::CONCEPT if tokens.is_name(next) && tokens.is(i + 2, Op::Assign) => {
+            Some((i, "a concept needs `template<...>` before it".to_string()))
+        }
+        Symbol::VOID if tokens.is_word(next, Symbol::VOID) => {
+            Some((next, "expected a name after `void`, not `void`".to_string()))
+        }
+        Symbol::DELEGATE => {
+            let open = (next..tokens.len())
+                .take_while(|&k| !tokens.is(k, Op::Semicolon))
+                .find(|&k| tokens.is(k, Op::OpenParen))?;
+            let behind = tokens.partner(open)? + 1;
+            let default = (open..behind).find(|&k| tokens.parent(k) == Some(open) && tokens.is(k, Op::Assign));
+            if let Some(default) = default {
+                return Some((default, "a parameter of a delegate cannot have a default value".to_string()));
+            }
+            let wrong = tokens.op(behind).filter(|op| matches!(op, Op::OpenBrace | Op::Comma))?;
+            Some((behind, format!("expected `;` after this delegate, not `{}`", wrong.text())))
+        }
+        Symbol::NEW => Some((i, "a statement can stand only inside a function".to_string())),
+        Symbol::CONST if tokens.is_word(next, Symbol::STD) && tokens.is(i + 2, Op::Dot) => {
+            Some((i + 2, "a name of `std` needs `::`, not `.`".to_string()))
+        }
+        _ if calls_with_member(forms, i) => Some((i, "a statement can stand only inside a function".to_string())),
+        _ if tokens.is_name(i) => {
+            let call =
+                tokens.is(next, Op::OpenParen) && tokens.is(i + 2, Op::CloseParen) && tokens.is(i + 3, Op::Semicolon);
+            let value = tokens.is(next, Op::Assign) && tokens.is_number(i + 2) && tokens.is(i + 3, Op::Semicolon);
+            (call || value).then(|| (i, "a statement can stand only inside a function".to_string()))
+        }
+        _ => None,
+    }
+}
+
+fn calls_with_member(forms: &Forms, first: usize) -> bool {
+    let tokens = forms.tokens;
+    let Some(k) = path_end(forms, first) else { return false };
+    if tokens.is(k, Op::Dot) {
+        return tokens.is_name(first) && tokens.is_name(k + 1);
+    }
+    let opens = matches!(tokens.op(k), Some(Op::OpenParen | Op::OpenBrace | Op::OpenBracket));
+    let Some(close) = tokens.partner(k).filter(|_| opens) else { return false };
+    let reads = |k: usize| matches!(tokens.op(k), Some(Op::Dot | Op::Arrow)) && !tokens.is(k + 1, Op::Dot);
+    tokens.is(close + 1, Op::Semicolon) && (k..close).any(reads)
+}
+
+fn path_end(forms: &Forms, first: usize) -> Option<usize> {
+    let tokens = forms.tokens;
+    let mut k = first;
+    loop {
+        if !tokens.is_name(k) && !forms.is_number_type(k) && !tokens.is_word(k, Symbol::STATIC_CAST) {
+            return None;
+        }
+        k += 1;
+        if let Some(close) = tokens.angle(k).filter(|_| tokens.is(k, Op::Less)) {
+            k = close + 1;
+        }
+        if !tokens.is(k, Op::Scope) {
+            return Some(k);
+        }
+        k += 1;
+    }
+}
+
+fn read_as_function(forms: &Forms, name: usize) -> Found {
+    let tokens = forms.tokens;
+    let (open, first) = (name + 1, name + 2);
+    let close = tokens.partner(open).filter(|_| tokens.is(open, Op::OpenParen))?;
+    let head = tokens.head(name);
+    let before = name.checked_sub(1).filter(|&before| before >= head)?;
+    let typed = tokens.is_name(before)
+        || forms.is_number_type(before)
+        || matches!(tokens.op(before), Some(Op::Greater | Op::Star | Op::Amp));
+    let declares = typed
+        && tokens.parent(name).is_none()
+        && tokens.is(close + 1, Op::Semicolon)
+        && starts(forms, head)
+        && (tokens.is_name(head) || forms.is_number_type(head) || tokens.is_word(head, Symbol::CONST));
+    if !declares {
+        return None;
+    }
+    let message = "outside of a function these `( )` are read as parameters; write `=` before the value";
+    if tokens.is(first, Op::OpenBracket) && !tokens.is(first + 1, Op::OpenBracket) {
+        return Some((first, message.to_string()));
+    }
+    let inner = path_end(forms, first).filter(|&k| tokens.is_name(first) && tokens.is(k - 1, Op::Greater))?;
+    if tokens.is(inner, Op::OpenBrace) {
+        return Some((inner, message.to_string()));
+    }
+    let end = tokens.partner(inner).filter(|_| tokens.is(inner, Op::OpenParen))?;
+    let calls = |k: usize| {
+        let starts = k == inner + 1 || tokens.is(k - 1, Op::Comma) && tokens.parent(k) == Some(inner);
+        let opens = path_end(forms, k).is_some_and(|k| matches!(tokens.op(k), Some(Op::OpenParen | Op::OpenBrace)));
+        starts && (opens || tokens.is_word(k, Symbol::NEW))
+    };
+    (inner + 1..end).find(|&k| calls(k)).map(|k| (k, message.to_string()))
+}
+
+fn in_class(forms: &Forms, i: usize, word: Symbol) -> Found {
+    let tokens = forms.tokens;
+    if !starts(forms, i) || !forms.is_in_class(i) {
+        return None;
+    }
+    if word == Symbol::STATIC && tokens.is_word(i + 1, Symbol::PROPERTY) && !tokens.is(i + 2, Op::Semicolon) {
+        return Some((i, "a `property` cannot be `static`".to_string()));
+    }
+    if tokens.has_class(i, WordClass::BUILTIN) && word != Symbol::AUTO && tokens.is(i + 1, Op::Semicolon) {
+        return Some((i + 1, format!("expected a name after `{}`", forms.text(i))));
+    }
+    let value =
+        tokens.is_name(i) && tokens.is(i + 1, Op::Assign) && tokens.is_number(i + 2) && tokens.is(i + 3, Op::Semicolon);
+    value.then(|| (i, "a statement can stand only inside a function".to_string()))
+}

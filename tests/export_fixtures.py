@@ -29,7 +29,7 @@ def readme(fixtures):
 
 
 def self_tests(fixtures):
-    tree = ast.parse((ROOT / "em_lint.py").read_text(encoding="utf-8"))
+    tree = ast.parse((ROOT / "reference/em_lint.py").read_text(encoding="utf-8"))
     function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_self_test")
     tables = {n.targets[0].id: n.value for n in function.body if isinstance(n, ast.Assign)}
     deep = next(n.value for n in tree.body if isinstance(n, ast.Assign)

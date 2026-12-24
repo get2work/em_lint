@@ -1,4 +1,4 @@
-"""Black-box tests for a standalone copy of em_lint.py."""
+"""Black-box tests for a standalone copy of reference/em_lint.py."""
 
 from collections import Counter
 import json
@@ -180,7 +180,7 @@ class StandaloneCLI(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(dir=HERE)
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name)
-        shutil.copyfile(HERE.parent / "em_lint.py", self.work / "em_lint.py")
+        shutil.copyfile(HERE.parent / "reference/em_lint.py", self.work / "em_lint.py")
 
     def record(self, args, source, rules, problem=False):
         if source is None:
@@ -1890,6 +1890,202 @@ void f(){
             ('struct L { static int64 count; };\nstruct R { static int64 count; };\nstruct D : L, R { };\n'
              'int64 g() { D d; return d.count; }\n', 4,
              '`d.count` is ambiguous - `count` is reachable through both `L` and `R`'))
+
+    def test_tuple_function_inside_a_line(self):
+        # A function returning a tuple need not start its line.
+        m = '\nvoid main() {}\n'
+        p = '(int64, bool) p(int64 k) { return (k, true); }'
+        self.accepted(*(source + m for source in (
+            'namespace n { (int64, int64) a() { return (1, 2); } (int64, bool) b(int64 k) { return (k, true); } }\n'
+            'void g() { n::a(); n::b(1); }\n',
+            'namespace n { (int64, int64) a(); }\nnamespace n { (int64, int64) a() { return (1, 2); } }\nvoid g() { n::a(); }\n',
+            'void h() { } ' + p + '\nvoid g() { h(); p(1); }\n', 'namespace n { static ' + p + ' }\nvoid g() { n::p(1); }\n',
+            'namespace a { namespace b { ' + p + ' } }\nvoid g() { a::b::p(1); }\n')))
+        # A cast is no declaration.
+        self.undeclared('void g() { (void) q(1); }\n' + m, [(1, "undefined function 'q'")])
+        self.known_miss('namespace n { ' + p + ' }\nvoid g() { n::q(1); }\n' + m)
+        # Rejected because the tuple cannot name `T`.
+        self.known_miss('template<typename T> (T, bool) p(T x) { return (x, true); }\nvoid g() { p<int64>(1); }\n' + m)
+
+    def test_prototype_signatures(self):
+        # Which `const` tells two parameter types apart, and which two return types are one.
+        m = '\nvoid main() {}\n'
+        w = 'struct w_t { int64 v; };\n'
+        body = {'p': 'w_t*', 'cp': 'const w_t*', 'ec': 'w_t const*', 'pc': 'w_t* const'}
+        same = {frozenset(pair) for pair in (('p', 'pc'), ('cp', 'ec'))}
+        again = '`%s` is already declared at <stdin>:%d with the same parameter types, so this declaration redeclares it'
+        for one, other in (('p', 'cp'), ('p', 'ec'), ('p', 'pc'), ('cp', 'ec'), ('cp', 'pc'), ('ec', 'pc')):
+            first, second = body[one], body[other]
+            defined = w + f'void f({first} x) {{ }}\nvoid f({second} x) {{ }}\n' + m
+            returned = w + f'{first} f(int64 n);\n{second} f(int64 n);\n' + m
+            if {one, other} in same:
+                self.rejected('redeclared', (defined, 3, again % ('f', 2)))
+                self.accepted(w + f'void f({first} x);\nvoid f({second} x) {{ }}\nvoid g() {{ w_t w; f(&w); }}\n' + m)
+            else:
+                self.accepted(defined)
+            if (one, other) == ('cp', 'ec'):
+                self.accepted(returned)
+            else:
+                self.rejected('redeclared', (returned, 3, again % ('f', 2)))
+        two = '(int64, bool) p(int64 n);\n'
+        alias, struct = 'using id_t = int64;\n', w + 'using v_t = w_t;\n'
+        self.accepted(*(source + m for source in (
+            two * 2, two + '(bool, int64) p(int64 n, int64 k);\n', alias + '(id_t, bool) p(int64 n);\n' * 2,
+            two + '(int64, bool) p(int64 n) { return (n, true); }\n', alias + 'int64 p(int64 n);\nid_t p(int64 n);\n',
+            'void f(int64 n);\nvoid f(const int64 n) { }\nvoid g() { f(1); }\n')))
+        self.rejected('redeclared', *((source + m, line, again % (name, line - 1)) for source, line, name in (
+            (two + '(bool, int64) p(int64 n);\n', 2, 'p'), (two + 'int64 p(int64 n);\n', 2, 'p'),
+            (two + '(int64, int64) p(int64 n) { return (n, n); }\n', 2, 'p'),
+            ('(int64, bool) p(int64 n) { return (n, true); }\n(bool, int64) p(int64 n);\n', 2, 'p'),
+            # An element is compared as it is spelled.
+            (alias + two + '(id_t, bool) p(int64 n);\n', 3, 'p'),
+            (struct + '(w_t, bool) p(int64 n);\n(v_t, bool) p(int64 n);\n', 4, 'p'),
+            ('int64 f(int64 n);\nbool f(int64 n) { return true; }\n', 2, 'f'),
+            ('bool f(int64 n) { return true; }\nint64 f(int64 n);\n', 2, 'f'),
+            ('void f(int64 n) { }\nvoid f(const int64 n) { }\n', 2, 'f'),
+            ('void f(const int64& n) { }\nvoid f(int64 const& n) { }\n', 2, 'f'))))
+
+    def test_method_argument_types(self):
+        m = '\nvoid main() {}\n'
+        s = ('struct s_t { void text(std::string s) { } void cref(const std::string& s) { } void num(int64 n) { } '
+             'void flag(bool b) { } void real(float64 f) { } void ch(char c) { } void ref(int64& n) { } '
+             'void two(int64 a) { } void two(std::string a) { } };\nstruct d_t : s_t { };\n')
+        use = lambda kind, body: s + 'void g() { ' + kind + ' s; ' + body + ' }\n' + m
+        text = 'std::string v = "a"; '
+        self.accepted(*(use(kind, body) for kind in ('s_t', 'd_t') for body in (
+            's.text(0);', 's.num(1.5);', 'float64 v = 1.0; s.num(v);', 's.num(true);', 'int64 v = 1; s.flag(v);',
+            'int64 v = 1; s.real(v);', text + 's.text(v);', 's.flag("a");', 'int64 v = 1; s.two(v);',
+            'int64 v = 1; { std::string v = "a"; s.text(v); }', 'int64 v[2]; s.text("a");')))
+        # Nothing checks an argument in discarded code or a template nothing calls.
+        self.accepted(s + 'void g() { if constexpr (false) { s_t s; s.text(1); } }\n' + m,
+                      s + 'void g() { if constexpr (false) { d_t s; s.text(1); } }\n' + m,
+                      s + 'void g() { if constexpr (false) { d_t s; s.text(); } }\n' + m,
+                      s + 'void g() { auto f = [](auto x) { s_t s; s.text(1); }; }\n' + m,
+                      s + 'template<typename T> void h(T x) { s_t s; s.text(1); }\n' + m,
+                      s + 'template<typename T> struct box_t { T t; void m() { s_t s; s.text(1); } };\n' + m)
+        cases = [('text', '', value, what, 'std::string') for value, what in (
+            ('1', 'a number'), ('1.5', 'a number'), ('true', '`bool`'), ('false', '`bool`'), ("'a'", '`char`'))]
+        cases += [('text', f'{kind} v = {value}; ', 'v', f'`{kind}`', 'std::string') for kind, value in (
+            ('int64', '1'), ('bool', 'true'), ('float64', '1.0'), ('char', "'a'"))]
+        cases += [('cref', '', '1', 'a number', 'std::string'), ('cref', 'int64 v = 1; ', 'v', '`int64`', 'std::string'),
+                  ('num', '', '"a"', 'a string literal', 'int64'), ('ch', '', '"a"', 'a string literal', 'char')]
+        cases += [(method, text, 'v', '`std::string`', want) for method, want in (
+            ('num', 'int64'), ('flag', 'bool'), ('real', 'float64'), ('ch', 'char'), ('ref', 'int64'))]
+        self.rejected('member', *(
+            (use(kind, f'{before}s.{method}({value});'), 3,
+             f'{kind}.{method}() arg 1: cannot pass {what} where `{want}` is expected (declared at <stdin>:1)')
+            for kind in ('s_t', 'd_t') for method, before, value, what, want in cases))
+
+    def test_discarded_member_checks(self):
+        # Discarded code is still checked for missing members, code nothing instantiates is not.
+        m = '\nvoid main() {}\n'
+        s = 'struct s_t { int32 v; void text(std::string s) { } };\nstruct e_t : s_t { };\n'
+        two = 'struct l_t { int32 v; };\nstruct r_t { int32 v; };\nstruct d_t : l_t, r_t { };\n'
+        dead = lambda body: 'void g() { if constexpr (false) { ' + body + ' } }\n' + m
+        unused = lambda body: 'template<typename T> void h(T x) { ' + body + ' }\n' + m
+        missing = (('s_t s; s.nope = 1;', 'no field `nope` on type `s_t`'), ('e_t s; s.nope();', 'no method `nope()` on type `e_t`'),
+                   ('s_t s; s.nope();', 'no method `nope()` on type `s_t`'))
+        self.accepted(s + dead('s_t s; s.v();'), s + dead('s_t s; s.text();'), two + dead('d_t d; int32 n = d.v;'),
+                      s + unused('s_t s; s.v();'), s + unused('e_t s; s.text();'), two + unused('d_t d; int32 n = d.v;'),
+                      *(s + unused(body) for body, _ in missing))
+        self.rejected('member', *((s + dead(body), 3, message) for body, message in missing),
+                      (s + unused('e_t s; s.nope();') + 'void g() { h(1); }\n', 3, missing[1][1]))
+
+    def test_field_and_method_of_one_name(self):
+        m = '\nvoid main() {}\n'
+        d = ('struct a_t { int32 size; };\nstruct b_t { int32 size() { return 1; } };\nstruct d_t : a_t, b_t { };\n'
+             'void use(int32 n) { }\nvoid by_ref(int32& n) { }\nvoid by_cref(const int32& n) { }\n')
+        use = lambda body: d + 'void g(bool b, std::vector<int32>& v) { d_t d; ' + body + ' }\n' + m
+        self.accepted(*map(use, (
+            'd.size = 1;', 'd.size();', 'int32* p = &d.size;', 'int32& r = d.size;', 'auto& r = d.size;', 'by_ref(d.size);',
+            'by_cref(d.size);', 'int64 n = sizeof(d.size);', 'int32 n = d.a_t::size;',
+            'if constexpr (false) { int32 n = d.size; }')), d + 'int32& g(d_t& d) { return d.size; }\n' + m)
+        message = '`d.size` is ambiguous - `size` is declared by both `b_t` and `a_t`'
+        self.rejected('member', *((use(body), 7, message) for body in (
+            'int32 n = d.size;', 'use(d.size);', 'int32 n = d.size + 1;', 'd.size += 1;', 'd.size++;', 'if (d.size) { }',
+            'if (d.size > 1) { }', 'auto n = d.size;', 'int32 n = 0; n = d.size;', 'int32 n = -d.size;', 'int32 n = (d.size);',
+            'int32 n = b ? d.size : 1;', 'int32 n = v[d.size];')),
+            (d + 'int32 g() { d_t d; return d.size; }\n' + m, 7, message))
+
+    def test_auto_hides_a_typed_local(self):
+        m = '\nvoid main() {}\n'
+        s = 'struct s_t { void text(std::string s) { } void num(int64 n) { } };\n'
+        use = lambda body: s + 'void g(int32 k) { s_t s; ' + body + ' }\n' + m
+        text = 'std::string v = "a"; '
+        self.accepted(*map(use, (
+            text + '{ auto v = 1; s.num(v); }', text + '{ const auto v = 1; s.num(v); }',
+            text + 'int64 n = 1; { auto& v = n; s.num(v); }', text + 'auto f = [&]() { auto v = 1; s.num(v); }; f();',
+            text + 'switch (k) { case 1: { auto v = 1; s.num(v); break; } default: break; }',
+            'int64 v = 1; { auto v = std::string("a"); s.text(v); }')))
+        self.rejected('member', (use(text + 's.num(v); { auto v = 1; s.num(v); }'), 2, 's_t.num() arg 1: cannot pass '
+                                 '`std::string` where `int64` is expected (declared at <stdin>:1)'),
+                      ('struct b_t { void text(int64 n) { } };\nstruct d_t : b_t { void text(std::string s) { } };\n'
+                       'void g() { d_t d; d.text(1); }\n' + m, 3,
+                       'd_t.text() arg 1: cannot pass a number where `std::string` is expected (declared at <stdin>:2)'))
+
+    def test_ambiguous_field_bound_to_a_reference(self):
+        m = '\nvoid main() {}\n'
+        d = 'struct a_t { int32 size; };\nstruct b_t { int32 size() { return 1; } };\nstruct d_t : a_t, b_t { };\n'
+        g = lambda body: 'void g() { d_t d; ' + body + ' }\n' + m
+        use, cref = 'void use(int32 n) { }\n', 'void use(const int32& n) { }'
+        k = 'struct k_t { int32 v; %s };\n'
+        self.accepted(*(d + source for source in (
+            k % 'k_t(const int32& n) { v = 1; }' + g('k_t k = d.size;'),
+            k % 'bool operator==(const int32& n) { return true; }' + g('k_t k; if (k == d.size) { }'),
+            use + g('auto use = [](const int32& n) { }; use(d.size);'), g('std::map<int32, int32> m; m[d.size] = 1;'),
+            use + 'struct o_t { ' + cref + ' void g() { d_t d; use(d.size); } };\n' + m,
+            use + 'namespace n { ' + cref + ' void g() { d_t d; use(d.size); } }\n' + m,
+            'using ref_t = int32&;\n' + g('ref_t r = d.size;'),
+            'using ref_t = int32&;\nref_t g(d_t& d) { return d.size; }\n' + m)))
+        message = '`d.size` is ambiguous - `size` is declared by both `b_t` and `a_t`'
+        self.rejected('member', *((source + g('int32 n = d.size;'), 4, message) for source in (
+            d.replace('int32 size()', 'static int32 size()'),
+            d.replace('struct d_t : a_t, b_t', 'class d_t : public a_t, private b_t'))))
+
+    def test_host_type_names(self):
+        m = '\nvoid main() {}\n'
+        self.accepted(*(source + m for source in (
+            'namespace n { struct button_t { int32 x; }; }\n', 'struct button_t;\n', 'void g() { int32 button_t = 1; }\n',
+            'struct my_button_t { int32 x; };\n', 'namespace n { using button_t = int32; }\n')))
+        self.rejected('redeclared', *((f'struct {name} {{ int32 x; }};\n' + m, 1,
+                                       f"redefinition of struct/class '{name}' - a host type has this name")
+                                      for name in ('button_t', 'proc_t', 'color', 'vec2', 'mutex', 'ui_align')),
+                      ('enum button_t { first_one };\n' + m, 1,
+                       "redefinition of struct/class 'button_t' - a host type has this name"),
+                      ('using button_t = int32;\n' + m, 1, '`button_t` is already declared as a host type, so it cannot '
+                                                           'also be declared as a type alias here'))
+        for mode in MODES:
+            # For a type a newer host no longer has.
+            self.cli('--json', *mode, '--allow', 'button_t', '-', stdin='struct button_t { int32 x; };\n' + m)
+
+    def test_lambda_without_its_return(self):
+        m = '\nvoid main() {}\n'
+        g = lambda body: 'struct w_t { int64 v; };\nvoid log(int32 x) { }\nvoid g() { ' + body + ' }\n' + m
+        partial = '{ if (x > 0) { return 1; } }'
+        self.accepted(*map(g, (
+            'auto f = [](int32 x) { x++; }; f(1);', 'auto f = [](int32 x) -> void { x++; }; f(1);',
+            'auto f = [](auto x) -> int32 ' + partial + ';', 'auto f = [](int32 x) -> int32 { throw "a"; }; f(1);',
+            'auto f = [](int32 x) -> int32 { while (true) { } }; f(1);',
+            'auto f = [](int32 x) -> int32 { if (x > 0) { return 1; } return 2; }; f(1);',
+            'auto f = [](int32 x) { if (x > 0) { return log(x); } }; f(1);',
+            'if constexpr (false) { auto f = [](int32 y) -> int32 { y++; }; }',
+            'auto f = [](auto x) { auto h = [](int32 y) -> int32 { y++; }; };')),
+            'template<typename T> void h(T x) { auto f = [](int32 y) -> int32 { y++; }; }\n' + m,
+            'template<typename T> struct box_t { T t; void m() { auto f = [](int32 y) -> int32 { y++; }; } };\n' + m)
+        message = 'control reaches the end of this lambda without a `return`, and it returns a value'
+        self.rejected('return', *((g(body), 3, message) for body in (
+            'auto f = [](int32 x) -> int32 ' + partial + '; f(1);', 'auto f = [](int32 x) -> int32 ' + partial + ';',
+            'auto f = [](int32 x) ' + partial + '; f(1);', 'auto f = [](int32 x) -> int32 { }; f(1);',
+            'auto f = [](int32 x) { if (x > 0) { return x; } }; f(1);', 'auto f = [](auto x) -> int32 ' + partial + '; f(1);',
+            'auto f = [](int32 x) -> int32 { auto h = [](int32 y) -> int32 { y++; }; return h(x); }; f(1);',
+            'int32 n = [](int32 x) -> int32 { x++; }(1);', 'auto f = [](int32 x) -> w_t { x++; }; f(1);')),
+            ('auto f = [](int32 x) -> int32 { x++; };\n' + m, 1, message),
+            ('void main() { auto f = [](int32 x) -> int32 ' + partial + '; f(1); }\n', 1, message))
+
+    def test_uncalled_generic_lambdas_share_one_scan(self):
+        self.same_scans(*('void g() {\n' + ''.join(
+            f'    auto f{i} = [](auto x) -> int32 {{ if (x > 0) {{ return 1; }} {"" if i < partial else "return 2;"} }};\n'
+            for i in range(60)) + '}\n' for partial in (1, 60)))
 
     def test_inherited_calls_share_one_scan(self):
         # One search of the whole text per call made a large file quadratic.

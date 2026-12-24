@@ -1,0 +1,294 @@
+use super::constants::run_time_name;
+use super::{kinds, named, typed, CONSTANT};
+use crate::model::library::LibraryName;
+use crate::model::problem::Parts;
+use crate::model::program::{Decl, DeclKind, Flags, Found, ScopeKind};
+use crate::model::syntax::{ExprId, ExprKind, List, Literal};
+use crate::model::tokens::TokenKind;
+use crate::model::typer::Typer;
+use crate::model::types::{Number, Owner, QTy, TyKind};
+use crate::model::words::{Op, Symbol};
+
+kinds! {
+    NOT_LITERAL CONSTANT, "the format of `std::format` must be a string literal, not {type}";
+    CHOICE CONSTANT, "the format of `std::format` must be one string literal, not a choice between two";
+    LATE CONSTANT, "the format of `std::format` must be known at compile time, but `{name}` is known only at run time";
+    NO_TEXT CONSTANT, "`std::format` cannot print {type}: there is no `to_string` for it";
+    TOO_FEW CONSTANT, "this format needs {number} values, but only {number2} are given";
+    MALFORMED CONSTANT, "this format has an open or wrong brace";
+    BAD_SPEC CONSTANT, "this format has a specifier that does not fit {type}";
+}
+
+const TYPES: &str = "aAbBcdeEfFgGopsxX?";
+
+#[derive(Debug, Default, PartialEq)]
+struct Field {
+    index: usize,
+    letter: Option<char>,
+    plus: bool,
+    zero: bool,
+    precision: bool,
+    mark: bool,
+    inside: bool,
+    size: bool,
+    spec: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Read {
+    Fields(Vec<Field>),
+    Malformed,
+}
+
+pub(super) fn call(typer: &mut Typer, name: LibraryName, args: List) {
+    let LibraryName::Function(k) = name else { return };
+    if typer.library.function_name(k) != "std::format" {
+        return;
+    }
+    let args: Vec<ExprId> = typer.program.list(args).collect();
+    let Some((&first, values)) = args.split_first() else { return };
+    let at = typer.start(first);
+    if let ExprKind::Conditional { test, .. } = typer.program.expr_kind(first) {
+        if let Some(name) = run_time_name(typer, test) {
+            typer.refuse(at, &LATE, named(name));
+        } else {
+            typer.refuse(at, &CHOICE, Parts::default());
+        }
+        return;
+    }
+    let ExprKind::Literal(Literal::Text { wide: false, .. }) = typer.program.expr_kind(first) else {
+        let ty = typer.quiet(first).ty;
+        if (is_no_format(typer, ty) || is_text_variable(typer, first))
+            && !typer.reported_in(at, typer.program.expr_span(first).end)
+        {
+            typer.refuse(at, &NOT_LITERAL, typed(ty.without_const(), Symbol::NONE));
+        }
+        return;
+    };
+    if values.iter().any(|&value| matches!(typer.program.expr_kind(value), ExprKind::Expand(_) | ExprKind::Opaque)) {
+        return;
+    }
+    let Some(text) = literal(typer, first) else { return };
+    let fields = match read(&text) {
+        Read::Fields(fields) => fields,
+        Read::Malformed => return typer.refuse(at, &MALFORMED, Parts::default()),
+    };
+    let needed = fields.iter().map(|field| field.index + 1).max().unwrap_or(0);
+    if needed > values.len() {
+        let parts = Parts { numbers: [needed as i64, values.len() as i64], ..Parts::default() };
+        return typer.refuse(at, &TOO_FEW, parts);
+    }
+    for field in fields {
+        let ty = typer.quiet(values[field.index]).ty;
+        if typer.is_open(ty) {
+            continue;
+        }
+        if !field.size && !has_text(typer, ty, field.spec) {
+            return typer.refuse(at, &NO_TEXT, typed(ty.without_const(), Symbol::NONE));
+        }
+        if !fits(typer, ty, &field) {
+            return typer.refuse(at, &BAD_SPEC, typed(ty.without_const(), Symbol::NONE));
+        }
+    }
+}
+
+fn is_text_variable(typer: &mut Typer, expr: ExprId) -> bool {
+    let ExprKind::Name { .. } = typer.program.expr_kind(expr) else { return false };
+    let Found::Decl(id) = typer.program.found(expr, &typer.library) else { return false };
+    let decl = *typer.program.decl(id);
+    let ty = typer.declared(id);
+    decl.kind == DeclKind::Variable
+        && !decl.flags.has(Flags::CONSTEXPR)
+        && matches!(typer.types.kind(ty.id), TyKind::Pointer(to) if to.id == QTy::number(Number::Char).id)
+}
+
+fn is_no_format(typer: &Typer, ty: QTy) -> bool {
+    match typer.types.kind(ty.id) {
+        TyKind::Number(_) => true,
+        TyKind::Class(Owner::Library(k), _) => {
+            matches!(typer.library.type_name(k), "std::string" | "std::string_view")
+        }
+        _ => false,
+    }
+}
+
+/// The library prints an object through any `to_string` that takes it.
+fn has_text(typer: &Typer, ty: QTy, spec: bool) -> bool {
+    let own = |decl: &Decl| {
+        let is_method = typer.program.scope_of(decl.scope).kind == ScopeKind::Class && !decl.flags.has(Flags::FRIEND);
+        typer.program.tokens.names.text(decl.name) == "to_string" && !is_method
+    };
+    let needs_own = match typer.types.kind(ty.id) {
+        TyKind::Pointer(to) => {
+            matches!(typer.types.kind(to.id), TyKind::Number(number) if !matches!(number, Number::Char | Number::Wchar))
+        }
+        TyKind::Enum(owner) => typer.is_scoped(owner) == Some(true),
+        TyKind::Class(Owner::Library(k), _) => typer.library.type_name(k) == "std::vector",
+        _ => false,
+    };
+    if needs_own {
+        return spec || !typer.is_whole() || typer.program.decls.iter().any(own);
+    }
+    let Some(class) = typer.plain_class(ty).filter(|&class| typer.is_plain_class(class)) else { return true };
+    let converts = |kind| matches!(kind, DeclKind::Conversion | DeclKind::Unsure | DeclKind::Using);
+    let names = &typer.program.tokens.names;
+    !typer.program.bases_of(class).is_empty()
+        || typer.members_of(class).iter().any(|&id| converts(typer.program.decl(id).kind))
+        || !typer.is_whole()
+        || typer.program.decls.iter().any(|decl| {
+            own(decl)
+                || matches!(names.text(decl.name), "formatter" | "format")
+                || matches!(decl.kind, DeclKind::Operator(Op::ShiftLeft))
+        })
+}
+
+fn literal(typer: &Typer, expr: ExprId) -> Option<String> {
+    let span = typer.program.expr_span(expr);
+    let tokens = &typer.program.tokens;
+    let mut k = tokens.at_offset(span.start);
+    let mut text = String::new();
+    while tokens.get(k).at < span.end {
+        if tokens.get(k).kind != TokenKind::Text {
+            return None;
+        }
+        let inner = typer.text_of(k).strip_prefix('"')?.strip_suffix('"')?;
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                text.push(c);
+            } else if matches!(chars.next()?, 'x' | '0'..='7') {
+                return None;
+            } else {
+                text.push('.');
+            }
+        }
+        k += 1;
+    }
+    Some(text)
+}
+
+fn read(text: &str) -> Read {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut fields, mut k, mut next) = (Vec::new(), 0, 0);
+    let mut numbered = false;
+    while k < chars.len() {
+        let c = chars[k];
+        k += 1;
+        if !matches!(c, '{' | '}') {
+            continue;
+        }
+        if chars.get(k) == Some(&c) {
+            k += 1;
+            continue;
+        }
+        if c == '}' {
+            return Read::Malformed;
+        }
+        let Some(index) = index(&chars, &mut k, &mut next, &mut numbered) else { return Read::Malformed };
+        let mut field = Field { index, ..Field::default() };
+        if chars.get(k) == Some(&':') {
+            k += 1;
+            field.spec = true;
+            if matches!(chars.get(k + 1), Some('<' | '>' | '^')) && chars.get(k) != Some(&'{') {
+                k += 2;
+            } else if matches!(chars.get(k), Some('<' | '>' | '^')) {
+                k += 1;
+            } else {
+                field.plus = chars.get(k) == Some(&'+');
+                field.zero = chars.get(k + usize::from(field.plus)) == Some(&'0');
+            }
+            field.zero |= chars.get(k) == Some(&'0');
+            field.mark = matches!(chars.get(k), Some('-' | '#'));
+            while let Some(&c) = chars.get(k).filter(|&&c| c != '}') {
+                k += 1;
+                if c == '{' {
+                    let Some(inner) = self::index(&chars, &mut k, &mut next, &mut numbered) else {
+                        return Read::Malformed;
+                    };
+                    if chars.get(k) != Some(&'}') {
+                        return Read::Malformed;
+                    }
+                    k += 1;
+                    fields.push(Field { index: inner, size: true, spec: true, ..Field::default() });
+                } else if c == '.' {
+                    field.precision = true;
+                } else if c.is_ascii_alphabetic() && c != 'L' || c == '?' {
+                    let last = chars.get(k) == Some(&'}');
+                    field.letter = last.then_some(if TYPES.contains(c) { c } else { '!' });
+                    field.inside |= !last;
+                }
+            }
+        }
+        if chars.get(k) != Some(&'}') {
+            return Read::Malformed;
+        }
+        k += 1;
+        fields.push(field);
+    }
+    if numbered && next > 0 {
+        return Read::Malformed;
+    }
+    Read::Fields(fields)
+}
+
+fn index(chars: &[char], k: &mut usize, next: &mut usize, numbered: &mut bool) -> Option<usize> {
+    let start = *k;
+    while chars.get(*k).is_some_and(char::is_ascii_digit) {
+        *k += 1;
+    }
+    if start == *k {
+        *next += 1;
+        return matches!(chars.get(*k), Some(':' | '}')).then_some(*next - 1);
+    }
+    *numbered = true;
+    chars[start..*k].iter().collect::<String>().parse().ok()
+}
+
+/// False only for pairs the compiler refuses.
+fn fits(typer: &Typer, ty: QTy, field: &Field) -> bool {
+    let is = |letters: &str| field.letter.is_some_and(|letter| letters.contains(letter));
+    match typer.types.kind(ty.id) {
+        TyKind::Number(Number::Float32 | Number::Float64) => !is("!dxcsbp"),
+        TyKind::Number(Number::Bool) => !is("!fc"),
+        TyKind::Number(Number::Char) => !is("fs") && !field.precision,
+        TyKind::Number(Number::Wchar) => true,
+        TyKind::Number(_) => !is("!fspega?") && !field.precision && !field.inside,
+        TyKind::Class(Owner::Library(k), _) if typer.library.type_name(k) == "std::string" => {
+            !is("dxfce?") && !field.plus && !field.zero && !field.mark && !field.size
+        }
+        TyKind::Class(Owner::Library(k), _) if typer.library.type_name(k) == "std::string_view" => !is("dx"),
+        TyKind::Array(element, _) if element.id == QTy::number(Number::Char).id => {
+            !is("dfx") && !field.size && !field.zero
+        }
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_are_read_like_the_library_does() {
+        let shown = |text: &str| match read(text) {
+            Read::Malformed => "malformed".to_string(),
+            Read::Fields(fields) => {
+                let one = |field: Field| {
+                    let marks = [(field.plus, '+'), (field.zero, '0'), (field.precision, '.'), (field.size, '#')];
+                    let marks = marks.iter().filter(|(set, _)| *set).map(|(_, mark)| *mark);
+                    format!("{}{}", field.index, marks.chain(field.letter).collect::<String>())
+                };
+                fields.into_iter().map(one).collect::<Vec<_>>().join(" ")
+            }
+        };
+        assert_eq!(shown("a={} {{}} b={}"), "0 1");
+        assert_eq!(shown("{:{}}"), "1# 0");
+        assert_eq!(shown("{:.{}f} {:>8} {:02} {:X}"), "1# 0.f 2 30 4X");
+        assert_eq!(shown("{1} {0:.2f}"), "1 0.f");
+        assert_eq!(shown("{:x<8} {:<05} {:10} {:+05} {:+}"), "0 10 2 3+0 4+");
+        assert_eq!(shown("{:q}"), "0!");
+        for wrong in ["{0} {}", "{", "}", "{x}", "{:", "a } b", "{:{"] {
+            assert_eq!(read(wrong), Read::Malformed, "{wrong}");
+        }
+    }
+}

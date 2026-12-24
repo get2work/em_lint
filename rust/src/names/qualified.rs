@@ -1,0 +1,437 @@
+use super::listed::{listed, TAKEN};
+use super::roles::declares;
+use super::text::last_word;
+use super::undeclared::{any_enum_names, in_generic_lambda};
+use super::unknown::Unknown;
+use crate::api::function;
+use crate::base::patterns::{Words, NUMERIC};
+use crate::base::tokens::{Block, TokenIndex, WordClass};
+use crate::base::{Finding, HashMap, HashSet, State, Unit};
+use crate::flow::{dead_code, matching_bracket, word_index};
+use crate::model::words::{Op, Symbol};
+
+const CASTS: [Symbol; 4] = [Symbol::STATIC_CAST, Symbol::REINTERPRET_CAST, Symbol::CONST_CAST, Symbol::DYNAMIC_CAST];
+
+/// Accepted by the compiler, but in no list.
+static UNLISTED: Words = Words::new("make_format_args terminate_handler");
+/// Accepted behind `using X =` and `new` only.
+static HIDDEN: Words = Words::new("mutex regex lock_guard less greater");
+/// Names behind `std::` that the compiler refuses; the list of its real names has gaps.
+static REFUSED: Words = Words::new(include_str!("refused.txt"));
+
+pub(super) fn is_std_name(name: &str) -> bool {
+    listed().has("std", name) || UNLISTED.contains(name) || HIDDEN.contains(name)
+}
+
+fn is_host_function(name: &str) -> bool {
+    listed().has("", name) && !listed().is_type(name) && !listed().is_space(name) && function(name).is_some()
+}
+
+fn is_refused(name: &str) -> bool {
+    listed().is_refused(name) || name.strip_prefix("std::").is_some_and(|name| REFUSED.contains(name))
+}
+
+pub fn rule_qualified_name(unit: &Unit, state: &State) -> Vec<Finding> {
+    let unknown = Unknown::new(unit, state);
+    if !unknown.is_ready() {
+        return Vec::new();
+    }
+    let own_spaces = own_spaces(unknown.tokens);
+    let mut names = Names {
+        unknown,
+        own_spaces,
+        enumerators: any_enum_names(&unit.text).collect(),
+        plain_classes: HashMap::default(),
+    };
+    for i in 0..names.unknown.tokens.len() {
+        names.read(i);
+    }
+    names.unknown.findings()
+}
+
+fn own_spaces(tokens: &TokenIndex) -> HashSet<Symbol> {
+    let mut out = HashSet::default();
+    for i in (0..tokens.len()).filter(|&i| tokens.is_word(i, Symbol::NAMESPACE)) {
+        if tokens.is_word(i.wrapping_sub(1), Symbol::USING) {
+            continue;
+        }
+        let mut k = i + 1;
+        while let Some(name) = tokens.name(k) {
+            out.insert(name);
+            k += if tokens.is(k + 1, Op::Scope) { 2 } else { break };
+        }
+    }
+    out
+}
+
+struct Names<'u> {
+    unknown: Unknown<'u>,
+    own_spaces: HashSet<Symbol>,
+    enumerators: HashSet<&'u str>,
+    plain_classes: HashMap<Symbol, bool>,
+}
+
+impl Names<'_> {
+    fn is_result(&self, i: usize) -> bool {
+        let tokens = self.unknown.tokens;
+        let next = self.chain_end(i) + 1;
+        let has_body = tokens.is(next, Op::OpenBrace) && tokens.block(next) == Some(Block::Function);
+        tokens.is(i.wrapping_sub(1), Op::Arrow)
+            && tokens.is(i.wrapping_sub(2), Op::CloseParen)
+            && matches!(tokens.context(i), Block::File | Block::Namespace | Block::Type)
+            && (has_body || tokens.is(next, Op::Semicolon))
+            && !dead_code(self.unknown.unit, self.unknown.state).in_class_template(tokens.at(i))
+            && !self.is_word(tokens.head(i), Symbol::TEMPLATE)
+    }
+
+    fn is_word(&self, i: usize, word: Symbol) -> bool {
+        self.unknown.tokens.is_word(i, word)
+    }
+
+    fn read(&mut self, i: usize) {
+        self.read_global_type(i);
+        self.read_own_member(i);
+        let (tokens, facts) = (self.unknown.tokens, self.unknown.facts);
+        let before = tokens.op(i.wrapping_sub(1));
+        let (Some(root), Some(member), false) = (
+            tokens.name(i).filter(|_| tokens.is(i + 1, Op::Scope)),
+            tokens.word(i + 2),
+            matches!(before, Some(Op::Scope | Op::Dot | Op::Arrow)) && !self.is_result(i),
+        ) else {
+            return;
+        };
+        if self.is_unread(i) {
+            return;
+        }
+        let (space, name) = (self.unknown.text(root), self.unknown.text(member));
+        let is_space = self.own_spaces.contains(&root);
+        let is_own = is_space || facts.is_type(root);
+        if !is_own && !self.unknown.is_type(root) && !self.unknown.listed.has("", space) {
+            self.read_unknown_root(i, space);
+        } else if !is_own && is_host_function(space) && tokens.is(i + 3, Op::OpenParen) && self.is_live(i) {
+            if self.is_only_used(root, |_, after| after.starts_with(['(', ':'])) {
+                self.unknown.tell(i, format!("undefined function `{space}::{name}`"), true, None);
+            }
+        } else if space == "std" && !is_own {
+            self.read_std(i, name);
+        } else if !is_own && self.unknown.listed.is_complete(space) {
+            self.read_listed(i, space, i + 2);
+        } else if let Some(names) = facts.enums.get(&root).filter(|_| !is_space) {
+            if !names.contains(&member) && !self.unknown.is_added(name) && self.is_read(i, i + 2, true) {
+                self.tell(i, space, i + 2, true, None);
+            }
+        } else if is_space && !facts.is_type(root) && !tokens.is(i + 3, Op::Scope) {
+            let known = self.unknown.listed.has(space, name)
+                || facts.is_type(member)
+                || facts.is_value(member)
+                || facts.is_space(member)
+                || facts.returns.contains_key(&member)
+                || self.unknown.state.known.contains(name)
+                || self.enumerators.contains(name)
+                || self.unknown.is_added(name)
+                || tokens.symbol_has_class(member, WordClass::KEYWORD);
+            if !known && self.is_read(i, i + 2, false) {
+                self.tell(i, space, i + 2, true, None);
+            }
+        }
+    }
+
+    fn is_unread(&self, i: usize) -> bool {
+        let tokens = self.unknown.tokens;
+        let head = tokens.head(i);
+        let in_header = self.is_word(head, Symbol::TEMPLATE)
+            && !(tokens.is(i.wrapping_sub(1), Op::Assign) && self.is_word(i.wrapping_sub(3), Symbol::TYPENAME));
+        let outer = tokens.parent(i).filter(|&up| tokens.is(up, Op::OpenParen));
+        let is_word =
+            |i: Option<usize>, words: &[Symbol]| i.is_some_and(|i| words.iter().any(|&word| self.is_word(i, word)));
+        in_header
+            || is_word(Some(head), &[Symbol::TYPEDEF, Symbol::DELEGATE])
+            || is_word(outer.map(|up| tokens.head(up)), &[Symbol::DELEGATE])
+            || is_word(outer.map(|up| up.wrapping_sub(1)), &[Symbol::NOEXCEPT])
+            || self.is_word(i.wrapping_sub(1), Symbol::FRIEND)
+    }
+
+    fn is_in_class_template(&self, i: usize) -> bool {
+        self.unknown.tokens.context(i) == Block::Type
+            && dead_code(self.unknown.unit, self.unknown.state).is_generic(self.unknown.tokens.at(i))
+    }
+
+    fn chain_end(&self, mut i: usize) -> usize {
+        while self.unknown.tokens.is(i + 1, Op::Scope) && self.unknown.tokens.word(i + 2).is_some() {
+            i += 2;
+        }
+        i
+    }
+
+    /// The compiler looks up neither the types of a scope nor enumerators in code it does not instantiate.
+    fn is_read(&self, i: usize, member: usize, is_enum: bool) -> bool {
+        let tokens = self.unknown.tokens;
+        if !self.unknown.is_unused(i) && !self.is_in_class_template(i) {
+            return true;
+        }
+        let next = member + 1;
+        let is_type = tokens.is_name(next)
+            || [Op::Less, Op::Greater, Op::Star, Op::Amp, Op::And, Op::Scope, Op::OpenBrace]
+                .iter()
+                .any(|&op| tokens.is(next, op))
+            || self.is_word(i.wrapping_sub(1), Symbol::NEW);
+        !is_enum && !is_type
+    }
+
+    fn read_unknown_root(&mut self, i: usize, space: &str) {
+        let tokens = self.unknown.tokens;
+        let before = i.wrapping_sub(1);
+        let end = self.chain_end(i);
+        let is_alias = tokens.is(before, Op::Assign) && self.is_word(i.wrapping_sub(3), Symbol::USING);
+        let is_default = tokens.is(before, Op::Assign)
+            && self.is_word(i.wrapping_sub(3), Symbol::TYPENAME)
+            && self.is_word(tokens.head(i), Symbol::TEMPLATE);
+        let is_new = self.is_word(before, Symbol::NEW) && !self.unknown.is_unused(i);
+        let is_argument = tokens.is(before, Op::Less) || tokens.is(end + 1, Op::Greater);
+        let is_kept = is_argument && !CASTS.contains(&tokens.word(i.wrapping_sub(2)).unwrap_or(Symbol::NONE));
+        let in_specialisation = is_argument && self.is_word(tokens.head(i), Symbol::TEMPLATE);
+        if self.unknown.facts.is_open
+            || self.is_object_in_a_template(i, space)
+            || is_alias
+            || is_new
+            || self.is_word(before, Symbol::USING) && self.unknown.is_unused(i)
+            || in_specialisation && !is_default
+            || self.is_in_class_template(i)
+                && !(tokens.is_name(end + 1) && tokens.is(end + 2, Op::Semicolon))
+                && !self.is_parameter_of_a_body(i, end)
+            || is_kept && !is_default && self.unknown.is_unused(i)
+            || self.is_assigned_element(end)
+            || self.unknown.is_skipped(i) && !is_default
+        {
+            return;
+        }
+        self.unknown.tell(i, format!("unknown namespace or type `{space}`"), true, None);
+    }
+
+    /// `m::f(1)` with a parameter `m` compiles in an unused template.
+    fn is_object_in_a_template(&self, i: usize, name: &str) -> bool {
+        let (unit, at) = (self.unknown.unit, self.unknown.tokens.at(i));
+        self.unknown.is_unused(i)
+            && word_index(&unit.text).sites(name).any(|site| site < at && declares(unit, site, name.len()))
+    }
+
+    fn is_parameter_of_a_body(&self, i: usize, end: usize) -> bool {
+        let tokens = self.unknown.tokens;
+        let close = tokens.parent(i).filter(|&up| tokens.is(up, Op::OpenParen)).and_then(|up| tokens.partner(up));
+        [Op::OpenParen, Op::Comma].iter().any(|&op| tokens.is(i - 1, op))
+            && tokens.is_name(end + 1)
+            && [Op::Comma, Op::CloseParen].iter().any(|&op| tokens.is(end + 2, op))
+            && close.is_some_and(|close| tokens.is(close + 1, Op::OpenBrace))
+    }
+
+    fn is_named_nowhere(&self, name: Symbol) -> bool {
+        let (unknown, facts) = (&self.unknown, self.unknown.facts);
+        let text = unknown.text(name);
+        !facts.is_open
+            && !facts.is_type(name)
+            && !facts.is_value(name)
+            && !facts.is_space(name)
+            && !facts.returns.contains_key(&name)
+            && !unknown.is_foreign(text)
+            && !unknown.state.known.contains(text)
+            && !self.enumerators.contains(text)
+    }
+
+    fn is_live(&self, i: usize) -> bool {
+        matches!(self.unknown.tokens.context(i), Block::Function | Block::Lambda | Block::Control | Block::Block)
+            && !self.unknown.is_unused(i)
+            && !dead_code(self.unknown.unit, self.unknown.state).is_generic(self.unknown.tokens.at(i))
+            && !self.unknown.is_skipped(i)
+    }
+
+    fn read_global_type(&mut self, i: usize) {
+        let tokens = self.unknown.tokens;
+        let Some(name) = tokens.name(i).filter(|_| i > 1 && tokens.is(i - 1, Op::Scope)) else { return };
+        let is_global = tokens.op(i - 2).is_some_and(|op| matches!(op, Op::Semicolon | Op::OpenBrace | Op::CloseBrace));
+        let is_variable = tokens.is_name(i + 1) && (tokens.is(i + 2, Op::Semicolon) || tokens.is(i + 2, Op::Assign));
+        if is_global && is_variable && self.is_named_nowhere(name) && self.is_live(i) {
+            let what = format!("unknown type `::{}`", self.unknown.text(name));
+            self.unknown.tell(i, what, true, None);
+        }
+    }
+
+    fn read_own_member(&mut self, i: usize) {
+        let tokens = self.unknown.tokens;
+        let Some(root) = tokens.name(i) else { return };
+        let list = tokens.is(i + 1, Op::Less).then(|| tokens.angle(i + 1)).flatten();
+        let scope = list.unwrap_or(i) + 1;
+        if let (Some(close), true) = (list, tokens.is(scope, Op::OpenParen) && self.is_named_nowhere(root)) {
+            self.read_unknown_template(i, close);
+            return;
+        }
+        if !tokens.is(scope, Op::Scope)
+            || [Op::Scope, Op::Dot, Op::Arrow].iter().any(|&op| tokens.is(i.wrapping_sub(1), op))
+        {
+            return;
+        }
+        let space = self.unknown.text(root);
+        if list.is_some() && self.is_named_nowhere(root) && !self.unknown.listed.has("", space) {
+            if self.is_live(i) && self.is_only_used(root, |_, after| after.starts_with('<')) {
+                self.unknown.tell(i, format!("unknown namespace or type `{space}`"), true, None);
+            }
+            return;
+        }
+        let Some(member) = tokens.name(scope + 1).filter(|&member| member != root) else { return };
+        let is_call = tokens.is(scope + 2, Op::OpenParen);
+        let is_type = tokens.is_name(scope + 2)
+            && (tokens.is(scope + 3, Op::Semicolon) || tokens.is(scope + 3, Op::Assign))
+            || self.is_word(i.wrapping_sub(1), Symbol::NEW);
+        if !(is_type || list.is_some() && is_call)
+            || self.unknown.is_added(self.unknown.text(member))
+            || self.unknown.facts.is_open
+            || !self.is_live(i)
+            || !self.is_only_used(member, |before, _| before.ends_with("::"))
+        {
+            return;
+        }
+        let known = self.plain_classes.get(&root).copied();
+        let is_plain = known.unwrap_or_else(|| self.is_plain_class(root));
+        self.plain_classes.insert(root, is_plain);
+        if !is_plain {
+            return;
+        }
+        let kind = if is_type { "unknown type" } else { "undefined function" };
+        let what = format!("{kind} `{space}::{}`", self.unknown.text(member));
+        self.unknown.tell(i, what, true, None);
+    }
+
+    /// `nope<T>(1);` in a template: the call depends on nothing but its list.
+    fn read_unknown_template(&mut self, i: usize, close: usize) {
+        let tokens = self.unknown.tokens;
+        let end = tokens.partner(close + 1).unwrap_or(close + 1);
+        let in_class = dead_code(self.unknown.unit, self.unknown.state).in_class_template(tokens.at(i));
+        let is_plain = |k| {
+            tokens.is_number(k)
+                || tokens.is_literal(k)
+                || tokens.is(k, Op::Comma)
+                || !in_class && (tokens.is_name(k) || tokens.is_any_word(k, &[Symbol::TRUE, Symbol::FALSE]))
+        };
+        // Without arguments `nope<T>()` waits for `T`.
+        let is_open = end == close + 2 && (i + 2..close).any(|k| tokens.is_name(k));
+        // `nope<int32>(x)` waits, `nope<T>(x)` does not.
+        let is_number = |k: usize| tokens.word(k).is_some_and(|word| NUMERIC.contains(self.unknown.text(word)));
+        let is_other = |k: usize| tokens.is_name(k) && !is_number(k);
+        let depends = || {
+            let (from, to) = (tokens.end(close + 1), tokens.at(end));
+            self.unknown.dependence().has_dependent_argument(from, to)
+        };
+        let waits = || (i + 2..close).any(is_number) && ((i + 2..close).any(is_other) || depends());
+        let name = tokens.name(i).unwrap_or(Symbol::NONE);
+        if !is_open
+            && (close + 2..end).all(is_plain)
+            && matches!(tokens.context(i), Block::Function | Block::Lambda | Block::Control | Block::Block)
+            && !tokens.is_name(i - 1)
+            && ![Op::Scope, Op::Dot, Op::Arrow].iter().any(|&op| tokens.is(i - 1, op))
+            && self.unknown.is_unused(i)
+            && !in_generic_lambda(self.unknown.unit, tokens.at(i))
+            && !self.unknown.is_skipped(i)
+            && self.is_only_used(name, |_, after| after.starts_with('<'))
+            && !waits()
+        {
+            let what = format!("undefined function `{}`", self.unknown.text(name));
+            self.unknown.tell(i, what, true, None);
+        }
+    }
+
+    fn places(&self, name: Symbol) -> impl Iterator<Item = (&str, &str)> {
+        let (source, name) = (&self.unknown.unit.text, self.unknown.text(name));
+        let text = source.as_str();
+        word_index(source).sites(name).map(move |at| (text[..at].trim_end(), text[at + name.len()..].trim_start()))
+    }
+
+    fn is_only_used(&self, name: Symbol, is_use: impl Fn(&str, &str) -> bool) -> bool {
+        self.places(name).all(|(before, after)| is_use(before, after))
+    }
+
+    fn is_plain_class(&self, name: Symbol) -> bool {
+        let mut has_head = false;
+        self.places(name).all(|(before, after)| match last_word(before) {
+            "using" => false,
+            word @ ("struct" | "class") => {
+                has_head = true;
+                let after = if after.starts_with('<') {
+                    after.get(matching_bracket(after, 0, b'<', b'>', after.len()) + 1..).unwrap_or("").trim_start()
+                } else {
+                    after
+                };
+                last_word(before[..before.len() - word.len()].trim_end()) != "enum" && after.starts_with(['{', ';'])
+            }
+            _ => true,
+        }) && has_head
+    }
+
+    /// `foo::x[0] = 1;` is accepted.
+    fn is_assigned_element(&self, end: usize) -> bool {
+        let tokens = self.unknown.tokens;
+        let mut k = end + 1;
+        while let Some(close) = tokens.partner(k).filter(|_| tokens.is(k, Op::OpenBracket)) {
+            k = close + 1;
+        }
+        k > end + 1 && tokens.is(k, Op::Assign)
+    }
+
+    fn read_std(&mut self, i: usize, name: &str) {
+        let (tokens, listed) = (self.unknown.tokens, self.unknown.listed);
+        let nested = format!("std::{name}");
+        if listed.has("std", name) {
+            if listed.is_complete(&nested) && tokens.is(i + 3, Op::Scope) && tokens.word(i + 4).is_some() {
+                self.read_listed(i, &nested, i + 4);
+            }
+            return;
+        }
+        if UNLISTED.contains(name)
+            || self.unknown.is_added(name)
+            || self.is_hidden_alias(i, name)
+            || !self.is_read(i, i + 2, false)
+        {
+            return;
+        }
+        let refused = is_refused(&nested);
+        let near = listed.near("std", name).filter(|_| !refused);
+        self.tell(i, "std", i + 2, refused, near);
+    }
+
+    /// `using Q = std::color;` and `new std::mutex()` are accepted.
+    fn is_hidden_alias(&self, i: usize, name: &str) -> bool {
+        let before = i.wrapping_sub(1);
+        let is_alias = self.unknown.tokens.is(before, Op::Assign) && self.is_word(i.wrapping_sub(3), Symbol::USING)
+            || self.is_word(before, Symbol::NEW);
+        is_alias && (HIDDEN.contains(name) || self.unknown.listed.has("", name))
+    }
+
+    fn read_listed(&mut self, i: usize, space: &str, member: usize) {
+        let Some(name) = self.unknown.tokens.word(member).map(|word| self.unknown.text(word)) else { return };
+        let is_enum = self.unknown.listed.is_type(space);
+        if !self.unknown.listed.has(space, name)
+            && !self.unknown.is_added(name)
+            && !self.is_hidden_alias(i, name)
+            && self.is_read(i, member, is_enum)
+        {
+            let certain = !space.starts_with("std::") || is_refused(&format!("{space}::{name}"));
+            self.tell(i, space, member, certain, None);
+        }
+    }
+
+    fn tell(&mut self, i: usize, space: &str, member: usize, certain: bool, near: Option<&str>) {
+        if self.unknown.is_skipped(i) {
+            return;
+        }
+        let name = self.unknown.tokens.word(member).map_or("", |word| self.unknown.text(word));
+        let kind =
+            if self.unknown.tokens.is(member + 1, Op::OpenParen) { "undefined function" } else { "unknown name" };
+        let near = near.map_or(String::new(), |near| format!("; did you mean `{space}::{near}`?"));
+        let hint = if space == "std" && self.unknown.listed.has("", name) {
+            Some(format!("write `{name}` without `std::`"))
+        } else if self.unknown.listed.has("", space) || space.starts_with("std") {
+            Some(format!("not in the Perception API of {TAKEN}"))
+        } else {
+            None
+        };
+        self.unknown.tell(i, format!("{kind} `{space}::{name}`{near}"), certain, hint);
+    }
+}

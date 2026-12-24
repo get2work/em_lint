@@ -1,6 +1,33 @@
 # Changelog
 
-## 0.3.0 (Unreleased)
+## 0.4.0 (Unreleased)
+
+### Breaking changes
+
+- The linter is now a Rust program. `em_lint.py` only starts it and does not work on its own: build or install the program first (see the README). The earlier Python version is `reference/em_lint.py`.
+- Python code that imports `em_lint` for more than `main` has to load `reference/em_lint.py`.
+- A normal run reports more errors: wrong types, unknown names in a file with `main`, and the findings of the new rules. A script that passed 0.3.0 can now exit with 1.
+- `--rules inference` and `--rules overload` alone report less: `convert` and `call-type` now report wrong types in assignments and calls. Leave `--rules` out, or name these rules too.
+- In a file with `main`, a function or method that is called but has no body is an error, not a warning.
+- Run the linter on the entry file, the one with `main`. In a file without `main`, whatever the including file can change is a warning, not an error, also with `--deep`: unknown names, calls that fit no declaration, unknown base classes, and `#if` conditions and `#error` lines that depend on macros.
+
+### Added
+
+- A type model and eight rules: `convert`, `operand`, `const`, `access`, `class`, `constant`, `declaration` and `literal`. The linter now reports many more of the mistakes the Enma compiler refuses.
+- Checks run on several threads. A script of 142 files and 116,000 lines takes about 0.6 seconds; the Python version needs about 15.
+
+### Changes to existing rules
+
+- `undeclared` knows a function returning a tuple that does not start its line (`namespace n { (int64, bool) p(int64 k) {…} }`); its calls were undefined functions.
+- `redeclared` compares tuple return types element by element as they are spelled, and a prototype with its definition. `w_t const*` is `const w_t*`, and the `const` of a parameter itself (`w_t* const p`, `const int64 n`) no longer makes an overload.
+- `undeclared` and the other rules read `w_t const* f(int64 n);` and `w_t* const p` as declarations.
+- `member` reports a `std::string` passed where a class's own or inherited method takes a number, and the reverse, for literals and for variables of one certain type. The method must have exactly one signature.
+- `member` no longer reports wrong counts, arguments, called fields or ambiguous fields in a discarded `if constexpr` arm, nor anything in a template that surely nothing instantiates: the compiler accepts them. Missing members in a discarded arm outside a template are still reported.
+- `member` reports a read of `d.size` when one base has a field and another a method of that name. `d.size = 1`, `d.size()`, `&d.size` and binding it to a reference compile and are not reported.
+- `redeclared` reports a type or alias at file scope with the name of a host type (`struct button_t {…};`, `using color = int32;`). `--allow NAME` turns it off for one name.
+- `return` reports a lambda that returns a value but can end without a `return`, also inside `main`. Void lambdas, generic lambdas nothing calls, and uninstantiated or discarded code are not reported.
+
+## 0.3.0
 
 Changes since `70c02bc` (0.2.0). Language facts come from compile-only probes of the Enma compiler.
 

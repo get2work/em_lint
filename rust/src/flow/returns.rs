@@ -1,0 +1,262 @@
+use memchr::{memchr, memmem};
+
+use super::dead::dead_code;
+use super::lambda::{lambda_definitions, lambda_ranges};
+use super::offsets::{ident_end, matching_bracket, skip_space, word_here};
+use super::statement::Flow;
+use super::tables::{return_token, tables, Body, BracePairs};
+use super::words::word_index;
+use crate::base::opinion::{is_undeclared, Opinion};
+use crate::base::{
+    byte_at, closing_paren, has_entry_point, py_strip, word_sites, word_start, Finding, State, Text, Unit, BODY_TAIL,
+};
+use crate::members::{lambda_called, returns_value};
+
+fn return_values(text: &str, start: usize, end: usize) -> Vec<(usize, &str)> {
+    let bytes = &text.as_bytes()[..end];
+    let (mut out, mut at) = (Vec::new(), start);
+    while let Some(found) = bytes.get(at..).and_then(|rest| memmem::find(rest, b"return")).map(|i| at + i) {
+        let value = found + "return".len();
+        at = value;
+        if !word_here(text, found, "return") {
+            continue;
+        }
+        let Some(stop) = memchr(b';', &bytes[value..]).map(|i| value + i) else {
+            break;
+        };
+        out.push((found, py_strip(&text[value..stop])));
+        at = stop + 1;
+    }
+    out
+}
+
+fn is_qualified_name(name: &str) -> bool {
+    let mut parts = name.split("::");
+    parts.next().is_some_and(|first| ident_end(first, 0, first.len()) == Some(first.len()))
+        && parts.all(|part| !part.is_empty() && part.chars().all(crate::base::is_word_char))
+}
+
+// The compiler lets only a `main()` outside every namespace and type end without its `return`.
+fn entry_point(text: &str, head: usize, start: usize) -> bool {
+    let head_text = &text[..start];
+    let skip = |at: usize| skip_space(head_text, at, start);
+    if !head_text[head..].starts_with("main") {
+        return false;
+    }
+    let open = skip(head + "main".len());
+    if byte_at(head_text, open) != b'(' {
+        return false;
+    }
+    let mut close = skip(open + 1);
+    if head_text[close..].starts_with("void") {
+        close = skip(close + "void".len());
+    }
+    byte_at(head_text, close) == b')'
+        && !head_text[close..].contains('{')
+        && text[..head].bytes().fold(0i64, |depth, b| depth + i64::from(b == b'{') - i64::from(b == b'}')) == 0
+}
+
+pub fn nested_bodies(text: &Text, start: usize, end: usize) -> Vec<(usize, usize)> {
+    let mut out = lambda_ranges(text, start, end);
+    let braces = &text.index::<BracePairs>().0;
+    for at in memchr::memchr_iter(b'{', &text.as_bytes()[start + 1..end]).map(|i| start + 1 + i) {
+        let before = text[..at].trim_end();
+        let arrow = before.strip_suffix("=>").is_some_and(|before| before.trim_end().ends_with(')'));
+        if arrow || heads_a_type(&before[before.rfind([';', '{', '}']).map_or(0, |i| i + 1)..]) {
+            out.push((at, braces.get(&at).map_or(end, |&close| close.min(end))));
+        }
+    }
+    out
+}
+
+fn heads_a_type(head: &str) -> bool {
+    let is_outside = |at: usize| {
+        let depth = |b| i32::from(matches!(b, b'(' | b'[')) - i32::from(matches!(b, b')' | b']'));
+        head[..at].bytes().map(depth).sum::<i32>() == 0
+    };
+    word_sites(head, |word| matches!(word, "struct" | "class" | "union"), 0).any(|word| is_outside(word.start))
+        && is_outside(head.len())
+        && !head.match_indices('=').any(|(at, _)| is_outside(at))
+}
+
+/// The file that includes this one can declare the called function as `[[noreturn]]`.
+fn may_stop_elsewhere(unit: &Unit, start: usize, end: usize) -> bool {
+    !has_entry_point(unit) && word_sites(&unit.text[..end], |_| true, start).any(|word| is_undeclared(unit, word.start))
+}
+
+fn stops_by_attribute(unit: &Unit, start: usize, end: usize) -> bool {
+    if !unit.source_text.contains("noreturn") {
+        return false;
+    }
+    let text = unit.text.as_str();
+    noreturn_functions(unit).any(|name| word_sites(&text[..end], |word| word == name, start).next().is_some())
+}
+
+fn noreturn_functions(unit: &Unit) -> impl Iterator<Item = &str> {
+    let text = unit.text.as_str();
+    unit.source_text.match_indices("noreturn").filter_map(move |(at, _)| {
+        let open = at + text.get(at..)?.find('(')?;
+        let end = text[..open].trim_end().len();
+        let start = word_start(text, end);
+        (start < end).then(|| &text[start..end])
+    })
+}
+
+fn follows_a_template_head(text: &str, name: usize) -> bool {
+    let start = text[..name].rfind([';', '{', '}']).map_or(0, |k| k + 1);
+    let Some(rest) = text[start..name].trim_start().strip_prefix("template") else { return false };
+    let open = skip_space(text, name - rest.len(), name);
+    let rest = text[(matching_bracket(text, open, b'<', b'>', name) + 1).min(name)..name].trim_start();
+    rest.is_empty() || rest.starts_with("explicit")
+}
+
+fn operator_bodies(unit: &Unit, state: &State) -> Vec<Body> {
+    let dead = dead_code(unit, state);
+    let text = unit.text.as_str();
+    let mut out = Vec::new();
+    let mut add = |ret: &str, name: &str, head: usize, start: usize| {
+        if byte_at(text, start) == b'{' && !dead.in_class_template(start) {
+            let end = matching_bracket(text, start, b'{', b'}', text.len());
+            out.push(Body { ret: ret.trim().to_string(), name: name.trim().to_string(), head, start, end });
+        }
+    };
+    for head in word_index(&unit.text).sites("operator") {
+        let after = head + "operator".len();
+        let symbols = skip_space(text, after, text.len());
+        let from = if text[symbols..].starts_with("()") { symbols + 2 } else { symbols };
+        let Some(open) = text[from..].find('(').map(|k| from + k) else { continue };
+        let name = &text[head..open];
+        let statement = text[..head].rfind([';', '{', '}']).map_or(0, |k| k + 1);
+        let before = text[statement..head].trim_end();
+        if text[statement..head].trim_start().starts_with("template")
+            || before.ends_with(['.', '=', ',', '('])
+            || name.contains([';', '{', '\n'])
+        {
+            continue;
+        }
+        let is_conversion = text[symbols..].starts_with(|c: char| c.is_ascii_alphabetic());
+        let word = &text[symbols..ident_end(text, symbols, text.len()).unwrap_or(symbols)];
+        if matches!(word, "new" | "delete" | "co_await") {
+            continue;
+        }
+        let ret = if is_conversion { &text[symbols..open] } else { return_token(before) };
+        let tail = BODY_TAIL.match_at(text, closing_paren(&unit.text, open) + 1).map_or(text.len(), |m| m.end());
+        add(ret, name, head, tail);
+    }
+    for head in word_index(&unit.text).sites("property") {
+        let Some(open) = text[head..].find(['{', ';', '(']).map(|k| head + k) else { continue };
+        let words = text[head + "property".len()..open].trim();
+        let name = &words[word_start(words, words.len())..];
+        let mut accessor = skip_space(text, open + 1, text.len());
+        if word_here(text, accessor, "set") {
+            let body = skip_space(text, accessor + 3, text.len());
+            accessor = skip_space(text, matching_bracket(text, body, b'{', b'}', text.len()) + 1, text.len());
+        }
+        if byte_at(text, open) == b'{' && word_here(text, accessor, "get") {
+            add(&words[..words.len() - name.len()], name, accessor, skip_space(text, accessor + 3, text.len()));
+        }
+    }
+    out
+}
+
+pub fn rule_return(unit: &Unit, state: &State) -> Vec<Finding> {
+    let text: &str = &unit.text;
+    let flow = Flow::new(&unit.text);
+    let mut out = Vec::new();
+    for body in tables(unit, state).bodies.iter().chain(&operator_bodies(unit, state)) {
+        let (ret, name) = (body.ret.as_str(), &body.name);
+        if matches!(ret.trim_end_matches(['*', '&']), "auto" | "default" | "delete")
+            || ret.is_empty()
+            || !(is_qualified_name(ret)
+                || ret.ends_with([')', '*', '&'])
+                || ret.ends_with('>') && !follows_a_template_head(text, body.head))
+        {
+            continue;
+        }
+        let dead = dead_code(unit, state);
+        let opinion = || Opinion::of(unit);
+        let is_in_lambda = |at: usize| {
+            let lambdas = lambda_definitions(&unit.text, body.start + 1, body.end);
+            lambdas.iter().any(|lambda| lambda.body < at && at < lambda.stop)
+        };
+        let is_named = |value: &str| ident_end(value, 0, value.len()) == Some(value.len());
+        for (at, value) in return_values(text, body.start + 1, body.end) {
+            let is_wrong = || match ret {
+                "void" if (is_named(value) || value.starts_with('{')) && !is_in_lambda(at) => {
+                    opinion().is_some_and(|known| known.returns_too_much(at, body.head))
+                }
+                "void" => false,
+                _ => {
+                    value.is_empty() && {
+                        opinion()
+                            .is_none_or(|known| known.returns_from(at, body.head) && known.gives_a_value(body.head))
+                    }
+                }
+            };
+            if dead.checks_types(at) && is_wrong() {
+                let (file, line) = unit.at(unit.line_of(at));
+                let message = match ret {
+                    "void" => format!("void function `{name}` must not return a value"),
+                    _ => format!("non-void function `{name}` must return a value"),
+                };
+                out.push(Finding::new("return", file, line, message));
+            }
+        }
+        if ret == "void" || entry_point(text, body.head, body.start) || !dead.checks_types(body.start) {
+            continue;
+        }
+        if flow.block(body.start + 1, body.end, 0, false).0 == Some(true)
+            && !stops_by_attribute(unit, body.start, body.end)
+            && opinion().is_none_or(|known| known.gives_a_value(body.head))
+        {
+            let (file, line) = unit.at(unit.line_of(body.head));
+            let message = format!("control reaches the end of `{name}` without a `return`, and it returns a value");
+            let hint = format!("add a `return` with a value before the closing `}}` of `{name}`");
+            let advisory = may_stop_elsewhere(unit, body.start, body.end);
+            out.push(Finding::new("return", file, line, message).with_hint(Some(hint)).with_advisory(advisory));
+        }
+    }
+    for lambda in lambda_definitions(&unit.text, 0, text.len()) {
+        if flow.block(lambda.body + 1, lambda.stop, 0, false).0 == Some(true)
+            && returns_value(unit, lambda)
+            && dead_code(unit, state).checks_types(lambda.start)
+            && (!lambda.generic || lambda_called(unit, state, lambda))
+            && !stops_by_attribute(unit, lambda.body, lambda.stop)
+            && Opinion::of(unit).is_none_or(|known| known.asks_for_a_value(lambda.start))
+        {
+            let (file, line) = unit.at(unit.line_of(lambda.start));
+            let message = "control reaches the end of this lambda without a `return`, and it returns a value";
+            let hint = "return a value on every path".to_string();
+            let advisory = may_stop_elsewhere(unit, lambda.body, lambda.stop);
+            out.push(Finding::new("return", file, line, message).with_hint(Some(hint)).with_advisory(advisory));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn return_statements() {
+        let text = "return a; xreturn; return\n;return return c; return ;return d";
+        assert_eq!(return_values(text, 0, text.len()), [(0, "a"), (19, ""), (27, "return c"), (44, "")]);
+    }
+
+    #[test]
+    fn return_types() {
+        assert!(is_qualified_name("std::size_t"));
+        assert!(!is_qualified_name("std::"));
+        assert!(!is_qualified_name("vector<int32>"));
+    }
+
+    #[test]
+    fn entry_points() {
+        let is_main = |text: &str| entry_point(text, text.find("main").unwrap(), text.rfind('{').unwrap());
+        assert!(is_main("int32 main() {"));
+        assert!(is_main("int32 main ( void ) const {"));
+        assert!(!is_main("int32 main(int32 a) {"));
+        assert!(!is_main("namespace a { int32 main() {"));
+    }
+}

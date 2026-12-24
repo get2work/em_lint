@@ -1,0 +1,718 @@
+use super::bases::{Found, Lookup, Origin};
+use super::{Answer, Place, Shape, Typer, Use, Value};
+use crate::model::problem::{AccessUse, Kind, Parts, Problem, Report};
+use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found as Meaning, Init, Live, ScopeKind};
+use crate::model::syntax::{ExprId, ExprKind, Path, TypeNode};
+use crate::model::types::{Overloads, QTy, TyKind};
+use crate::model::words::{Op, Symbol};
+
+pub enum Member {
+    Field { ty: QTy, decl: Option<DeclId> },
+    Methods(Overloads),
+}
+
+enum Target {
+    Class(QTy, Place),
+    WrongArrow,
+    NoClass,
+    Unknown,
+}
+
+const ARROWS: usize = 8;
+
+static NO_MEMBERS: Kind = Kind {
+    rule: "member",
+    text: "{type} has no members, so there is no `{name}`",
+    live: &[Live::WhenInstantiated],
+    silent: None,
+};
+static NO_THIS: Kind = Kind {
+    rule: "member",
+    text: "there is no `this` in the static method `{name}`",
+    live: &[Live::Always],
+    silent: None,
+};
+
+static NO_CLASS: Kind =
+    Kind { rule: "member", text: "there is no `this` outside of a class", live: &[Live::Always], silent: None };
+static NO_SETTER: Kind = Kind {
+    rule: "const",
+    text: "the property `{name}` has no `set`, so nothing can be assigned to it",
+    live: &[Live::Always],
+    silent: None,
+};
+static NO_GETTER: Kind = Kind {
+    rule: "const",
+    text: "the property `{name}` has no `get`, so it cannot be read",
+    live: &[Live::Always],
+    silent: None,
+};
+static CONST_OBJECT: Kind = Kind {
+    rule: "const",
+    text: "the property `{name}` cannot be read from a constant object, because its `get` is not constant",
+    live: &[Live::Always],
+    silent: None,
+};
+static CONST_GETTER: Kind = Kind {
+    rule: "const",
+    text:
+        "the lambda holds a constant copy here, and the property `{name}` cannot be read from it; capture it with `&`",
+    live: &[Live::Always],
+    silent: None,
+};
+
+impl Typer {
+    /// In `[&]() { s->set(1); }` the compiler holds a pointer to the object `s`.
+    fn is_captured_by_reference(&self, object: &Value) -> bool {
+        let Some(lambda) = self.context.lambda.map(|lambda| self.program.decl(lambda)) else { return false };
+        let Some(expr) = object.expr else { return false };
+        let Meaning::Decl(id) = self.program.found(expr, &self.library) else { return false };
+        let decl = self.program.decl(id);
+        let local = matches!(self.program.scope_of(decl.scope).kind, ScopeKind::Block | ScopeKind::Function);
+        let named = |capture: ExprId| {
+            matches!(self.program.expr_kind(capture), ExprKind::Capture { name, by_reference: true, .. }
+                if name.is_none_or(|name| name == decl.name))
+        };
+        local && decl.at < lambda.at && self.program.list::<ExprId>(lambda.inits).any(named)
+    }
+
+    /// `my_o` in `(int64 a) => my_o.hp`: a constant copy of an object that is not constant itself
+    fn is_copied_into_lambda(&mut self, object: &Value) -> bool {
+        let Some(expr) = object.expr.filter(|_| object.ty.constant && self.context.lambda.is_some()) else {
+            return false;
+        };
+        let Meaning::Decl(id) = self.program.found(expr, &self.library) else { return false };
+        if self.program.decl(id).kind != DeclKind::Variable {
+            return false;
+        }
+        let (of, reference) = {
+            let ty = self.declared(id);
+            self.types.referred(ty)
+        };
+        !of.constant && reference.is_none()
+    }
+
+    /// `each->init();` compiles for an object `each` with a delegate `init`, and `p.init();` for a pointer.
+    /// The compiler does not check the access to a private field that is only bound to a reference.
+    /// `int32& r = object->part.field;` compiles, whatever `object` is.
+    pub(super) fn drop_arrows_in(&mut self, count: usize, expr: ExprId) {
+        let (mut next, mut places) = (expr, Vec::new());
+        while let ExprKind::Member { base, path, .. } = self.program.expr_kind(next) {
+            places.extend(self.program.path(path).last().map(|part| part.at));
+            next = base;
+        }
+        let new = self.reports.split_off(count);
+        let is_arrow = |report: &Report| {
+            matches!(report.problem, Problem::Arrow { called: false, .. }) && places.contains(&report.at)
+        };
+        self.reports.extend(new.into_iter().filter(|report| !is_arrow(report)));
+    }
+
+    pub(super) fn drop_private_reads(&mut self, count: usize, bound: &[ExprId], arrows: bool) {
+        let (mut open, mut places) = (bound.to_vec(), Vec::new());
+        while let Some(expr) = open.pop() {
+            match self.program.expr_kind(expr) {
+                ExprKind::Member { path, .. } => places.extend(self.program.path(path).last().map(|part| part.at)),
+                ExprKind::Conditional { yes, no, .. } => open.extend([yes, no]),
+                _ => {}
+            }
+        }
+        let new = self.reports.split_off(count);
+        let unread = |report: &Report| {
+            let read = match report.problem {
+                Problem::Private { access: AccessUse::Read, .. } => true,
+                Problem::Arrow { called: false, .. } => arrows,
+                _ => false,
+            };
+            read && places.contains(&report.at)
+        };
+        self.reports.extend(new.into_iter().filter(|report| !unread(report)));
+    }
+
+    /// `int32 k; k = g->raw[0];` compiles for an object `g`.
+    fn is_array_behind(&mut self, class: QTy, name: Symbol) -> bool {
+        self.field_behind(class, name).is_some_and(|ty| matches!(self.types.kind(ty.id), TyKind::Array(..)))
+    }
+
+    /// In a template nobody uses, the compiler knows the types of `int32 n`, `auto n = 1` and of the fields, but not of globals.
+    fn has_known_type(&self, name: ExprId) -> bool {
+        let Meaning::Decl(id) = self.program.found(name, &self.library) else { return false };
+        let decl = self.program.decl(id);
+        let scope = self.program.scope_of(decl.scope);
+        match (decl.kind, scope.kind) {
+            (DeclKind::Variable, ScopeKind::Block) => match (decl.ty.map(|ty| self.program.node(ty)), decl.init) {
+                (Some(TypeNode::Auto), Init::Value(value)) => {
+                    matches!(self.program.expr_kind(value), ExprKind::Literal(_))
+                }
+                (Some(TypeNode::Auto), _) => false,
+                _ => true,
+            },
+            (DeclKind::Field, ScopeKind::Class) => {
+                scope.owner.is_some_and(|class| !self.program.decl(class).templates.is_empty())
+            }
+            _ => false,
+        }
+    }
+
+    fn is_outside_of_classes(&self) -> bool {
+        let Some(function) = self.context.function.map(|function| self.program.decl(function)) else { return false };
+        let scope = self.program.scope_of(function.scope).kind;
+        self.context.this.is_none()
+            && self.context.class.is_none()
+            && function.kind == DeclKind::Function
+            && !function.flags.has(Flags::FRIEND)
+            && matches!(scope, ScopeKind::File | ScopeKind::Namespace)
+    }
+
+    /// In a branch `if constexpr` discards, the compiler knows the members of locals and parameters only.
+    fn is_block_local(&self, name: ExprId) -> bool {
+        let Meaning::Decl(id) = self.program.found(name, &self.library) else { return false };
+        let scope = self.program.decl(id).scope;
+        matches!(self.program.scope_of(scope).kind, ScopeKind::Block | ScopeKind::Function)
+    }
+
+    fn field_behind(&mut self, class: QTy, name: Symbol) -> Option<QTy> {
+        match self.lookup(class, name) {
+            Lookup::Found(found) => self.field_of(&found).map(|(ty, _)| ty),
+            _ => None,
+        }
+    }
+
+    pub fn member(&mut self, base: &Value, name: Symbol, arrow: bool) -> Answer<Member> {
+        match self.target(base, arrow) {
+            Target::Class(class, _) => match self.lookup(class, name) {
+                Lookup::Nothing | Lookup::Ambiguous => Answer::No,
+                Lookup::Unknown | Lookup::Mixed => Answer::Unknown,
+                Lookup::Found(found) => Answer::Yes(match self.field_of(&found) {
+                    Some((ty, decl)) => Member::Field { ty, decl },
+                    None => Member::Methods(self.methods_of(&found)),
+                }),
+            },
+            Target::WrongArrow | Target::NoClass => Answer::No,
+            Target::Unknown => Answer::Unknown,
+        }
+    }
+
+    fn field_of(&mut self, found: &Found) -> Option<(QTy, Option<DeclId>)> {
+        match &found.origin {
+            Origin::Field(ty) => Some((*ty, None)),
+            Origin::Script(decls) => {
+                let decl = decls[0];
+                if matches!(self.program.decl(decl).kind, DeclKind::Function | DeclKind::Operator(_)) {
+                    return None;
+                }
+                let declared = self.declared(decl);
+                let args = self.class_of(found.class).map(|(_, args)| args);
+                Some((self.types.substitute(declared, args.as_deref().unwrap_or(&[])), Some(decl)))
+            }
+            Origin::Methods(_) => None,
+        }
+    }
+
+    fn is_class(&self, ty: QTy) -> bool {
+        matches!(self.types.kind(ty.id), TyKind::Class(..))
+    }
+
+    fn target(&mut self, base: &Value, arrow: bool) -> Target {
+        match self.types.kind(base.ty.id) {
+            TyKind::Class(..) if arrow => self.behind_arrow(base.ty),
+            TyKind::Class(..) => Target::Class(base.ty, base.place),
+            TyKind::Pointer(to) | TyKind::Array(to, _) if arrow && self.is_class(to) => {
+                Target::Class(to, Place::Object)
+            }
+            TyKind::Pointer(to) if !arrow && self.is_class(to) => Target::WrongArrow,
+            TyKind::Number(_) | TyKind::Enum(_) => Target::NoClass,
+            _ => Target::Unknown,
+        }
+    }
+
+    fn behind_arrow(&mut self, class: QTy) -> Target {
+        let mut class = class;
+        for step in 0..ARROWS {
+            let set = self.operators(Op::Arrow, class, None);
+            if set.list.is_empty() {
+                return if set.complete && step == 0 { Target::WrongArrow } else { Target::Unknown };
+            }
+            let is_const = |k: usize| self.types.signature(set.list[k].signature).constant;
+            let Some(k) = (0..set.list.len()).find(|&k| is_const(k) == class.constant) else {
+                return Target::Unknown;
+            };
+            let result = self.types.signature(set.list[k].signature).result;
+            let (result, _) = self.types.referred(result);
+            match self.types.kind(result.id) {
+                TyKind::Pointer(to) if self.is_class(to) => return Target::Class(to, Place::Object),
+                TyKind::Class(..) => class = result,
+                _ => return Target::Unknown,
+            }
+        }
+        Target::Unknown
+    }
+
+    pub(super) fn member_value(&mut self, expr: ExprId, base: ExprId, path: Path, arrow: bool, usage: Use) -> Value {
+        let whole = base;
+        if matches!(self.program.expr_kind(base), ExprKind::This) && self.is_outside_of_classes() {
+            self.report(self.start(base), Problem::Other { kind: &NO_CLASS, parts: Parts::default() }, &[]);
+            return Value::UNKNOWN;
+        }
+        let object = self.value(base, Use::default());
+        let parts = self.program.path(path);
+        let Some(&last) = parts.last() else { return Value::UNKNOWN };
+        let qualifier = parts.iter().rev().nth(1).map(|part| part.name);
+        let (name, at) = (last.name, last.at);
+        let (class, place) = match self.target(&object, arrow) {
+            Target::Class(class, place) => (class, place),
+            Target::WrongArrow => {
+                let Use { called, library_argument, .. } = usage;
+                let behind = match self.types.kind(object.ty.id) {
+                    TyKind::Pointer(to) => to,
+                    _ => object.ty,
+                };
+                if self.program.extent == Extent::Part && matches!(self.lookup(behind, name), Lookup::Unknown) {
+                    return Value::UNKNOWN;
+                }
+                let field = self.field_behind(behind, name).filter(|_| called);
+                let is_callable = |typer: &Typer, ty: QTy| match typer.types.kind(ty.id) {
+                    TyKind::Delegate(_) => true,
+                    TyKind::Pointer(to) => matches!(typer.types.kind(to.id), TyKind::Function(_)),
+                    _ => false,
+                };
+                match field {
+                    None if arrow && !called && self.is_array_behind(behind, name) => return Value::UNKNOWN,
+                    Some(ty) if is_callable(self, ty) => (behind, Place::Object),
+                    Some(ty) if arrow || !matches!(self.types.kind(ty.id), TyKind::Class(..)) => return Value::UNKNOWN,
+                    _ if self.is_captured_by_reference(&object) => return Value::UNKNOWN,
+                    _ => {
+                        self.report(at, Problem::Arrow { base: object.ty, arrow, called, library_argument }, &[object]);
+                        return Value::UNKNOWN;
+                    }
+                }
+            }
+            Target::NoClass if name == Symbol::DESTRUCTOR => return Value::UNKNOWN,
+            Target::NoClass => {
+                let known = self.context.live != Live::Discarded || self.is_block_local(whole);
+                if known && (!arrow || matches!(object.shape, Shape::Name | Shape::Field)) {
+                    self.report(at, Problem::NotAClass { base: object.ty, name }, &[object]);
+                    let number = self.number_of(object.ty).is_some() && self.has_known_type(base);
+                    if number && !arrow && self.context.arguments.is_none() {
+                        let parts = Parts { names: [name; 2], types: [Some(object.ty), None], ..Parts::default() };
+                        self.report(at, Problem::Other { kind: &NO_MEMBERS, parts }, &[object]);
+                    }
+                }
+                return Value::UNKNOWN;
+            }
+            Target::Unknown => return Value::UNKNOWN,
+        };
+        let searched = match qualifier {
+            Some(qualifier) => match self.named_base(class, qualifier) {
+                Some(base) => base,
+                None => return Value::UNKNOWN,
+            },
+            None => class,
+        };
+        let base = class.without_const();
+        let found = match self.lookup(searched, name) {
+            Lookup::Found(found) => found,
+            Lookup::Nothing if name == Symbol::DESTRUCTOR => return Value::UNKNOWN,
+            Lookup::Nothing => {
+                if self.context.live != Live::Discarded || self.is_block_local(whole) {
+                    self.report(at, Problem::NoMember { base, name, call: usage.called }, &[object]);
+                }
+                return Value::UNKNOWN;
+            }
+            Lookup::Ambiguous => {
+                self.report(at, Problem::AmbiguousMember { base, name }, &[object]);
+                return Value::UNKNOWN;
+            }
+            Lookup::Unknown | Lookup::Mixed => return Value::UNKNOWN,
+        };
+        if qualifier.is_none() && self.is_locked(&found, class, name, usage, at) {
+            return Value::UNKNOWN;
+        }
+        if let Some((declared, decl)) = self.field_of(&found) {
+            return self.field_value(Value { ty: class, place, ..object }, name, declared, decl, usage, at);
+        }
+        self.objects.insert(expr, Value { ty: class, place, ..object });
+        let wants_function = usage.wanted.is_some_and(|ty| {
+            matches!(self.types.kind(ty.id), TyKind::Pointer(_) | TyKind::Delegate(_) | TyKind::Function(_))
+        });
+        if !(usage.called || usage.address || usage.written || wants_function) {
+            self.report(at, Problem::MethodRead { base, name }, &[object]);
+            return Value::UNKNOWN;
+        }
+        let key = (found.class.id, name);
+        let ty = match self.members.functions.get(&key) {
+            Some(&ty) => ty,
+            None => {
+                let set = self.methods_of(&found);
+                let complete = set.complete;
+                let ty = self.types.functions(set).plain();
+                if complete {
+                    self.members.functions.insert(key, ty);
+                }
+                ty
+            }
+        };
+        Value::temporary(ty, Shape::Field)
+    }
+
+    fn is_locked(&mut self, found: &Found, class: QTy, name: Symbol, usage: Use, at: u32) -> bool {
+        let Origin::Script(decls) = &found.origin else { return false };
+        if !decls.iter().all(|&decl| self.accessible(decl, class).is_no()) {
+            return false;
+        }
+        if usage.library_argument && !usage.called {
+            return true;
+        }
+        let access = match usage {
+            Use { address: true, .. } => AccessUse::Address,
+            Use { written: true, .. } => AccessUse::Write,
+            Use { called: true, .. } => AccessUse::Call,
+            _ => AccessUse::Read,
+        };
+        let owner = self.program.scope_of(self.program.decl(decls[0]).scope).owner;
+        owner.is_some_and(|class| self.report(at, Problem::Private { class, name, access }, &[]))
+    }
+
+    fn field_value(
+        &mut self,
+        object: Value,
+        name: Symbol,
+        declared: QTy,
+        decl: Option<DeclId>,
+        usage: Use,
+        at: u32,
+    ) -> Value {
+        let (kind, flags) = decl.map_or((DeclKind::Field, Flags::default()), |decl| {
+            (self.program.decl(decl).kind, self.program.decl(decl).flags)
+        });
+        if kind == DeclKind::Enumerator {
+            return Value::temporary(declared, Shape::Name);
+        }
+        let (ty, binding) = self.types.referred(declared);
+        if kind == DeclKind::Property {
+            let refused = if usage.written {
+                flags.has(Flags::READ_ONLY).then_some(&NO_SETTER)
+            } else if flags.has(Flags::NO_GETTER) {
+                Some(&NO_GETTER)
+            } else if flags.has(Flags::PLAIN_GETTER) && object.ty.constant {
+                Some(if self.is_copied_into_lambda(&object) { &CONST_GETTER } else { &CONST_OBJECT })
+            } else {
+                None
+            };
+            if let Some(kind) = refused.filter(|_| !self.is_open(object.ty)) {
+                let parts = Parts { names: [name; 2], ..Parts::default() };
+                self.report(at, Problem::Other { kind, parts }, &[object]);
+                return Value::UNKNOWN;
+            }
+            let value = self.value_of(declared, Shape::Call);
+            return if object.ty.constant || usage.written || usage.called { Value::UNKNOWN } else { value };
+        }
+        if usage.called && self.is_never_called(ty) {
+            self.report(at, Problem::FieldCalled { base: object.ty.without_const(), name }, &[object]);
+            return Value::UNKNOWN;
+        }
+        if binding.is_some() || flags.has(Flags::STATIC) {
+            return Value::object(ty, Shape::Field);
+        }
+        let place = if object.place == Place::Object { Place::Object } else { Place::Moved };
+        let constant = object.ty.constant && !flags.has(Flags::MUTABLE);
+        Value { place, ..Value::object(ty.with_const(constant), Shape::Field) }
+    }
+
+    fn is_never_called(&mut self, ty: QTy) -> bool {
+        if self.is_open(ty) {
+            return false;
+        }
+        match self.types.kind(ty.id) {
+            TyKind::Number(_) | TyKind::Enum(_) => true,
+            TyKind::Pointer(to) => {
+                matches!(self.types.kind(to.id), TyKind::Number(_) | TyKind::Enum(_) | TyKind::Class(..))
+            }
+            TyKind::Class(..) => {
+                let set = self.operators(Op::Call, ty, None);
+                let conversions = self.conversions(ty);
+                set.complete && set.list.is_empty() && conversions.complete && conversions.list.is_empty()
+            }
+            _ => false,
+        }
+    }
+
+    fn named_base(&mut self, class: QTy, name: Symbol) -> Option<QTy> {
+        let (mut open, mut met) = (vec![class.without_const()], Vec::new());
+        while let Some(class) = open.pop() {
+            if met.contains(&class.id) {
+                continue;
+            }
+            met.push(class.id);
+            if self.class_of(class).is_some_and(|(decl, _)| self.program.decl(decl).name == name) {
+                return Some(class);
+            }
+            if let Answer::Yes(bases) = self.bases(class) {
+                open.extend(bases.into_iter().map(|(base, ..)| base));
+            }
+        }
+        None
+    }
+
+    pub(super) fn this_value(&mut self, expr: ExprId) -> Value {
+        if let Some(this) = self.context.this {
+            return Value::temporary(self.types.pointer(this), Shape::This);
+        }
+        let function = self.context.function.map(|function| self.program.decl(function));
+        let is_static = function.is_some_and(|function| {
+            function.kind == DeclKind::Function && function.flags.has(Flags::STATIC) && self.context.class.is_some()
+        });
+        if let Some(name) = function.filter(|_| is_static).map(|function| function.name) {
+            let parts = Parts { names: [name, Symbol::NONE], ..Parts::default() };
+            self.report(self.start(expr), Problem::Other { kind: &NO_THIS, parts }, &[]);
+        }
+        Value::UNKNOWN
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::program::Access;
+    use crate::model::render::rule_of;
+    use crate::model::syntax::{ExprKind, Part};
+    use crate::model::testing::Bench;
+
+    impl Bench {
+        fn derive(&mut self, class: &str, bases: &[(&str, Access, bool)]) {
+            let class = self.ty(class);
+            let bases: Vec<_> =
+                bases.iter().map(|&(base, access, is_virtual)| (self.ty(base), access, is_virtual)).collect();
+            self.typer.set_bases(class, &bases);
+        }
+
+        fn access(&mut self, decl: DeclId, access: Access) {
+            self.typer.program.decls[decl.0 as usize].access = access;
+        }
+
+        fn read(&mut self, base: Value, name: &str, arrow: bool, usage: Use) -> Value {
+            let name = self.symbol(name);
+            let path = self.typer.program.add_path([Part { name, at: 0, args: None }], false);
+            let object = self.expr(ExprKind::Opaque);
+            self.typer.remember(object, base);
+            let expr = self.expr(ExprKind::Member { base: object, path, arrow });
+            self.typer.value(expr, usage)
+        }
+
+        fn says(&mut self) -> String {
+            let all = self.messages();
+            self.typer.reports.clear();
+            all.join("; ")
+        }
+    }
+
+    const CALL: Use = Use { wanted: None, written: false, called: true, address: false, library_argument: false };
+    const PUBLIC: Access = Access::Public;
+
+    fn shop() -> Bench {
+        let mut bench = Bench::new();
+        let class = bench.class("S");
+        bench.field(class, "f", "int32");
+        bench.field(class, "text", "std::string");
+        bench.method(class, "get", "int32 ()", Flags::CONST);
+        let outer = bench.class("O");
+        bench.field(outer, "s", "S");
+        bench.field(outer, "p", "S*");
+        bench.field(outer, "many", "std::vector<S>");
+        bench
+    }
+
+    #[test]
+    fn reads_fields_and_keeps_const() {
+        let mut bench = shop();
+        let object = bench.object("const O", Shape::Name);
+        let inner = bench.read(object, "s", false, Use::default());
+        assert_eq!(inner, Value { expr: inner.expr, ..bench.object("const S", Shape::Field) });
+        let pointer = bench.read(object, "p", false, Use::default());
+        let behind = bench.read(pointer, "f", true, Use::default());
+        assert_eq!((behind.ty, behind.place), (QTy::INT32, Place::Object));
+        let made = bench.temporary("O");
+        assert_eq!(bench.read(made, "s", false, Use::default()).place, Place::Moved);
+        assert_eq!(bench.says(), "");
+    }
+
+    #[test]
+    fn arrow_and_dot_follow_the_shape() {
+        let mut bench = shop();
+        let (value, pointer) = (bench.object("S", Shape::Name), bench.object("S*", Shape::Field));
+        bench.read(value, "f", true, Use::default());
+        assert_eq!(bench.says(), "`S` is not a pointer; use `.`");
+        bench.read(pointer, "f", false, Use::default());
+        assert_eq!(bench.says(), "`S*` is a pointer; use `->`");
+        bench.read(Value { shape: Shape::Call, ..value }, "f", true, Use::default());
+        bench.read(value, "f", true, Use { library_argument: true, ..Use::default() });
+        let twice = bench.object("S**", Shape::Name);
+        bench.read(twice, "f", true, Use::default());
+        assert_eq!(bench.says(), "");
+    }
+
+    #[test]
+    fn own_arrow_is_followed() {
+        let mut bench = shop();
+        let class = bench.class("W");
+        bench.method(class, "operator->", "S* ()", Flags::default());
+        let value = bench.object("W", Shape::Name);
+        assert_eq!(bench.read(value, "f", true, Use::default()).ty, QTy::INT32);
+        assert_eq!(bench.says(), "");
+        bench.read(value, "f", false, Use::default());
+        assert_eq!(bench.says(), "no field `f` on type `W`");
+    }
+
+    #[test]
+    fn missing_members() {
+        let mut bench = shop();
+        let value = bench.object("S", Shape::Call);
+        bench.read(value, "nope", false, Use::default());
+        bench.read(value, "nope", false, CALL);
+        bench.read(value, "f", false, CALL);
+        bench.read(value, "get", false, Use::default());
+        let vector = bench.object("std::vector<what>", Shape::Name);
+        bench.read(vector, "set_size", false, CALL);
+        let number = bench.object("int32", Shape::Call);
+        bench.read(number, "a", false, CALL);
+        assert_eq!(
+            bench.says(),
+            "no field `nope` on type `S`; no method `nope` on type `S`; `f` of `S` is a field and cannot be called; \
+             `get` of `S` is a method; call it with `()`; no method `set_size` on type `std::vector<?>`; \
+             `int32` has no members, so there is no `a`"
+        );
+        bench.read(value, "clamp", false, CALL);
+        assert_eq!(bench.says(), "no method `clamp` on type `S`");
+        bench.read(value, "step", false, CALL);
+        assert_eq!(bench.says(), "");
+    }
+
+    #[test]
+    fn bases_and_doubt() {
+        let mut bench = shop();
+        for name in ["L", "R", "D", "V", "U"] {
+            bench.class(name);
+        }
+        bench.derive("L", &[("S", PUBLIC, false)]);
+        bench.derive("R", &[("S", PUBLIC, false)]);
+        bench.derive("D", &[("L", PUBLIC, false), ("R", PUBLIC, false)]);
+        bench.derive("V", &[("S", PUBLIC, true), ("L", PUBLIC, false)]);
+        bench.derive("U", &[("what", PUBLIC, false)]);
+        let value = bench.object("L", Shape::Name);
+        assert_eq!(bench.read(value, "f", false, Use::default()).ty, QTy::INT32);
+        for class in ["V", "U"] {
+            let value = bench.object(class, Shape::Name);
+            bench.read(value, "f", false, Use::default());
+            bench.read(value, "nope", false, Use::default());
+        }
+        assert_eq!(bench.says(), "no field `nope` on type `V`");
+        let value = bench.object("D", Shape::Name);
+        bench.read(value, "f", false, Use::default());
+        assert_eq!(bench.says(), "`f` comes from more than one base of `D`");
+        let [l, s, d, u, o] = ["L", "S", "D", "U", "O"].map(|name| bench.ty(name));
+        let base = |answer| matches!(answer, Answer::Yes(super::super::Relation::Base { ambiguous: false, .. }));
+        assert!(base(bench.typer.relation(l, s)) && bench.typer.relation(s, l).is_no());
+        assert!(bench.typer.relation(l, o).is_no());
+        assert!(matches!(bench.typer.relation(u, s), Answer::Unknown));
+        assert!(matches!(
+            bench.typer.relation(d, s),
+            Answer::Yes(super::super::Relation::Base { ambiguous: true, access: Access::Public, is_virtual: false })
+        ));
+    }
+
+    #[test]
+    fn deep_diamonds_stay_cheap() {
+        let mut bench = shop();
+        let mut below = "S".to_string();
+        for k in 0..60 {
+            let names = [format!("L{k}"), format!("R{k}"), format!("A{k}")];
+            names.iter().for_each(|name| {
+                bench.class(name);
+            });
+            bench.derive(&names[0], &[(&below, PUBLIC, false)]);
+            bench.derive(&names[1], &[(&below, PUBLIC, false)]);
+            bench.derive(&names[2], &[(&names[0], PUBLIC, false), (&names[1], PUBLIC, false)]);
+            below = names[2].clone();
+        }
+        let value = bench.object(&below, Shape::Name);
+        bench.read(value, "f", false, Use::default());
+        assert_eq!(rule_of(&bench.typer.reports[0].problem), "member");
+        let (from, to) = (bench.ty(&below), bench.ty("S"));
+        assert!(matches!(bench.typer.relation(from, to), Answer::Yes(_)));
+    }
+
+    #[test]
+    fn private_and_protected() {
+        let mut bench = shop();
+        let class = bench.class("A");
+        let hidden = bench.field(class, "a", "int32");
+        let kept = bench.field(class, "c", "int32");
+        bench.access(hidden, Access::Private);
+        bench.access(kept, Access::Protected);
+        let derived = bench.class("T");
+        bench.derive("T", &[("A", PUBLIC, false)]);
+        let locked = bench.class("E");
+        bench.derive("E", &[("S", Access::Private, false)]);
+        let method = bench.method(derived, "n", "void ()", Flags::default());
+        let own = bench.method(class, "m", "void ()", Flags::default());
+        let free = bench.function("free", "void ()");
+        let mut tries = |function, class, base: &str, name: &str| {
+            bench.typer.context = super::super::Context { function: Some(function), class, ..Default::default() };
+            let value = bench.object(base, Shape::Name);
+            bench.read(value, name, false, Use::default());
+            bench.says()
+        };
+        assert_eq!(tries(free, None, "A", "a"), "`a` of `A` is private");
+        assert_eq!(tries(free, None, "T", "c"), "`c` of `A` is protected");
+        assert_eq!(tries(free, None, "E", "f"), "`f` of `S` is private");
+        assert_eq!(tries(method, Some(derived), "T", "a"), "`a` of `A` is private");
+        assert_eq!(tries(method, Some(derived), "T", "c"), "");
+        assert_eq!(tries(own, Some(class), "T", "a"), "");
+        assert_eq!(tries(own, Some(locked), "E", "f"), "");
+        bench.typer.context = Default::default();
+        let value = bench.object("A", Shape::Name);
+        bench.read(value, "a", false, Use::default());
+        assert_eq!(bench.says(), "");
+    }
+
+    #[test]
+    fn writes_need_an_object() {
+        let mut bench = shop();
+        let object = bench.object("const S", Shape::Name);
+        let target = bench.read(object, "f", false, Use { written: true, ..Use::default() });
+        bench.typer.check_write(&target, 0);
+        assert_eq!(bench.says(), "cannot change `f`: it is const here");
+        for (ty, shape) in [("int32", Shape::Call), ("S", Shape::Call), ("what", Shape::Call)] {
+            let value = Value::temporary(bench.ty(ty), shape);
+            bench.typer.check_write(&value, 0);
+        }
+        assert_eq!(bench.says(), "the target of the assignment is a value of type `int32`, not an object");
+        let object = bench.object("const S*", Shape::Name);
+        bench.typer.check_write(&object, 0);
+        assert_eq!(bench.says(), "");
+        let null = Value::temporary(crate::model::types::TyId::NULL.plain(), Shape::Literal);
+        bench.typer.check_write(&null, 0);
+        assert_eq!(bench.typer.reports.len(), 1);
+    }
+
+    #[test]
+    fn operators_of_class_base_and_file() {
+        let mut bench = shop();
+        let class = bench.class("N");
+        bench.method(class, "operator+", "N (const N&)", Flags::CONST);
+        bench.class("M");
+        bench.derive("M", &[("N", PUBLIC, false)]);
+        bench.function("operator+", "N (const S&, int32)");
+        let [n, m, s, number] = ["N", "M", "S", "int32"].map(|name| bench.ty(name));
+        let mut count = |left, right| {
+            let set = bench.typer.operators(Op::Plus, left, right);
+            (set.list.len(), set.complete)
+        };
+        assert_eq!(count(n, Some(number)), (2, true));
+        assert_eq!(count(m, Some(m)), (2, true));
+        assert_eq!(count(s, Some(number)), (1, true));
+        assert_eq!(count(number, Some(number)), (0, true));
+        assert_eq!(count(number, Some(QTy::UNKNOWN)), (0, false));
+        assert!(bench.typer.constructors(n).complete && bench.typer.conversions(m).complete);
+    }
+}

@@ -1,0 +1,4502 @@
+N	kernel	+
+N	render	+
+N	std	?
+N	std::filesystem	+
+N	std::numbers	+
+N	std::this_thread	+
+N	vk	+
+N	operator delete	?
+N	operator new	?
+N	operator<	?
+N	operator<=>	?
+N	operator==	?
+X	std::atomic
+X	std::bitset
+X	std::byte
+X	std::chrono
+X	std::common_type
+X	std::condition_variable
+X	std::condition_variable_any
+X	std::cout
+X	std::endl
+X	std::equal_to
+X	std::function
+X	std::future
+X	std::greater_equal
+X	std::invoke_result
+X	std::is_abstract
+X	std::is_empty
+X	std::iterator_traits
+X	std::less_equal
+X	std::minus
+X	std::multimap
+X	std::multiplies
+X	std::multiset
+X	std::mutex
+X	std::not_equal_to
+X	std::numbers::ln10
+X	std::numbers::sqrt3
+X	std::plus
+X	std::priority_queue
+X	std::promise
+X	std::ranges
+X	std::ratio
+X	std::recursive_mutex
+X	std::reverse_iterator
+X	std::scoped_lock
+X	std::shared_lock
+X	std::shared_mutex
+X	std::span
+X	std::string_literals
+X	std::stringstream
+X	std::unique_lock
+X	std::zz_none_at_all
+C	atomic_int32	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
+m	add	+		int64	int64	
+m	bit_and	+		int64	int64	
+m	bit_or	+		int64	int64	
+m	bit_xor	+		int64	int64	
+m	compare_exchange	+		int64|int64	bool	
+m	dec	+			int64	
+m	exchange	+		int64	int64	
+m	inc	+			int64	
+m	load	+			int64	
+m	store	+		int64	void	
+m	sub	+		int64	int64	
+C	atomic_int64	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
+m	add	+		int64	int64	
+m	bit_and	+		int64	int64	
+m	bit_or	+		int64	int64	
+m	bit_xor	+		int64	int64	
+m	compare_exchange	+		int64|int64	bool	
+m	dec	+			int64	
+m	exchange	+		int64	int64	
+m	inc	+			int64	
+m	load	+			int64	
+m	store	+		int64	void	
+m	sub	+		int64	int64	
+C	button_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
+m	attach_to	+		button_t	void	
+m	on_change	+		int64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+C	checkbox_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
+m	get	+			bool	
+m	on_change	+		int64	void	
+m	set	+		bool	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+C	color	+		
+f	a	uint8
+f	b	uint8
+f	g	uint8
+f	r	uint8
+m	<constructor>	+			void	
+m	<constructor>	+		uint8|uint8|uint8|uint8	void	
+m	<constructor>	+		const color&	void	
+m	lerp	+		color|float64	color	
+m	operator==	+		color	bool	c
+m	operator==	+	Hidden		?	cv
+m	scale_rgb	+		float64	color	
+m	with_alpha	+		uint8	color	
+C	colorpicker_t	+		
+m	attach_to	+		colorpicker_t	void	
+m	get	+			color	
+m	on_change	+		int64	void	
+m	set	+		color	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+C	cond_var	+		
+m	<constructor>	+			void	
+m	native_handle	+			int64	
+m	notify_all	+			void	
+m	notify_one	+			void	
+m	operator=	?		const cond_var&	cond_var&	
+m	wait	+		mutex&	void	
+C	cpu_t	+		
+m	emu_stop	+			void	
+m	flush_code	+			bool	
+m	get_exception_address	+			int64	
+m	get_last_exception	+			int64	
+m	hook_add	+		uc_hook|int64	bool	
+m	is_open	+			bool	
+m	mem_map	+		int64|int64|uc_prot	bool	
+m	mem_read	+		int64|int64	std::vector<uint8>	
+m	mem_write	+		int64|const std::vector<uint8>&	bool	
+m	operator=	?		const cpu_t&	cpu_t&	
+m	reg_read128	+		uc_reg	std::vector<uint8>	
+m	reg_read256	+		uc_reg	std::vector<uint8>	
+m	reg_read64	+		uc_reg	int64	
+m	reg_write128	+		uc_reg|const std::vector<uint8>&	bool	
+m	reg_write256	+		uc_reg|const std::vector<uint8>&	bool	
+m	reg_write64	+		uc_reg|int64	bool	
+m	setup_stack	+		int64|int64|int64	bool	
+m	start	+		int64|int64	int64	c
+m	start	+		int64|int64|int64|int64	int64	c
+C	dropdown_t	+		
+m	get	+			int64	
+m	on_change	+		int64	void	
+m	set	+		int64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+C	file_picker_t	+		
+m	close	+			void	
+m	open	+			void	
+C	frame_t	+		
+m	attach	+		frame_t	void	
+m	get_pos	+			vec2	
+m	get_size	+			vec2	
+m	install_hook	+		ui_hook|int64	void	
+m	is_visible	+			bool	
+m	remove_hook	+		ui_hook	void	
+m	set_anchors	+		ui_anchor	void	
+m	set_float	+		widget_attr|float64	void	
+m	set_focused	+			void	
+m	set_pos	+		vec2	void	
+m	set_size	+		vec2	void	
+m	set_visible	+		bool	void	
+C	http_response_t	+		
+f	body	std::string
+f	status	int64
+m	<constructor>	+			void	
+m	ok	+			bool	c
+C	inline_button_t	+		
+m	on_change	+		int64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+C	inline_text_input_t	+		
+m	on_change	+		int64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+T	int16_t
+T	int32_t
+T	int64_t
+T	int8_t
+T	intptr_t
+C	json_value	+		
+m	<constructor>	+			void	
+m	<constructor>	+		const json_value&	void	
+m	as_bool	+			bool	c
+m	as_int	+			int64	c
+m	as_num	+			float64	c
+m	as_str	+			std::string	c
+m	get_at	+		int64	json_value	c
+m	get_key	+		const char*	json_value	c
+m	get_key	+		const std::string&	json_value	c
+m	has_key	+		const char*	bool	c
+m	has_key	+		const std::string&	bool	c
+m	is_array	+			bool	c
+m	is_bool	+			bool	c
+m	is_null	+			bool	c
+m	is_num	+			bool	c
+m	is_obj	+			bool	c
+m	is_str	+			bool	c
+m	is_valid	+			bool	c
+m	keys	+			std::vector<std::string>	c
+m	kind_id	+			int64	c
+m	operator=	?		const json_value&	json_value&	
+m	operator=	?		int32	json_value&	
+m	operator=	?		int64	json_value&	
+m	operator=	?		float64	json_value&	
+m	operator=	?		bool	json_value&	
+m	operator=	?		std::string	json_value&	
+m	operator=	?		const char*	json_value&	
+m	operator[]	?		const char*	json_value&	c
+m	operator[]	?		std::string	json_value&	c
+m	operator[]	?		int64	json_value	c
+m	pretty	+			std::string	c
+m	push_value	+		json_value	void	c
+m	push_value	+		int32	void	c
+m	push_value	+		int64	void	c
+m	push_value	+		float64	void	c
+m	push_value	+		bool	void	c
+m	push_value	+		std::string	void	c
+m	push_value	+		const char*	void	c
+m	remove_key	+		const char*	void	
+m	set_key	+		const char*|json_value	void	c
+m	set_key	+		const char*|int32	void	c
+m	set_key	+		const char*|int64	void	c
+m	set_key	+		const char*|float64	void	c
+m	set_key	+		const char*|bool	void	c
+m	set_key	+		const char*|std::string	void	c
+m	set_key	+		const char*|const char*	void	c
+m	set_key	+		const std::string&|json_value	void	c
+m	set_key	+		const std::string&|int32	void	c
+m	set_key	+		const std::string&|int64	void	c
+m	set_key	+		const std::string&|float64	void	c
+m	set_key	+		const std::string&|bool	void	c
+m	set_key	+		const std::string&|std::string	void	c
+m	set_key	+		const std::string&|const char*	void	c
+m	size	+			int64	c
+m	stringify	+			std::string	c
+C	key_state_t	+		
+m	down	+			bool	
+m	fired	+			bool	
+m	pressed_edge	+			bool	
+m	prev_down	+			bool	
+m	raw_down	+			bool	
+m	released_edge	+			bool	
+m	singlepress	+			bool	
+m	toggle	+			bool	
+E	keybind_mode	s
+e	always_on
+e	off
+e	on
+e	single
+e	toggle
+C	keybind_t	+		
+m	bind	+		int64|bool|bool|bool|keybind_mode	void	
+m	binding_count	+			int64	
+m	is_active	+			bool	
+m	on_change	+		int64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+C	label_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
+m	on_change	+		int64	void	
+m	set_active	+		bool	void	
+m	set_text	+		const char*	void	
+m	set_tooltip	+		const char*	void	
+C	layer_t	+		
+m	frame_count	+			int64	
+m	promote_to_top	+			void	
+m	register_in_taskbar	+		const char*	bool	
+m	set_visible	+		bool	void	
+m	unregister_from_taskbar	+			void	
+C	list_t	+		
+m	get_selected	+			int64	
+m	on_change	+		int64	void	
+m	set_active	+		bool	void	
+m	set_selected	+		int64	void	
+m	set_tooltip	+		const char*	void	
+m	size	+			int64	
+C	lock_guard	+		
+m	<constructor>	?		mutex&	void	
+m	operator=	?		const lock_guard&	lock_guard&	
+C	mat4	+		
+f	m00	float64
+f	m01	float64
+f	m02	float64
+f	m03	float64
+f	m10	float64
+f	m11	float64
+f	m12	float64
+f	m13	float64
+f	m20	float64
+f	m21	float64
+f	m22	float64
+f	m23	float64
+f	m30	float64
+f	m31	float64
+f	m32	float64
+f	m33	float64
+m	<constructor>	+			void	
+m	<constructor>	+		const mat4&	void	
+m	<conversion>	+			bool	c
+m	add	+		mat4	mat4	c
+m	determinant	+			float64	c
+m	get	+		int64|int64	float64	c
+m	inverse	+			mat4	c
+m	mul	+		mat4	mat4	c
+m	neg	+			mat4	c
+m	operator!	+			bool	c
+m	operator!	+	Hidden		?	cv
+m	operator*	+		mat4	mat4	c
+m	operator*	+	Hidden		?	cv
+m	operator*=	+		mat4	void	
+m	operator*=	+	Hidden		?	cv
+m	operator+	+		mat4	mat4	c
+m	operator+	+	Hidden		?	cv
+m	operator+=	+		mat4	void	
+m	operator+=	+	Hidden		?	cv
+m	operator-	+		mat4	mat4	c
+m	operator-	+	Hidden		?	cv
+m	operator-=	+		mat4	void	
+m	operator-=	+	Hidden		?	cv
+m	operator==	+		mat4	bool	c
+m	operator==	+	Hidden		?	cv
+m	scale	+		float64	mat4	c
+m	set	+		int64|int64|float64	void	
+m	sub	+		mat4	mat4	c
+m	transform_point	+		vec3	vec3	c
+m	transform_vec3	+		vec3	vec3	c
+m	transform_vec4	+		vec4	vec4	c
+m	transpose	+			mat4	c
+C	menu_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
+m	add_item	+		const char*|int64|const char*|const char*	void	
+m	add_separator	+			void	
+m	attach_to	?		widget_t	void	c
+m	attach_to	?		label_t	void	c
+m	attach_to	?		button_t	void	c
+m	attach_to	?		checkbox_t	void	c
+m	attach_to	?		slider_t	void	c
+m	attach_to	?		slider_icon_t	void	c
+m	attach_to	?		value_input_t	void	c
+m	attach_to	?		options_t	void	c
+m	attach_to	?		multi_options_t	void	c
+m	attach_to	?		dropdown_t	void	c
+m	attach_to	?		multi_dropdown_t	void	c
+m	attach_to	?		list_t	void	c
+m	attach_to	?		inline_button_t	void	c
+m	attach_to	?		inline_text_input_t	void	c
+m	attach_to	?		tabs_t	void	c
+m	attach_to	?		keybind_t	void	c
+m	attach_to	?		progress_bar_t	void	c
+m	attach_to	?		spinner_t	void	c
+m	attach_to	?		range_slider_t	void	c
+m	attach_to	?		table_t	void	c
+m	attach_to	?		text_input_t	void	c
+m	attach_to	?		text_editor_t	void	c
+m	attach_to	?		colorpicker_t	void	c
+C	module_info_t	+		
+m	base	+			uint64	c
+m	name	+			std::string	c
+m	size	+			uint64	c
+C	multi_dropdown_t	+		
+m	get_mask	+			int64	
+m	on_change	+		int64	void	
+m	set_active	+		bool	void	
+m	set_mask	+		int64	void	
+m	set_tooltip	+		const char*	void	
+C	multi_options_t	+		
+m	get_mask	+			int64	
+m	on_change	+		int64	void	
+m	set_active	+		bool	void	
+m	set_mask	+		int64	void	
+m	set_tooltip	+		const char*	void	
+C	mutex	+		
+m	<constructor>	+			void	
+m	lock	+			void	
+m	lock_shared	+			void	
+m	native_handle	+			int64	
+m	operator=	?		const mutex&	mutex&	
+m	try_lock	+			bool	
+m	try_lock_shared	+			bool	
+m	unlock	+			void	
+m	unlock_shared	+			void	
+T	nullptr_t
+C	options_t	+		
+m	get	+			int64	
+m	on_change	+		int64	void	
+m	set	+		int64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+C	proc_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
+m	__rvm	?	T	uint64	T	c
+m	__wvm	?	T	uint64|const T&	bool	c
+m	alive	+			bool	
+m	alloc_vm	+		uint64	uint64	
+m	base_address	+			uint64	
+m	find_all_code_patterns	+		uint64|uint64|const char*	std::vector<uint64>	c
+m	find_all_code_patterns	+		uint64|uint64|const std::string&	std::vector<uint64>	c
+m	find_code_pattern	+		uint64|uint64|const char*	uint64	c
+m	find_code_pattern	+		uint64|uint64|const std::string&	uint64	c
+m	free_vm	+		uint64	bool	
+m	get_all_possible_dtbs_for_address	+		uint64	std::vector<uint64>	
+m	get_all_tebs	+			std::vector<uint64>	
+m	get_dtb	+			uint64	
+m	get_eprocess	+			uint64	
+m	get_import_rdata_address	+		uint64|const char*	uint64	c
+m	get_import_rdata_address	+		uint64|const std::string&	uint64	c
+m	get_module_base	+		const char*	uint64	c
+m	get_module_base	+		const std::string&	uint64	c
+m	get_module_list	+			std::vector<module_info_t>	
+m	get_module_size	+		const char*	uint64	c
+m	get_module_size	+		const std::string&	uint64	c
+m	get_proc_address	+		uint64|const char*	uint64	c
+m	get_proc_address	+		uint64|const std::string&	uint64	c
+m	get_vad_snapshot	+		bool	std::vector<vad_region_t>	
+m	hittest_address_for_all_dtbs	+		const std::vector<uint64>&|uint64	std::vector<uint64>	
+m	is_valid_address	+		uint64	bool	
+m	operator=	?		const proc_t&	proc_t&	
+m	override_dtb	+		uint64	bool	
+m	peb	+			uint64	
+m	pid	+			uint32	
+m	r128	+		uint64	std::array<uint8, 16>	
+m	r16	+		uint64	int16	
+m	r256	+		uint64	std::array<uint8, 32>	
+m	r32	+		uint64	int32	
+m	r512	+		uint64	std::array<uint8, 64>	
+m	r64	+		uint64	int64	
+m	r8	+		uint64	int8	
+m	read_pointer_array	+		uint64|int64|int64	std::vector<uint64>	
+m	restore_to_original_dtb	+			bool	
+m	rf32	+		uint64	float32	
+m	rf64	+		uint64	float64	
+m	rs	+		uint64|int32	std::string	
+m	ru16	+		uint64	uint16	
+m	ru32	+		uint64	uint32	
+m	ru64	+		uint64	uint64	
+m	ru8	+		uint64	uint8	
+m	rvm	+		uint64|void*|int64	bool	
+m	rws	+		uint64|int32	std::wstring	
+m	scan_double	+		float64|bool	std::vector<uint64>	
+m	scan_float	+		float32|bool	std::vector<uint64>	
+m	scan_pointer	+		uint64|bool	std::vector<uint64>	
+m	scan_string	+		const char*|bool	std::vector<uint64>	c
+m	scan_string	+		const std::string&|bool	std::vector<uint64>	c
+m	scan_u32	+		uint32|bool	std::vector<uint64>	
+m	scan_u64	+		uint64|bool	std::vector<uint64>	
+m	scan_wstring	+		const char*|bool	std::vector<uint64>	c
+m	scan_wstring	+		const std::string&|bool	std::vector<uint64>	c
+m	virtual_query	+		uint64	vad_region_t	
+m	w128	+		uint64|const std::array<uint8, 16>&	bool	c
+m	w128	+		uint64|const std::vector<uint8>&	bool	c
+m	w16	+		uint64|int16	bool	
+m	w256	+		uint64|const std::array<uint8, 32>&	bool	c
+m	w256	+		uint64|const std::vector<uint8>&	bool	c
+m	w32	+		uint64|int32	bool	
+m	w512	+		uint64|const std::array<uint8, 64>&	bool	c
+m	w512	+		uint64|const std::vector<uint8>&	bool	c
+m	w64	+		uint64|int64	bool	
+m	w8	+		uint64|int8	bool	
+m	wf32	+		uint64|float32	bool	
+m	wf64	+		uint64|float64	bool	
+m	ws	+		uint64|const char*	bool	c
+m	ws	+		uint64|const std::string&	bool	c
+m	wu16	+		uint64|uint16	bool	
+m	wu32	+		uint64|uint32	bool	
+m	wu64	+		uint64|uint64	bool	
+m	wu8	+		uint64|uint8	bool	
+m	wvm	+		uint64|const std::vector<uint8>&	bool	c
+m	wvm	+		uint64|const void*|int64	bool	c
+m	wws	+		uint64|const std::wstring&	bool	c
+m	wws	+		uint64|const wchar*	bool	c
+C	progress_bar_t	+		
+m	on_change	+		int64	void	
+m	set	+		float64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+T	ptrdiff_t
+C	quat	+		
+f	w	float64
+f	x	float64
+f	y	float64
+f	z	float64
+m	<constructor>	+			void	
+m	<constructor>	+		float64|float64|float64|float64	void	
+m	<constructor>	+		const quat&	void	
+m	<conversion>	+			bool	c
+m	add	+		quat	quat	c
+m	conjugate	+			quat	c
+m	dot	+		quat	float64	c
+m	inverse	+			quat	c
+m	length	+			float64	c
+m	length_sq	+			float64	c
+m	mul	+		quat	quat	c
+m	neg	+			quat	c
+m	normalize	+			quat	c
+m	operator!	+			bool	c
+m	operator!	+	Hidden		?	cv
+m	operator*	+		quat	quat	c
+m	operator*	+	Hidden		?	cv
+m	operator+	+		quat	quat	c
+m	operator+	+	Hidden		?	cv
+m	operator+=	+		quat	void	
+m	operator+=	+	Hidden		?	cv
+m	operator-	+			quat	c
+m	operator-	+	Hidden		?	cv
+m	operator-=	+		quat	void	
+m	operator-=	+	Hidden		?	cv
+m	operator==	+		quat	bool	c
+m	operator==	+	Hidden		?	cv
+m	rotate	+		vec3	vec3	c
+m	scale	+		float64	quat	c
+m	slerp	+		quat|float64	quat	c
+m	sub	+		quat	quat	c
+m	to_euler	+			vec3	c
+C	range_slider_t	+		
+m	get_hi	+			float64	
+m	get_lo	+			float64	
+m	on_change	+		int64	void	
+m	set	+		float64|float64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+C	regex	+		
+m	<constructor>	+		const std::string&	void	
+m	find_all	+		const std::string&	std::vector<std::string>	
+m	first	+		const std::string&	std::string	
+m	groups	+		const std::string&	std::vector<std::string>	
+m	has_match	+		const std::string&	bool	
+m	matches	+		const std::string&	bool	
+m	operator=	?		const regex&	regex&	
+m	replace	+		const std::string&|const std::string&	std::string	
+m	split	+		const std::string&	std::vector<std::string>	
+C	sidebar_section_t	+		
+m	create_button	+		const char*|ui_align	button_t	
+m	create_checkbox	+		const char*|bool	checkbox_t	
+m	create_colorpicker	+		const char*|color	colorpicker_t	
+m	create_inline_button	+		const char*|float64|const char*	inline_button_t	
+m	create_inline_text_input	+		const char*|float64|const char*	inline_text_input_t	
+m	create_keybind	+		const char*	keybind_t	
+m	create_label	+		const char*|ui_align	label_t	
+m	create_progress_bar	+		const char*|float64|float64|float64|bool	progress_bar_t	
+m	create_range_slider	+		const char*|float64|float64|float64|float64|float64	range_slider_t	
+m	create_separator	+			void	
+m	create_slider	+		const char*|float64|float64|float64|float64	slider_t	
+m	create_slider_icon	+		const char*|float64|float64|float64|float64	slider_icon_t	
+m	create_spinner	+		const char*	spinner_t	
+m	create_text_editor	+		const char*|const char*|int64|const char*	text_editor_t	
+m	create_text_input	+		const char*|const char*|int64	text_input_t	
+m	create_value_input	+		const char*|float64|float64|float64|float64	value_input_t	
+m	set_active	+		bool	void	
+T	size_t
+C	slider_icon_t	+		
+m	get	+			float64	
+m	on_change	+		int64	void	
+m	set	+		float64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+C	slider_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
+m	get	+			float64	
+m	on_change	+		int64	void	
+m	set	+		float64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+C	sound_inst_t	+		
+m	get_position_seconds	+			float64	
+m	is_playing	+			bool	
+m	operator=	?		sound_inst_t&&	sound_inst_t&	
+m	set_pan	+		float64	void	
+m	set_pitch	?		float64	void	
+m	set_volume	+		float64	void	
+m	stop	+			void	
+C	sound_t	+		
+m	operator=	?		const sound_t&	sound_t&	
+m	play	+		float64|float64|bool	sound_inst_t	
+C	spinlock	+		
+m	<constructor>	+			void	
+m	lock	+			void	
+m	try_lock	+			bool	
+m	unlock	+			void	
+C	spinner_t	+		
+m	on_change	+		int64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+C	std::__cmp_zero_t	+		
+T	std::add_const
+T	std::add_const_t
+T	std::add_cv
+T	std::add_cv_t
+T	std::add_lvalue_reference
+T	std::add_lvalue_reference_t
+T	std::add_pointer
+T	std::add_pointer_t
+T	std::add_rvalue_reference
+T	std::add_rvalue_reference_t
+T	std::add_volatile
+T	std::add_volatile_t
+E	std::align_val_t	s
+T	std::alignment_of
+C	std::any	+		
+m	<constructor>	?			void	
+m	<constructor>	?		const std::any&	void	
+m	<constructor>	?		std::any&&	void	
+m	<constructor>	?	T	T	void	
+m	emplace	?	T	const T&	T&	
+m	has_value	+			bool	c
+m	operator=	?		const std::any&	std::any&	
+m	operator=	?		std::any&&	std::any&	
+m	operator=	?	T	T	std::any&	
+m	reset	+			void	
+m	swap	+		std::any&	void	
+m	type	+			int64	c
+C	std::array	+	T,N	
+m	<constructor>	?			void	
+m	at	+		int64	T&	
+m	at	+		int64	const T&	c
+m	back	+			T&	
+m	back	+			const T&	c
+m	begin	+			std::vector_iterator<T>	
+m	begin	+			std::vector_const_iterator<T>	c
+m	cbegin	+			std::vector_const_iterator<T>	c
+m	cend	+			std::vector_const_iterator<T>	c
+m	data	+			T*	
+m	data	+			const T*	c
+m	empty	+			bool	c
+m	end	+			std::vector_iterator<T>	
+m	end	+			std::vector_const_iterator<T>	c
+m	fill	+		const T&	void	
+m	front	+			T&	
+m	front	+			const T&	c
+m	max_size	+			int64	c
+m	operator<=>	?		const Self&	?	c
+m	operator==	?		const Self&	bool	c
+m	operator[]	+		int64	T&	
+m	operator[]	+		int64	const T&	c
+m	size	+			int64	c
+m	swap	+		Self&	void	
+C	std::bad_alloc	+		std::exception
+m	<constructor>	+			void	
+C	std::bad_any_cast	+		std::bad_cast
+m	<constructor>	?			void	
+C	std::bad_array_new_length	+		std::bad_alloc
+m	<constructor>	?			void	
+C	std::bad_cast	+		std::exception
+m	<constructor>	+			void	
+C	std::bad_exception	+		std::exception
+m	<constructor>	?			void	
+C	std::bad_optional_access	+		std::exception
+m	<constructor>	?			void	
+C	std::bad_variant_access	+		std::exception
+m	<constructor>	?			void	
+C	std::bad_weak_ptr	+		std::exception
+m	<constructor>	?			void	
+T	std::basic_format_args
+T	std::basic_format_string
+T	std::bidirectional_iterator_tag
+T	std::bool_constant
+T	std::common_comparison_category
+T	std::common_comparison_category_t
+T	std::conditional
+T	std::conditional_t
+T	std::convertible_to
+T	std::decay
+T	std::decay_t
+C	std::default_delete	+	T	
+m	operator()	?		T*	void	c
+C	std::deque	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	x
+m	<constructor>	+		int64|const T&	void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		Self&&	void	
+m	<constructor>	+		std::initializer_list<T>	void	
+m	<constructor>	+	It	It|It	void	
+m	assign	+		int64|const T&	void	
+m	assign	+		std::initializer_list<T>	void	
+m	assign	+	It	It|It	void	
+m	at	+		int64	T&	
+m	at	+		int64	const T&	c
+m	back	+			T&	
+m	back	+			const T&	c
+m	begin	+			std::deque_iterator<T>	
+m	begin	+			std::deque_const_iterator<T>	c
+m	cbegin	+			std::deque_const_iterator<T>	c
+m	cend	+			std::deque_const_iterator<T>	c
+m	clear	+			void	
+m	emplace	?		std::deque_const_iterator<T>	std::deque_iterator<T>	v
+m	emplace_back	?			T&	v
+m	emplace_front	?			T&	v
+m	empty	+			bool	c
+m	end	+			std::deque_iterator<T>	
+m	end	+			std::deque_const_iterator<T>	c
+m	erase	+		std::deque_iterator<T>	std::deque_iterator<T>	
+m	erase	+		std::deque_const_iterator<T>	std::deque_iterator<T>	
+m	erase	+		std::deque_iterator<T>|std::deque_iterator<T>	std::deque_iterator<T>	
+m	erase	+		std::deque_const_iterator<T>|std::deque_const_iterator<T>	std::deque_iterator<T>	
+m	front	+			T&	
+m	front	+			const T&	c
+m	insert	+		std::deque_const_iterator<T>|const T&	std::deque_iterator<T>	
+m	insert	+		std::deque_const_iterator<T>|T&&	std::deque_iterator<T>	
+m	insert	+		std::deque_const_iterator<T>|int64|const T&	std::deque_iterator<T>	
+m	insert	+		std::deque_const_iterator<T>|std::initializer_list<T>	std::deque_iterator<T>	
+m	insert	+	It	std::deque_const_iterator<T>|It|It	std::deque_iterator<T>	
+m	max_size	+			int64	c
+m	operator=	?		const Self&	Self&	
+m	operator=	?		Self&&	Self&	
+m	operator=	?		std::initializer_list<T>	Self&	
+m	operator[]	+		int64	T&	
+m	operator[]	+		int64	const T&	c
+m	pop_back	+			void	
+m	pop_front	+			void	
+m	push_back	+		const T&	void	
+m	push_back	+		T&&	void	
+m	push_front	+		const T&	void	
+m	push_front	+		T&&	void	
+m	resize	+		int64	void	
+m	resize	+		int64|const T&	void	
+m	size	+			int64	c
+m	swap	+		Self&	void	
+C	std::deque_const_iterator	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		std::deque_iterator<T>	void	
+m	operator!=	+		const std::deque_iterator<T>&	bool	c
+m	operator!=	+		const Self&	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator*	+			const T&	c
+m	operator*	+	Hidden		?	cv
+m	operator+	+		int64	Self	c
+m	operator+	+	Hidden		?	cv
+m	operator++	+			Self&	
+m	operator++	+		int32	Self	
+m	operator++	+	Hidden		?	cv
+m	operator+=	+		int64	Self&	
+m	operator+=	+	Hidden		?	cv
+m	operator-	+		int64	Self	c
+m	operator-	+		const std::deque_iterator<T>&	int64	c
+m	operator-	+		const Self&	int64	c
+m	operator-	+	Hidden		?	cv
+m	operator--	+			Self&	
+m	operator--	+		int32	Self	
+m	operator--	+	Hidden		?	cv
+m	operator-=	+		int64	Self&	
+m	operator-=	+	Hidden		?	cv
+m	operator->	+			const T*	c
+m	operator->	+	Hidden		?	cv
+m	operator<	+		const std::deque_iterator<T>&	bool	c
+m	operator<	+		const Self&	bool	c
+m	operator<	+	Hidden		?	cv
+m	operator<=	+		const std::deque_iterator<T>&	bool	c
+m	operator<=	+		const Self&	bool	c
+m	operator<=	+	Hidden		?	cv
+m	operator==	+		const std::deque_iterator<T>&	bool	c
+m	operator==	+		const Self&	bool	c
+m	operator==	+	Hidden		?	cv
+m	operator>	+		const std::deque_iterator<T>&	bool	c
+m	operator>	+		const Self&	bool	c
+m	operator>	+	Hidden		?	cv
+m	operator>=	+		const std::deque_iterator<T>&	bool	c
+m	operator>=	+		const Self&	bool	c
+m	operator>=	+	Hidden		?	cv
+m	operator[]	+		int64	const T&	c
+m	operator[]	+	Hidden		?	cv
+C	std::deque_iterator	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	operator!=	+		const Self&	bool	c
+m	operator!=	+		const std::deque_const_iterator<T>&	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator*	+			T&	c
+m	operator*	+	Hidden		?	cv
+m	operator+	+		int64	Self	c
+m	operator+	+	Hidden		?	cv
+m	operator++	+			Self&	
+m	operator++	+		int32	Self	
+m	operator++	+	Hidden		?	cv
+m	operator+=	+		int64	Self&	
+m	operator+=	+	Hidden		?	cv
+m	operator-	+		int64	Self	c
+m	operator-	+		const Self&	int64	c
+m	operator-	+		const std::deque_const_iterator<T>&	int64	c
+m	operator-	+	Hidden		?	cv
+m	operator--	+			Self&	
+m	operator--	+		int32	Self	
+m	operator--	+	Hidden		?	cv
+m	operator-=	+		int64	Self&	
+m	operator-=	+	Hidden		?	cv
+m	operator->	+			T*	c
+m	operator->	+	Hidden		?	cv
+m	operator<	+		const Self&	bool	c
+m	operator<	+		const std::deque_const_iterator<T>&	bool	c
+m	operator<	+	Hidden		?	cv
+m	operator<=	+		const Self&	bool	c
+m	operator<=	+		const std::deque_const_iterator<T>&	bool	c
+m	operator<=	+	Hidden		?	cv
+m	operator==	+		const Self&	bool	c
+m	operator==	+		const std::deque_const_iterator<T>&	bool	c
+m	operator==	+	Hidden		?	cv
+m	operator>	+		const Self&	bool	c
+m	operator>	+		const std::deque_const_iterator<T>&	bool	c
+m	operator>	+	Hidden		?	cv
+m	operator>=	+		const Self&	bool	c
+m	operator>=	+		const std::deque_const_iterator<T>&	bool	c
+m	operator>=	+	Hidden		?	cv
+m	operator[]	+		int64	T&	c
+m	operator[]	+	Hidden		?	cv
+T	std::destructible
+C	std::domain_error	+		std::logic_error
+m	<constructor>	+		const std::string&	void	x
+m	<constructor>	+		const char*	void	x
+T	std::enable_if
+T	std::enable_if_t
+C	std::enable_shared_from_this	?	T	
+m	shared_from_this	+			std::shared_ptr<T>	c
+m	weak_from_this	+			std::weak_ptr<T>	c
+T	std::equality_comparable
+E	std::errc	s
+e	address_family_not_supported
+e	address_in_use
+e	address_not_available
+e	already_connected
+e	argument_list_too_long
+e	argument_out_of_domain
+e	bad_address
+e	bad_file_descriptor
+e	bad_message
+e	broken_pipe
+e	connection_aborted
+e	connection_already_in_progress
+e	connection_refused
+e	connection_reset
+e	cross_device_link
+e	destination_address_required
+e	device_or_resource_busy
+e	directory_not_empty
+e	executable_format_error
+e	file_exists
+e	file_too_large
+e	filename_too_long
+e	function_not_supported
+e	host_unreachable
+e	identifier_removed
+e	illegal_byte_sequence
+e	inappropriate_io_control_operation
+e	interrupted
+e	invalid_argument
+e	invalid_seek
+e	io_error
+e	is_a_directory
+e	message_size
+e	network_down
+e	network_reset
+e	network_unreachable
+e	no_buffer_space
+e	no_child_process
+e	no_link
+e	no_lock_available
+e	no_message
+e	no_message_available
+e	no_protocol_option
+e	no_space_on_device
+e	no_stream_resources
+e	no_such_device
+e	no_such_device_or_address
+e	no_such_file_or_directory
+e	no_such_process
+e	not_a_directory
+e	not_a_socket
+e	not_a_stream
+e	not_connected
+e	not_enough_memory
+e	not_supported
+e	operation_canceled
+e	operation_in_progress
+e	operation_not_permitted
+e	operation_not_supported
+e	operation_would_block
+e	owner_dead
+e	permission_denied
+e	protocol_error
+e	protocol_not_supported
+e	read_only_file_system
+e	resource_deadlock_would_occur
+e	resource_unavailable_try_again
+e	result_out_of_range
+e	state_not_recoverable
+e	stream_timeout
+e	text_file_busy
+e	timed_out
+e	too_many_files_open
+e	too_many_files_open_in_system
+e	too_many_links
+e	too_many_symbolic_link_levels
+e	value_too_large
+e	wrong_protocol_type
+C	std::error_category	?		
+m	message	?		int32	std::string	c
+m	name	?			const char*	c
+C	std::error_code	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int32|const std::error_category&	void	
+m	<constructor>	+		std::errc	void	
+m	<conversion>	+			bool	cx
+m	assign	+		int32|const std::error_category&	void	
+m	category	+			const std::error_category&	c
+m	clear	+			void	
+m	default_error_condition	+			std::error_condition	c
+m	message	+			std::string	c
+m	value	+			int32	c
+C	std::error_condition	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int32|const std::error_category&	void	
+m	<constructor>	+		std::errc	void	
+m	<conversion>	+			bool	cx
+m	assign	+		int32|const std::error_category&	void	
+m	category	+			const std::error_category&	c
+m	clear	+			void	
+m	message	+			std::string	c
+m	value	+			int32	c
+C	std::exception	+		
+m	<constructor>	+			void	
+m	operator=	?		const std::exception&	std::exception&	
+m	what	?			const char*	c
+C	std::exception_ptr	+		
+m	<constructor>	+			void	
+m	<constructor>	+		nullptr	void	
+m	<constructor>	+		const std::exception_ptr&	void	
+m	<conversion>	+			bool	cx
+m	operator=	?		const std::exception_ptr&	std::exception_ptr&	
+T	std::extent
+T	std::false_type
+C	std::filesystem::file_t	+		
+m	<constructor>	?		std::filesystem::file_t&&	void	
+m	close	+			void	
+m	flush	+			void	
+m	is_eof	+			bool	
+m	is_open	+			bool	
+m	read_all	+			std::string	
+m	read_line	+			std::string	
+m	seek	+		int64	void	
+m	size	+			int64	
+m	tell	+			int64	
+m	write	+		const std::string&	int64	
+T	std::floating_point
+C	std::format_args	+		
+T	std::format_context
+C	std::format_error	+		std::runtime_error
+m	<constructor>	?			void	
+m	<constructor>	?		const std::string&	void	
+m	<constructor>	?		const char*	void	
+T	std::format_string
+T	std::formatter
+T	std::forward_iterator_tag
+C	std::hash	+	T	
+m	operator()	?		const T&	uint64	c
+T	std::in_place_index_t
+C	std::in_place_t	+		
+m	<constructor>	+			void	
+T	std::in_place_type_t
+C	std::initializer_list	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	begin	+			const T*	c
+m	begin	+	Hidden		?	cv
+m	empty	+			bool	c
+m	empty	+	Hidden		?	cv
+m	end	+			const T*	c
+m	end	+	Hidden		?	cv
+m	size	+			int64	c
+m	size	+	Hidden		?	cv
+T	std::input_iterator_tag
+T	std::int16_t
+T	std::int32_t
+T	std::int64_t
+T	std::int8_t
+T	std::integral
+T	std::integral_constant
+T	std::intptr_t
+C	std::invalid_argument	+		std::logic_error
+m	<constructor>	+		const std::string&	void	x
+m	<constructor>	+		const char*	void	x
+T	std::is_arithmetic
+T	std::is_array
+T	std::is_base_of
+T	std::is_bounded_array
+T	std::is_class
+T	std::is_compound
+T	std::is_const
+T	std::is_constructible
+T	std::is_convertible
+T	std::is_copy_constructible
+T	std::is_default_constructible
+T	std::is_destructible
+T	std::is_enum
+T	std::is_error_code_enum
+T	std::is_error_condition_enum
+T	std::is_floating_point
+T	std::is_function
+T	std::is_fundamental
+T	std::is_integral
+T	std::is_lvalue_reference
+T	std::is_member_function_pointer
+T	std::is_member_object_pointer
+T	std::is_member_pointer
+T	std::is_move_constructible
+T	std::is_nothrow_destructible
+T	std::is_null_pointer
+T	std::is_object
+T	std::is_pointer
+T	std::is_reference
+T	std::is_rvalue_reference
+T	std::is_same
+T	std::is_signed
+T	std::is_trivial
+T	std::is_trivially_assignable
+T	std::is_trivially_constructible
+T	std::is_trivially_copy_assignable
+T	std::is_trivially_copy_constructible
+T	std::is_trivially_copyable
+T	std::is_trivially_default_constructible
+T	std::is_trivially_destructible
+T	std::is_trivially_move_assignable
+T	std::is_trivially_move_constructible
+T	std::is_unbounded_array
+T	std::is_union
+T	std::is_unsigned
+T	std::is_void
+T	std::is_volatile
+C	std::jthread	+		
+m	<constructor>	?			void	
+m	<constructor>	?	F	F&&	void	vx
+m	<constructor>	?		std::jthread&&	void	
+m	detach	+			void	
+m	get_id	+			std::thread_id	c
+m	get_stop_source	+			std::stop_source	
+m	get_stop_token	+			std::stop_token	
+m	hardware_concurrency	?			uint32	s
+m	join	+			void	
+m	joinable	+			bool	c
+m	native_handle	+			int64	c
+m	operator=	?		std::jthread&&	std::jthread&	
+m	request_stop	+			bool	
+m	swap	+		std::jthread&	void	
+C	std::length_error	+		std::logic_error
+m	<constructor>	+		const std::string&	void	x
+m	<constructor>	+		const char*	void	x
+C	std::list	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	x
+m	<constructor>	+		int64|const T&	void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		Self&&	void	
+m	<constructor>	+		std::initializer_list<T>	void	
+m	<constructor>	+	It	It|It	void	
+m	assign	+		int64|const T&	void	
+m	assign	+		std::initializer_list<T>	void	
+m	assign	+	It	It|It	void	
+m	back	+			T&	
+m	back	+			const T&	c
+m	begin	+			std::list_iterator<T>	
+m	begin	+			std::list_const_iterator<T>	c
+m	cbegin	+			std::list_const_iterator<T>	c
+m	cend	+			std::list_const_iterator<T>	c
+m	clear	+			void	
+m	emplace	?		std::list_const_iterator<T>	std::list_iterator<T>	v
+m	emplace_back	?			T&	v
+m	emplace_front	?			T&	v
+m	empty	+			bool	c
+m	end	+			std::list_iterator<T>	
+m	end	+			std::list_const_iterator<T>	c
+m	erase	+		std::list_iterator<T>	std::list_iterator<T>	
+m	erase	+		std::list_const_iterator<T>	std::list_iterator<T>	
+m	erase	+		std::list_iterator<T>|std::list_iterator<T>	std::list_iterator<T>	
+m	erase	+		std::list_const_iterator<T>|std::list_const_iterator<T>	std::list_iterator<T>	
+m	front	+			T&	
+m	front	+			const T&	c
+m	insert	+		std::list_const_iterator<T>|const T&	std::list_iterator<T>	
+m	insert	+		std::list_const_iterator<T>|T&&	std::list_iterator<T>	
+m	insert	+		std::list_const_iterator<T>|int64|const T&	std::list_iterator<T>	
+m	insert	+		std::list_const_iterator<T>|std::initializer_list<T>	std::list_iterator<T>	
+m	insert	+	It	std::list_const_iterator<T>|It|It	std::list_iterator<T>	
+m	operator=	?		const Self&	Self&	
+m	operator=	?		Self&&	Self&	
+m	operator=	?		std::initializer_list<T>	Self&	
+m	pop_back	+			void	
+m	pop_front	+			void	
+m	push_back	+		const T&	void	
+m	push_back	+		T&&	void	
+m	push_front	+		const T&	void	
+m	push_front	+		T&&	void	
+m	reverse	+			void	
+m	size	+			int64	c
+m	splice	+		std::list_iterator<T>|Self&	void	
+m	splice	+		std::list_iterator<T>|Self&|std::list_iterator<T>	void	
+m	splice	+		std::list_iterator<T>|Self&|std::list_iterator<T>|std::list_iterator<T>	void	
+m	swap	+		Self&	void	
+C	std::list_const_iterator	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		std::list_iterator<T>	void	
+m	operator!=	+		const std::list_iterator<T>&	bool	c
+m	operator!=	+		const Self&	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator*	+			const T&	c
+m	operator*	+	Hidden		?	cv
+m	operator++	+			Self&	
+m	operator++	+		int32	Self	
+m	operator++	+	Hidden		?	cv
+m	operator--	+			Self&	
+m	operator--	+		int32	Self	
+m	operator--	+	Hidden		?	cv
+m	operator->	+			const T*	c
+m	operator->	+	Hidden		?	cv
+m	operator==	+		const std::list_iterator<T>&	bool	c
+m	operator==	+		const Self&	bool	c
+m	operator==	+	Hidden		?	cv
+C	std::list_iterator	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	operator!=	+		const Self&	bool	c
+m	operator!=	+		const std::list_const_iterator<T>&	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator*	+			T&	c
+m	operator*	+	Hidden		?	cv
+m	operator++	+			Self&	
+m	operator++	+		int32	Self	
+m	operator++	+	Hidden		?	cv
+m	operator--	+			Self&	
+m	operator--	+		int32	Self	
+m	operator--	+	Hidden		?	cv
+m	operator->	+			T*	c
+m	operator->	+	Hidden		?	cv
+m	operator==	+		const Self&	bool	c
+m	operator==	+		const std::list_const_iterator<T>&	bool	c
+m	operator==	+	Hidden		?	cv
+C	std::logic_error	+		std::exception
+m	<constructor>	+		const std::string&	void	x
+m	<constructor>	+		const char*	void	x
+T	std::make_signed
+T	std::make_signed_t
+T	std::make_unsigned
+T	std::make_unsigned_t
+C	std::map	+	K,V	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		Self&&	void	
+m	<constructor>	+		std::initializer_list<std::pair<K, V>>	void	
+m	<constructor>	+	It	It|It	void	
+m	at	+		const K&	V&	
+m	at	+		const K&	const V&	c
+m	begin	+			std::map_iterator<K, V>	
+m	begin	+			std::map_const_iterator<K, V>	c
+m	cbegin	+			std::map_const_iterator<K, V>	c
+m	cend	+			std::map_const_iterator<K, V>	c
+m	clear	+			void	
+m	contains	+		const K&	bool	c
+m	count	+		const K&	int64	c
+m	emplace	?			std::pair<std::map_iterator<K, V>, bool>	v
+m	emplace_hint	?		std::map_const_iterator<K, V>	std::map_iterator<K, V>	v
+m	empty	+			bool	c
+m	end	+			std::map_iterator<K, V>	
+m	end	+			std::map_const_iterator<K, V>	c
+m	erase	+		const K&	int64	
+m	erase	+		std::map_iterator<K, V>	std::map_iterator<K, V>	
+m	erase	+		std::map_const_iterator<K, V>	std::map_iterator<K, V>	
+m	erase	+		std::map_iterator<K, V>|std::map_iterator<K, V>	std::map_iterator<K, V>	
+m	erase	+		std::map_const_iterator<K, V>|std::map_const_iterator<K, V>	std::map_iterator<K, V>	
+m	find	+		const K&	std::map_iterator<K, V>	
+m	find	+		const K&	std::map_const_iterator<K, V>	c
+m	insert	+		const K&|const V&	void	
+m	insert	+		const K&|V&&	void	
+m	insert	+		const std::pair<const K, V>&	std::pair<std::map_iterator<K, V>, bool>	
+m	insert	+		std::pair<const K, V>&&	std::pair<std::map_iterator<K, V>, bool>	
+m	insert	+	U,W	const std::pair<U, W>&	std::pair<std::map_iterator<K, V>, bool>	
+m	insert	+	U,W	std::pair<U, W>&&	std::pair<std::map_iterator<K, V>, bool>	
+m	insert	+		std::map_const_iterator<K, V>|const std::pair<const K, V>&	std::map_iterator<K, V>	
+m	insert	+		std::map_const_iterator<K, V>|std::pair<const K, V>&&	std::map_iterator<K, V>	
+m	insert	+	U,W	std::map_const_iterator<K, V>|const std::pair<U, W>&	std::map_iterator<K, V>	
+m	insert	+	U,W	std::map_const_iterator<K, V>|std::pair<U, W>&&	std::map_iterator<K, V>	
+m	insert	+		std::initializer_list<std::pair<const K, V>>	void	
+m	insert	+	It	It|It	void	
+m	insert_or_assign	?	M	const K&|M&&	std::pair<std::map_iterator<K, V>, bool>	
+m	insert_or_assign	?	M	K&&|M&&	std::pair<std::map_iterator<K, V>, bool>	
+m	insert_or_assign	?	M	std::map_const_iterator<K, V>|const K&|M&&	std::map_iterator<K, V>	
+m	lower_bound	+		const K&	std::map_iterator<K, V>	
+m	lower_bound	+		const K&	std::map_const_iterator<K, V>	c
+m	operator=	?		const Self&	Self&	
+m	operator=	?		Self&&	Self&	
+m	operator[]	+		const K&	V&	
+m	operator[]	+		K&&	V&	
+m	size	+			int64	c
+m	swap	+		Self&	void	
+m	try_emplace	?		const K&	std::pair<std::map_iterator<K, V>, bool>	v
+m	try_emplace	?		K&&	std::pair<std::map_iterator<K, V>, bool>	v
+m	try_emplace	?		std::map_const_iterator<K, V>|const K&	std::map_iterator<K, V>	v
+m	upper_bound	+		const K&	std::map_iterator<K, V>	
+m	upper_bound	+		const K&	std::map_const_iterator<K, V>	c
+C	std::map_const_iterator	+	K,V	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		std::map_iterator<K, V>	void	
+m	operator!=	+		const std::map_iterator<K, V>&	bool	c
+m	operator!=	+		const Self&	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator*	+			const std::pair<const K, V>&	c
+m	operator++	+			Self&	
+m	operator++	+		int32	Self	
+m	operator++	+	Hidden		?	cv
+m	operator--	+			Self&	
+m	operator--	+		int32	Self	
+m	operator--	+	Hidden		?	cv
+m	operator->	+			const std::pair<const K, V>*	c
+m	operator->	+	Hidden		?	cv
+m	operator==	+		const std::map_iterator<K, V>&	bool	c
+m	operator==	+		const Self&	bool	c
+m	operator==	+	Hidden		?	cv
+C	std::map_iterator	+	K,V	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	operator!=	+		const Self&	bool	c
+m	operator!=	+		const std::map_const_iterator<K, V>&	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator*	+			std::pair<const K, V>&	c
+m	operator++	+			Self&	
+m	operator++	+		int32	Self	
+m	operator++	+	Hidden		?	cv
+m	operator--	+			Self&	
+m	operator--	+		int32	Self	
+m	operator--	+	Hidden		?	cv
+m	operator->	+			std::pair<const K, V>*	c
+m	operator->	+	Hidden		?	cv
+m	operator==	+		const Self&	bool	c
+m	operator==	+		const std::map_const_iterator<K, V>&	bool	c
+m	operator==	+	Hidden		?	cv
+C	std::monostate	+		
+T	std::negation
+C	std::nostopstate_t	+		
+C	std::nothrow_t	+		
+C	std::nullopt_t	+		
+T	std::nullptr_t
+T	std::numeric_limits
+C	std::optional	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		std::nullopt_t	void	
+m	<constructor>	+		const T&	void	
+m	<constructor>	+		T&&	void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		Self&&	void	
+m	<constructor>	+	U	const U&	void	
+m	<constructor>	+	U	const std::optional<U>&	void	
+m	<constructor>	+		std::in_place_t	void	vx
+m	<conversion>	+			bool	cx
+m	emplace	?			T&	v
+m	has_value	+			bool	c
+m	operator!=	+		std::nullopt_t	bool	c
+m	operator!=	+		const Self&	bool	c
+m	operator!=	+		const T&	bool	c
+m	operator!=	+	U	const std::optional<U>&	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator*	+			T&	
+m	operator*	+			const T&	c
+m	operator*	+	Hidden		?	cv
+m	operator->	+			T*	
+m	operator->	+			const T*	c
+m	operator->	+	Hidden		?	cv
+m	operator<	+		std::nullopt_t	bool	c
+m	operator<	+		const Self&	bool	c
+m	operator<	+		const T&	bool	c
+m	operator<	+	U	const std::optional<U>&	bool	c
+m	operator<	+	Hidden		?	cv
+m	operator<=	+		std::nullopt_t	bool	c
+m	operator<=	+		const Self&	bool	c
+m	operator<=	+		const T&	bool	c
+m	operator<=	+	U	const std::optional<U>&	bool	c
+m	operator<=	+	Hidden		?	cv
+m	operator=	?		std::nullopt_t	Self&	
+m	operator=	?		const T&	Self&	
+m	operator=	?		T&&	Self&	
+m	operator=	?		const Self&	Self&	
+m	operator=	?		Self&&	Self&	
+m	operator=	?	U	const U&	Self&	
+m	operator=	?	U	const std::optional<U>&	Self&	
+m	operator==	+		std::nullopt_t	bool	c
+m	operator==	+		const Self&	bool	c
+m	operator==	+		const T&	bool	c
+m	operator==	+	U	const std::optional<U>&	bool	c
+m	operator==	+	Hidden		?	cv
+m	operator>	+		std::nullopt_t	bool	c
+m	operator>	+		const Self&	bool	c
+m	operator>	+		const T&	bool	c
+m	operator>	+	U	const std::optional<U>&	bool	c
+m	operator>	+	Hidden		?	cv
+m	operator>=	+		std::nullopt_t	bool	c
+m	operator>=	+		const Self&	bool	c
+m	operator>=	+		const T&	bool	c
+m	operator>=	+	U	const std::optional<U>&	bool	c
+m	operator>=	+	Hidden		?	cv
+m	reset	+			void	
+m	swap	+		Self&	void	
+m	value	+			T&	
+m	value	+			const T&	c
+m	value_or	+		const T&	T	c
+m	value_or	+	Hidden		?	cv
+C	std::out_of_range	+		std::logic_error
+m	<constructor>	+		const std::string&	void	x
+m	<constructor>	+		const char*	void	x
+T	std::output_iterator_tag
+C	std::overflow_error	+		std::runtime_error
+m	<constructor>	?		const std::string&	void	x
+m	<constructor>	?		const char*	void	x
+T	std::owner_less
+C	std::pair	+	K,V	
+f	first	K
+f	second	V
+m	<constructor>	+			void	
+m	<constructor>	+		const K&|const V&	void	
+m	<constructor>	+	U1,U2	const std::pair<U1, U2>&	void	
+m	<constructor>	+	U1,U2	std::pair<U1, U2>&&	void	
+m	operator==	?		const Self&	bool	c
+m	swap	?		Self&	void	
+C	std::partial_ordering	+		
+f	equivalent	std::partial_ordering
+f	greater	std::partial_ordering
+f	less	std::partial_ordering
+f	unordered	std::partial_ordering
+m	operator!=	+		const std::__cmp_zero_t*	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator<	+		const std::__cmp_zero_t*	bool	c
+m	operator<	+	Hidden		?	cv
+m	operator<=	+		const std::__cmp_zero_t*	bool	c
+m	operator<=	+	Hidden		?	cv
+m	operator==	+		const std::partial_ordering&	bool	c
+m	operator==	+		const std::__cmp_zero_t*	bool	c
+m	operator==	+	Hidden		?	cv
+m	operator>	+		const std::__cmp_zero_t*	bool	c
+m	operator>	+	Hidden		?	cv
+m	operator>=	+		const std::__cmp_zero_t*	bool	c
+m	operator>=	+	Hidden		?	cv
+T	std::ptrdiff_t
+C	std::queue	+	T	
+m	back	+			T&	
+m	back	+			const T&	c
+m	emplace	?			T&	v
+m	empty	+			bool	c
+m	front	+			T&	
+m	front	+			const T&	c
+m	pop	+			void	
+m	push	+		const T&	void	
+m	push	+		T&&	void	
+m	size	+			int64	c
+m	swap	?		Self&	void	
+T	std::random_access_iterator_tag
+C	std::range_error	+		std::runtime_error
+m	<constructor>	?		const std::string&	void	x
+m	<constructor>	?		const char*	void	x
+T	std::rank
+T	std::remove_all_extents
+T	std::remove_all_extents_t
+T	std::remove_const
+T	std::remove_const_t
+T	std::remove_cv
+T	std::remove_cv_t
+T	std::remove_cvref
+T	std::remove_cvref_t
+T	std::remove_extent
+T	std::remove_extent_t
+T	std::remove_pointer
+T	std::remove_pointer_t
+T	std::remove_reference
+T	std::remove_reference_t
+T	std::remove_volatile
+T	std::remove_volatile_t
+C	std::runtime_error	+		std::exception
+m	<constructor>	+		const std::string&	void	x
+m	<constructor>	+		const char*	void	x
+T	std::same_as
+C	std::set	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		Self&&	void	
+m	<constructor>	+		std::initializer_list<T>	void	
+m	<constructor>	+	It	It|It	void	
+m	begin	+			std::set_iterator<T>	c
+m	cbegin	+			std::set_iterator<T>	c
+m	cend	+			std::set_iterator<T>	c
+m	clear	+			void	
+m	contains	+		const T&	bool	c
+m	count	+		const T&	int64	c
+m	emplace	?			std::pair<std::set_iterator<T>, bool>	v
+m	emplace_hint	?		std::set_iterator<T>	std::set_iterator<T>	v
+m	empty	+			bool	c
+m	end	+			std::set_iterator<T>	c
+m	erase	+		const T&	int64	
+m	erase	+		std::set_iterator<T>	std::set_iterator<T>	
+m	erase	+		std::set_iterator<T>|std::set_iterator<T>	std::set_iterator<T>	
+m	find	+		const T&	std::set_iterator<T>	c
+m	insert	+		const T&	std::pair<std::set_iterator<T>, bool>	
+m	insert	+		T&&	std::pair<std::set_iterator<T>, bool>	
+m	insert	+		std::set_iterator<T>|const T&	std::set_iterator<T>	
+m	insert	+		std::set_iterator<T>|T&&	std::set_iterator<T>	
+m	insert	+		std::initializer_list<T>	void	
+m	insert	+	It	It|It	void	
+m	operator=	?		const Self&	Self&	
+m	operator=	?		Self&&	Self&	
+m	size	+			int64	c
+m	swap	+		Self&	void	
+C	std::set_iterator	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	operator!=	+		const Self&	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator*	+			const T&	c
+m	operator*	+	Hidden		?	cv
+m	operator++	+			Self&	
+m	operator++	+		int32	Self	
+m	operator++	+	Hidden		?	cv
+m	operator--	+			Self&	
+m	operator--	+		int32	Self	
+m	operator--	+	Hidden		?	cv
+m	operator->	+			const T*	c
+m	operator->	+	Hidden		?	cv
+m	operator==	+		const Self&	bool	c
+m	operator==	+	Hidden		?	cv
+C	std::shared_ptr	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		nullptr	void	
+m	<constructor>	+		T*	void	x
+m	<constructor>	+	D	T*|D	void	
+m	<constructor>	+	D	nullptr|D	void	
+m	<constructor>	+	Y	const std::shared_ptr<Y>&|T*	void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		Self&&	void	
+m	<constructor>	+	Y	const std::shared_ptr<Y>&	void	
+m	<constructor>	+	Y	std::shared_ptr<Y>&&	void	
+m	<constructor>	+	Y	const std::weak_ptr<Y>&	void	x
+m	<constructor>	+	Y	std::unique_ptr<Y>&&	void	
+m	<conversion>	+			bool	cx
+m	get	+			T*	c
+m	operator*	+			T&	c
+m	operator*	+	Hidden		?	cv
+m	operator->	+			T*	c
+m	operator->	+	Hidden		?	cv
+m	operator=	?		const Self&	Self&	
+m	operator=	?		Self&&	Self&	
+m	operator=	?		nullptr	Self&	
+m	operator=	?	Y	const std::shared_ptr<Y>&	Self&	
+m	operator=	?	Y	std::shared_ptr<Y>&&	Self&	
+m	operator=	?	Y	std::unique_ptr<Y>&&	Self&	
+m	operator[]	?		int64	T&	c
+m	owner_before	+	U	const std::shared_ptr<U>&	bool	c
+m	owner_before	+	U	const std::weak_ptr<U>&	bool	c
+m	owner_before	+	Hidden		?	cv
+m	reset	+			void	
+m	reset	+		T*	void	
+m	reset	+	D	T*|D	void	
+m	swap	+		Self&	void	
+m	use_count	+			int64	c
+T	std::signed_integral
+T	std::size_t
+C	std::stack	+	T	
+m	emplace	?			T&	v
+m	empty	+			bool	c
+m	pop	+			void	
+m	push	+		const T&	void	
+m	push	+		T&&	void	
+m	size	+			int64	c
+m	swap	?		Self&	void	
+m	top	+			T&	
+m	top	+			const T&	c
+C	std::stop_callback	?	T	
+m	<constructor>	?	C	const std::stop_token&|C	void	
+C	std::stop_source	+		
+m	<constructor>	?			void	
+m	<constructor>	?		std::nostopstate_t	void	x
+m	<constructor>	?		const std::stop_source&	void	
+m	get_token	+			std::stop_token	c
+m	operator=	?		const std::stop_source&	std::stop_source&	
+m	request_stop	+			bool	c
+m	stop_possible	+			bool	c
+m	stop_requested	+			bool	c
+m	swap	?		std::stop_source&	void	
+C	std::stop_token	+		
+m	operator=	?		const std::stop_token&	std::stop_token&	
+m	operator==	?		const std::stop_token&	bool	c
+m	stop_possible	+			bool	c
+m	stop_requested	+			bool	c
+m	swap	?		std::stop_token&	void	
+C	std::string	+		
+f	npos	int64
+m	<constructor>	+			void	
+m	<constructor>	+		const char*	void	
+m	<constructor>	+		const char*|int64	void	
+m	<constructor>	+		int64|char	void	
+m	<constructor>	+		const std::string&	void	
+m	<constructor>	+		std::string&&	void	
+m	<constructor>	+		const std::string&|int64|int64=	void	
+m	<constructor>	+		std::string_view	void	x
+m	<constructor>	+		std::string_view|int64|int64	void	
+m	<constructor>	+		std::initializer_list<char>	void	
+m	<constructor>	+	It	It|It	void	
+m	<conversion>	+			std::string_view	c
+m	append	+		const std::string&	std::string&	
+m	append	+		const char*	std::string&	
+m	append	+		std::string_view	std::string&	
+m	append	+		std::initializer_list<char>	std::string&	
+m	append	+		int64|char	std::string&	
+m	append	+		const char*|int64	std::string&	
+m	append	+		const std::string&|int64|int64=	std::string&	
+m	append	+		std::string_view|int64|int64=	std::string&	
+m	append	+	It	It|It	std::string&	
+m	assign	+		const std::string&	std::string&	
+m	assign	+		std::string&&	std::string&	
+m	assign	+		const char*	std::string&	
+m	assign	+		std::string_view	std::string&	
+m	assign	+		std::initializer_list<char>	std::string&	
+m	assign	+		int64|char	std::string&	
+m	assign	+		const char*|int64	std::string&	
+m	assign	+		const std::string&|int64|int64=	std::string&	
+m	assign	+		std::string_view|int64|int64=	std::string&	
+m	assign	+	It	It|It	std::string&	
+m	at	+		int64	char&	
+m	at	+		int64	const char&	c
+m	back	+			char&	
+m	back	+			const char&	c
+m	begin	+			char*	
+m	begin	+			const char*	c
+m	c_str	+			const char*	c
+m	capacity	+			int64	c
+m	cbegin	+			const char*	c
+m	cend	+			const char*	c
+m	clear	+			void	
+m	compare	+		const std::string&	int64	c
+m	compare	+		const char*	int64	c
+m	compare	+		std::string_view	int64	c
+m	compare	+		int64|int64|const std::string&	int64	c
+m	compare	+		int64|int64|const char*	int64	c
+m	compare	+		int64|int64|std::string_view	int64	c
+m	compare	+		int64|int64|const char*|int64	int64	c
+m	compare	+		int64|int64|const std::string&|int64|int64=	int64	c
+m	compare	+		int64|int64|std::string_view|int64|int64=	int64	c
+m	contains	+		const std::string&	bool	c
+m	contains	+		char	bool	c
+m	contains	+		const char*	bool	c
+m	contains	+		std::string_view	bool	c
+m	copy	?		char*|int64|int64=	int64	c
+m	data	+			char*	
+m	data	+			const char*	c
+m	empty	+			bool	c
+m	end	+			char*	
+m	end	+			const char*	c
+m	ends_with	+		const std::string&	bool	c
+m	ends_with	+		char	bool	c
+m	ends_with	+		const char*	bool	c
+m	ends_with	+		std::string_view	bool	c
+m	erase	+		int64=|int64=	std::string&	
+m	erase	+		const char*	char*	
+m	erase	+		const char*|const char*	char*	
+m	find	+		const std::string&|int64=	int64	c
+m	find	+		char|int64=	int64	c
+m	find	+		const char*|int64=	int64	c
+m	find	+		std::string_view|int64=	int64	c
+m	find	+		const char*|int64|int64	int64	c
+m	find_first_not_of	+		const std::string&|int64=	int64	c
+m	find_first_not_of	+		char|int64=	int64	c
+m	find_first_not_of	+		const char*|int64=	int64	c
+m	find_first_not_of	+		std::string_view|int64=	int64	c
+m	find_first_not_of	+		const char*|int64|int64	int64	c
+m	find_first_of	+		const std::string&|int64=	int64	c
+m	find_first_of	+		char|int64=	int64	c
+m	find_first_of	+		const char*|int64=	int64	c
+m	find_first_of	+		std::string_view|int64=	int64	c
+m	find_first_of	+		const char*|int64|int64	int64	c
+m	find_last_not_of	+		const std::string&|int64=	int64	c
+m	find_last_not_of	+		char|int64=	int64	c
+m	find_last_not_of	+		const char*|int64=	int64	c
+m	find_last_not_of	+		std::string_view|int64=	int64	c
+m	find_last_not_of	+		const char*|int64|int64	int64	c
+m	find_last_of	+		const std::string&|int64=	int64	c
+m	find_last_of	+		char|int64=	int64	c
+m	find_last_of	+		const char*|int64=	int64	c
+m	find_last_of	+		std::string_view|int64=	int64	c
+m	find_last_of	+		const char*|int64|int64	int64	c
+m	front	+			char&	
+m	front	+			const char&	c
+m	insert	+		int64|const std::string&	std::string&	
+m	insert	+		int64|const char*	std::string&	
+m	insert	+		int64|std::string_view	std::string&	
+m	insert	+		int64|int64|char	std::string&	
+m	insert	+		int64|const char*|int64	std::string&	
+m	insert	+		int64|const std::string&|int64|int64=	std::string&	
+m	insert	+		int64|std::string_view|int64|int64=	std::string&	
+m	insert	+		const char*|char	char*	
+m	insert	+		const char*|int64|char	char*	
+m	insert	+		const char*|std::initializer_list<char>	char*	
+m	insert	+	It	char*|It|It	char*	
+m	length	+			int64	c
+m	max_size	+			int64	c
+m	operator!=	+		const std::string&	bool	c
+m	operator!=	+		const char*	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator+	+		const std::string&	std::string	c
+m	operator+	+		const char*	std::string	c
+m	operator+	+		char	std::string	c
+m	operator+=	+		const std::string&	std::string&	
+m	operator+=	+		const char*	std::string&	
+m	operator+=	+		char	std::string&	
+m	operator+=	+		std::string_view	std::string&	
+m	operator+=	+		std::initializer_list<char>	std::string&	
+m	operator+=	+	Hidden		?	cv
+m	operator<	+		const std::string&	bool	c
+m	operator<	+		const char*	bool	c
+m	operator<	+	Hidden		?	cv
+m	operator<=	+		const std::string&	bool	c
+m	operator<=	+		const char*	bool	c
+m	operator<=	+	Hidden		?	cv
+m	operator<=>	+		const std::string&	std::strong_ordering	c
+m	operator<=>	+		const char*	std::strong_ordering	c
+m	operator=	+		char	std::string&	
+m	operator=	+		const std::string&	std::string&	
+m	operator=	+		std::string&&	std::string&	
+m	operator=	+		const char*	std::string&	
+m	operator=	+		std::string_view	std::string&	
+m	operator=	+		std::initializer_list<char>	std::string&	
+m	operator==	+		const std::string&	bool	c
+m	operator==	+		const char*	bool	c
+m	operator>	+		const std::string&	bool	c
+m	operator>	+		const char*	bool	c
+m	operator>=	+		const std::string&	bool	c
+m	operator>=	+		const char*	bool	c
+m	operator>=	+	Hidden		?	cv
+m	operator[]	+		int64	char&	
+m	operator[]	+		int64	const char&	c
+m	pop_back	+			void	
+m	push_back	+		char	void	
+m	replace	+		int64|int64|const std::string&	std::string&	
+m	replace	+		int64|int64|const char*	std::string&	
+m	replace	+		int64|int64|const char*|int64	std::string&	
+m	replace	+		int64|int64|int64|char	std::string&	
+m	replace	+		int64|int64|const std::string&|int64|int64=	std::string&	
+m	replace	+		int64|int64|std::string_view	std::string&	
+m	replace	+		int64|int64|std::string_view|int64|int64=	std::string&	
+m	replace	+		char*|char*|const std::string&	std::string&	
+m	replace	+		char*|char*|const char*	std::string&	
+m	replace	+		char*|char*|const char*|int64	std::string&	
+m	replace	+		char*|char*|int64|char	std::string&	
+m	replace	+		char*|char*|std::string_view	std::string&	
+m	replace	+		char*|char*|std::initializer_list<char>	std::string&	
+m	replace	+	It	char*|char*|It|It	std::string&	
+m	reserve	+		int64	void	
+m	resize	+		int64	void	
+m	resize	+		int64|char	void	
+m	rfind	+		const std::string&|int64=	int64	c
+m	rfind	+		char|int64=	int64	c
+m	rfind	+		const char*|int64=	int64	c
+m	rfind	+		std::string_view|int64=	int64	c
+m	rfind	+		const char*|int64|int64	int64	c
+m	shrink_to_fit	+			void	
+m	size	+			int64	c
+m	starts_with	+		const std::string&	bool	c
+m	starts_with	+		char	bool	c
+m	starts_with	+		const char*	bool	c
+m	starts_with	+		std::string_view	bool	c
+m	substr	+		int64=|int64=	std::string	c
+m	swap	+		std::string&	void	
+C	std::string_view	+		
+f	npos	int64
+m	<constructor>	+			void	
+m	<constructor>	+		const char*	void	
+m	<constructor>	+		const char*|int64	void	
+m	<constructor>	+		const std::string_view&	void	
+m	<constructor>	+	It	It|It	void	
+m	at	+		int64	const char&	c
+m	back	+			const char&	c
+m	begin	+			const char*	c
+m	cbegin	?			const char*	c
+m	cend	?			const char*	c
+m	compare	+		std::string_view	int64	c
+m	compare	+		const char*	int64	c
+m	compare	+		int64|int64|std::string_view	int64	c
+m	compare	+		int64|int64|const char*	int64	c
+m	compare	+		int64|int64|std::string_view|int64|int64=	int64	c
+m	compare	+		int64|int64|const char*|int64	int64	c
+m	contains	+		std::string_view	bool	c
+m	contains	+		char	bool	c
+m	contains	+		const char*	bool	c
+m	copy	+		char*|int64|int64=	int64	c
+m	data	+			const char*	c
+m	empty	+			bool	c
+m	end	+			const char*	c
+m	ends_with	+		std::string_view	bool	c
+m	ends_with	+		char	bool	c
+m	ends_with	+		const char*	bool	c
+m	find	+		std::string_view|int64=	int64	c
+m	find	+		char|int64=	int64	c
+m	find	+		const char*|int64=	int64	c
+m	find	+		const char*|int64|int64	int64	c
+m	find_first_not_of	+		std::string_view|int64=	int64	c
+m	find_first_not_of	+		char|int64=	int64	c
+m	find_first_not_of	+		const char*|int64=	int64	c
+m	find_first_not_of	+		const char*|int64|int64	int64	c
+m	find_first_of	+		std::string_view|int64=	int64	c
+m	find_first_of	+		char|int64=	int64	c
+m	find_first_of	+		const char*|int64=	int64	c
+m	find_first_of	+		const char*|int64|int64	int64	c
+m	find_last_not_of	?		std::string_view|int64=	int64	c
+m	find_last_not_of	?		char|int64=	int64	c
+m	find_last_not_of	?		const char*|int64=	int64	c
+m	find_last_not_of	?		const char*|int64|int64	int64	c
+m	find_last_of	?		std::string_view|int64=	int64	c
+m	find_last_of	?		char|int64=	int64	c
+m	find_last_of	?		const char*|int64=	int64	c
+m	find_last_of	?		const char*|int64|int64	int64	c
+m	front	+			const char&	c
+m	length	+			int64	c
+m	max_size	?			int64	c
+m	operator[]	+		int64	const char&	c
+m	remove_prefix	+		int64	void	
+m	remove_suffix	+		int64	void	
+m	rfind	+		std::string_view|int64=	int64	c
+m	rfind	+		char|int64=	int64	c
+m	rfind	+		const char*|int64=	int64	c
+m	rfind	+		const char*|int64|int64	int64	c
+m	size	+			int64	c
+m	starts_with	+		std::string_view	bool	c
+m	starts_with	+		char	bool	c
+m	starts_with	+		const char*	bool	c
+m	substr	+		int64=|int64=	std::string_view	c
+m	swap	+		std::string_view&	void	
+C	std::strong_ordering	+		
+f	equal	std::strong_ordering
+f	greater	std::strong_ordering
+f	less	std::strong_ordering
+m	<conversion>	+			std::partial_ordering	c
+m	operator!=	+		const std::__cmp_zero_t*	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator<	+		const std::__cmp_zero_t*	bool	c
+m	operator<	+	Hidden		?	cv
+m	operator<=	+		const std::__cmp_zero_t*	bool	c
+m	operator<=	+	Hidden		?	cv
+m	operator==	+		const std::strong_ordering&	bool	c
+m	operator==	+		const std::__cmp_zero_t*	bool	c
+m	operator==	+	Hidden		?	cv
+m	operator>	+		const std::__cmp_zero_t*	bool	c
+m	operator>	+	Hidden		?	cv
+m	operator>=	+		const std::__cmp_zero_t*	bool	c
+m	operator>=	+	Hidden		?	cv
+C	std::system_error	?		std::runtime_error
+m	<constructor>	?		std::error_code|const std::string&	void	
+m	<constructor>	?		std::error_code|const char*	void	
+m	<constructor>	?		std::error_code	void	
+m	<constructor>	?		int32|const std::error_category&|const char*	void	
+m	code	+			const std::error_code&	c
+C	std::thread	+		
+m	<constructor>	?			void	
+m	<constructor>	?	F	F&&	void	v
+m	<constructor>	?		std::thread&&	void	
+m	detach	+			void	
+m	get_id	+			std::thread_id	c
+m	hardware_concurrency	?			uint32	s
+m	join	+			void	
+m	joinable	+			bool	c
+m	native_handle	+			int64	c
+m	operator=	?		std::thread&&	std::thread&	
+m	swap	+		std::thread&	void	
+C	std::thread_id	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
+m	operator<	?		const std::thread_id&	bool	c
+m	operator<=	?		const std::thread_id&	bool	c
+m	operator==	?		const std::thread_id&	bool	c
+m	operator>	?		const std::thread_id&	bool	c
+m	operator>=	?		const std::thread_id&	bool	c
+T	std::totally_ordered
+T	std::true_type
+C	std::tuple	+	T...	
+m	<constructor>	?			void	
+m	<constructor>	?			void	v
+m	operator<=>	?	U	const U&	?	c
+m	operator=	?	U	U&&	Self&	
+m	operator==	?	U	const U&	bool	c
+m	swap	+		Self&	void	
+T	std::tuple_element
+T	std::tuple_element_t
+T	std::tuple_size
+T	std::type_identity
+T	std::type_identity_t
+T	std::uint16_t
+T	std::uint32_t
+T	std::uint64_t
+T	std::uint8_t
+T	std::uintptr_t
+C	std::underflow_error	+		std::runtime_error
+m	<constructor>	?		const std::string&	void	x
+m	<constructor>	?		const char*	void	x
+C	std::unique_ptr	+	T,D=std::default_delete<T>	
+m	<constructor>	+			void	
+m	<constructor>	+		nullptr	void	
+m	<constructor>	+		T*	void	x
+m	<constructor>	+		T*|const D&	void	
+m	<constructor>	+		Self&&	void	
+m	<constructor>	+	U	std::unique_ptr<U>&&	void	
+m	<conversion>	+			bool	cx
+m	get	+			T*	c
+m	get_deleter	+			D&	c
+m	operator*	+			T&	c
+m	operator*	+	Hidden		?	cv
+m	operator->	+			T*	c
+m	operator->	+	Hidden		?	cv
+m	operator=	?		Self&&	Self&	
+m	operator=	?		nullptr	Self&	
+m	operator=	?	U	std::unique_ptr<U>&&	Self&	
+m	release	+			T*	
+m	reset	+		T*=	void	
+m	swap	+		Self&	void	
+C	std::unordered_map	+	K,V	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		Self&&	void	
+m	<constructor>	+		std::initializer_list<std::pair<K, V>>	void	
+m	<constructor>	+	It	It|It	void	
+m	at	+		const K&	V&	
+m	at	+		const K&	const V&	c
+m	begin	+			std::unordered_map_iterator<K, V>	
+m	begin	+			std::unordered_map_const_iterator<K, V>	c
+m	bucket_count	+			int64	c
+m	cbegin	+			std::unordered_map_const_iterator<K, V>	c
+m	cend	+			std::unordered_map_const_iterator<K, V>	c
+m	clear	+			void	
+m	contains	+		const K&	bool	c
+m	count	+		const K&	int64	c
+m	emplace	?			std::pair<std::unordered_map_iterator<K, V>, bool>	v
+m	emplace_hint	?		std::unordered_map_const_iterator<K, V>	std::unordered_map_iterator<K, V>	v
+m	empty	+			bool	c
+m	end	+			std::unordered_map_iterator<K, V>	
+m	end	+			std::unordered_map_const_iterator<K, V>	c
+m	erase	+		const K&	int64	
+m	erase	+		std::unordered_map_iterator<K, V>	std::unordered_map_iterator<K, V>	
+m	erase	+		std::unordered_map_const_iterator<K, V>	std::unordered_map_iterator<K, V>	
+m	erase	+		std::unordered_map_iterator<K, V>|std::unordered_map_iterator<K, V>	std::unordered_map_iterator<K, V>	
+m	erase	+		std::unordered_map_const_iterator<K, V>|std::unordered_map_const_iterator<K, V>	std::unordered_map_iterator<K, V>	
+m	find	+		const K&	std::unordered_map_iterator<K, V>	
+m	find	+		const K&	std::unordered_map_const_iterator<K, V>	c
+m	insert	+		const K&|const V&	void	
+m	insert	+		const K&|V&&	void	
+m	insert	+		const std::pair<const K, V>&	std::pair<std::unordered_map_iterator<K, V>, bool>	
+m	insert	+		std::pair<const K, V>&&	std::pair<std::unordered_map_iterator<K, V>, bool>	
+m	insert	+	U,W	const std::pair<U, W>&	std::pair<std::unordered_map_iterator<K, V>, bool>	
+m	insert	+	U,W	std::pair<U, W>&&	std::pair<std::unordered_map_iterator<K, V>, bool>	
+m	insert	+		std::unordered_map_const_iterator<K, V>|const std::pair<const K, V>&	std::unordered_map_iterator<K, V>	
+m	insert	+		std::unordered_map_const_iterator<K, V>|std::pair<const K, V>&&	std::unordered_map_iterator<K, V>	
+m	insert	+	U,W	std::unordered_map_const_iterator<K, V>|const std::pair<U, W>&	std::unordered_map_iterator<K, V>	
+m	insert	+	U,W	std::unordered_map_const_iterator<K, V>|std::pair<U, W>&&	std::unordered_map_iterator<K, V>	
+m	insert	+		std::initializer_list<std::pair<const K, V>>	void	
+m	insert	+	It	It|It	void	
+m	insert_or_assign	?	M	const K&|M&&	std::pair<std::unordered_map_iterator<K, V>, bool>	
+m	insert_or_assign	?	M	K&&|M&&	std::pair<std::unordered_map_iterator<K, V>, bool>	
+m	insert_or_assign	?	M	std::unordered_map_const_iterator<K, V>|const K&|M&&	std::unordered_map_iterator<K, V>	
+m	operator=	?		const Self&	Self&	
+m	operator=	?		Self&&	Self&	
+m	operator[]	+		const K&	V&	
+m	operator[]	+		K&&	V&	
+m	reserve	+		int64	void	
+m	size	+			int64	c
+m	swap	+		Self&	void	
+m	try_emplace	?		const K&	std::pair<std::unordered_map_iterator<K, V>, bool>	v
+m	try_emplace	?		K&&	std::pair<std::unordered_map_iterator<K, V>, bool>	v
+m	try_emplace	?		std::unordered_map_const_iterator<K, V>|const K&	std::unordered_map_iterator<K, V>	v
+C	std::unordered_map_const_iterator	+	K,V	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		std::unordered_map_iterator<K, V>	void	
+m	operator!=	+		const std::unordered_map_iterator<K, V>&	bool	c
+m	operator!=	+		const Self&	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator*	+			const std::pair<const K, V>&	c
+m	operator*	+	Hidden		?	cv
+m	operator++	+			Self&	
+m	operator++	+		int32	Self	
+m	operator++	+	Hidden		?	cv
+m	operator->	+			const std::pair<const K, V>*	c
+m	operator->	+	Hidden		?	cv
+m	operator==	+		const std::unordered_map_iterator<K, V>&	bool	c
+m	operator==	+		const Self&	bool	c
+m	operator==	+	Hidden		?	cv
+C	std::unordered_map_iterator	+	K,V	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	operator!=	+		const Self&	bool	c
+m	operator!=	+		const std::unordered_map_const_iterator<K, V>&	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator*	+			std::pair<const K, V>&	c
+m	operator*	+	Hidden		?	cv
+m	operator++	+			Self&	
+m	operator++	+		int32	Self	
+m	operator++	+	Hidden		?	cv
+m	operator->	+			std::pair<const K, V>*	c
+m	operator->	+	Hidden		?	cv
+m	operator==	+		const Self&	bool	c
+m	operator==	+		const std::unordered_map_const_iterator<K, V>&	bool	c
+m	operator==	+	Hidden		?	cv
+C	std::unordered_set	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		Self&&	void	
+m	<constructor>	+		std::initializer_list<T>	void	
+m	<constructor>	+	It	It|It	void	
+m	begin	+			std::unordered_set_iterator<T>	c
+m	bucket_count	+			int64	c
+m	cbegin	+			std::unordered_set_iterator<T>	c
+m	cend	+			std::unordered_set_iterator<T>	c
+m	clear	+			void	
+m	contains	+		const T&	bool	c
+m	count	+		const T&	int64	c
+m	emplace	?			std::pair<std::unordered_set_iterator<T>, bool>	v
+m	emplace_hint	?		std::unordered_set_iterator<T>	std::unordered_set_iterator<T>	v
+m	empty	+			bool	c
+m	end	+			std::unordered_set_iterator<T>	c
+m	erase	+		const T&	int64	
+m	erase	+		std::unordered_set_iterator<T>	std::unordered_set_iterator<T>	
+m	erase	+		std::unordered_set_iterator<T>|std::unordered_set_iterator<T>	std::unordered_set_iterator<T>	
+m	find	+		const T&	std::unordered_set_iterator<T>	c
+m	insert	+		const T&	std::pair<std::unordered_set_iterator<T>, bool>	
+m	insert	+		T&&	std::pair<std::unordered_set_iterator<T>, bool>	
+m	insert	+		std::unordered_set_iterator<T>|const T&	std::unordered_set_iterator<T>	
+m	insert	+		std::unordered_set_iterator<T>|T&&	std::unordered_set_iterator<T>	
+m	insert	+		std::initializer_list<T>	void	
+m	insert	+	It	It|It	void	
+m	operator=	?		const Self&	Self&	
+m	operator=	?		Self&&	Self&	
+m	reserve	+		int64	void	
+m	size	+			int64	c
+m	swap	+		Self&	void	
+C	std::unordered_set_iterator	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	operator!=	+		const Self&	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator*	+			const T&	c
+m	operator*	+	Hidden		?	cv
+m	operator++	+			Self&	
+m	operator++	+		int32	Self	
+m	operator++	+	Hidden		?	cv
+m	operator->	+			const T*	c
+m	operator->	+	Hidden		?	cv
+m	operator==	+		const Self&	bool	c
+m	operator==	+	Hidden		?	cv
+T	std::unsigned_integral
+C	std::variant	+	T...	
+m	<constructor>	?			void	
+m	<constructor>	?	U	U&&	void	
+m	<constructor>	?	I	I	void	vx
+m	emplace	?	I		?	v
+m	index	+			uint64	c
+m	operator!=	?		const Self&	bool	c
+m	operator<	?		const Self&	bool	c
+m	operator<=	?		const Self&	bool	c
+m	operator=	?	U	U&&	Self&	
+m	operator==	?		const Self&	bool	c
+m	operator>	?		const Self&	bool	c
+m	operator>=	?		const Self&	bool	c
+m	swap	+		Self&	void	
+m	valueless_by_exception	+			bool	c
+T	std::variant_alternative
+T	std::variant_alternative_t
+T	std::variant_size
+C	std::vector	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	x
+m	<constructor>	+		int64|const T&	void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		Self&&	void	
+m	<constructor>	+		std::initializer_list<T>	void	
+m	<constructor>	+	It	It|It	void	
+m	assign	+		int64|const T&	void	
+m	assign	+		std::initializer_list<T>	void	
+m	assign	+	It	It|It	void	
+m	at	+		int64	T&	
+m	at	+		int64	const T&	c
+m	back	+			T&	
+m	back	+			const T&	c
+m	begin	+			std::vector_iterator<T>	
+m	begin	+			std::vector_const_iterator<T>	c
+m	capacity	+			int64	c
+m	cbegin	+			std::vector_const_iterator<T>	c
+m	cend	+			std::vector_const_iterator<T>	c
+m	clear	+			void	
+m	data	+			T*	
+m	data	+			const T*	c
+m	emplace	?		std::vector_const_iterator<T>	std::vector_iterator<T>	v
+m	emplace_back	?			T&	v
+m	empty	+			bool	c
+m	end	+			std::vector_iterator<T>	
+m	end	+			std::vector_const_iterator<T>	c
+m	erase	+		std::vector_iterator<T>	std::vector_iterator<T>	
+m	erase	+		std::vector_const_iterator<T>	std::vector_iterator<T>	
+m	erase	+		std::vector_iterator<T>|std::vector_iterator<T>	std::vector_iterator<T>	
+m	erase	+		std::vector_const_iterator<T>|std::vector_const_iterator<T>	std::vector_iterator<T>	
+m	front	+			T&	
+m	front	+			const T&	c
+m	insert	+		std::vector_const_iterator<T>|const T&	std::vector_iterator<T>	
+m	insert	+		std::vector_const_iterator<T>|T&&	std::vector_iterator<T>	
+m	insert	+		std::vector_const_iterator<T>|int64|const T&	std::vector_iterator<T>	
+m	insert	+		std::vector_const_iterator<T>|std::initializer_list<T>	std::vector_iterator<T>	
+m	insert	+	It	std::vector_const_iterator<T>|It|It	std::vector_iterator<T>	
+m	max_size	+			int64	c
+m	operator=	+		const Self&	Self&	
+m	operator=	+		Self&&	Self&	
+m	operator=	+		std::initializer_list<T>	Self&	
+m	operator[]	+		int64	T&	
+m	operator[]	+		int64	const T&	c
+m	pop_back	+			void	
+m	push_back	+		const T&	void	
+m	push_back	+		T&&	void	
+m	reserve	+		int64	void	
+m	resize	+		int64	void	
+m	resize	+		int64|const T&	void	
+m	shrink_to_fit	+			void	
+m	size	+			int64	c
+m	swap	+		Self&	void	
+C	std::vector_const_iterator	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		std::vector_iterator<T>	void	
+m	operator!=	+		const std::vector_iterator<T>&	bool	c
+m	operator!=	+		const Self&	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator*	+			const T&	c
+m	operator+	+		int64	Self	c
+m	operator+	+	Hidden		?	cv
+m	operator++	+			Self&	
+m	operator++	+		int32	Self	
+m	operator++	+	Hidden		?	cv
+m	operator+=	+		int64	Self&	
+m	operator+=	+	Hidden		?	cv
+m	operator-	+		int64	Self	c
+m	operator-	+		const std::vector_iterator<T>&	int64	c
+m	operator-	+		const Self&	int64	c
+m	operator-	+	Hidden		?	cv
+m	operator--	+			Self&	
+m	operator--	+		int32	Self	
+m	operator--	+	Hidden		?	cv
+m	operator-=	+		int64	Self&	
+m	operator-=	+	Hidden		?	cv
+m	operator->	+			const T*	c
+m	operator->	+	Hidden		?	cv
+m	operator<	+		const std::vector_iterator<T>&	bool	c
+m	operator<	+		const Self&	bool	c
+m	operator<	+	Hidden		?	cv
+m	operator<=	+		const std::vector_iterator<T>&	bool	c
+m	operator<=	+		const Self&	bool	c
+m	operator<=	+	Hidden		?	cv
+m	operator==	+		const std::vector_iterator<T>&	bool	c
+m	operator==	+		const Self&	bool	c
+m	operator==	+	Hidden		?	cv
+m	operator>	+		const std::vector_iterator<T>&	bool	c
+m	operator>	+		const Self&	bool	c
+m	operator>	+	Hidden		?	cv
+m	operator>=	+		const std::vector_iterator<T>&	bool	c
+m	operator>=	+		const Self&	bool	c
+m	operator>=	+	Hidden		?	cv
+m	operator[]	+		int64	const T&	c
+m	operator[]	+	Hidden		?	cv
+C	std::vector_iterator	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	operator!=	+		const Self&	bool	c
+m	operator!=	+		const std::vector_const_iterator<T>&	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator*	+			T&	c
+m	operator+	+		int64	Self	c
+m	operator+	+	Hidden		?	cv
+m	operator++	+			Self&	
+m	operator++	+		int32	Self	
+m	operator++	+	Hidden		?	cv
+m	operator+=	+		int64	Self&	
+m	operator+=	+	Hidden		?	cv
+m	operator-	+		int64	Self	c
+m	operator-	+		const Self&	int64	c
+m	operator-	+		const std::vector_const_iterator<T>&	int64	c
+m	operator-	+	Hidden		?	cv
+m	operator--	+			Self&	
+m	operator--	+		int32	Self	
+m	operator--	+	Hidden		?	cv
+m	operator-=	+		int64	Self&	
+m	operator-=	+	Hidden		?	cv
+m	operator->	+			T*	c
+m	operator->	+	Hidden		?	cv
+m	operator<	+		const Self&	bool	c
+m	operator<	+		const std::vector_const_iterator<T>&	bool	c
+m	operator<	+	Hidden		?	cv
+m	operator<=	+		const Self&	bool	c
+m	operator<=	+		const std::vector_const_iterator<T>&	bool	c
+m	operator<=	+	Hidden		?	cv
+m	operator==	+		const Self&	bool	c
+m	operator==	+		const std::vector_const_iterator<T>&	bool	c
+m	operator==	+	Hidden		?	cv
+m	operator>	+		const Self&	bool	c
+m	operator>	+		const std::vector_const_iterator<T>&	bool	c
+m	operator>	+	Hidden		?	cv
+m	operator>=	+		const Self&	bool	c
+m	operator>=	+		const std::vector_const_iterator<T>&	bool	c
+m	operator>=	+	Hidden		?	cv
+m	operator[]	+		int64	T&	c
+m	operator[]	+	Hidden		?	cv
+T	std::void_t
+C	std::weak_ordering	?		
+m	<conversion>	+			std::partial_ordering	
+m	operator!=	+		const std::__cmp_zero_t*	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator<	+		const std::__cmp_zero_t*	bool	c
+m	operator<	+	Hidden		?	cv
+m	operator<=	+		const std::__cmp_zero_t*	bool	c
+m	operator<=	+	Hidden		?	cv
+m	operator==	+		const std::weak_ordering&	bool	c
+m	operator==	+		const std::__cmp_zero_t*	bool	c
+m	operator==	+	Hidden		?	cv
+m	operator>	+		const std::__cmp_zero_t*	bool	c
+m	operator>	+	Hidden		?	cv
+m	operator>=	+		const std::__cmp_zero_t*	bool	c
+m	operator>=	+	Hidden		?	cv
+C	std::weak_ptr	+	T	
+m	<constructor>	+			void	
+m	<constructor>	+		const Self&	void	
+m	<constructor>	+		Self&&	void	
+m	<constructor>	+	Y	const std::shared_ptr<Y>&	void	
+m	<constructor>	+	Y	const std::weak_ptr<Y>&	void	
+m	<constructor>	+	Y	std::weak_ptr<Y>&&	void	
+m	expired	+			bool	c
+m	lock	+			std::shared_ptr<T>	c
+m	operator=	?		const Self&	Self&	
+m	operator=	?		Self&&	Self&	
+m	operator=	?	Y	const std::shared_ptr<Y>&	Self&	
+m	operator=	?	Y	const std::weak_ptr<Y>&	Self&	
+m	owner_before	+	U	const std::shared_ptr<U>&	bool	c
+m	owner_before	+	U	const std::weak_ptr<U>&	bool	c
+m	owner_before	+	Hidden		?	cv
+m	reset	+			void	
+m	swap	+		Self&	void	
+m	use_count	+			int64	c
+C	std::wstring	+		
+f	npos	int64
+m	<constructor>	+			void	
+m	<constructor>	+		const wchar*	void	
+m	<constructor>	+		const wchar*|int64	void	
+m	<constructor>	+		int64|wchar	void	
+m	<constructor>	+		const std::wstring&	void	
+m	<constructor>	+		std::wstring&&	void	
+m	<constructor>	+		const std::wstring&|int64|int64=	void	
+m	<constructor>	+		std::initializer_list<wchar>	void	
+m	<constructor>	+	It	It|It	void	
+m	append	+		const std::wstring&	std::wstring&	
+m	append	+		const wchar*	std::wstring&	
+m	append	+		std::initializer_list<wchar>	std::wstring&	
+m	append	+		int64|wchar	std::wstring&	
+m	append	+		const wchar*|int64	std::wstring&	
+m	append	+		const std::wstring&|int64|int64=	std::wstring&	
+m	append	+	It	It|It	std::wstring&	
+m	assign	+		const std::wstring&	std::wstring&	
+m	assign	+		std::wstring&&	std::wstring&	
+m	assign	+		const wchar*	std::wstring&	
+m	assign	+		std::initializer_list<wchar>	std::wstring&	
+m	assign	+		int64|wchar	std::wstring&	
+m	assign	+		const wchar*|int64	std::wstring&	
+m	assign	+		const std::wstring&|int64|int64=	std::wstring&	
+m	assign	+	It	It|It	std::wstring&	
+m	at	+		int64	wchar&	
+m	at	+		int64	const wchar&	c
+m	back	+			wchar&	
+m	back	+			const wchar&	c
+m	begin	+			wchar*	
+m	begin	+			const wchar*	c
+m	c_str	+			const wchar*	c
+m	capacity	+			int64	c
+m	cbegin	+			const wchar*	c
+m	cbegin	+	Hidden		?	cv
+m	cend	+			const wchar*	c
+m	cend	+	Hidden		?	cv
+m	clear	+			void	
+m	compare	+		const std::wstring&	int64	c
+m	compare	+		const wchar*	int64	c
+m	compare	+		int64|int64|const std::wstring&	int64	c
+m	compare	+		int64|int64|const wchar*	int64	c
+m	compare	+		int64|int64|const wchar*|int64	int64	c
+m	compare	+		int64|int64|const std::wstring&|int64|int64=	int64	c
+m	contains	+		const std::wstring&	bool	c
+m	contains	+		wchar	bool	c
+m	contains	+		const wchar*	bool	c
+m	copy	?		wchar*|int64|int64=	int64	c
+m	data	+			wchar*	
+m	data	+			const wchar*	c
+m	empty	+			bool	c
+m	end	+			wchar*	
+m	end	+			const wchar*	c
+m	ends_with	+		const std::wstring&	bool	c
+m	ends_with	+		wchar	bool	c
+m	ends_with	+		const wchar*	bool	c
+m	erase	+		int64=|int64=	std::wstring&	
+m	erase	+		const wchar*	wchar*	
+m	erase	+		const wchar*|const wchar*	wchar*	
+m	find	+		int64|int64=	int64	c
+m	find	+		const std::wstring&|int64=	int64	c
+m	find	+		wchar|int64=	int64	c
+m	find	+		const wchar*|int64=	int64	c
+m	find	+		const wchar*|int64|int64	int64	c
+m	find_first_not_of	+		const std::wstring&|int64=	int64	c
+m	find_first_not_of	+		wchar|int64=	int64	c
+m	find_first_not_of	+		const wchar*|int64=	int64	c
+m	find_first_not_of	+		const wchar*|int64|int64	int64	c
+m	find_first_of	+		const std::wstring&|int64=	int64	c
+m	find_first_of	+		wchar|int64=	int64	c
+m	find_first_of	+		const wchar*|int64=	int64	c
+m	find_first_of	+		const wchar*|int64|int64	int64	c
+m	find_last_not_of	+		const std::wstring&|int64=	int64	c
+m	find_last_not_of	+		wchar|int64=	int64	c
+m	find_last_not_of	+		const wchar*|int64=	int64	c
+m	find_last_not_of	+		const wchar*|int64|int64	int64	c
+m	find_last_of	+		const std::wstring&|int64=	int64	c
+m	find_last_of	+		wchar|int64=	int64	c
+m	find_last_of	+		const wchar*|int64=	int64	c
+m	find_last_of	+		const wchar*|int64|int64	int64	c
+m	front	+			wchar&	
+m	front	+			const wchar&	c
+m	insert	+		int64|const std::wstring&	std::wstring&	
+m	insert	+		int64|const wchar*	std::wstring&	
+m	insert	+		int64|int64|wchar	std::wstring&	
+m	insert	+		int64|const wchar*|int64	std::wstring&	
+m	insert	+		int64|const std::wstring&|int64|int64=	std::wstring&	
+m	insert	+		const wchar*|wchar	wchar*	
+m	insert	+		const wchar*|int64|wchar	wchar*	
+m	insert	+		const wchar*|std::initializer_list<wchar>	wchar*	
+m	insert	+	It	wchar*|It|It	wchar*	
+m	length	+			int64	c
+m	max_size	+			int64	c
+m	max_size	+	Hidden		?	cv
+m	operator!=	+		const std::wstring&	bool	c
+m	operator!=	+		const wchar*	bool	c
+m	operator!=	+	Hidden		?	cv
+m	operator+	+		const std::wstring&	std::wstring	c
+m	operator+	+		const wchar*	std::wstring	c
+m	operator+	+		wchar	std::wstring	c
+m	operator+	+	Hidden		?	cv
+m	operator+=	+		const std::wstring&	std::wstring&	
+m	operator+=	+		const wchar*	std::wstring&	
+m	operator+=	+		wchar	std::wstring&	
+m	operator+=	+		std::initializer_list<wchar>	std::wstring&	
+m	operator+=	+	Hidden		?	cv
+m	operator<	+		const std::wstring&	bool	c
+m	operator<	+		const wchar*	bool	c
+m	operator<	+	Hidden		?	cv
+m	operator<=	+		const std::wstring&	bool	c
+m	operator<=	+		const wchar*	bool	c
+m	operator<=	+	Hidden		?	cv
+m	operator<=>	?		const std::wstring&	std::strong_ordering	c
+m	operator<=>	?		const wchar*	std::strong_ordering	c
+m	operator=	+		wchar	std::wstring&	
+m	operator=	+		const std::wstring&	std::wstring&	
+m	operator=	+		std::wstring&&	std::wstring&	
+m	operator=	+		const wchar*	std::wstring&	
+m	operator=	+		std::initializer_list<wchar>	std::wstring&	
+m	operator==	+		const std::wstring&	bool	c
+m	operator==	+		const wchar*	bool	c
+m	operator==	+	Hidden		?	cv
+m	operator>	+		const std::wstring&	bool	c
+m	operator>	+		const wchar*	bool	c
+m	operator>	+	Hidden		?	cv
+m	operator>=	+		const std::wstring&	bool	c
+m	operator>=	+		const wchar*	bool	c
+m	operator>=	+	Hidden		?	cv
+m	operator[]	+		int64	wchar&	
+m	operator[]	+		int64	const wchar&	c
+m	pop_back	+			void	
+m	push_back	+		wchar	void	
+m	replace	+		int64|int64|const std::wstring&	std::wstring&	
+m	replace	+		int64|int64|const wchar*	std::wstring&	
+m	replace	+		int64|int64|const wchar*|int64	std::wstring&	
+m	replace	+		int64|int64|int64|wchar	std::wstring&	
+m	replace	+		int64|int64|const std::wstring&|int64|int64=	std::wstring&	
+m	replace	+		wchar*|wchar*|const std::wstring&	std::wstring&	
+m	replace	+		wchar*|wchar*|const wchar*	std::wstring&	
+m	replace	+		wchar*|wchar*|const wchar*|int64	std::wstring&	
+m	replace	+		wchar*|wchar*|int64|wchar	std::wstring&	
+m	replace	+		wchar*|wchar*|std::initializer_list<wchar>	std::wstring&	
+m	replace	+	It	wchar*|wchar*|It|It	std::wstring&	
+m	reserve	?		int64	void	
+m	resize	+		int64	void	
+m	resize	+		int64|wchar	void	
+m	rfind	+		const std::wstring&|int64=	int64	c
+m	rfind	+		wchar|int64=	int64	c
+m	rfind	+		const wchar*|int64=	int64	c
+m	rfind	+		const wchar*|int64|int64	int64	c
+m	shrink_to_fit	?			void	
+m	size	+			int64	c
+m	starts_with	+		const std::wstring&	bool	c
+m	starts_with	+		wchar	bool	c
+m	starts_with	+		const wchar*	bool	c
+m	substr	+		int64=|int64=	std::wstring	c
+m	swap	+		std::wstring&	void	
+C	table_t	+		
+m	clear	+			void	
+m	on_change	+		int64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+m	size	+			int64	
+C	tabs_t	+		
+m	get	+			int64	
+m	on_change	+		int64	void	
+m	set	+		int64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+C	text_editor_t	+		
+m	on_change	+		int64	void	
+m	set_tooltip	+		const char*	void	
+C	text_input_t	+		
+m	on_change	+		int64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+E	thread_priority	u
+e	above_normal
+e	below_normal
+e	highest
+e	lowest
+e	normal
+E	toast_kind	s
+e	error
+e	info
+e	success
+e	warning
+E	uc_hook	s
+e	code
+e	mem_unmapped
+E	uc_prot	s
+e	all
+e	exec
+e	none
+e	read
+e	rw
+e	rwx
+e	rx
+e	write
+E	uc_reg	s
+e	cs
+e	ds
+e	eflags
+e	es
+e	fs
+e	fs_base
+e	gs
+e	gs_base
+e	mxcsr
+e	r10
+e	r11
+e	r12
+e	r13
+e	r14
+e	r15
+e	r8
+e	r9
+e	rax
+e	rbp
+e	rbx
+e	rcx
+e	rdi
+e	rdx
+e	rip
+e	rsi
+e	rsp
+e	ss
+e	xmm0
+e	xmm1
+e	xmm10
+e	xmm11
+e	xmm12
+e	xmm13
+e	xmm14
+e	xmm15
+e	xmm2
+e	xmm3
+e	xmm4
+e	xmm5
+e	xmm6
+e	xmm7
+e	xmm8
+e	xmm9
+e	ymm0
+e	ymm1
+e	ymm10
+e	ymm11
+e	ymm12
+e	ymm13
+e	ymm14
+e	ymm15
+e	ymm2
+e	ymm3
+e	ymm4
+e	ymm5
+e	ymm6
+e	ymm7
+e	ymm8
+e	ymm9
+C	udp_t	+		
+m	close	+			void	
+m	is_open	+			bool	
+m	last_sender_port	+			int64	
+m	operator=	?		const udp_t&	udp_t&	
+m	recv	+		int64	std::vector<uint8>	
+E	ui_align	s
+e	center
+e	left
+e	right
+E	ui_anchor	s
+e	all
+e	bottom
+e	left
+e	none
+e	right
+e	top
+E	ui_callback	s
+e	item_activated
+e	value_changed
+E	ui_color	s
+e	accent
+e	bg
+e	border
+e	disabled
+e	element_button_bg
+e	element_button_bg_hover
+e	element_button_text
+e	element_group_bg
+e	element_group_border
+e	element_label
+e	element_row_hover
+e	element_separator
+e	element_slider_fill
+e	element_slider_thumb
+e	element_slider_track
+e	element_toggle_knob
+e	element_toggle_off
+e	element_toggle_on
+e	element_value_text
+e	frame_bg
+e	frame_border
+e	frame_chrome_bg
+e	frame_title
+e	hover
+e	pressed
+e	sidebar_bg
+e	sidebar_item_active
+e	sidebar_item_hover
+e	sidebar_scrollbar
+e	sidebar_separator
+e	sidebar_text
+e	sidebar_text_selected
+e	text
+e	text_dim
+E	ui_edge	?
+e	bottom
+e	left
+e	right
+e	top
+E	ui_hook	s
+e	char_input
+e	clicked
+e	destroyed
+e	double_clicked
+e	editor_auto_pair
+e	editor_caret_moved
+e	editor_edit_applied
+e	editor_gutter_clicked
+e	editor_indent
+e	editor_is_word_char
+e	editor_key_pre
+e	editor_paste
+e	editor_scroll_changed
+e	editor_sel_changed
+e	editor_tab
+e	focus_gained
+e	focus_lost
+e	frame_focus_gained
+e	frame_focus_lost
+e	hovered
+e	key_down
+e	key_up
+e	mouse_enter
+e	mouse_leave
+e	post_execute
+e	pre_execute
+e	pressed
+e	released
+e	right_clicked
+e	scroll
+e	should_render
+e	tooltip_hide
+e	tooltip_show
+e	widget_execute
+E	ui_layout	s
+e	horizontal
+e	none
+e	vertical
+T	uint16_t
+T	uint32_t
+T	uint64_t
+T	uint8_t
+T	uintptr_t
+C	vad_region_t	+		
+m	heap_likely	+			bool	c
+m	protection	+			uint64	c
+m	size	+			uint64	c
+m	start	+			uint64	c
+C	value_input_t	+		
+m	get	+			float64	
+m	on_change	+		int64	void	
+m	set	+		float64	void	
+m	set_active	+		bool	void	
+m	set_tooltip	+		const char*	void	
+C	vec2	+		
+f	x	float64
+f	y	float64
+m	<constructor>	+			void	
+m	<constructor>	+		float64|float64	void	
+m	<constructor>	+		const vec2&	void	
+m	<conversion>	+			bool	c
+m	add	+		vec2	vec2	c
+m	distance	+		vec2	float64	c
+m	dot	+		vec2	float64	c
+m	length	+			float64	c
+m	length_sq	+			float64	c
+m	lerp	+		vec2|float64	vec2	c
+m	neg	+			vec2	c
+m	normalize	+			vec2	c
+m	operator!	+			bool	c
+m	operator!	+	Hidden		?	cv
+m	operator*	+		float64	vec2	c
+m	operator*	+	Hidden		?	cv
+m	operator+	+		vec2	vec2	c
+m	operator+	+	Hidden		?	cv
+m	operator+=	+		vec2	void	
+m	operator+=	+	Hidden		?	cv
+m	operator-	+		vec2	vec2	c
+m	operator-	+			vec2	c
+m	operator-	+	Hidden		?	cv
+m	operator-=	+		vec2	void	
+m	operator-=	+	Hidden		?	cv
+m	operator==	+		vec2	bool	c
+m	operator==	+	Hidden		?	cv
+m	rotate	+		float64	vec2	c
+m	scale	+		float64	vec2	c
+m	sub	+		vec2	vec2	c
+C	vec3	+		
+f	x	float64
+f	y	float64
+f	z	float64
+m	<constructor>	+			void	
+m	<constructor>	+		float64|float64|float64	void	
+m	<constructor>	+		const vec3&	void	
+m	<conversion>	+			bool	c
+m	add	+		vec3	vec3	c
+m	angle	+		vec3	float64	c
+m	cross	+		vec3	vec3	c
+m	distance	+		vec3	float64	c
+m	dot	+		vec3	float64	c
+m	length	+			float64	c
+m	length_sq	+			float64	c
+m	lerp	+		vec3|float64	vec3	c
+m	neg	+			vec3	c
+m	normalize	+			vec3	c
+m	operator!	+			bool	c
+m	operator!	+	Hidden		?	cv
+m	operator*	+		float64	vec3	c
+m	operator*	+	Hidden		?	cv
+m	operator+	+		vec3	vec3	c
+m	operator+	+	Hidden		?	cv
+m	operator+=	+		vec3	void	
+m	operator+=	+	Hidden		?	cv
+m	operator-	+		vec3	vec3	c
+m	operator-	+			vec3	c
+m	operator-	+	Hidden		?	cv
+m	operator-=	+		vec3	void	
+m	operator-=	+	Hidden		?	cv
+m	operator==	+		vec3	bool	c
+m	operator==	+	Hidden		?	cv
+m	project	+		vec3	vec3	c
+m	reflect	+		vec3	vec3	c
+m	rotate_around	+		vec3|float64	vec3	c
+m	scale	+		float64	vec3	c
+m	sub	+		vec3	vec3	c
+C	vec4	+		
+f	w	float64
+f	x	float64
+f	y	float64
+f	z	float64
+m	<constructor>	+			void	
+m	<constructor>	+		float64|float64|float64|float64	void	
+m	<constructor>	+		const vec4&	void	
+m	<conversion>	+			bool	c
+m	add	+		vec4	vec4	c
+m	distance	+		vec4	float64	c
+m	dot	+		vec4	float64	c
+m	length	+			float64	c
+m	length_sq	+			float64	c
+m	lerp	+		vec4|float64	vec4	c
+m	neg	+			vec4	c
+m	normalize	+			vec4	c
+m	operator!	+			bool	c
+m	operator!	+	Hidden		?	cv
+m	operator*	+		float64	vec4	c
+m	operator*	+	Hidden		?	cv
+m	operator+	+		vec4	vec4	c
+m	operator+	+	Hidden		?	cv
+m	operator+=	+		vec4	void	
+m	operator+=	+	Hidden		?	cv
+m	operator-	+		vec4	vec4	c
+m	operator-	+			vec4	c
+m	operator-	+	Hidden		?	cv
+m	operator-=	+		vec4	void	
+m	operator-=	+	Hidden		?	cv
+m	operator==	+		vec4	bool	c
+m	operator==	+	Hidden		?	cv
+m	scale	+		float64	vec4	c
+m	sub	+		vec4	vec4	c
+E	vk::codes	u
+e	a
+e	add
+e	alt
+e	b
+e	backspace
+e	c
+e	caps_lock
+e	ctrl
+e	d
+e	decimal
+e	delete_
+e	divide
+e	down
+e	e
+e	end
+e	enter
+e	escape
+e	f
+e	f1
+e	f10
+e	f11
+e	f12
+e	f2
+e	f3
+e	f4
+e	f5
+e	f6
+e	f7
+e	f8
+e	f9
+e	g
+e	h
+e	home
+e	i
+e	insert
+e	j
+e	k
+e	k0
+e	k1
+e	k2
+e	k3
+e	k4
+e	k5
+e	k6
+e	k7
+e	k8
+e	k9
+e	l
+e	lalt
+e	lbutton
+e	lctrl
+e	left
+e	lshift
+e	lwin
+e	m
+e	mbutton
+e	multiply
+e	n
+e	num_lock
+e	numpad0
+e	numpad1
+e	numpad2
+e	numpad3
+e	numpad4
+e	numpad5
+e	numpad6
+e	numpad7
+e	numpad8
+e	numpad9
+e	o
+e	p
+e	page_down
+e	page_up
+e	pause
+e	q
+e	r
+e	ralt
+e	rbutton
+e	rctrl
+e	right
+e	rshift
+e	rwin
+e	s
+e	scroll_lock
+e	shift
+e	space
+e	subtract
+e	t
+e	tab
+e	u
+e	up
+e	v
+e	w
+e	x
+e	xbutton1
+e	xbutton2
+e	y
+e	z
+E	widget_attr	s
+e	frame_border_thickness
+e	frame_rounding
+e	layout_top_offset
+e	position
+e	position_base
+e	position_unscaled
+e	scroll_x
+e	scroll_y
+e	size
+e	size_unscaled
+C	widget_t	+		
+m	install_hook	+		ui_hook|int64	void	
+m	remove_hook	+		ui_hook	void	
+m	set_active	+		bool	void	
+m	set_anchors	+		ui_anchor	void	
+m	set_float	+		widget_attr|float64	void	
+m	set_pos	+		vec2	void	
+m	set_size	+		vec2	void	
+m	set_tooltip	+		const char*	void	
+C	window_info_t	+		
+m	hwnd	+			int64	c
+m	pid	+			int64	c
+m	tid	+			int64	c
+C	ws_message_t	+		
+f	is_closed	bool
+f	is_text	bool
+f	ok	bool
+f	payload	std::string
+C	ws_t	+		
+m	close	+		int64	void	
+m	is_open	+			bool	
+m	operator=	?		ws_t&&	ws_t&	
+m	poll	+			ws_message_t	
+m	recv	+			ws_message_t	
+E	zydis_branch_type	?
+e	far
+e	near
+e	none
+e	short_
+E	zydis_branch_width	?
+e	w16
+e	w32
+e	w64
+e	w8
+e	width_none
+C	zydis_builder_t	+		
+m	clear	+			void	
+m	get_count	+			int64	
+m	operator=	?		zydis_builder_t&&	zydis_builder_t&	
+m	push	+		zydis_req_t&	void	
+m	push_byte	+		uint8	void	
+m	push_int3	+			void	
+m	push_nop	+		int64	void	
+m	push_ret	+			void	
+m	push_u16	+		uint16	void	
+m	push_u32	+		uint32	void	
+m	push_u64	+		uint64	void	
+m	set_base_address	+		int64	void	
+m	set_machine_mode	+		zydis_machine_mode	void	
+E	zydis_machine_mode	?
+e	legacy_16
+e	legacy_32
+e	long_64
+e	long_compat_16
+e	long_compat_32
+e	real_16
+C	zydis_req_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
+m	get_machine_mode	+			zydis_machine_mode	
+m	get_mnemonic	+			int64	
+m	get_operand_count	+			int64	
+m	operator=	?		const zydis_req_t&	zydis_req_t&	
+m	set_branch_type	+		zydis_branch_type	void	
+m	set_branch_width	+		zydis_branch_width	void	
+m	set_machine_mode	+		zydis_machine_mode	void	
+m	set_mnemonic	+		int64	void	
+m	set_operand_count	+		int64	void	
+m	set_operand_imm	+		int64|int64	void	
+m	set_operand_mem	+		int64|int64|int64|int64|int64|int64	void	
+m	set_operand_ptr	+		int64|int64|int64	void	
+m	set_operand_reg	+		int64|int64	void	
+V	__has_avx128	bool
+V	__has_avx256	bool
+V	__has_avx512	bool
+V	std::alignment_of_v	const uint64
+V	std::extent_v	const uint64
+V	std::ignore	const std::__ignore_t
+V	std::in_place	const std::in_place_t
+V	std::in_place_index	const std::in_place_index_t
+V	std::in_place_type	const std::in_place_type_t
+V	std::is_arithmetic_v	const bool
+V	std::is_array_v	const bool
+V	std::is_base_of_v	const bool
+V	std::is_bounded_array_v	const bool
+V	std::is_class_v	const bool
+V	std::is_compound_v	const bool
+V	std::is_const_v	const bool
+V	std::is_constructible_v	const bool
+V	std::is_convertible_v	const bool
+V	std::is_copy_constructible_v	const bool
+V	std::is_default_constructible_v	const bool
+V	std::is_destructible_v	const bool
+V	std::is_enum_v	const bool
+V	std::is_error_code_enum_v	const bool
+V	std::is_error_condition_enum_v	const bool
+V	std::is_floating_point_v	const bool
+V	std::is_function_v	const bool
+V	std::is_fundamental_v	const bool
+V	std::is_integral_v	const bool
+V	std::is_lvalue_reference_v	const bool
+V	std::is_member_function_pointer_v	const bool
+V	std::is_member_object_pointer_v	const bool
+V	std::is_member_pointer_v	const bool
+V	std::is_move_constructible_v	const bool
+V	std::is_nothrow_destructible_v	const bool
+V	std::is_null_pointer_v	const bool
+V	std::is_object_v	const bool
+V	std::is_pointer_v	const bool
+V	std::is_reference_v	const bool
+V	std::is_rvalue_reference_v	const bool
+V	std::is_same_v	const bool
+V	std::is_signed_v	const bool
+V	std::is_trivial_v	const bool
+V	std::is_trivially_assignable_v	const bool
+V	std::is_trivially_constructible_v	const bool
+V	std::is_trivially_copy_assignable_v	const bool
+V	std::is_trivially_copy_constructible_v	const bool
+V	std::is_trivially_copyable_v	const bool
+V	std::is_trivially_default_constructible_v	const bool
+V	std::is_trivially_destructible_v	const bool
+V	std::is_trivially_move_assignable_v	const bool
+V	std::is_trivially_move_constructible_v	const bool
+V	std::is_unbounded_array_v	const bool
+V	std::is_union_v	const bool
+V	std::is_unsigned_v	const bool
+V	std::is_void_v	const bool
+V	std::is_volatile_v	const bool
+V	std::max_idx	const __max_idx_fn
+V	std::max_of	const __max_of_fn
+V	std::min_idx	const __min_idx_fn
+V	std::min_of	const __min_of_fn
+V	std::negation_v	const bool
+V	std::nostopstate	const std::nostopstate_t
+V	std::nothrow	const std::nothrow_t
+V	std::nullopt	const std::nullopt_t
+V	std::numbers::e	const float64
+V	std::numbers::egamma	const float64
+V	std::numbers::inv_pi	const float64
+V	std::numbers::ln2	const float64
+V	std::numbers::log2e	const float64
+V	std::numbers::phi	const float64
+V	std::numbers::pi	const float64
+V	std::numbers::sqrt2	const float64
+V	std::rank_v	const uint64
+V	std::string::npos	const int64
+V	std::string_view::npos	const int64
+V	std::sum	const __sum_fn
+V	std::transform	const __transform_fn
+V	std::tuple_size_v	const uint64
+V	std::variant_npos	const uint64
+V	std::variant_size_v	const uint64
+F	Sleep	?		int64	void	
+F	__asm_mfence	?			void	
+F	__asm_nop	?			void	
+F	__asm_pause	?			void	
+F	__asm_rdtsc	?			int64	
+F	__atomic_cmpxchg	?		aint64|int64|int64	int64	
+F	__atomic_load	?		aint64	int64	
+F	__atomic_store	?		aint64|int64	void	
+F	__atomic_xadd	?		aint64|int64	int64	
+F	__atomic_xchg	?		aint64|int64	int64	
+F	__bit_cast	?		U	T	
+F	__m128_abs	?		__m128	__m128	
+F	__m128_hsum	?		__m128	float64	
+F	__m128_lane0	?		__m128	float64	
+F	__m128_lane1	?		__m128	float64	
+F	__m128_lane2	?		__m128	float64	
+F	__m128_lane3	?		__m128	float64	
+F	__m128_load	?		int64	__m128	
+F	__m128_max	?		__m128|__m128	__m128	
+F	__m128_min	?		__m128|__m128	__m128	
+F	__m128_set1	?		float64	__m128	
+F	__m128_sqrt	?		__m128	__m128	
+F	__m128_store	?		int64|__m128	void	
+F	__m128d_abs	?		__m128d	__m128d	
+F	__m128d_cmp_eq	?		__m128d|__m128d	__m128d	
+F	__m128d_cmp_ge	?		__m128d|__m128d	__m128d	
+F	__m128d_cmp_gt	?		__m128d|__m128d	__m128d	
+F	__m128d_cmp_le	?		__m128d|__m128d	__m128d	
+F	__m128d_cmp_lt	?		__m128d|__m128d	__m128d	
+F	__m128d_cmp_ne	?		__m128d|__m128d	__m128d	
+F	__m128d_hsum	?		__m128d	float64	
+F	__m128d_lane0	?		__m128d	float64	
+F	__m128d_lane1	?		__m128d	float64	
+F	__m128d_load	?		const float64*	__m128d	
+F	__m128d_load	?		int64	__m128d	
+F	__m128d_max	?		__m128d|__m128d	__m128d	
+F	__m128d_min	?		__m128d|__m128d	__m128d	
+F	__m128d_movemask	?		__m128d	int64	
+F	__m128d_set1	?		float64	__m128d	
+F	__m128d_sqrt	?		__m128d	__m128d	
+F	__m128d_store	?		float64*|__m128d	void	
+F	__m128d_store	?		int64|__m128d	void	
+F	__m128i_add_epi16	?		__m128i|__m128i	__m128i	
+F	__m128i_add_epi32	?		__m128i|__m128i	__m128i	
+F	__m128i_add_epi64	?		__m128i|__m128i	__m128i	
+F	__m128i_add_epi8	?		__m128i|__m128i	__m128i	
+F	__m128i_and	?		__m128i|__m128i	__m128i	
+F	__m128i_cmp_eq_epi8	?		__m128i|__m128i	__m128i	
+F	__m128i_lane0	?		__m128i	int64	
+F	__m128i_lane1	?		__m128i	int64	
+F	__m128i_lane2	?		__m128i	int64	
+F	__m128i_lane3	?		__m128i	int64	
+F	__m128i_lane_epi16	?		__m128i|int64	int64	
+F	__m128i_lane_epi64	?		__m128i|int64	int64	
+F	__m128i_lane_epi8	?		__m128i|int64	int64	
+F	__m128i_load	?		int64	__m128i	
+F	__m128i_movemask_epi8	?		__m128i	int64	
+F	__m128i_mul_epi16	?		__m128i|__m128i	__m128i	
+F	__m128i_mullo_epi32	?		__m128i|__m128i	__m128i	
+F	__m128i_or	?		__m128i|__m128i	__m128i	
+F	__m128i_set1	?		int64	__m128i	
+F	__m128i_set1_epi16	?		int64	__m128i	
+F	__m128i_set1_epi64	?		int64	__m128i	
+F	__m128i_set1_epi8	?		int64	__m128i	
+F	__m128i_set_epi64x	?		int64|int64	__m128i	
+F	__m128i_shuffle_epi8	?		__m128i|__m128i	__m128i	
+F	__m128i_store	?		int64|__m128i	void	
+F	__m128i_sub_epi16	?		__m128i|__m128i	__m128i	
+F	__m128i_sub_epi32	?		__m128i|__m128i	__m128i	
+F	__m128i_sub_epi64	?		__m128i|__m128i	__m128i	
+F	__m128i_sub_epi8	?		__m128i|__m128i	__m128i	
+F	__m128i_xor	?		__m128i|__m128i	__m128i	
+F	__m256_abs	?		__m256	__m256	
+F	__m256_hsum	?		__m256	float64	
+F	__m256_load	?		int64	__m256	
+F	__m256_max	?		__m256|__m256	__m256	
+F	__m256_min	?		__m256|__m256	__m256	
+F	__m256_set1	?		float64	__m256	
+F	__m256_sqrt	?		__m256	__m256	
+F	__m256_store	?		int64|__m256	void	
+F	__m256d_abs	?		__m256d	__m256d	
+F	__m256d_cmp_eq	?		__m256d|__m256d	__m256d	
+F	__m256d_cmp_lt	?		__m256d|__m256d	__m256d	
+F	__m256d_hsum	?		__m256d	float64	
+F	__m256d_load	?		int64	__m256d	
+F	__m256d_max	?		__m256d|__m256d	__m256d	
+F	__m256d_max_reduce	?		__m256d	float64	
+F	__m256d_min	?		__m256d|__m256d	__m256d	
+F	__m256d_min_reduce	?		__m256d	float64	
+F	__m256d_set1	?		float64	__m256d	
+F	__m256d_sqrt	?		__m256d	__m256d	
+F	__m256d_store	?		int64|__m256d	void	
+F	__m256i_add_epi16	?		__m256i|__m256i	__m256i	
+F	__m256i_add_epi32	?		__m256i|__m256i	__m256i	
+F	__m256i_add_epi64	?		__m256i|__m256i	__m256i	
+F	__m256i_add_epi8	?		__m256i|__m256i	__m256i	
+F	__m256i_and	?		__m256i|__m256i	__m256i	
+F	__m256i_cmp_eq_epi8	?		__m256i|__m256i	__m256i	
+F	__m256i_load	?		int64	__m256i	
+F	__m256i_movemask_epi8	?		__m256i	int64	
+F	__m256i_mul_epi16	?		__m256i|__m256i	__m256i	
+F	__m256i_mullo_epi32	?		__m256i|__m256i	__m256i	
+F	__m256i_or	?		__m256i|__m256i	__m256i	
+F	__m256i_set1	?		int64	__m256i	
+F	__m256i_set1_epi64	?		int64	__m256i	
+F	__m256i_shuffle_epi8	?		__m256i|__m256i	__m256i	
+F	__m256i_store	?		int64|__m256i	void	
+F	__m256i_sub_epi16	?		__m256i|__m256i	__m256i	
+F	__m256i_sub_epi32	?		__m256i|__m256i	__m256i	
+F	__m256i_sub_epi64	?		__m256i|__m256i	__m256i	
+F	__m256i_sub_epi8	?		__m256i|__m256i	__m256i	
+F	__m256i_xor	?		__m256i|__m256i	__m256i	
+F	__m512_abs	?		__m512	__m512	
+F	__m512_hsum	?		__m512	float64	
+F	__m512_load	?		int64	__m512	
+F	__m512_max	?		__m512|__m512	__m512	
+F	__m512_min	?		__m512|__m512	__m512	
+F	__m512_set1	?		float64	__m512	
+F	__m512_sqrt	?		__m512	__m512	
+F	__m512_store	?		int64|__m512	void	
+F	__m512d_abs	?		__m512d	__m512d	
+F	__m512d_hsum	?		__m512d	float64	
+F	__m512d_load	?		int64	__m512d	
+F	__m512d_max	?		__m512d|__m512d	__m512d	
+F	__m512d_min	?		__m512d|__m512d	__m512d	
+F	__m512d_set1	?		float64	__m512d	
+F	__m512d_sqrt	?		__m512d	__m512d	
+F	__m512d_store	?		int64|__m512d	void	
+F	__m512i_add_epi16	?		__m512i|__m512i	__m512i	
+F	__m512i_add_epi32	?		__m512i|__m512i	__m512i	
+F	__m512i_add_epi64	?		__m512i|__m512i	__m512i	
+F	__m512i_add_epi8	?		__m512i|__m512i	__m512i	
+F	__m512i_and	?		__m512i|__m512i	__m512i	
+F	__m512i_load	?		int64	__m512i	
+F	__m512i_mul_epi16	?		__m512i|__m512i	__m512i	
+F	__m512i_mullo_epi32	?		__m512i|__m512i	__m512i	
+F	__m512i_or	?		__m512i|__m512i	__m512i	
+F	__m512i_set1	?		int64	__m512i	
+F	__m512i_set1_epi64	?		int64	__m512i	
+F	__m512i_store	?		int64|__m512i	void	
+F	__m512i_sub_epi16	?		__m512i|__m512i	__m512i	
+F	__m512i_sub_epi32	?		__m512i|__m512i	__m512i	
+F	__m512i_sub_epi64	?		__m512i|__m512i	__m512i	
+F	__m512i_sub_epi8	?		__m512i|__m512i	__m512i	
+F	__m512i_xor	?		__m512i|__m512i	__m512i	
+F	__simd_has_avx	?			int64	
+F	__simd_has_avx2	?			int64	
+F	__simd_has_avx512	?			int64	
+F	__simd_has_avx512bw	?			int64	
+F	__simd_v3_add	?		int64|int64|int64	void	
+F	__simd_v3_cross	?		int64|int64|int64	void	
+F	__simd_v3_dot	?		int64|int64	float64	
+F	__simd_v3_mul	?		int64|int64|int64	void	
+F	__simd_v3_neg	?		int64|int64	void	
+F	__simd_v3_scale	?		int64|int64|float64	void	
+F	__simd_v3_sub	?		int64|int64|int64	void	
+F	__simd_v4_add	?		int64|int64|int64	void	
+F	__simd_v4_dot	?		int64|int64	float64	
+F	__simd_v4_mul	?		int64|int64|int64	void	
+F	__simd_v4_neg	?		int64|int64	void	
+F	__simd_v4_scale	?		int64|int64|float64	void	
+F	__simd_v4_sub	?		int64|int64|int64	void	
+F	__va_arg	?		int64	int64	
+F	__va_arg	?		int64|T	T	
+F	abs	+		float32	float32	
+F	abs	+		float64	float64	
+F	abs	+		int32	int32	
+F	abs	+		int64	int64	
+F	acos	+		float32	float32	
+F	acos	+		float64	float64	
+F	acos	+		int32	float64	
+F	acos	+		int64	float64	
+F	acos	+		uint32	float64	
+F	acos	+		uint64	float64	
+F	acosh	+		float32	float32	
+F	acosh	+		float64	float64	
+F	acosh	+		int32	float64	
+F	acosh	+		int64	float64	
+F	acosh	+		uint32	float64	
+F	acosh	+		uint64	float64	
+F	add_days	+		int64|int64	int64	
+F	add_row	+		table_t|const std::vector<std::string>&	void	
+F	add_seconds	+		int64|int64	int64	
+F	align_down	+		int64|int64	int64	
+F	align_up	+		int64|int64	int64	
+F	aligned_alloc	+		int64|int64	void*	
+F	alt_down	+			bool	
+F	ampm	+		int64	std::string	
+F	anchor_or	+		ui_anchor|ui_anchor	ui_anchor	
+F	any_key_down	+			bool	
+F	approx_eq	+		float64|float64|float64	bool	
+F	asin	+		float64	float64	
+F	asin	+		float32	float32	
+F	asin	+		int32	float64	
+F	asin	+		int64	float64	
+F	asin	+		uint32	float64	
+F	asin	+		uint64	float64	
+F	asinh	+		uint64	float64	
+F	asinh	+		float64	float64	
+F	asinh	+		float32	float32	
+F	asinh	+		int32	float64	
+F	asinh	+		int64	float64	
+F	asinh	+		uint32	float64	
+F	assert	+		int64|const char*	int64	
+F	atan	+		float32	float32	
+F	atan	+		float64	float64	
+F	atan	+		int32	float64	
+F	atan	+		int64	float64	
+F	atan	+		uint32	float64	
+F	atan	+		uint64	float64	
+F	atan2	+		float32|float32	float32	
+F	atan2	+		float64|float64	float64	
+F	atan2	+		int32|int32	float64	
+F	atan2	+		int64|int64	float64	
+F	atan2	+		uint32|uint32	float64	
+F	atan2	+		uint64|uint64	float64	
+F	atanh	+		float32	float32	
+F	atanh	+		float64	float64	
+F	atanh	+		int32	float64	
+F	atanh	+		int64	float64	
+F	atanh	+		uint32	float64	
+F	atanh	+		uint64	float64	
+F	base64_decode	+		const std::string&	std::string	
+F	base64_encode	+		const std::string&	std::string	
+F	bind	+		udp_t&|const char*|int64	bool	
+F	bind	+		udp_t&|const std::string&|int64	bool	
+F	bit_reverse	+		int64	int64	
+F	bit_reverse_i32	+		int64	int64	
+F	bool_to_str	+		bool	std::string	
+F	bswap	+		int64	int64	
+F	bswap_i32	+		int64	int64	
+F	capture_window	+		int64|int64*|int64*	std::vector<uint8>	
+F	capture_window_to_file	+		const char*|const char*|const char*	bool	
+F	capture_window_to_file	+		int64|const char*	bool	
+F	capture_window_to_file	+		int64|const std::string&	bool	
+F	cbrt	+		float32	float32	
+F	cbrt	+		float64	float64	
+F	cbrt	+		int32	float64	
+F	cbrt	+		int64	float64	
+F	cbrt	+		uint32	float64	
+F	cbrt	+		uint64	float64	
+F	ceil	+		float32	float32	
+F	ceil	+		float64	float64	
+F	ceil	+		int32	float64	
+F	ceil	+		int64	float64	
+F	ceil	+		uint32	float64	
+F	ceil	+		uint64	float64	
+F	char_to_str	+		char	std::string	
+F	chr	+		int64	std::string	
+F	clamp	+		float64|float64|float64	float64	
+F	clamp	+		int32|int32|int32	int32	
+F	clamp	+		int64|int64|int64	int64	
+F	class_name	+		const window_info_t&	const std::string&	
+F	clear_bit	+		int64|int64	int64	
+F	clz	+		int64	int64	
+F	clz_i32	+		int64	int64	
+F	color_from_rgba32	+		uint32	color	
+F	confine_cursor	+		int64	bool	
+F	contains_key	+		const std::vector<int32>&|int64	bool	
+F	copy_from_clipboard	+			std::string	
+F	copy_to_clipboard	+		const char*	bool	
+F	copy_to_clipboard	+		const std::string&	bool	
+F	copysign	+		float32|float32	float32	
+F	copysign	+		float64|float64	float64	
+F	copysign	+		int32|int32	float64	
+F	copysign	+		int64|int64	float64	
+F	copysign	+		uint32|uint32	float64	
+F	copysign	+		uint64|uint64	float64	
+F	cos	+		float32	float32	
+F	cos	+		float64	float64	
+F	cos	+		int32	float64	
+F	cos	+		int64	float64	
+F	cos	+		uint32	float64	
+F	cos	+		uint64	float64	
+F	cosh	+		float32	float32	
+F	cosh	+		float64	float64	
+F	cosh	+		int32	float64	
+F	cosh	+		int64	float64	
+F	cosh	+		uint32	float64	
+F	cosh	+		uint64	float64	
+F	cpu_active	+			cpu_t	
+F	cpu_brand	+			std::string	
+F	cpu_create	+			cpu_t	
+F	cpu_create_process	+		const proc_t&|bool	cpu_t	
+F	cpu_features	+			int64	
+F	cpu_has	+		const std::string&	bool	
+F	cpu_vendor	+			std::string	
+F	create_default_frame	?		const char*|vec2|vec2|layer_t	frame_t	
+F	create_default_frame	?		const std::string&|vec2|vec2|layer_t	frame_t	
+F	create_draggable_frame	?		const char*|vec2|vec2|layer_t	frame_t	
+F	create_draggable_frame	?		const std::string&|vec2|vec2|layer_t	frame_t	
+F	create_dropdown	+		sidebar_section_t|const char*|const std::vector<std::string>&|int64	dropdown_t	
+F	create_dropdown	+		sidebar_section_t|const std::string&|const std::vector<std::string>&|int64	dropdown_t	
+F	create_file_picker	+		const char*|const char*|const char*|bool	file_picker_t	
+F	create_file_picker	+		const std::string&|const std::string&|const std::string&|bool	file_picker_t	
+F	create_frame	+		const char*|vec2|vec2|layer_t	frame_t	
+F	create_frame	+		const std::string&|vec2|vec2|layer_t	frame_t	
+F	create_layer	+		const char*|bool|bool	layer_t	
+F	create_layer	+		const std::string&|bool|bool	layer_t	
+F	create_list	+		sidebar_section_t|const char*|const std::vector<std::string>&|const std::vector<std::string>&|bool|int64|int64|bool	list_t	
+F	create_list	+		sidebar_section_t|const std::string&|const std::vector<std::string>&|const std::vector<std::string>&|bool|int64|int64|bool	list_t	
+F	create_menu	+			menu_t	
+F	create_multi_dropdown	?		sidebar_section_t|const char*|const std::vector<std::string>&|int64	multi_dropdown_t	
+F	create_multi_dropdown	?		sidebar_section_t|const std::string&|const std::vector<std::string>&|int64	multi_dropdown_t	
+F	create_multi_options	?		sidebar_section_t|const char*|const std::vector<std::string>&|int64	multi_options_t	
+F	create_multi_options	?		sidebar_section_t|const std::string&|const std::vector<std::string>&|int64	multi_options_t	
+F	create_options	+		sidebar_section_t|const char*|const std::vector<std::string>&|int64	options_t	
+F	create_options	+		sidebar_section_t|const std::string&|const std::vector<std::string>&|int64	options_t	
+F	create_popup	?		const char*|vec2|vec2|layer_t	frame_t	
+F	create_popup	?		const std::string&|vec2|vec2|layer_t	frame_t	
+F	create_sidebar_section	+		const char*|const char*	sidebar_section_t	
+F	create_sidebar_section	+		const char*|const std::string&	sidebar_section_t	
+F	create_sidebar_section	+		const std::string&|const char*	sidebar_section_t	
+F	create_sidebar_section	+		const std::string&|const std::string&	sidebar_section_t	
+F	create_sidebar_separator	+			void	
+F	create_table	+		sidebar_section_t|const char*|const std::vector<std::string>&|const std::vector<float64>&|int64	table_t	
+F	create_table	+		sidebar_section_t|const std::string&|const std::vector<std::string>&|const std::vector<float64>&|int64	table_t	
+F	create_tabs	+		sidebar_section_t|const std::vector<std::string>&|int64	tabs_t	
+F	create_widget	+		frame_t|const char*|int64|bool	widget_t	
+F	create_widget	+		frame_t|const std::string&|int64|bool	widget_t	
+F	ctrl_down	+			bool	
+F	ctz	+		int64	int64	
+F	ctz_i32	+		int64	int64	
+F	day	+		int64	int64	
+F	day_name	+		int64	std::string	
+F	day_of_week	+		int64	int64	
+F	day_of_year	+		int64	int64	
+F	days_in_month	+		int64|int64	int64	
+F	deg_to_rad	+		float64	float64	
+F	diff_ms	+		int64|int64	int64	
+F	diff_s	+		int64|int64	int64	
+F	diff_us	+		int64|int64	int64	
+F	disable_cursor	+		bool	void	
+F	ease_in	+		float64	float64	
+F	ease_in_out	+		float64	float64	
+F	ease_out	+		float64	float64	
+F	exp	+		float32	float32	
+F	exp	+		float64	float64	
+F	exp	+		int32	float64	
+F	exp	+		int64	float64	
+F	exp	+		uint32	float64	
+F	exp	+		uint64	float64	
+F	extract_bits	+		int64|int64|int64	int64	
+F	fabs	+		float32	float32	
+F	fabs	+		float64	float64	
+F	fabs	+		int32	float64	
+F	fabs	+		int64	float64	
+F	fabs	+		uint32	float64	
+F	fabs	+		uint64	float64	
+F	find_window	+		const char*	int64	
+F	find_window	+		const char*|const char*	int64	
+F	find_window	+		const std::string&	int64	
+F	find_window	+		const std::string&|const std::string&	int64	
+F	float_to_str	+		float64	std::string	
+F	floor	+		float32	float32	
+F	floor	+		float64	float64	
+F	floor	+		int32	float64	
+F	floor	+		int64	float64	
+F	floor	+		uint32	float64	
+F	floor	+		uint64	float64	
+F	fmax	+		float32|float32	float32	
+F	fmax	+		float64|float64	float64	
+F	fmax	+		int32|int32	float64	
+F	fmax	+		int64|int64	float64	
+F	fmax	+		uint32|uint32	float64	
+F	fmax	+		uint64|uint64	float64	
+F	fmin	+		float32|float32	float32	
+F	fmin	+		float64|float64	float64	
+F	fmin	+		int32|int32	float64	
+F	fmin	+		int64|int64	float64	
+F	fmin	+		uint32|uint32	float64	
+F	fmin	+		uint64|uint64	float64	
+F	fmod	+		float64|float64	float64	
+F	fmod	+		float32|float32	float32	
+F	fmod	+		int32|int32	float64	
+F	fmod	+		int64|int64	float64	
+F	fmod	+		uint32|uint32	float64	
+F	fmod	+		uint64|uint64	float64	
+F	fract	+		float64	float64	
+F	free	+		void*	void	
+F	from_ymd	+		int64|int64|int64	int64	
+F	from_ymdhms	+		int64|int64|int64|int64|int64|int64	int64	
+F	get	?		inline_text_input_t	std::string	
+F	get	?		text_input_t	std::string	
+F	get	?		text_editor_t	std::string	
+F	get_all_hwnds	+			std::vector<window_info_t>	
+F	get_default_layer	+			layer_t	
+F	get_focused_frame	+			frame_t	
+F	get_key_name	+		int64	std::string	
+F	get_key_state	+		int64	key_state_t	
+F	get_keys_down	+			std::vector<int32>	
+F	get_mouse_delta	+			vec2	
+F	get_mouse_delta_desktop	+			vec2	
+F	get_mouse_pos	+			vec2	
+F	get_mouse_pos_desktop	+			vec2	
+F	get_recent_key_input	+			std::string	
+F	get_scroll_delta	+			float64	
+F	get_selected	+		file_picker_t	std::string	
+F	get_theme_color	+		ui_color	color	
+F	get_tickcount64	+			int64	
+F	get_username	+			std::string	
+F	get_window_class	+		int64	std::string	
+F	get_window_height	+		int64	int64	
+F	get_window_pos	+		int64	vec2	
+F	get_window_process_id	+		int64	int64	
+F	get_window_size	+		int64	vec2	
+F	get_window_thread_id	+		int64	int64	
+F	get_window_title	+		int64	std::string	
+F	get_window_width	+		int64	int64	
+F	gui_active	+			bool	
+F	hardware_threads	+			int64	
+F	heap_count	+			int64	
+F	hex_decode	+		const std::string&	std::string	
+F	hex_encode	+		const std::string&	std::string	
+F	hex_encode	+		int64	std::string	
+F	hex_to_int	+		const std::string&	int64	
+F	hour	+		int64	int64	
+F	hour12	+		int64	int64	
+F	http_get	+		const char*|const std::unordered_map<std::string, std::string>&|int64	http_response_t	
+F	http_get	+		const char*|int64	http_response_t	
+F	http_get	+		const std::string&|const std::unordered_map<std::string, std::string>&|int64	http_response_t	
+F	http_get	+		const std::string&|int64	http_response_t	
+F	http_post	+		const char*|const char*|const char*|const std::unordered_map<std::string, std::string>&|int64	http_response_t	
+F	http_post	+		const char*|const char*|const char*|int64	http_response_t	
+F	http_post	+		const std::string&|const std::string&|const std::string&|const std::unordered_map<std::string, std::string>&|int64	http_response_t	
+F	http_post	+		const std::string&|const std::string&|const std::string&|int64	http_response_t	
+F	http_post	+		const std::string&|const std::string&|const std::vector<uint8>&|const std::unordered_map<std::string, std::string>&|int64	http_response_t	
+F	http_post	+		const std::string&|const std::string&|const std::vector<uint8>&|int64	http_response_t	
+F	hypot	+		uint64|uint64	float64	
+F	hypot	+		float64|float64	float64	
+F	hypot	+		float32|float32	float32	
+F	hypot	+		int32|int32	float64	
+F	hypot	+		int64|int64	float64	
+F	hypot	+		uint32|uint32	float64	
+F	insert_bits	+		int64|int64|int64|int64	int64	
+F	int_to_str	+		int64	std::string	
+F	inverse_lerp	+		float64|float64|float64	float64	
+F	is_dark_theme	+			bool	
+F	is_finite	+		float64	bool	
+F	is_foreground_window	+		int64	bool	
+F	is_hovered	+		vec2|vec2	bool	
+F	is_inf	+		float64	bool	
+F	is_leap	+		int64	bool	
+F	is_nan	+		float64	bool	
+F	is_pow2	+		int64	int64	
+F	is_window_active	+		int64	bool	
+F	iso_format	+		int64	std::string	
+F	iso_format_local	+		int64	std::string	
+F	iso_parse	+		const char*	int64	
+F	iso_parse	+		const std::string&	int64	
+F	json_array	+			json_value	
+F	json_object	+			json_value	
+F	json_parse	+		const std::string&	json_value	
+F	kernel::__read_physical_memory	?	T	uint64|uint64	T	
+F	kernel::__read_virtual_memory	?	T	uint64|uint64	T	
+F	kernel::__write_physical_memory	?	T	uint64|uint64|const T&	bool	
+F	kernel::__write_virtual_memory	?	T	uint64|uint64|const T&	bool	
+F	kernel::get_ntoskrnl_base	+			uint64	
+F	kernel::get_physical_address	+		uint64|uint64	uint64	
+F	kernel::get_physical_address	+		uint64|uint64|uint64*	uint64	
+F	kernel::read_physical_memory	+		uint64|uint64|uint64|uint64	uint64	
+F	kernel::read_virtual_memory	+		uint64|uint64|uint64|uint64	uint64	
+F	kernel::write_physical_memory	+		uint64|uint64|uint64|uint64	uint64	
+F	kernel::write_virtual_memory	+		uint64|uint64|uint64|uint64	uint64	
+F	key_combo	+		int64|int64	bool	
+F	key_down	+		int64	bool	
+F	key_fired	+		int64	bool	
+F	key_prev_down	+		int64	bool	
+F	key_raw_down	+		int64	bool	
+F	key_singlepress	+		int64	bool	
+F	key_toggle	+		int64	bool	
+F	keys_down_count	+			int64	
+F	last_sender_addr	+		udp_t&	std::string	
+F	layer_count	+			int64	
+F	lerp	+		float64|float64|float64	float64	
+F	lerp	+		float32|float32|float32	float32	
+F	lerp_angle	+		float64|float64|float64	float64	
+F	load_sound	+		const char*	sound_t	
+F	load_sound	+		const std::string&	sound_t	
+F	load_sound_mem	+		const std::vector<uint8>&	sound_t	
+F	local_now_us	+			int64	
+F	locale_name	+			std::string	
+F	log	+		float32	float32	
+F	log	+		float64	float64	
+F	log	+		int32	float64	
+F	log	+		int64	float64	
+F	log	+		uint32	float64	
+F	log	+		uint64	float64	
+F	log10	+		float32	float32	
+F	log10	+		float64	float64	
+F	log10	+		int32	float64	
+F	log10	+		int64	float64	
+F	log10	+		uint32	float64	
+F	log10	+		uint64	float64	
+F	log2	+		float64	float64	
+F	log2	+		float32	float32	
+F	log2	+		int32	float64	
+F	log2	+		int64	float64	
+F	log2	+		uint32	float64	
+F	log2	+		uint64	float64	
+F	log_base	+		float64|float64	float64	
+F	malloc	+		int64	void*	
+F	mat4_from_quat	+		quat	mat4	
+F	mat4_identity	+			mat4	
+F	mat4_look_at	+		vec3|vec3|vec3	mat4	
+F	mat4_orthographic	+		float64|float64|float64|float64|float64|float64	mat4	
+F	mat4_perspective	+		float64|float64|float64|float64	mat4	
+F	mat4_rotation_axis	+		vec3|float64	mat4	
+F	mat4_rotation_x	+		float64	mat4	
+F	mat4_rotation_y	+		float64	mat4	
+F	mat4_rotation_z	+		float64	mat4	
+F	mat4_scale	+		vec3	mat4	
+F	mat4_translation	+		vec3	mat4	
+F	max	+		int64|int64	int64	
+F	max	+		int32|int32	int32	
+F	max	+		float64|float64	float64	
+F	memcmp	+		const void*|const void*|int64	int64	
+F	memcpy	+		void*|const void*|int64	void*	
+F	memmove	+		void*|const void*|int64	void*	
+F	memory_barrier	+			void	
+F	memset	+		void*|int64|int64	void*	
+F	min	+		float64|float64	float64	
+F	min	+		int32|int32	int32	
+F	min	+		int64|int64	int64	
+F	minute	+		int64	int64	
+F	mono_us	+			int64	
+F	month	+		int64	int64	
+F	month_name	+		int64	std::string	
+F	mouse_left_click	+			void	
+F	mouse_middle_click	+			void	
+F	mouse_move	+		int64|int64	void	
+F	mouse_move_relative	+		int64|int64	void	
+F	mouse_movement_received	+			bool	
+F	mouse_right_click	+			void	
+F	mouse_scroll	+		int64	void	
+F	move_toward	+		float64|float64|float64	float64	
+F	next_pow2	+		int64	int64	
+F	nextafter	+		float32|float32	float32	
+F	nextafter	+		float64|float64	float64	
+F	nextafter	+		int32|int32	float64	
+F	nextafter	+		int64|int64	float64	
+F	nextafter	+		uint32|uint32	float64	
+F	nextafter	+		uint64|uint64	float64	
+F	now_millisecond	+			int64	
+F	now_ms	+			int64	
+F	now_ns	+			int64	
+F	now_us	+			int64	
+F	operator=	?		const std::tuple&	std::tuple&	
+F	operator=	?	U	U&&	std::variant&	
+F	ord	+		char	int64	
+F	parity	+		int64	int64	
+F	parity_i32	+		int64	int64	
+F	perf_frequency	+			int64	
+F	perf_time	+			int64	
+F	popcount	+		int64	int64	
+F	popcount_i32	+		int64	int64	
+F	post_message	+		int64|int64|int64|int64	bool	
+F	pow	+		float32|float32	float32	
+F	pow	+		float64|float64	float64	
+F	pow	+		int32|int32	float64	
+F	pow	+		int64|int64	float64	
+F	pow	+		uint32|uint32	float64	
+F	pow	+		uint64|uint64	float64	
+F	prev_pow2	+		int64	int64	
+F	print	+		const char*	void	
+F	print	+		const std::string&	void	
+F	print	+		std::string_view	void	
+F	print_console	+		const char*	void	
+F	print_console	+		const std::string&	void	
+F	println	+		const char*	void	
+F	println	+		const std::string&	void	
+F	println	+		std::string_view	void	
+F	process_name	+		const window_info_t&	const std::string&	
+F	prot_or	+		uc_prot|uc_prot	uc_prot	
+F	push_bytes	+		zydis_builder_t&|const std::vector<uint8>&	void	
+F	quat_from_axis_angle	+		vec3|float64	quat	
+F	quat_from_euler	+		float64|float64|float64	quat	
+F	quat_identity	+			quat	
+F	rad_to_deg	+		float64	float64	
+F	rand_int	+		int64|int64	int64	
+F	random_bool	+			bool	
+F	random_double	+			float64	
+F	random_gaussian	+		float64|float64	float64	
+F	random_seed	+		int64	void	
+F	rdtsc	+			int64	
+F	read_barrier	+			void	
+F	realloc	+		void*|int64	void*	
+F	ref_process	+		const char*	proc_t	
+F	ref_process	+		const std::string&	proc_t	
+F	ref_process	+		uint32	proc_t	
+F	register_routine	+		uint64|int64	int64	
+F	remap	+		float64|float64|float64|float64|float64	float64	
+F	render::bind_constant_buffers	+		int32|uint32|const std::vector<int64>&	int64	
+F	render::bind_depth_texture	+		int32|uint32|int64	int64	
+F	render::bind_samplers	+		int32|uint32|const std::vector<int64>&	int64	
+F	render::bind_structured_buffer	+		int64|int32|int32	int64	
+F	render::bind_texture_uav	+		uint32|int64	int64	
+F	render::bind_textures	+		int32|uint32|const std::vector<int64>&	int64	
+F	render::bind_vertex_buffers	+		const std::vector<int64>&|uint32	int64	
+F	render::buffer_cpu_ptr	+		int64|int32	uint64	
+F	render::buffer_cpu_size	+		int64|int32	uint64	
+F	render::capture_backbuffer	+		int32	int64	
+F	render::capture_backbuffer_to_file	+		const char*	int64	
+F	render::capture_backbuffer_to_file	+		const std::string&	int64	
+F	render::capture_render_target_to_file	+		int64|const char*	int64	
+F	render::capture_render_target_to_file	+		int64|const std::string&	int64	
+F	render::capture_state	+		int64	int32	
+F	render::clear_depth_stencil	+		int64|bool|float64|bool|int32	int64	
+F	render::clear_render_target	+		int64|color	int64	
+F	render::clear_shader_includes	+			int64	
+F	render::clear_structured_buffer	+		int64|uint32	int64	
+F	render::clear_texture_rw	+		int64|color	int64	
+F	render::clip_pop	+			void	
+F	render::clip_push	+		vec2|vec2	void	
+F	render::copy_buffer	+		int64|int32|uint32|int64|int32|uint32|uint32	int64	
+F	render::copy_texture	+		int64|int32|uint32|uint32|int64|int32|uint32|uint32|uint32|uint32	int64	
+F	render::create_bitmap	+		const std::vector<uint8>&	int64	
+F	render::create_bitmap	+		const uint8*|uint32	int64	
+F	render::create_blend_state	+		int32|int32|int32|int32|int32|int32	int64	
+F	render::create_blend_state	+		int32|int32|int32|int32|int32|int32|bool|int32	int64	
+F	render::create_blend_state_per_target	+		const int32*|uint32	int64	
+F	render::create_blend_state_per_target	+		const std::vector<int32>&	int64	
+F	render::create_compute_shader	+		const char*	int64	
+F	render::create_compute_shader	+		const std::string&	int64	
+F	render::create_constant_buffer	+		uint32	int64	
+F	render::create_depth_buffer	+		uint32|uint32	int64	
+F	render::create_depth_buffer_ex	+		uint32|uint32|bool	int64	
+F	render::create_depth_buffer_ex	+		uint32|uint32|bool|int32	int64	
+F	render::create_depth_buffer_msaa	+		uint32|uint32|uint32	int64	
+F	render::create_depth_stencil_state	+		bool|bool|int32	int64	
+F	render::create_depth_stencil_state	+		bool|bool|int32|bool|int32|int32|int32|int32|int32|int32|int32|int32|int32|int32	int64	
+F	render::create_font	+		const char*|float64|bool|bool|const std::vector<uint32>&	int64	
+F	render::create_font	+		const std::string&|float64|bool|bool|const std::vector<uint32>&	int64	
+F	render::create_font_mem	+		const char*|float64|const std::vector<uint8>&|bool|bool|const std::vector<uint32>&	int64	
+F	render::create_font_mem	+		const char*|float64|const uint8*|uint32|bool|bool|const std::vector<uint32>&	int64	
+F	render::create_font_mem	+		const std::string&|float64|const std::vector<uint8>&|bool|bool|const std::vector<uint32>&	int64	
+F	render::create_font_mem	+		const std::string&|float64|const uint8*|uint32|bool|bool|const std::vector<uint32>&	int64	
+F	render::create_gpu_timer	+			int64	
+F	render::create_index_buffer	+		uint32|bool|bool	int64	
+F	render::create_mesh_raw	+		const std::vector<uint8>&|uint32|uint32|const std::vector<uint8>&|uint32|bool	int64	
+F	render::create_mesh_raw	+		const uint8*|uint32|uint32|uint32|const uint8*|uint32|uint32|bool	int64	
+F	render::create_pipeline_state	+		int64|int64|int64|int32|int64|int64	int64	
+F	render::create_rasterizer_state	+		int32|int32|bool	int64	
+F	render::create_rasterizer_state	+		int32|int32|bool|int32|float64|float64|bool|bool	int64	
+F	render::create_rasterizer_state	+		int32|int32|bool|int32|float64|float64|bool|bool|bool	int64	
+F	render::create_render_target	+		uint32|uint32	int64	
+F	render::create_render_target_ex	+		uint32|uint32|int32	int64	
+F	render::create_render_target_msaa	+		uint32|uint32|int32|uint32	int64	
+F	render::create_sampler	+		int32|int32|int32	int64	
+F	render::create_sampler	+		int32|int32|int32|int32|int32|float64|float64|float64|int32|color	int64	
+F	render::create_shader	+		const char*|const char*|const char*	int64	
+F	render::create_shader	+		const std::string&|const std::string&|const std::string&	int64	
+F	render::create_shader_ex	+		const char*|const char*|const char*|const char*	int64	
+F	render::create_shader_ex	+		const std::string&|const std::string&|const std::string&|const std::string&	int64	
+F	render::create_shader_from_bytecode	+		const std::vector<uint8>&|const std::vector<uint8>&|const char*	int64	
+F	render::create_shader_from_bytecode	+		const std::vector<uint8>&|const std::vector<uint8>&|const std::string&	int64	
+F	render::create_shader_from_bytecode	+		const uint8*|uint32|const uint8*|uint32|const char*	int64	
+F	render::create_shader_from_bytecode	+		const uint8*|uint32|const uint8*|uint32|const std::string&	int64	
+F	render::create_structured_buffer	+		uint32|uint32|bool|bool	int64	
+F	render::create_texture	+		uint32|uint32|const std::vector<uint8>&	int64	
+F	render::create_texture	+		uint32|uint32|const uint8*|uint32	int64	
+F	render::create_texture_array	+		uint32|uint32|uint32|int32	int64	
+F	render::create_texture_ex	+		uint32|uint32|int32|const std::vector<uint8>&|uint32	int64	
+F	render::create_texture_ex	+		uint32|uint32|int32|const uint8*|uint32|uint32	int64	
+F	render::create_texture_mipped	+		uint32|uint32|const std::vector<uint8>&	int64	
+F	render::create_texture_mipped	+		uint32|uint32|const uint8*|uint32	int64	
+F	render::create_texture_rw	+		uint32|uint32|int32	int64	
+F	render::create_vertex_buffer	+		uint32|uint32|bool	int64	
+F	render::custom_bind_constant_buffer	+		int64|const float32*|uint32|int32|int32	int64	
+F	render::custom_bind_constant_buffer	+		int64|const std::vector<float32>&|int32|int32	int64	
+F	render::custom_bind_constant_buffer	+		int64|const std::vector<uint8>&|int32|int32	int64	
+F	render::custom_bind_constant_buffer	+		int64|const uint8*|uint32|int32|int32	int64	
+F	render::custom_bind_rt_as_texture	+		int64|int32	int64	
+F	render::custom_bind_texture	+		int64|int64|int32	int64	
+F	render::custom_clear_depth_buffer	+		int64	int64	
+F	render::custom_clear_render_target	+		int64|float64|float64|float64|float64	int64	
+F	render::custom_draw	+		int64|int64|const float32*|uint32|uint32|int32|int64|int64|int64|int32|int64|const float32*|uint32|int32	void	
+F	render::custom_draw	+		int64|int64|const std::vector<float32>&|uint32|int32|int64|int64|int64|int32|int64|const std::vector<float32>&|int32	void	
+F	render::custom_draw	+		int64|int64|const std::vector<uint8>&|uint32|int32|int64|int64|int64|int32|int64|const std::vector<uint8>&|int32	void	
+F	render::custom_draw	+		int64|int64|const uint8*|uint32|uint32|int32|int64|int64|int64|int32|int64|const uint8*|uint32|int32	void	
+F	render::custom_draw_buffer	+		int64|int64|uint32|uint32|int32|int64|int64|int64|int32|int64|const float32*|uint32|int32	void	
+F	render::custom_draw_buffer	+		int64|int64|uint32|uint32|int32|int64|int64|int64|int32|int64|const std::vector<float32>&|int32	void	
+F	render::custom_draw_buffer	+		int64|int64|uint32|uint32|int32|int64|int64|int64|int32|int64|const std::vector<uint8>&|int32	void	
+F	render::custom_draw_buffer	+		int64|int64|uint32|uint32|int32|int64|int64|int64|int32|int64|const uint8*|uint32|int32	void	
+F	render::custom_draw_buffer_indexed	+		int64|int64|int64|uint32|uint32|int32|int32|int64|int64|int64|int32|int64|const float32*|uint32|int32	void	
+F	render::custom_draw_buffer_indexed	+		int64|int64|int64|uint32|uint32|int32|int32|int64|int64|int64|int32|int64|const std::vector<float32>&|int32	void	
+F	render::custom_draw_buffer_indexed	+		int64|int64|int64|uint32|uint32|int32|int32|int64|int64|int64|int32|int64|const std::vector<uint8>&|int32	void	
+F	render::custom_draw_buffer_indexed	+		int64|int64|int64|uint32|uint32|int32|int32|int64|int64|int64|int32|int64|const uint8*|uint32|int32	void	
+F	render::custom_draw_buffer_indexed_instanced	+		int64|int64|int64|uint32|uint32|int32|uint32|uint32|int32|int64|int64|int64|int32|int64|const float32*|uint32|int32	void	
+F	render::custom_draw_buffer_indexed_instanced	+		int64|int64|int64|uint32|uint32|int32|uint32|uint32|int32|int64|int64|int64|int32|int64|const std::vector<float32>&|int32	void	
+F	render::custom_draw_buffer_indexed_instanced	+		int64|int64|int64|uint32|uint32|int32|uint32|uint32|int32|int64|int64|int64|int32|int64|const std::vector<uint8>&|int32	void	
+F	render::custom_draw_buffer_indexed_instanced	+		int64|int64|int64|uint32|uint32|int32|uint32|uint32|int32|int64|int64|int64|int32|int64|const uint8*|uint32|int32	void	
+F	render::custom_draw_buffer_instanced	+		int64|int64|uint32|uint32|uint32|uint32|int32|int64|int64|int64|int32|int64|const float32*|uint32|int32	void	
+F	render::custom_draw_buffer_instanced	+		int64|int64|uint32|uint32|uint32|uint32|int32|int64|int64|int64|int32|int64|const std::vector<float32>&|int32	void	
+F	render::custom_draw_buffer_instanced	+		int64|int64|uint32|uint32|uint32|uint32|int32|int64|int64|int64|int32|int64|const std::vector<uint8>&|int32	void	
+F	render::custom_draw_buffer_instanced	+		int64|int64|uint32|uint32|uint32|uint32|int32|int64|int64|int64|int32|int64|const uint8*|uint32|int32	void	
+F	render::custom_draw_indexed	+		int64|int64|const float32*|uint32|uint32|int64|const uint32*|uint32|uint32|int32|int64|int64|int64|int32|int64|const float32*|uint32|int32	void	
+F	render::custom_draw_indexed	+		int64|int64|const std::vector<float32>&|uint32|int64|const std::vector<uint32>&|uint32|int32|int64|int64|int64|int32|int64|const std::vector<float32>&|int32	void	
+F	render::custom_draw_indexed	+		int64|int64|const std::vector<uint8>&|uint32|int64|const std::vector<uint8>&|uint32|int32|int64|int64|int64|int32|int64|const std::vector<uint8>&|int32	void	
+F	render::custom_draw_indexed	+		int64|int64|const uint8*|uint32|uint32|int64|const uint8*|uint32|uint32|int32|int64|int64|int64|int32|int64|const uint8*|uint32|int32	void	
+F	render::custom_reset_render_target	+			int64	
+F	render::custom_reset_viewport	+			int64	
+F	render::custom_restore_state	+			int64	
+F	render::custom_set_depth_stencil_state	+		int64	int64	
+F	render::custom_set_depth_stencil_state	+		int64|int32	int64	
+F	render::custom_set_rasterizer_state	+		int64	int64	
+F	render::custom_set_render_target	+		int64	int64	
+F	render::custom_set_render_target_ext	+		int64|int64	int64	
+F	render::custom_set_scissor	+		int32|int32|int32|int32	int64	
+F	render::custom_set_viewport	+		float64|float64|float64|float64	int64	
+F	render::custom_set_viewport_depth	+		float64|float64|float64|float64|float64|float64	int64	
+F	render::custom_update_texture	+		int64|uint32|uint32|uint32|uint32|const std::vector<uint8>&	int64	
+F	render::custom_update_texture	+		int64|uint32|uint32|uint32|uint32|const uint8*|uint32	int64	
+F	render::destroy_blend_state	+		int64	int64	
+F	render::destroy_compute_shader	+		int64	int64	
+F	render::destroy_constant_buffer	+		int64	int64	
+F	render::destroy_depth_buffer	+		int64	int64	
+F	render::destroy_depth_stencil_state	+		int64	int64	
+F	render::destroy_gpu_timer	+		int64	int64	
+F	render::destroy_index_buffer	+		int64	int64	
+F	render::destroy_mesh	+		int64	int64	
+F	render::destroy_pipeline_state	+		int64	int64	
+F	render::destroy_rasterizer_state	+		int64	int64	
+F	render::destroy_render_target	+		int64	int64	
+F	render::destroy_sampler	+		int64	int64	
+F	render::destroy_shader	+		int64	int64	
+F	render::destroy_structured_buffer	+		int64	int64	
+F	render::destroy_texture	+		int64	int64	
+F	render::destroy_vertex_buffer	+		int64	int64	
+F	render::dispatch_compute	+		int64|uint32|uint32|uint32	int64	
+F	render::draw_arc	+		vec2|vec2|float64|float64|color|float64|bool	void	
+F	render::draw_bitmap	+		int64|vec2|vec2|color|bool	void	
+F	render::draw_circle	+		vec2|float64|color|float64|bool	void	
+F	render::draw_circles	+		const float32*|uint32|color|float64|bool	void	
+F	render::draw_circles	+		const float32*|uint32|const color*|uint32|float64|bool	void	
+F	render::draw_circles	+		const std::vector<float32>&|color|float64|bool	void	
+F	render::draw_circles	+		const std::vector<float32>&|const std::vector<color>&|float64|bool	void	
+F	render::draw_four_corner_gradient	+		vec2|vec2|color|color|color|color|float64	void	
+F	render::draw_gradient_line	+		vec2|vec2|const std::vector<color>&|float64	void	
+F	render::draw_gradient_rect	+		vec2|vec2|const std::vector<color>&|float64|bool	void	
+F	render::draw_line	+		vec2|vec2|color|float64	void	
+F	render::draw_lines	+		const float32*|uint32|color|float64	void	
+F	render::draw_lines	+		const float32*|uint32|const color*|uint32|float64	void	
+F	render::draw_lines	+		const std::vector<float32>&|color|float64	void	
+F	render::draw_lines	+		const std::vector<float32>&|const std::vector<color>&|float64	void	
+F	render::draw_mesh	+		int64|int64|int32|int64|int64|int64|int32|int64|const float32*|uint32|int32	void	
+F	render::draw_mesh	+		int64|int64|int32|int64|int64|int64|int32|int64|const std::vector<float32>&|int32	void	
+F	render::draw_mesh	+		int64|int64|int32|int64|int64|int64|int32|int64|const std::vector<uint8>&|int32	void	
+F	render::draw_mesh	+		int64|int64|int32|int64|int64|int64|int32|int64|const uint8*|uint32|int32	void	
+F	render::draw_polygon	+		const float32*|uint32|color|float64|bool	void	
+F	render::draw_polygon	+		const std::vector<float32>&|color|float64|bool	void	
+F	render::draw_polygon	+		const std::vector<float32>&|uint32|color|float64|bool	void	
+F	render::draw_procedural	+		int64|uint32|uint32|int32	void	
+F	render::draw_procedural	+		int64|uint32|uint32|int32|int64|int64|int64|int32|int64|const float32*|uint32|int32	void	
+F	render::draw_procedural	+		int64|uint32|uint32|int32|int64|int64|int64|int32|int64|const std::vector<float32>&|int32	void	
+F	render::draw_procedural	+		int64|uint32|uint32|int32|int64|int64|int64|int32|int64|const std::vector<uint8>&|int32	void	
+F	render::draw_procedural	+		int64|uint32|uint32|int32|int64|int64|int64|int32|int64|const uint8*|uint32|int32	void	
+F	render::draw_rect	+		vec2|vec2|color|float64|float64|uint8	void	
+F	render::draw_rect_corners	+		vec2|vec2|color|float64|float64|uint8	void	
+F	render::draw_rect_filled	+		vec2|vec2|color|float64|uint8	void	
+F	render::draw_rect_filled_corners	+		vec2|vec2|color|float64|uint8	void	
+F	render::draw_rect_outline_lines	+		vec2|vec2|color|float64	void	
+F	render::draw_rects	+		const float32*|uint32|color|float64|float64|uint8	void	
+F	render::draw_rects	+		const float32*|uint32|const color*|uint32|float64|float64|uint8	void	
+F	render::draw_rects	+		const std::vector<float32>&|color|float64|float64|uint8	void	
+F	render::draw_rects	+		const std::vector<float32>&|const std::vector<color>&|float64|float64|uint8	void	
+F	render::draw_rects_filled	+		const float32*|uint32|color|float64|uint8	void	
+F	render::draw_rects_filled	+		const float32*|uint32|const color*|uint32|float64|uint8	void	
+F	render::draw_rects_filled	+		const std::vector<float32>&|color|float64|uint8	void	
+F	render::draw_rects_filled	+		const std::vector<float32>&|const std::vector<color>&|float64|uint8	void	
+F	render::draw_sprite	+		int64|float64|float64|float64|float64|float64|float64|float64|color	void	
+F	render::draw_sprite	+		int64|float64|float64|float64|float64|float64|float64|float64|float64|color	void	
+F	render::draw_sprite	+		int64|float64|float64|float64|float64|float64|float64|float64|float64|float64|float64|float64|color	void	
+F	render::draw_text	+		const char*|vec2|color|int64|int32|color|float64	void	
+F	render::draw_text	+		const char*|vec2|color|int64|int32|color|float64|float64	void	
+F	render::draw_text	+		const std::string&|vec2|color|int64|int32|color|float64	void	
+F	render::draw_text	+		const std::string&|vec2|color|int64|int32|color|float64|float64	void	
+F	render::draw_texture	+		int64|int32|vec2|vec2|color	void	
+F	render::draw_texture	+		int64|int32|vec2|vec2|vec2|vec2|float64|color	void	
+F	render::draw_texture	+		int64|int32|vec2|vec2|vec2|vec2|float64|float64|float64|color	void	
+F	render::draw_triangle	+		vec2|vec2|vec2|color|float64|bool	void	
+F	render::generate_texture_mips	+		int64	int64	
+F	render::get_char_advance	+		int64|uint32	int32	
+F	render::get_font18	+			int64	
+F	render::get_font20	+			int64	
+F	render::get_font24	+			int64	
+F	render::get_font28	+			int64	
+F	render::get_fps	+			float64	
+F	render::get_frame_index	+			int64	
+F	render::get_gpu_frame_ms	+			float64	
+F	render::get_gpu_name	+			std::string	
+F	render::get_gpu_timer_ms	+		int64	float64	
+F	render::get_last_render_error	+			std::string	
+F	render::get_last_shader_error	+			std::string	
+F	render::get_max_text_length	+		int64|vec2|const char*	int32	
+F	render::get_max_text_length	+		int64|vec2|const std::string&	int32	
+F	render::get_mesh_bounds_center	+		int64	vec3	
+F	render::get_mesh_bounds_max	+		int64	vec3	
+F	render::get_mesh_bounds_max_x	+		int64	float64	
+F	render::get_mesh_bounds_max_y	+		int64	float64	
+F	render::get_mesh_bounds_max_z	+		int64	float64	
+F	render::get_mesh_bounds_min	+		int64	vec3	
+F	render::get_mesh_bounds_min_x	+		int64	float64	
+F	render::get_mesh_bounds_min_y	+		int64	float64	
+F	render::get_mesh_bounds_min_z	+		int64	float64	
+F	render::get_mesh_bounds_size	+		int64	vec3	
+F	render::get_mesh_index_count	+		int64	int64	
+F	render::get_mesh_stride	+		int64	float64	
+F	render::get_mesh_vert_count	+		int64	int64	
+F	render::get_render_thread_frame_ms	+			float64	
+F	render::get_text_height	+		int64|const char*	float64	
+F	render::get_text_height	+		int64|const char*|int32|int32	float64	
+F	render::get_text_height	+		int64|const std::string&	float64	
+F	render::get_text_height	+		int64|const std::string&|int32|int32	float64	
+F	render::get_text_size	+		int64|const char*	vec2	
+F	render::get_text_size	+		int64|const char*|float64	vec2	
+F	render::get_text_size	+		int64|const char*|int32|int32	vec2	
+F	render::get_text_size	+		int64|const char*|int32|int32|float64	vec2	
+F	render::get_text_size	+		int64|const std::string&	vec2	
+F	render::get_text_size	+		int64|const std::string&|float64	vec2	
+F	render::get_text_size	+		int64|const std::string&|int32|int32	vec2	
+F	render::get_text_size	+		int64|const std::string&|int32|int32|float64	vec2	
+F	render::get_text_width	+		int64|const char*	float64	
+F	render::get_text_width	+		int64|const char*|int32|int32	float64	
+F	render::get_text_width	+		int64|const std::string&	float64	
+F	render::get_text_width	+		int64|const std::string&|int32|int32	float64	
+F	render::get_texture_height	+		int64	float64	
+F	render::get_texture_size	+		int64	vec2	
+F	render::get_texture_width	+		int64	float64	
+F	render::get_view_height	+			float64	
+F	render::get_view_scale	+			float64	
+F	render::get_view_size	+			vec2	
+F	render::get_view_width	+			float64	
+F	render::gpu_timer_begin	+		int64	int64	
+F	render::gpu_timer_end	+		int64	int64	
+F	render::load_mesh	+		const char*	int64	
+F	render::load_mesh	+		const std::string&	int64	
+F	render::load_mesh_mem	+		const std::vector<uint8>&	int64	
+F	render::load_mesh_mem	+		const uint8*|uint32	int64	
+F	render::load_texture	+		const char*	int64	
+F	render::load_texture	+		const std::string&	int64	
+F	render::load_texture_ex	+		const char*|bool|bool	int64	
+F	render::load_texture_ex	+		const std::string&|bool|bool	int64	
+F	render::load_texture_mem	+		const std::vector<uint8>&	int64	
+F	render::load_texture_mem	+		const uint8*|uint32	int64	
+F	render::load_texture_mem_ex	+		const std::vector<uint8>&|bool|bool	int64	
+F	render::load_texture_mem_ex	+		const uint8*|uint32|bool|bool	int64	
+F	render::readback_buffer_async	+		int64	int64	
+F	render::readback_cancel	+		int64	int64	
+F	render::readback_get	+		int64	std::vector<uint8>	
+F	render::readback_get	+		int64|uint8*|uint32	int64	
+F	render::readback_ready	+		int64	bool	
+F	render::readback_size	+		int64	int64	
+F	render::readback_state	+		int64	int32	
+F	render::reset_2d_target	+			int64	
+F	render::resolve_render_target	+		int64|int64	int64	
+F	render::set_2d_target	+		int64	int64	
+F	render::set_debug_name	+		int64|int32|const char*	int64	
+F	render::set_debug_name	+		int64|int32|const std::string&	int64	
+F	render::set_pipeline_state	+		int64	int64	
+F	render::set_render_targets	+		const std::vector<int64>&|int64	int64	
+F	render::set_shader_include	+		const char*|const char*	int64	
+F	render::set_shader_include	+		const std::string&|const std::string&	int64	
+F	render::update_buffer_range	+		int64|int32|uint32|uint32	int64	
+F	render::update_index_buffer	+		int64|const std::vector<uint32>&|uint32	int64	
+F	render::update_index_buffer	+		int64|const std::vector<uint8>&|uint32	int64	
+F	render::update_index_buffer	+		int64|const uint32*|uint32|uint32	int64	
+F	render::update_index_buffer	+		int64|const uint8*|uint32|uint32	int64	
+F	render::update_structured_buffer	+		int64|const float32*|uint32	int64	
+F	render::update_structured_buffer	+		int64|const float32*|uint32|uint32	int64	
+F	render::update_structured_buffer	+		int64|const std::vector<float32>&	int64	
+F	render::update_structured_buffer	+		int64|const std::vector<float32>&|uint32	int64	
+F	render::update_structured_buffer	+		int64|const std::vector<uint8>&	int64	
+F	render::update_structured_buffer	+		int64|const std::vector<uint8>&|uint32	int64	
+F	render::update_structured_buffer	+		int64|const uint8*|uint32	int64	
+F	render::update_structured_buffer	+		int64|const uint8*|uint32|uint32	int64	
+F	render::update_texture_layer	+		int64|uint32|const std::vector<uint8>&	int64	
+F	render::update_texture_layer	+		int64|uint32|const uint8*|uint32	int64	
+F	render::update_vertex_buffer	+		int64|const float32*|uint32|uint32	int64	
+F	render::update_vertex_buffer	+		int64|const std::vector<float32>&|uint32	int64	
+F	render::update_vertex_buffer	+		int64|const std::vector<uint8>&|uint32	int64	
+F	render::update_vertex_buffer	+		int64|const uint8*|uint32|uint32	int64	
+F	rotl	+		int64|int64	int64	
+F	rotl_i32	+		int64|int64	int64	
+F	rotr	+		int64|int64	int64	
+F	rotr_i32	+		int64|int64	int64	
+F	round	+		float64	float64	
+F	round	+		float32	float32	
+F	round	+		int32	float64	
+F	round	+		int64	float64	
+F	round	+		uint32	float64	
+F	round	+		uint64	float64	
+F	saturate	+		float64	float64	
+F	scrolled_down	+			bool	
+F	scrolled_up	+			bool	
+F	second	+		int64	int64	
+F	send_binary	+		ws_t&|const std::vector<uint8>&	bool	
+F	send_char	+		int64|const char*	bool	
+F	send_char	+		int64|const std::string&	bool	
+F	send_key	+		int64|int64	bool	
+F	send_mouse_input	+		int64|int64|int64|int64	void	
+F	send_text	+		ws_t&|const char*	bool	
+F	send_text	+		ws_t&|const std::string&	bool	
+F	send_to	+		udp_t&|const std::vector<uint8>&|const char*|int64	bool	
+F	send_to	+		udp_t&|const std::vector<uint8>&|const std::string&|int64	bool	
+F	set	?		inline_text_input_t|const char*	void	
+F	set	?		inline_text_input_t|const std::string&	void	
+F	set	?		text_input_t|const char*	void	
+F	set	?		text_input_t|const std::string&	void	
+F	set	?		text_editor_t|const char*	void	
+F	set	?		text_editor_t|const std::string&	void	
+F	set_bit	+		int64|int64	int64	
+F	set_budget	+		int64	int64	
+F	set_dark_theme	+		bool	void	
+F	set_foreground_window	+		int64	bool	
+F	set_items	+		list_t|const std::vector<std::string>&|const std::vector<std::string>&	void	
+F	set_memory_budget	+		int64	int64	
+F	set_theme_color	+		ui_color|color	void	
+F	set_thread_priority	+		thread_priority	bool	
+F	shift_down	+			bool	
+F	show_toast	+		toast_kind|const char*|const char*	void	
+F	show_toast	+		toast_kind|const std::string&|const std::string&	void	
+F	sign	+		float64	float64	
+F	simd_abs_f32	+		const std::vector<float32>&|std::vector<float32>&	int64	
+F	simd_abs_f64	+		const std::vector<float64>&|std::vector<float64>&	int64	
+F	simd_add_f32	+		const std::vector<float32>&|const std::vector<float32>&|std::vector<float32>&	int64	
+F	simd_add_f64	+		const std::vector<float64>&|const std::vector<float64>&|std::vector<float64>&	int64	
+F	simd_add_i16	+		const std::vector<int16>&|const std::vector<int16>&|std::vector<int16>&	int64	
+F	simd_add_i32	+		const std::vector<int32>&|const std::vector<int32>&|std::vector<int32>&	int64	
+F	simd_add_i64	+		const std::vector<int64>&|const std::vector<int64>&|std::vector<int64>&	int64	
+F	simd_add_i8	+		const std::vector<uint8>&|const std::vector<uint8>&|std::vector<uint8>&	int64	
+F	simd_and	+		const std::vector<uint8>&|const std::vector<uint8>&|std::vector<uint8>&	int64	
+F	simd_cmp_eq_f64	+		const std::vector<float64>&|const std::vector<float64>&|std::vector<float64>&	int64	
+F	simd_cmp_eq_i8	+		const std::vector<uint8>&|const std::vector<uint8>&|std::vector<uint8>&	int64	
+F	simd_cmp_lt_f64	+		const std::vector<float64>&|const std::vector<float64>&|std::vector<float64>&	int64	
+F	simd_div_f32	+		const std::vector<float32>&|const std::vector<float32>&|std::vector<float32>&	int64	
+F	simd_div_f64	+		const std::vector<float64>&|const std::vector<float64>&|std::vector<float64>&	int64	
+F	simd_dot_f32	+		const std::vector<float32>&|const std::vector<float32>&	float64	
+F	simd_dot_f64	+		const std::vector<float64>&|const std::vector<float64>&	float64	
+F	simd_fma_f64	+		const std::vector<float64>&|const std::vector<float64>&|const std::vector<float64>&|std::vector<float64>&	int64	
+F	simd_max_f32	+		const std::vector<float32>&|const std::vector<float32>&|std::vector<float32>&	int64	
+F	simd_max_f64	+		const std::vector<float64>&|const std::vector<float64>&|std::vector<float64>&	int64	
+F	simd_max_reduce_f64	+		const std::vector<float64>&	float64	
+F	simd_memcpy	+		const std::vector<int64>&|std::vector<int64>&	int64	
+F	simd_memset	+		std::vector<int64>&|int64	int64	
+F	simd_min_f32	+		const std::vector<float32>&|const std::vector<float32>&|std::vector<float32>&	int64	
+F	simd_min_f64	+		const std::vector<float64>&|const std::vector<float64>&|std::vector<float64>&	int64	
+F	simd_min_reduce_f64	+		const std::vector<float64>&	float64	
+F	simd_movemask_i8	+		const std::vector<int8>&	int64	
+F	simd_mul_f32	+		const std::vector<float32>&|const std::vector<float32>&|std::vector<float32>&	int64	
+F	simd_mul_f64	+		const std::vector<float64>&|const std::vector<float64>&|std::vector<float64>&	int64	
+F	simd_mul_i16	+		const std::vector<int16>&|const std::vector<int16>&|std::vector<int16>&	int64	
+F	simd_mul_i32	+		const std::vector<int32>&|const std::vector<int32>&|std::vector<int32>&	int64	
+F	simd_mul_i64	+		const std::vector<int64>&|const std::vector<int64>&|std::vector<int64>&	int64	
+F	simd_or	+		const std::vector<uint8>&|const std::vector<uint8>&|std::vector<uint8>&	int64	
+F	simd_scale_f64	+		const std::vector<float64>&|float64|std::vector<float64>&	int64	
+F	simd_shuffle_i8	+		const std::vector<uint8>&|const std::vector<uint8>&|std::vector<uint8>&	int64	
+F	simd_sqrt_f32	+		const std::vector<float32>&|std::vector<float32>&	int64	
+F	simd_sqrt_f64	+		const std::vector<float64>&|std::vector<float64>&	int64	
+F	simd_sub_f32	+		const std::vector<float32>&|const std::vector<float32>&|std::vector<float32>&	int64	
+F	simd_sub_f64	+		const std::vector<float64>&|const std::vector<float64>&|std::vector<float64>&	int64	
+F	simd_sub_i16	+		const std::vector<int16>&|const std::vector<int16>&|std::vector<int16>&	int64	
+F	simd_sub_i32	+		const std::vector<int32>&|const std::vector<int32>&|std::vector<int32>&	int64	
+F	simd_sub_i64	+		const std::vector<int64>&|const std::vector<int64>&|std::vector<int64>&	int64	
+F	simd_sub_i8	+		const std::vector<uint8>&|const std::vector<uint8>&|std::vector<uint8>&	int64	
+F	simd_sum_f32	+		const std::vector<float32>&	float64	
+F	simd_sum_f64	+		const std::vector<float64>&	float64	
+F	simd_sum_i64	+		const std::vector<int64>&	int64	
+F	simd_xor	+		const std::vector<uint8>&|const std::vector<uint8>&|std::vector<uint8>&	int64	
+F	sin	+		float32	float32	
+F	sin	+		float64	float64	
+F	sin	+		int32	float64	
+F	sin	+		int64	float64	
+F	sin	+		uint32	float64	
+F	sin	+		uint64	float64	
+F	sinh	+		float32	float32	
+F	sinh	+		float64	float64	
+F	sinh	+		int32	float64	
+F	sinh	+		int64	float64	
+F	sinh	+		uint32	float64	
+F	sinh	+		uint64	float64	
+F	sleep_ms	+		int64	void	
+F	sleep_us	+		int64	void	
+F	smoothstep	+		float64|float64|float64	float64	
+F	sqrt	+		float32	float32	
+F	sqrt	+		float64	float64	
+F	sqrt	+		int32	float64	
+F	sqrt	+		int64	float64	
+F	sqrt	+		uint32	float64	
+F	sqrt	+		uint64	float64	
+F	std::accumulate	+	It,T	It|It|T	T	
+F	std::accumulate	+	It,T,F	It|It|T|F	T	
+F	std::addressof	?	T	T&	T*	
+F	std::advance	?	It	It&|int64	void	
+F	std::all_of	+	C,P	const C&|P	bool	
+F	std::any_cast	?	T	std::any&	T	
+F	std::any_cast	?	T	const std::any&	T	
+F	std::any_cast	?	T	std::any*	T*	
+F	std::any_cast	?	T	const std::any*	const T*	
+F	std::any_of	+	C,P	const C&|P	bool	
+F	std::apply	?	F,T	F&&|T&&	?	
+F	std::as_const	?	T	T&	const T&	
+F	std::begin	?	C	C&	?	
+F	std::binary_search	?	It,T	It|It|const T&	bool	
+F	std::bit_cast	?	T,U	U	T	
+F	std::cbegin	?	C	const C&	?	
+F	std::cend	?	C	const C&	?	
+F	std::chars	+		const std::string&	std::vector<int64>	
+F	std::clamp	+	T	const T&|const T&|const T&	const T&	
+F	std::clamp	+	T,Compare	const T&|const T&|const T&|Compare	const T&	
+F	std::const_pointer_cast	?	T,U	const std::shared_ptr<U>&	std::shared_ptr<T>	
+F	std::construct_at	?	T	T*	T*	v
+F	std::copy	?	It,Out	It|It|Out	Out	
+F	std::count_if	+	It,Pred	It|It|Pred	int64	
+F	std::current_exception	+			std::exception_ptr	
+F	std::declval	?	T		T&&	
+F	std::destroy	?	It	It|It	void	
+F	std::destroy_at	?	T	T*	void	
+F	std::destroy_n	?	It,Size	It|Size	It	
+F	std::distance	?	It	It|It	int64	
+F	std::dynamic_pointer_cast	?	T,U	const std::shared_ptr<U>&	std::shared_ptr<T>	
+F	std::end	?	C	C&	?	
+F	std::ends_with_i	+		const std::string&|const char*	bool	
+F	std::ends_with_i	+		const std::string&|const std::string&	bool	
+F	std::ends_with_i	+		const std::wstring&|const std::wstring&	bool	
+F	std::ends_with_i	+		const std::wstring&|const wchar*	bool	
+F	std::exchange	?	T,U	T&|U&&	T	
+F	std::filesystem::copy_file	+		const char*|const char*	bool	
+F	std::filesystem::copy_file	+		const char*|const std::string&	bool	
+F	std::filesystem::copy_file	+		const std::string&|const char*	bool	
+F	std::filesystem::copy_file	+		const std::string&|const std::string&	bool	
+F	std::filesystem::create_directories	+		const char*	bool	
+F	std::filesystem::create_directories	+		const std::string&	bool	
+F	std::filesystem::create_directory	+		const char*	bool	
+F	std::filesystem::create_directory	+		const std::string&	bool	
+F	std::filesystem::dir_list	+		const std::string&	std::vector<std::string>	
+F	std::filesystem::dir_walk	+		const std::string&	std::vector<std::string>	
+F	std::filesystem::exists	+		const char*	bool	
+F	std::filesystem::exists	+		const std::string&	bool	
+F	std::filesystem::file_open	+		const std::string&|const std::string&	file_t	
+F	std::filesystem::file_read	+		const std::string&	std::string	
+F	std::filesystem::file_read_bytes	+		const std::string&	std::vector<uint8>	
+F	std::filesystem::file_size	+		const char*	int64	
+F	std::filesystem::file_size	+		const std::string&	int64	
+F	std::filesystem::file_write	+		const char*|const char*	bool	
+F	std::filesystem::file_write	+		const char*|const std::string&	bool	
+F	std::filesystem::file_write	+		const std::string&|const char*	bool	
+F	std::filesystem::file_write	+		const std::string&|const std::string&	bool	
+F	std::filesystem::file_write_bytes	+		const std::string&|const std::vector<uint8>&	bool	
+F	std::filesystem::is_directory	+		const char*	bool	
+F	std::filesystem::is_directory	+		const std::string&	bool	
+F	std::filesystem::last_write_time	+		const char*	int64	
+F	std::filesystem::last_write_time	+		const std::string&	int64	
+F	std::filesystem::operator=	?		const file_t&	file_t&	
+F	std::filesystem::remove	+		const char*	bool	
+F	std::filesystem::remove	+		const std::string&	bool	
+F	std::filesystem::remove_all	+		const char*	int64	
+F	std::filesystem::remove_all	+		const std::string&	int64	
+F	std::filesystem::rename	+		const char*|const char*	bool	
+F	std::filesystem::rename	+		const char*|const std::string&	bool	
+F	std::filesystem::rename	+		const std::string&|const char*	bool	
+F	std::filesystem::rename	+		const std::string&|const std::string&	bool	
+F	std::fill	+	It,T	It|It|const T&	void	
+F	std::filter	?	T,P	const std::vector<T>&|P	std::vector<T>	
+F	std::find	+	It,T	It|It|const T&	It	
+F	std::find_if	?	C,P	C&|P	?	
+F	std::find_if	?	C,P	const C&|P	?	
+F	std::find_if	?	It,P	It|It|P	It	
+F	std::format	?		const std::string&	std::string	
+F	std::format	?	T	const std::string&|T&&	std::string	v
+F	std::forward	?	T	T&&	?	
+F	std::forward_as_tuple	?			?	v
+F	std::generic_category	+			const std::error_category&	
+F	std::get	?	T,P	P&&	?	
+F	std::get_deleter	?	D,T	const std::shared_ptr<T>&	D*	
+F	std::get_if	?	T,V	V*	?	
+F	std::get_terminate	+			std::terminate_handler	
+F	std::holds_alternative	?	T,V	const V&	bool	
+F	std::is_eq	+		const std::partial_ordering&	bool	
+F	std::is_eq	+		const std::strong_ordering&	bool	
+F	std::is_eq	+		const std::weak_ordering&	bool	
+F	std::is_gt	+		const std::partial_ordering&	bool	
+F	std::is_gt	+		const std::strong_ordering&	bool	
+F	std::is_gt	+		const std::weak_ordering&	bool	
+F	std::is_gteq	+		const std::partial_ordering&	bool	
+F	std::is_gteq	+		const std::strong_ordering&	bool	
+F	std::is_gteq	+		const std::weak_ordering&	bool	
+F	std::is_lt	+		const std::partial_ordering&	bool	
+F	std::is_lt	+		const std::strong_ordering&	bool	
+F	std::is_lt	+		const std::weak_ordering&	bool	
+F	std::is_lteq	+		const std::partial_ordering&	bool	
+F	std::is_lteq	+		const std::strong_ordering&	bool	
+F	std::is_lteq	+		const std::weak_ordering&	bool	
+F	std::is_neq	+		const std::partial_ordering&	bool	
+F	std::is_neq	+		const std::strong_ordering&	bool	
+F	std::is_neq	+		const std::weak_ordering&	bool	
+F	std::isalnum	+		int32	int32	
+F	std::isalpha	+		int32	int32	
+F	std::isblank	+		int32	int32	
+F	std::iscntrl	+		int32	int32	
+F	std::isdigit	+		int32	int32	
+F	std::isfinite	+		float64	bool	
+F	std::isgraph	+		int32	int32	
+F	std::isinf	+		float64	bool	
+F	std::islower	+		int32	int32	
+F	std::isnan	+		float64	bool	
+F	std::isprint	+		int32	int32	
+F	std::ispunct	+		int32	int32	
+F	std::isspace	+		int32	int32	
+F	std::isupper	+		int32	int32	
+F	std::isxdigit	+		int32	int32	
+F	std::join	+		const std::vector<int64>&|const std::string&	std::string	
+F	std::join	+		const std::vector<std::string>&|const std::string&	std::string	
+F	std::join	+		const std::vector<std::wstring>&|const std::wstring&	std::wstring	
+F	std::lerp	?		float32|float32|float32	float32	
+F	std::make_any	?	T	const T&	std::any	
+F	std::make_error_code	+		std::errc	std::error_code	
+F	std::make_error_condition	+		std::errc	std::error_condition	
+F	std::make_exception_ptr	?	E	E	std::exception_ptr	
+F	std::make_from_tuple	?	T,U	U&&	T	
+F	std::make_pair	+	T1,T2	T1|T2	std::pair<T1, T2>	
+F	std::make_shared	?	T		std::shared_ptr<T>	v
+F	std::make_tuple	?			std::tuple	v
+F	std::make_unique	?	T		std::unique_ptr<T>	v
+F	std::max	+	T	const T&|const T&	const T&	
+F	std::max	+	T,Compare	const T&|const T&|Compare	const T&	
+F	std::max	+	T	std::initializer_list<T>	T	
+F	std::max_idx	+		const std::vector<int64>&	int64	
+F	std::max_of	+		const std::vector<int64>&	int64	
+F	std::min	+	T	const T&|const T&	const T&	
+F	std::min	+	T,Compare	const T&|const T&|Compare	const T&	
+F	std::min	+	T	std::initializer_list<T>	T	
+F	std::min_idx	+		const std::vector<int64>&	int64	
+F	std::min_of	+		const std::vector<int64>&	int64	
+F	std::minmax	?	T	const T&|const T&	std::pair<const T&, const T&>	
+F	std::minmax	?	T,Compare	const T&|const T&|Compare	std::pair<const T&, const T&>	
+F	std::minmax	?	T	std::initializer_list<T>	std::pair<T, T>	
+F	std::move	?	T	T&&	?	
+F	std::next	?	It	It	It	
+F	std::next	?	It	It|int64	It	
+F	std::operator!=	+		std::string_view|std::string_view	bool	
+F	std::operator!=	+	T,U	const std::unique_ptr<T>&|const std::unique_ptr<U>&	bool	
+F	std::operator!=	+	T	const std::unique_ptr<T>&|nullptr	bool	
+F	std::operator!=	+	T	nullptr|const std::unique_ptr<T>&	bool	
+F	std::operator!=	+	T,U	const std::shared_ptr<T>&|const std::shared_ptr<U>&	bool	
+F	std::operator!=	+	T	const std::shared_ptr<T>&|nullptr	bool	
+F	std::operator!=	+	T	nullptr|const std::shared_ptr<T>&	bool	
+F	std::operator!=	+	T	const std::vector<T>&|const std::vector<T>&	bool	
+F	std::operator!=	+	T	const std::deque<T>&|const std::deque<T>&	bool	
+F	std::operator!=	+	T	const std::list<T>&|const std::list<T>&	bool	
+F	std::operator!=	+	T	const std::set<T>&|const std::set<T>&	bool	
+F	std::operator!=	+	T	const std::unordered_set<T>&|const std::unordered_set<T>&	bool	
+F	std::operator!=	+	T	const std::stack<T>&|const std::stack<T>&	bool	
+F	std::operator!=	+	T	const std::queue<T>&|const std::queue<T>&	bool	
+F	std::operator!=	+	K,V	const std::map<K, V>&|const std::map<K, V>&	bool	
+F	std::operator!=	+	K,V	const std::unordered_map<K, V>&|const std::unordered_map<K, V>&	bool	
+F	std::operator!=	+	T	const std::optional<T>&|const std::optional<T>&	bool	
+F	std::operator!=	+	K,V	const std::pair<K, V>&|const std::pair<K, V>&	bool	
+F	std::operator!=	+		const std::__cmp_zero_t*|const std::partial_ordering&	bool	
+F	std::operator!=	+		const std::__cmp_zero_t*|const std::weak_ordering&	bool	
+F	std::operator!=	+		const std::__cmp_zero_t*|const std::strong_ordering&	bool	
+F	std::operator!=	+	T,U	const U&|const std::optional<T>&	bool	
+F	std::operator!=	+	T	std::nullopt_t|const std::optional<T>&	bool	
+F	std::operator!=	+		const std::error_code&|const std::error_code&	bool	
+F	std::operator!=	+		const std::error_code&|const std::error_condition&	bool	
+F	std::operator!=	+		const std::error_condition&|const std::error_condition&	bool	
+F	std::operator!=	+		const std::error_condition&|const std::error_code&	bool	
+F	std::operator!=	+	Hidden		?	cv
+F	std::operator+	+		const char*|const std::string&	std::string	
+F	std::operator+	+		char|const std::string&	std::string	
+F	std::operator+	+		const std::string&|const std::string&	std::string	
+F	std::operator+	+		std::string_view|const std::string&	std::string	
+F	std::operator+	+		const wchar*|const std::wstring&	std::wstring	
+F	std::operator+	+		wchar|const std::wstring&	std::wstring	
+F	std::operator+	+	T	int64|const std::vector_iterator<T>&	std::vector_iterator<T>	
+F	std::operator+	+	T	int64|const std::vector_const_iterator<T>&	std::vector_const_iterator<T>	
+F	std::operator+	+	T	int64|const std::deque_iterator<T>&	std::deque_iterator<T>	
+F	std::operator+	+	T	int64|const std::deque_const_iterator<T>&	std::deque_const_iterator<T>	
+F	std::operator<	+		std::string_view|std::string_view	bool	
+F	std::operator<	+	T,U	const std::unique_ptr<T>&|const std::unique_ptr<U>&	bool	
+F	std::operator<	+	T	const std::unique_ptr<T>&|nullptr	bool	
+F	std::operator<	+	T	nullptr|const std::unique_ptr<T>&	bool	
+F	std::operator<	+	T,U	const std::shared_ptr<T>&|const std::shared_ptr<U>&	bool	
+F	std::operator<	+	T	const std::shared_ptr<T>&|nullptr	bool	
+F	std::operator<	+	T	nullptr|const std::shared_ptr<T>&	bool	
+F	std::operator<	+	T	const std::vector<T>&|const std::vector<T>&	bool	
+F	std::operator<	+	T	const std::unordered_set<T>&|const std::unordered_set<T>&	bool	
+F	std::operator<	+	T	const std::stack<T>&|const std::stack<T>&	bool	
+F	std::operator<	+	T	const std::queue<T>&|const std::queue<T>&	bool	
+F	std::operator<	+	T	const std::optional<T>&|const std::optional<T>&	bool	
+F	std::operator<	+	K,V	const std::pair<K, V>&|const std::pair<K, V>&	bool	
+F	std::operator<	+		const std::__cmp_zero_t*|const std::partial_ordering&	bool	
+F	std::operator<	+		const std::__cmp_zero_t*|const std::weak_ordering&	bool	
+F	std::operator<	+		const std::__cmp_zero_t*|const std::strong_ordering&	bool	
+F	std::operator<	+	T,U	const U&|const std::optional<T>&	bool	
+F	std::operator<	+	T	std::nullopt_t|const std::optional<T>&	bool	
+F	std::operator<=	+		std::string_view|std::string_view	bool	
+F	std::operator<=	+	T,U	const std::unique_ptr<T>&|const std::unique_ptr<U>&	bool	
+F	std::operator<=	+	T	const std::unique_ptr<T>&|nullptr	bool	
+F	std::operator<=	+	T	nullptr|const std::unique_ptr<T>&	bool	
+F	std::operator<=	+	T,U	const std::shared_ptr<T>&|const std::shared_ptr<U>&	bool	
+F	std::operator<=	+	T	const std::shared_ptr<T>&|nullptr	bool	
+F	std::operator<=	+	T	nullptr|const std::shared_ptr<T>&	bool	
+F	std::operator<=	+	T	const std::vector<T>&|const std::vector<T>&	bool	
+F	std::operator<=	+	T	const std::deque<T>&|const std::deque<T>&	bool	
+F	std::operator<=	+	T	const std::list<T>&|const std::list<T>&	bool	
+F	std::operator<=	+	T	const std::set<T>&|const std::set<T>&	bool	
+F	std::operator<=	+	T	const std::unordered_set<T>&|const std::unordered_set<T>&	bool	
+F	std::operator<=	+	T	const std::stack<T>&|const std::stack<T>&	bool	
+F	std::operator<=	+	T	const std::queue<T>&|const std::queue<T>&	bool	
+F	std::operator<=	+	K,V	const std::map<K, V>&|const std::map<K, V>&	bool	
+F	std::operator<=	+	K,V	const std::unordered_map<K, V>&|const std::unordered_map<K, V>&	bool	
+F	std::operator<=	+	T	const std::optional<T>&|const std::optional<T>&	bool	
+F	std::operator<=	+	K,V	const std::pair<K, V>&|const std::pair<K, V>&	bool	
+F	std::operator<=	+		const std::__cmp_zero_t*|const std::partial_ordering&	bool	
+F	std::operator<=	+		const std::__cmp_zero_t*|const std::weak_ordering&	bool	
+F	std::operator<=	+		const std::__cmp_zero_t*|const std::strong_ordering&	bool	
+F	std::operator<=	+	T,U	const U&|const std::optional<T>&	bool	
+F	std::operator<=	+	T	std::nullopt_t|const std::optional<T>&	bool	
+F	std::operator<=>	+	T,U	const std::unique_ptr<T>&|const std::unique_ptr<U>&	std::strong_ordering	
+F	std::operator<=>	+	T,U	const std::shared_ptr<T>&|const std::shared_ptr<U>&	std::strong_ordering	
+F	std::operator<=>	+		std::string_view|std::string_view	std::strong_ordering	
+F	std::operator<=>	+	T	const std::vector<T>&|const std::vector<T>&	?	
+F	std::operator<=>	+	T	const std::unordered_set<T>&|const std::unordered_set<T>&	?	
+F	std::operator<=>	+	T	const std::stack<T>&|const std::stack<T>&	?	
+F	std::operator<=>	+	T	const std::queue<T>&|const std::queue<T>&	?	
+F	std::operator<=>	+	T	const std::optional<T>&|const std::optional<T>&	?	
+F	std::operator<=>	+	K,V	const std::pair<K, V>&|const std::pair<K, V>&	?	
+F	std::operator<=>	+		const std::__cmp_zero_t*|const std::partial_ordering&	?	
+F	std::operator<=>	+		const std::__cmp_zero_t*|const std::weak_ordering&	?	
+F	std::operator<=>	+		const std::__cmp_zero_t*|const std::strong_ordering&	?	
+F	std::operator==	+		std::string_view|std::string_view	bool	
+F	std::operator==	+	T,U	const std::unique_ptr<T>&|const std::unique_ptr<U>&	bool	
+F	std::operator==	+	T	const std::unique_ptr<T>&|nullptr	bool	
+F	std::operator==	+	T	nullptr|const std::unique_ptr<T>&	bool	
+F	std::operator==	+	T,U	const std::shared_ptr<T>&|const std::shared_ptr<U>&	bool	
+F	std::operator==	+	T	const std::shared_ptr<T>&|nullptr	bool	
+F	std::operator==	+	T	nullptr|const std::shared_ptr<T>&	bool	
+F	std::operator==	+	T	const std::vector<T>&|const std::vector<T>&	bool	
+F	std::operator==	+	T	const std::unordered_set<T>&|const std::unordered_set<T>&	bool	
+F	std::operator==	+	T	const std::stack<T>&|const std::stack<T>&	bool	
+F	std::operator==	+	T	const std::queue<T>&|const std::queue<T>&	bool	
+F	std::operator==	+	T	const std::optional<T>&|const std::optional<T>&	bool	
+F	std::operator==	+	K,V	const std::pair<K, V>&|const std::pair<K, V>&	bool	
+F	std::operator==	+		const std::__cmp_zero_t*|const std::partial_ordering&	bool	
+F	std::operator==	+		const std::__cmp_zero_t*|const std::weak_ordering&	bool	
+F	std::operator==	+		const std::__cmp_zero_t*|const std::strong_ordering&	bool	
+F	std::operator==	+	T,U	const U&|const std::optional<T>&	bool	
+F	std::operator==	+	T	std::nullopt_t|const std::optional<T>&	bool	
+F	std::operator==	+		const std::error_code&|const std::error_code&	bool	
+F	std::operator==	+		const std::error_code&|const std::error_condition&	bool	
+F	std::operator==	+		const std::error_condition&|const std::error_condition&	bool	
+F	std::operator==	+		const std::error_condition&|const std::error_code&	bool	
+F	std::operator>	+		std::string_view|std::string_view	bool	
+F	std::operator>	+	T,U	const std::unique_ptr<T>&|const std::unique_ptr<U>&	bool	
+F	std::operator>	+	T	const std::unique_ptr<T>&|nullptr	bool	
+F	std::operator>	+	T	nullptr|const std::unique_ptr<T>&	bool	
+F	std::operator>	+	T,U	const std::shared_ptr<T>&|const std::shared_ptr<U>&	bool	
+F	std::operator>	+	T	const std::shared_ptr<T>&|nullptr	bool	
+F	std::operator>	+	T	nullptr|const std::shared_ptr<T>&	bool	
+F	std::operator>	+	T	const std::vector<T>&|const std::vector<T>&	bool	
+F	std::operator>	+	T	const std::deque<T>&|const std::deque<T>&	bool	
+F	std::operator>	+	T	const std::list<T>&|const std::list<T>&	bool	
+F	std::operator>	+	T	const std::set<T>&|const std::set<T>&	bool	
+F	std::operator>	+	T	const std::unordered_set<T>&|const std::unordered_set<T>&	bool	
+F	std::operator>	+	T	const std::stack<T>&|const std::stack<T>&	bool	
+F	std::operator>	+	T	const std::queue<T>&|const std::queue<T>&	bool	
+F	std::operator>	+	K,V	const std::map<K, V>&|const std::map<K, V>&	bool	
+F	std::operator>	+	K,V	const std::unordered_map<K, V>&|const std::unordered_map<K, V>&	bool	
+F	std::operator>	+	T	const std::optional<T>&|const std::optional<T>&	bool	
+F	std::operator>	+	K,V	const std::pair<K, V>&|const std::pair<K, V>&	bool	
+F	std::operator>	+		const std::__cmp_zero_t*|const std::partial_ordering&	bool	
+F	std::operator>	+		const std::__cmp_zero_t*|const std::weak_ordering&	bool	
+F	std::operator>	+		const std::__cmp_zero_t*|const std::strong_ordering&	bool	
+F	std::operator>	+	T,U	const U&|const std::optional<T>&	bool	
+F	std::operator>	+	T	std::nullopt_t|const std::optional<T>&	bool	
+F	std::operator>=	+		std::string_view|std::string_view	bool	
+F	std::operator>=	+	T,U	const std::unique_ptr<T>&|const std::unique_ptr<U>&	bool	
+F	std::operator>=	+	T	const std::unique_ptr<T>&|nullptr	bool	
+F	std::operator>=	+	T	nullptr|const std::unique_ptr<T>&	bool	
+F	std::operator>=	+	T,U	const std::shared_ptr<T>&|const std::shared_ptr<U>&	bool	
+F	std::operator>=	+	T	const std::shared_ptr<T>&|nullptr	bool	
+F	std::operator>=	+	T	nullptr|const std::shared_ptr<T>&	bool	
+F	std::operator>=	+	T	const std::vector<T>&|const std::vector<T>&	bool	
+F	std::operator>=	+	T	const std::deque<T>&|const std::deque<T>&	bool	
+F	std::operator>=	+	T	const std::list<T>&|const std::list<T>&	bool	
+F	std::operator>=	+	T	const std::set<T>&|const std::set<T>&	bool	
+F	std::operator>=	+	T	const std::unordered_set<T>&|const std::unordered_set<T>&	bool	
+F	std::operator>=	+	T	const std::stack<T>&|const std::stack<T>&	bool	
+F	std::operator>=	+	T	const std::queue<T>&|const std::queue<T>&	bool	
+F	std::operator>=	+	K,V	const std::map<K, V>&|const std::map<K, V>&	bool	
+F	std::operator>=	+	K,V	const std::unordered_map<K, V>&|const std::unordered_map<K, V>&	bool	
+F	std::operator>=	+	T	const std::optional<T>&|const std::optional<T>&	bool	
+F	std::operator>=	+	K,V	const std::pair<K, V>&|const std::pair<K, V>&	bool	
+F	std::operator>=	+		const std::__cmp_zero_t*|const std::partial_ordering&	bool	
+F	std::operator>=	+		const std::__cmp_zero_t*|const std::weak_ordering&	bool	
+F	std::operator>=	+		const std::__cmp_zero_t*|const std::strong_ordering&	bool	
+F	std::operator>=	+	T,U	const U&|const std::optional<T>&	bool	
+F	std::operator>=	+	T	std::nullopt_t|const std::optional<T>&	bool	
+F	std::pad_left	+		const std::string&|int64|char	std::string	
+F	std::pad_left	+		const std::wstring&|int64|int64	std::string	
+F	std::pad_right	+		const std::string&|int64|char	std::string	
+F	std::pad_right	+		const std::wstring&|int64|int64	std::string	
+F	std::prev	?	It	It	It	
+F	std::prev	?	It	It|int64	It	
+F	std::reduce	?	V,F	V&|F|int64	int64	
+F	std::reinterpret_pointer_cast	?	T,U	const std::shared_ptr<U>&	std::shared_ptr<T>	
+F	std::repeat	+		const std::string&|int64	std::string	
+F	std::repeat	+		const std::wstring&|int64	std::wstring	
+F	std::replace_all	+		const std::string&|const char*|const char*	std::string	
+F	std::replace_all	+		const std::string&|const std::string&|const std::string&	std::string	
+F	std::replace_all	+		const std::wstring&|const std::wstring&|const std::wstring&	std::wstring	
+F	std::replace_all	+		const std::wstring&|const wchar*|const wchar*	std::wstring	
+F	std::replace_first	+		const std::string&|const char*|const char*	std::string	
+F	std::replace_first	+		const std::string&|const std::string&|const std::string&	std::string	
+F	std::replace_first	+		const std::wstring&|const std::wstring&|const std::wstring&	std::wstring	
+F	std::replace_first	+		const std::wstring&|const wchar*|const wchar*	std::wstring	
+F	std::rethrow_exception	+		std::exception_ptr	void	
+F	std::reverse	+		const std::string&	std::string	
+F	std::reverse	+		const std::wstring&	std::wstring	
+F	std::reverse	+	It	It|It	void	
+F	std::set_terminate	+		std::terminate_handler	std::terminate_handler	
+F	std::size	?	C	const C&	?	
+F	std::sort	+	V	V&	void	
+F	std::sort	+	V,C	V&|C	void	
+F	std::sort	+	It	It|It	void	
+F	std::sort	+	It,C	It|It|C	void	
+F	std::split	+		const std::string&|const char*	std::vector<std::string>	
+F	std::split	+		const std::string&|const std::string&	std::vector<std::string>	
+F	std::split	+		const std::wstring&|const std::wstring&	std::vector<std::wstring>	
+F	std::starts_with_i	+		const std::string&|const char*	bool	
+F	std::starts_with_i	+		const std::string&|const std::string&	bool	
+F	std::starts_with_i	+		const std::wstring&|const std::wstring&	bool	
+F	std::starts_with_i	+		const std::wstring&|const wchar*	bool	
+F	std::static_pointer_cast	?	T,U	const std::shared_ptr<U>&	std::shared_ptr<T>	
+F	std::stod	+		const std::string&|uint64*=	float64	
+F	std::stod	+		const std::wstring&|uint64*=	float64	
+F	std::stof	+		const std::string&|uint64*=	float32	
+F	std::stof	+		const std::wstring&|uint64*=	float32	
+F	std::stoi	+		const std::string&|uint64*=|int32=	int32	
+F	std::stoi	+		const std::wstring&|uint64*=|int32=	int32	
+F	std::stol	+		const std::string&|uint64*=|int32=	int32	
+F	std::stol	+		const std::wstring&|uint64*=|int32=	int32	
+F	std::stoll	+		const std::string&|uint64*=|int32=	int64	
+F	std::stoll	+		const std::wstring&|uint64*=|int32=	int64	
+F	std::stoul	+		const std::string&|uint64*=|int32=	uint32	
+F	std::stoul	+		const std::wstring&|uint64*=|int32=	uint32	
+F	std::stoull	+		const std::string&|uint64*=|int32=	uint64	
+F	std::stoull	+		const std::wstring&|uint64*=|int32=	uint64	
+F	std::sum	+		const std::vector<int64>&	int64	
+F	std::swap	+	T	T&|T&	void	
+F	std::system_category	+			const std::error_category&	
+F	std::terminate	+			void	
+F	std::this_thread::get_id	+			std::thread_id	
+F	std::this_thread::sleep_for	+		int64	void	
+F	std::this_thread::sleep_until	+		int64	void	
+F	std::this_thread::yield	+			void	
+F	std::tie	?			?	v
+F	std::to_lower	+		const std::string&	std::string	
+F	std::to_lower	+		const std::wstring&	std::wstring	
+F	std::to_string	+		const char*	std::string	
+F	std::to_string	+		const std::string&	std::string	
+F	std::to_string	+		const std::thread_id&	std::string	
+F	std::to_string	+		const wchar*	std::string	
+F	std::to_string	+		float32	std::string	
+F	std::to_string	+		float64	std::string	
+F	std::to_string	+		int32	std::string	
+F	std::to_string	+		int64	std::string	
+F	std::to_string	+		uint32	std::string	
+F	std::to_string	+		uint64	std::string	
+F	std::to_upper	+		const std::string&	std::string	
+F	std::to_upper	+		const std::wstring&	std::wstring	
+F	std::to_wstring	+		float32	std::wstring	
+F	std::to_wstring	+		float64	std::wstring	
+F	std::to_wstring	+		int32	std::wstring	
+F	std::to_wstring	+		int64	std::wstring	
+F	std::to_wstring	+		uint32	std::wstring	
+F	std::to_wstring	+		uint64	std::wstring	
+F	std::to_wstring	+		T	std::wstring	
+F	std::tolower	+		int32	int32	
+F	std::toupper	+		int32	int32	
+F	std::transform	?	T,F	const std::vector<T>&|F	?	
+F	std::trim	+		const std::string&	std::string	
+F	std::trim	+		const std::wstring&	std::wstring	
+F	std::trim_left	+		const std::string&	std::string	
+F	std::trim_left	+		const std::wstring&	std::wstring	
+F	std::trim_right	+		const std::string&	std::string	
+F	std::trim_right	+		const std::wstring&	std::wstring	
+F	std::uninitialized_copy	?	In,Out	In|In|Out	Out	
+F	std::uninitialized_copy_n	?	In,Size,Out	In|Size|Out	Out	
+F	std::uninitialized_default_construct	?	It	It|It	void	
+F	std::uninitialized_default_construct_n	?	It,Size	It|Size	It	
+F	std::uninitialized_fill	?	It,T	It|It|const T&	void	
+F	std::uninitialized_fill_n	?	It,Size,T	It|Size|const T&	It	
+F	std::uninitialized_move	?	In,Out	In|In|Out	Out	
+F	std::uninitialized_move_n	?	In,Size,Out	In|Size|Out	std::pair<In, Out>	
+F	std::uninitialized_value_construct	?	It	It|It	void	
+F	std::uninitialized_value_construct_n	?	It,Size	It|Size	It	
+F	std::vformat	?		std::string_view|std::basic_format_args<std::format_context>	std::string	
+F	std::visit	?	F	F&&	?	v
+F	step	+		float64|float64	float64	
+F	stop_all_sounds	+			void	
+F	strmalloc	+		int64	void*	
+F	tan	+		float64	float64	
+F	tan	+		float32	float32	
+F	tan	+		int32	float64	
+F	tan	+		int64	float64	
+F	tan	+		uint32	float64	
+F	tan	+		uint64	float64	
+F	tanh	+		int32	float64	
+F	tanh	+		int64	float64	
+F	tanh	+		uint32	float64	
+F	tanh	+		uint64	float64	
+F	tanh	+		float64	float64	
+F	tanh	+		float32	float32	
+F	test_bit	+		int64|int64	int64	
+F	time_ms	+			int64	
+F	timezone_name	+			std::string	
+F	title	+		const window_info_t&	const std::string&	
+F	toggle_bit	+		int64|int64	int64	
+F	udp_create	+			udp_t	
+F	ui_is_focused	+			bool	
+F	unix_seconds	+			int64	
+F	unregister_routine	+		int64	bool	
+F	uptime_ms	+			int64	
+F	url_decode	+		const std::string&	std::string	
+F	url_encode	+		const std::string&	std::string	
+F	usleep	?		int64	void	
+F	utc_offset_seconds	+			int64	
+F	utc_offset_seconds	+		int64	int64	
+F	win_key_down	+		int64	void	
+F	win_key_press	+		int64|int64	void	
+F	win_key_up	+		int64	void	
+F	windows_build_number	+			int64	
+F	windows_ubr	+			int64	
+F	windows_version_major	+			int64	
+F	windows_version_minor	+			int64	
+F	windows_version_string	+			std::string	
+F	wrap	+		float64|float64|float64	float64	
+F	write_barrier	+			void	
+F	ws_connect	+		const char*|int64	ws_t	
+F	ws_connect	+		const std::string&|int64	ws_t	
+F	wstring_from_str	+		const std::string&	std::wstring	
+F	wstring_from_utf8_ptr	+		int64	std::wstring	
+F	wstring_from_wchar_ptr	+		int64	std::wstring	
+F	wstring_to_str	+		const std::wstring&	std::string	
+F	year	+		int64	int64	
+F	yield_cpu	+			void	
+F	zydis_builder_build	+		zydis_builder_t&	std::vector<uint8>	
+F	zydis_decoded_to_request	+		const std::vector<uint8>&|int64	zydis_req_t	
+F	zydis_disasm	+		const std::vector<uint8>&|int64	std::vector<std::string>	
+F	zydis_encode	+		zydis_req_t&	std::vector<uint8>	
+F	zydis_encode_absolute	+		zydis_req_t&|int64	std::vector<uint8>	
+F	zydis_mnemonic_from_string	+		const char*	int64	
+F	zydis_mnemonic_from_string	+		const std::string&	int64	
+F	zydis_mnemonic_to_string	+		int64	std::string	
+F	zydis_nop_fill	+		int64	std::vector<uint8>	
+F	zydis_register_from_string	+		const char*	int64	
+F	zydis_register_from_string	+		const std::string&	int64	
+F	zydis_register_to_string	+		int64	std::string	
+A	std::sin	sin
+A	std::cos	cos
+A	std::tan	tan
+A	std::asin	asin
+A	std::acos	acos
+A	std::atan	atan
+A	std::atan2	atan2
+A	std::sinh	sinh
+A	std::cosh	cosh
+A	std::tanh	tanh
+A	std::asinh	asinh
+A	std::acosh	acosh
+A	std::atanh	atanh
+A	std::sqrt	sqrt
+A	std::cbrt	cbrt
+A	std::pow	pow
+A	std::hypot	hypot
+A	std::exp	exp
+A	std::log	log
+A	std::log2	log2
+A	std::log10	log10
+A	std::floor	floor
+A	std::ceil	ceil
+A	std::round	round
+A	std::fmod	fmod
+A	std::copysign	copysign
+A	std::nextafter	nextafter
+A	std::abs	abs
+A	std::fabs	fabs
+A	std::fmin	fmin
+A	std::fmax	fmax
+S	step	enums
+S	set_bit	enums
+S	key_down	enum
+S	next_pow2	enum
+S	key_raw_down	enum
+S	key_fired	enum
+S	get_key_name	enum
+S	get_window_class	enum
+S	sign	enum
+S	register_routine	class
+S	sleep_ms	class
+S	is_foreground_window	class
+S	unregister_routine	class
+S	get_window_size	class
+S	set_foreground_window	class
+S	minute	class
+S	hour	class
+S	second	class
+S	get_window_pos	class
+S	get_window_process_id	class
+S	year	class
+S	month	class
+S	day	class
+S	clamp	enum
+S	Sleep	class
+S	ampm	enum
+S	bit_reverse	enum
+S	bit_reverse_i32	enum
+S	bswap	enum
+S	bswap_i32	enum
+S	chr	enum
+S	clz	enum
+S	clz_i32	enum
+S	color_from_rgba32	enum
+S	confine_cursor	enum
+S	ctz	enum
+S	ctz_i32	enum
+S	day_name	enum
+S	day_of_week	class
+S	day_of_year	class
+S	deg_to_rad	enum
+S	ease_in	enum
+S	ease_in_out	enum
+S	ease_out	enum
+S	float_to_str	enum
+S	fract	enum
+S	get_key_state	enum
+S	get_window_height	class
+S	get_window_thread_id	class
+S	get_window_title	enum
+S	get_window_width	class
+S	hour12	class
+S	int_to_str	enum
+S	is_finite	enum
+S	is_inf	enum
+S	is_leap	class
+S	is_nan	enum
+S	is_pow2	enum
+S	is_window_active	class
+S	iso_format	enum
+S	iso_format_local	enum
+S	key_prev_down	enum
+S	key_singlepress	enum
+S	key_toggle	enum
+S	mat4_rotation_x	enum
+S	mat4_rotation_y	enum
+S	mat4_rotation_z	enum
+S	month_name	enum
+S	mouse_scroll	class
+S	parity	enum
+S	parity_i32	enum
+S	popcount	enum
+S	popcount_i32	enum
+S	prev_pow2	enum
+S	rad_to_deg	enum
+S	random_seed	class
+S	saturate	enum
+S	set_budget	class
+S	set_memory_budget	class
+S	sleep_us	class
+S	usleep	class
+S	win_key_down	class
+S	win_key_up	class
+K	atomic_int64	call convert index	-:1 r+:i
+K	button_t	call convert index	-:1 ==:s r+:i
+K	color	call convert index	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:s <:t ==:e ==:i ==:k ==:t r+:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:n ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:n r==:t ~:1 !=:f !=:n !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p <=:t ==:z >:e >:f >:k >:n >:p >:t >=:e >=:f >=:k >=:n >=:p >=:t r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
+K	http_response_t	call convert index	-:1 r+:i
+K	json_value	call convert	!=:e !=:i !=:k !=:s !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:s <:t ==:e ==:i ==:k ==:s ==:t r+:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:n ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:n r==:t ~:1 !=:f !=:n !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p <=:t ==:z >:e >:f >:k >:n >:p >:t >=:e >=:f >=:k >=:n >=:p >=:t r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
+K	label_t	call convert index	-:1 r+:i
+K	mat4	call convert index	!=:k !=:t *:k *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t %:t &:t *:1 *=:i *=:k *=:n ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:n +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
+K	proc_t	call convert index	-:1 r+:i
+K	quat	call convert index	!=:k !=:t *:k *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t %:t &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:n +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
+K	regex		(:n
+K	std::any		(:e (:ii
+K	std::array	call convert	-:1 r+:i (:t (:ii !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1
+K	std::deque	call convert	-:1 <:s ==:s r+:i !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1
+K	std::deque_iterator		!:1 !=:i !=:t *:i *:s *:t +:s +:t -:1 -:t <:i <:t ==:i ==:t -:std::list_iterator -:std::map_iterator -:std::set_iterator -:std::vector_iterator ==:std::list_iterator ==:std::map_iterator ==:std::set_iterator ==:std::vector_iterator ==:h -:h r==:h r-:h
+K	std::error_code	call convert index	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:t ==:i ==:k ==:t r+:i %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:n ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:n r==:t ~:1 (:ii !=:f !=:n !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p <=:t ==:z >:e >:f >:k >:n >:p >:t >=:e >=:f >=:k >=:n >=:p >=:t r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
+K	std::error_condition		(:ii
+K	std::exception	convert	
+K	std::list	call convert index	-:1 <:s ==:s r+:i !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1
+K	std::list_iterator	index	!:1 !=:i !=:t *:i *:s *:t +:i +:s +:t +=:i -:1 -:i -:s -:t -=:i <:i <:s <:t ==:i ==:t -:std::deque_iterator -:std::map_iterator -:std::set_iterator -:std::vector_iterator ==:std::deque_iterator ==:std::map_iterator ==:std::set_iterator ==:std::vector_iterator ==:h -:h r==:h r-:h
+K	std::map	call convert	-:1 <:s ==:s r+:i !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1
+K	std::map_iterator	index	!:1 !=:i !=:t *:i *:s *:t +:i +:s +:t +=:i -:1 -:i -:s -:t -=:i <:i <:s <:t ==:i ==:t -:std::deque_iterator -:std::list_iterator -:std::set_iterator -:std::vector_iterator ==:std::deque_iterator ==:std::list_iterator ==:std::set_iterator ==:std::vector_iterator ==:h -:h r==:h r-:h
+K	std::optional	call convert index	!=:k *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:k <=>:i <=>:s <=>:t ==:k r+:i %:i %:s %:t &:i &:s &:t *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:n <:u <<:i <<:s <<:t ==:n ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:k r<:n r==:k r==:n ~:1 !=:n &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <<:z <=:k <=:n >:k >:n >=:k >=:n r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t /:z %:z
+K	std::pair	call convert index	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:t <=:i <=:t <=>:i <=>:t ==:e ==:i ==:k ==:t >:i >:t >=:i >=:t r+:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:n ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:n r==:t ~:1 !=:f !=:n !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p ==:z >:e >:f >:k >:n >:p >=:e >=:f >=:k >=:n >=:p r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
+K	std::queue	call convert index	-:1 r+:i (:i (:f (:t (:n (:k (:e (:std::string (:b (:ii
+K	std::set	call convert index	-:1 <:s ==:s r+:i !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1
+K	std::set_iterator	index	!:1 !=:i !=:t *:i *:s *:t +:i +:s +:t +=:i -:1 -:i -:s -:t -=:i <:i <:s <:t ==:i ==:t -:std::deque_iterator -:std::list_iterator -:std::map_iterator -:std::vector_iterator ==:std::deque_iterator ==:std::list_iterator ==:std::map_iterator ==:std::vector_iterator ==:h -:h r==:h r-:h
+K	std::shared_ptr	call convert	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:t <=:i <=:t <=>:i <=>:t ==:e ==:i ==:k ==:p ==:t >:i >:t >=:i >=:t r+:i %:i %:s %:t &:i &:s &:t *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:o ==:u ==:z r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:t ~:1 !=:f !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:p >:e >:f >:k >:p >=:e >=:f >=:k >=:p r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
+K	std::stack	call convert index	-:1 r+:i (:i (:f (:t (:n (:k (:e (:std::string (:b (:ii
+K	std::string	call convert	!:1 !=:e !=:i !=:k *:1 *:e *:i *:k *:s *:t +:e +:k +:std::string_view +=:e +=:k +=:std::vector -:1 -:e -:f -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <=:i <=>:i ==:c ==:e ==:i ==:k >:i >=:i r-:i r==:i %:i %:s %:t &:i &:s &:t *=:i *=:k *=:n *=:t ++:1 +:1 +:p /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:p <:u <<:i <<:s <<:t ==:b ==:f ==:p ==:u r+:k r<:b r<:c r<:e r<:f r<:i r<:k r==:b r==:c r==:e r==:f r==:k ~:1 (:ki !=:f !=:p &:z *:b *:f *:n *:z +:z +=:p +=:z -:b -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <<:z <=:e <=:f <=:k <=:p >:e >:f >:k >:p >=:e >=:f >=:k >=:p r*:f r*:i r*:t r-:f r-:t r/:f r/:i r/:t /:z %:z
+K	std::string_view	call convert	!=:e !=:i !=:k *:e *:i *:k *:s *:t +:e +:i +:k +:s +:std::string +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <=:i <=>:i ==:e ==:i ==:k >:i >=:i r+:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r==:b r==:c r==:e r==:f r==:i r==:k ~:1 (:ii (:ki !=:f !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <<:z <=:e <=:f <=:k <=:p >:e >:f >:k >:p >=:e >=:f >=:k >=:p r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t /:z %:z
+K	std::unique_ptr	call convert index	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:t ==:e ==:i ==:k ==:t r+:i %:i %:s %:t &:i &:s &:t *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:t ~:1 !=:f !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p <=:t ==:z >:e >:f >:k >:n >:p >:t >=:e >=:f >=:k >=:n >=:p >=:t r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
+K	std::unordered_map	call convert	-:1 <:s ==:s r+:i !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1
+K	std::unordered_map_iterator	index	!:1 !=:i !=:t *:i *:s *:t +:i +:s +:t +=:i --:1 -:1 -:i -:s -:t -=:i <:i <:s <:t ==:i ==:t
+K	std::unordered_set	call convert index	-:1 r+:i
+K	std::vector	call convert	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:t <=:i <=:t <=>:i <=>:t ==:e ==:i ==:k ==:t >:i >:t >=:i >=:t r+:i r==:i r>=:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:n ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:k r==:n r==:t ~:1 !=:f !=:n !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p ==:z >:e >:f >:k >:n >:p >=:e >=:f >=:k >=:n >=:p r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
+K	std::vector_iterator	call convert	!:1 !=:i !=:t *:i *:s *:t +:s +:t -:1 -:t <:i <:t ==:i ==:t ==:std::set_iterator -:std::deque_iterator -:std::list_iterator -:std::map_iterator -:std::set_iterator ==:std::deque_iterator ==:std::list_iterator ==:std::map_iterator ==:h -:h r==:h r-:h ==:std::vector_iterator -:std::vector_iterator
+K	std::weak_ptr	call convert index	-:1 r+:i
+K	std::wstring	call convert	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:k +:t +=:k +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:t <=:i <=:t <=>:i <=>:t ==:e ==:i ==:k ==:t >:i >:t >=:i >=:t r+:t !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:p /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:p ==:u r+:k r<:b r<:c r<:e r<:f r<:i r<:k r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:t ~:1 (:ti (:ki !=:f !=:p &:z *:b *:f *:n *:z +:z +=:p +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <<:z <=:e <=:f <=:k <=:p >:e >:f >:k >:p >=:e >=:f >=:k >=:p r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t /:z %:z
+K	vec2	call convert index	!=:k !=:t *:e *:i *:k *:s *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:proc_t ==:t %:t &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:b *:n *:z +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
+K	vec3	call convert index	!=:k !=:t *:e *:i *:k *:s *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t %:t &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:b *:n *:z +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
+K	vec4	call convert index	!=:k !=:t *:e *:i *:k *:s *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t *:1 *:n *:z ++:1 +:n +=:e +=:f +=:n +=:z <:n ==:n

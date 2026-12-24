@@ -1,8 +1,11 @@
-"""Benchmark the working-tree em_lint.py against a git ref: alternating runs, medians of the reported ms."""
+"""Benchmark the working-tree em_lint.py against a git ref: alternating runs, medians of the reported ms and of the CPU
+time of the whole process. On a busy machine only the CPU time is worth comparing."""
 
 import argparse
+import ctypes
 import hashlib
 import json
+import os
 from pathlib import Path
 from statistics import median
 import subprocess
@@ -21,31 +24,54 @@ def ref_script(ref, folder):
     path = folder / f"{commit}.py"
     if not path.is_file():
         folder.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(subprocess.check_output(["git", "show", f"{commit}:em_lint.py"], cwd=ROOT))
+        # Since 0.4.0 em_lint.py only starts the program, and the Python linter is in reference/.
+        source = subprocess.run(["git", "show", f"{commit}:reference/em_lint.py"], cwd=ROOT, capture_output=True)
+        path.write_bytes(source.stdout if source.returncode == 0 else
+                         subprocess.check_output(["git", "show", f"{commit}:em_lint.py"], cwd=ROOT))
     return commit, path
 
 
+def child_cpu_ms(process=None):
+    """CPU time of the finished process, or of all finished children where the system keeps only that sum."""
+    if os.name != "nt":
+        import resource
+        used = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return (used.ru_utime + used.ru_stime) * 1000
+    if process is None:
+        return 0
+    times = [ctypes.c_uint64() for _ in range(4)]  # created, ended, kernel and user, in units of 100 ns
+    if not ctypes.WinDLL("kernel32").GetProcessTimes(ctypes.c_void_p(int(process._handle)), *map(ctypes.byref, times)):
+        raise OSError("GetProcessTimes failed")
+    return (times[2].value + times[3].value) / 10000
+
+
 def run(script, file, mode, root):
-    command = [sys.executable, "-B", str(script), "--json", *mode, *(("--root", str(root)) if root else ()), file.name]
-    start = time.perf_counter()
-    result = subprocess.run(command, cwd=file.parent, capture_output=True, encoding="utf-8", errors="replace")
+    # In a Windows venv sys.executable only starts the real interpreter, whose CPU time is the one to read.
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    command = [python, "-B", str(script), "--json", *mode, *(("--root", str(root)) if root else ()), file.name]
+    before, start = child_cpu_ms(), time.perf_counter()
+    process = subprocess.Popen(command, cwd=file.parent, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               encoding="utf-8", errors="replace")
+    stdout, stderr = process.communicate()
     wall = (time.perf_counter() - start) * 1000
+    cpu = child_cpu_ms(process) - before
     try:
-        report = json.loads(result.stdout)
+        report = json.loads(stdout)
     except ValueError:
-        report = {"problems": [result.stderr.strip()[-300:]]}
+        report = {"problems": [stderr.strip()[-300:]]}
     diagnostics = sorted((d["severity"], d["rule"], d["file"], d["line"], d["message"])
                          for d in report.get("diagnostics", []))
     digest = hashlib.sha1(json.dumps([diagnostics, report.get("problems", [])]).encode()).hexdigest()[:12]
-    return dict(exit=result.returncode, ms=report.get("ms"), wall=round(wall, 1), lines=report.get("lines"),
-                findings=len(report.get("findings", [])), warnings=len(report.get("warnings", [])), digest=digest)
+    return dict(exit=process.returncode, ms=report.get("ms"), wall=round(wall, 1), cpu=round(cpu, 1),
+                lines=report.get("lines"), findings=len(report.get("findings", [])), warnings=len(report.get("warnings", [])), digest=digest)
 
 
 def summarize(runs):
     ms = [r["ms"] for r in runs if r["ms"] is not None]
     last = runs[-1]
     return dict(ms=median(ms) if ms else None, wall=median(r["wall"] for r in runs),
-                counts=f"{last['exit']}/{last['findings']}/{last['warnings']}", digests={r["digest"] for r in runs})
+                cpu=median(r["cpu"] for r in runs), counts=f"{last['exit']}/{last['findings']}/{last['warnings']}",
+                digests={r["digest"] for r in runs})
 
 
 def parse_args(argv=None):
@@ -64,7 +90,7 @@ def parse_args(argv=None):
 def main(argv=None):
     args = parse_args(argv)
     commit, ref = ref_script(args.ref, ROOT / "_scratch" / "bench")
-    versions = {commit: ref, "current": ROOT / "em_lint.py"}
+    versions = {commit: ref, "current": ROOT / "reference/em_lint.py"}
     rows, raw = [], []
     for file in (f.resolve() for f in args.files):
         for mode in MODES:
@@ -80,11 +106,14 @@ def main(argv=None):
             raw.append(dict(file=file.name, mode=" ".join(mode) or "default", ref=runs[commit], current=runs["current"]))
 
     print(f"{'file':40} {'lines':>7} {'mode':7} {commit + ' ms':>12} {'current ms':>12} {'delta':>7} "
-          f"{'ref wall':>9} {'cur wall':>9} {'ref e/f/w':>9} {'cur e/f/w':>9}  diagnostics")
+          f"{'ref wall':>9} {'cur wall':>9} {'ref cpu':>8} {'cur cpu':>8} {'delta':>7} "
+          f"{'ref e/f/w':>9} {'cur e/f/w':>9}  diagnostics")
     for name, lines, mode, old, new, delta, differ in rows:
+        cpu = f"{(new['cpu'] - old['cpu']) / old['cpu'] * 100:+.1f}%" if old["cpu"] else "-"
         ms = [f"{v['ms']:.1f}" if v["ms"] is not None else "-" for v in (old, new)]
         print(f"{name[:40]:40} {lines or 0:>7} {mode:7} {ms[0]:>12} {ms[1]:>12} "
               f"{'-' if delta is None else f'{delta:+.1f}%':>7} {old['wall']:>9.0f} {new['wall']:>9.0f} "
+              f"{old['cpu']:>8.0f} {new['cpu']:>8.0f} {cpu:>7} "
               f"{old['counts']:>9} {new['counts']:>9}  {'DIFFER' if differ else 'same'}")
     print(f"{args.runs} alternating runs per version; medians in ms; e/f/w = exit/findings/warnings; "
           f"{sum(r[-1] for r in rows)} of {len(rows)} rows with differing diagnostics")

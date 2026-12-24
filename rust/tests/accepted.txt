@@ -1,0 +1,4737 @@
+== adl_two
+uint32 ticks();
+namespace N { struct S { }; uint32 ticks(S s, int32 a) { return 1; } }
+void f() { N::S s; ticks(s, 1); }
+int64 main() { return 0; }
+== adl_friend
+void scale(int32 a) { }
+struct V { int32 v; friend void scale(V a, int32 k) { } };
+void f() { V v; scale(v, 2); }
+int64 main() { return 0; }
+== ns_inner
+int32 f(int32 a) { return a; }
+namespace N { int32 f(int32 a, int32 b) { return a; } int32 g() { return f(1, 2); } }
+int64 main() { return 0; }
+== using_ns
+int32 f(int32 a) { return a; }
+namespace N { int32 f(int32 a, int32 b) { return a; } }
+void g() { using namespace N; f(1, 2); }
+int64 main() { return 0; }
+== using_name
+int32 f(int32 a) { return a; }
+namespace N { int32 f(int32 a, int32 b) { return a; } }
+void g() { using N::f; f(1, 2); }
+int64 main() { return 0; }
+== local_pointer
+int32 f(int32 a) { return a; }
+int32 h(int32 a, int32 b) { return a; }
+void g() { int32 (*f)(int32, int32) = h; f(1, 2); }
+int64 main() { return 0; }
+== local_auto
+int32 f(int32 a) { return a; }
+int32 h(int32 a, int32 b) { return a; }
+void g() { auto f = h; f(1, 2); }
+int64 main() { return 0; }
+== local_delegate
+delegate int32 cb(int32 a, int32 b);
+int32 f(int32 a) { return a; }
+int32 h(int32 a, int32 b) { return a; }
+void g() { cb f = h; f(1, 2); }
+int64 main() { return 0; }
+== local_struct_call
+struct K { int32 operator()(int32 a, int32 b) { return a; } };
+int32 f(int32 a) { return a; }
+void g() { K f; f(1, 2); }
+int64 main() { return 0; }
+== member_oneline
+int32 f(int32 a) { return a; }
+struct K { int32 g() { return f(1, 2); } int32 f(int32 a, int32 b) { return a; } };
+int64 main() { return 0; }
+== field_callable
+int32 f(int32 a) { return a; }
+struct K { int32 (*f)(int32, int32); int32 g() { return f(1, 2); } };
+int64 main() { return 0; }
+== field_delegate
+delegate int32 cb(int32 a, int32 b);
+int32 f(int32 a) { return a; }
+struct K { cb f; int32 g() { return f(1, 2); } };
+int64 main() { return 0; }
+== functional_type
+int32 f(int32 a) { return a; }
+struct K { int32 a; int32 b; };
+void g() { K f(1, 2); }
+int64 main() { return 0; }
+== structured_binding
+int32 f(int32 a) { return a; }
+struct K { int32 (*f)(int32, int32); int32 b; };
+void g(K k) { auto [f, b] = k; f(1, 2); }
+int64 main() { return 0; }
+== block_decl
+int32 f(int32 a) { return a; }
+void g() { int32 f(int32 a, int32 b); }
+int64 main() { return 0; }
+== host_function_type
+color shade(uint8 a) { return color(); }
+vec2 place(float64 a) { return vec2(); }
+void g() { static_assert(std::is_same_v<decltype(shade), color(uint8)>); static_assert(std::is_same_v<decltype(place), vec2(float64)>); }
+int64 main() { return 0; }
+== host_pointer_type
+color shade(uint8 a) { return color(); }
+void g() { color (*p)(uint8) = shade; color(*q)(uint8) = shade; using R = color(*)(uint8); R r = shade; r(1); }
+int64 main() { return 0; }
+== host_member_pointer
+struct W { color c(int32 a) { return color(); } };
+void g() { color (W::*p)(int32) = &W::c; using R = color(W::*)(int32); }
+int64 main() { return 0; }
+== for_shadow
+int32 f(int32 a) { return a; }
+int32 h(int32 a, int32 b) { return a; }
+void g() { for (auto f = h; ; ) { f(1, 2); break; } }
+int64 main() { return 0; }
+== if_shadow
+int32 f(int32 a) { return a; }
+int32 h(int32 a, int32 b) { return a; }
+void g() { if (auto f = h; f(1, 2)) { } if (auto f = h) { f(1, 2); } }
+int64 main() { return 0; }
+== catch_param
+int32 f(int32 a) { return a; }
+struct K { int32 operator()(int32 a, int32 b) { return a; } };
+void g() { try { throw K(); } catch (K f) { f(1, 2); } }
+int64 main() { return 0; }
+== nested_class
+int32 f(int32 a) { return a; }
+struct O { struct I { int32 f(int32 a, int32 b) { return a; } int32 g() { return f(1, 2); } }; };
+int64 main() { return 0; }
+== member_template
+int32 f(int32 a) { return a; }
+struct K { template<typename T> int32 f(T a, T b) { return 1; } int32 g() { return f(1, 2); } };
+int64 main() { return 0; }
+== member_of_ctor
+struct S { int32 v; int32 x() { return 1; } S twice() { return *this; } };
+void f(int32 a) { }
+void g() { f(S().x()); f(S().v); f(S().twice().twice().x()); }
+int64 main() { return 0; }
+== construct_compare
+struct S { int32 v; bool operator==(const S& o) const { return v == o.v; } };
+void f(int32 a) { }
+void g() { f(S{1} == S{2}); }
+int64 main() { return 0; }
+== construct_ops
+struct S { int32 v; };
+int32 operator+(S a, S b) { return a.v + b.v; }
+void f(int32 a) { }
+void g() { f(S{1} + S{2}); }
+int64 main() { return 0; }
+== ctor_template
+struct S { int32 v; template<typename T> S(T x) { v = 1; } };
+void f(S s) { }
+void g() { f(1); f("a"); }
+int64 main() { return 0; }
+== ctor_attribute
+struct S { int32 v; public: S(int32 x) { v = x; } };
+void f(S s) { }
+void g() { f(1); }
+int64 main() { return 0; }
+== ctor_constexpr
+struct S { int32 v; constexpr S(int32 x) : v(x) { } };
+void f(S s) { }
+void g() { f(1); }
+int64 main() { return 0; }
+== ctor_inline
+struct S { int32 v; inline S(int32 x) : v(x) { } };
+void f(S s) { }
+void g() { f(1); }
+int64 main() { return 0; }
+== local_type_shadow
+struct K { int32 v; };
+void f(int32 a) { }
+void g() { struct K { int32 v; operator int32() { return v; } }; K k; f(k); }
+int64 main() { return 0; }
+== void_expression
+void a() { }
+void b() { return a(); }
+int64 main() { return 0; }
+== void_value
+void b() { return void(); }
+int64 main() { return 0; }
+== terminate
+int32 f(int32 a) { if (a) return 1; std::terminate(); }
+int64 main() { return 0; }
+== match
+int32 f(int32 a) { return match (a) { 1 => 10, _ => 0 }; }
+int64 main() { return 0; }
+== string_char
+std::string f() {
+    std::string s;
+    s = 65;
+    s = 'a';
+    s = nullptr;
+    s = 1.5;
+    s = true;
+    return s;
+}
+int64 main() { return 0; }
+== wide
+void g() { std::wstring s = L"a"; s = L'a'; s = nullptr; s = 65; }
+int64 main() { return 0; }
+== enum_class_one
+enum class E { ONE_A, TWO_B };
+void g() { E e = E::ONE_A; }
+int64 main() { return 0; }
+== enum_class_values
+enum class E : int32 { ONE_A = 1, TWO_B = ONE_A << 1, ALL_C = ONE_A | TWO_B };
+void g() { E e = E::ALL_C; }
+int64 main() { return 0; }
+== enum_using
+enum class E { ONE_A, TWO_B };
+void g() { using enum E; E e = ONE_A; }
+int64 main() { return 0; }
+== enum_using_one
+enum class E { ONE_A, TWO_B };
+void g() { using E::ONE_A; E e = ONE_A; }
+int64 main() { return 0; }
+== enum_member
+struct S { enum E { ONE_A, TWO_B }; enum class F { ONE_C, TWO_D }; E e = ONE_A; F f = F::ONE_C; };
+void g() { int32 a = S::ONE_A; }
+int64 main() { return 0; }
+== enum_namespace
+namespace N { enum class E { ONE_A, TWO_B }; enum F { ONE_C }; }
+void g() { N::E e = N::E::TWO_B; int32 a = N::ONE_C; }
+int64 main() { return 0; }
+== enum_local
+void g() { enum class E { ONE_A }; enum F { ONE_B }; E e = E::ONE_A; F f = ONE_B; }
+int64 main() { return 0; }
+== enum_switch
+enum class E { ONE_A, TWO_B };
+int32 g(E e) { switch (e) { case E::ONE_A: return 1; case E::TWO_B: return 2; default: return 3; } }
+int64 main() { return 0; }
+== upper_template_pack
+template<typename... TYPES> int32 g(TYPES... a) { return sizeof...(TYPES); }
+template<template<typename> class TMPL, typename TT_T> struct K { TMPL<TT_T> v; };
+void h() { g(1); }
+int64 main() { return 0; }
+== upper_type
+struct ABC { int32 v; };
+class DEF { public: int32 v; };
+union GHI { int32 a; float32 b; };
+void g() { ABC a; DEF d; GHI u; ABC* p = &a; ABC{1}; }
+int64 main() { return 0; }
+== upper_type_oneline
+struct ABC { int32 v; }; struct DEF { int32 v; DEF(int32 a) { v = a; } }; union GHI { int32 a; };
+void g() { DEF d(1); DEF(2); GHI u; }
+int64 main() { return 0; }
+== type_ctor_oneline
+struct a_t { int32 v; }; struct b_t { int32 v; b_t(int32 a) { v = a; } }; class c_t { public: c_t() { } ~c_t() { } };
+void g() { b_t b = b_t(1); c_t c = c_t(); }
+int64 main() { return 0; }
+== label_upper
+void g() { goto DONE_L; DONE_L: return; }
+int64 main() { return 0; }
+== alias_upper
+using ABC = int32; typedef int64 DEF; using GHI = std::vector<int32>; using JKL = int32(*)(int32);
+void g() { ABC a = 1; DEF d = ABC(2); GHI v = GHI(); JKL k = nullptr; }
+int64 main() { return 0; }
+== alias_template
+template<typename T> using VEC_T = std::vector<T>; template<typename T> struct a_t { using ITEM_T = T; ITEM_T v; };
+void g() { VEC_T<int32> v; a_t<int32>::ITEM_T i = 1; }
+int64 main() { return 0; }
+== concept
+template<typename T> concept NUM_T = requires(T a) { a + a; };
+template<NUM_T T> T g(T a) { return a; }
+template<typename T> requires NUM_T<T> T h(T a) { return a; }
+void k(NUM_T auto a) { }
+void m() { g(1); h(1); k(1); }
+int64 main() { return 0; }
+== binding_upper
+struct P { int32 a; int32 b; };
+void g(P p) { auto [AAA, BBB] = p; int32 c = AAA + BBB; }
+int64 main() { return 0; }
+== out_param
+void g(out int32 AAA) { AAA = 1; }
+void h() { int32 v; g(v); }
+int64 main() { return 0; }
+== match_statement
+void g(int32 a) { match (a) { 1 => { a = 2; }, _ => { a = 3; } } }
+int64 main() { return 0; }
+== arrow_lambda
+void g() { auto k = (int64 a) => a * a; k(2); auto j = (int64 a, int64 b) => { return a + b; }; j(1, 2); auto z = () => 5; z(); }
+int64 main() { return 0; }
+== interface
+interface I { int32 m(int32 a); };
+struct S : I { int32 m(int32 a) { return a; } };
+void g() { S s; s.m(1); I* p = &s; p->m(2); }
+int64 main() { return 0; }
+== nested_type
+struct OUT_T { struct INN_T { int32 v; INN_T(int32 a) { v = a; } }; INN_T a = INN_T(1); INN_T g() { return INN_T(2); } };
+void h() { OUT_T::INN_T i(1); }
+int64 main() { return 0; }
+== friend
+struct S { int32 v; friend int32 peek(S s) { return s.v; } friend struct T_T; };
+void g() { S s; peek(s); }
+int64 main() { return 0; }
+== default_arg_call
+void h(int32 a = nope()) { }
+int64 main() { return 0; }
+== default_arg_upper
+void h(int32 a = NOPE_X) { }
+int64 main() { return 0; }
+== default_arg_class
+struct S { void h(int32 a = nope()) { } };
+int64 main() { return 0; }
+== lambda_param_type
+void g() { auto k = [](NOPE_T a) { }; auto j = [](int32 a) -> NOPE_R { return a; }; }
+int64 main() { return 0; }
+== unknown_function_in_a_concept
+template<typename T> concept K = requires(T a) { nope(a); };
+void g() { bool b = K<int32>; }
+int64 main() { return 0; }
+== requires_literal
+template<typename T> concept K = requires(T a) { nope(1); };
+int64 main() { return 0; }
+== dead_space
+namespace N { int32 v; }
+void g() { if constexpr (false) { N(1); std(1); vk(1); render(1); } }
+int64 main() { return 0; }
+== dead_space_own
+namespace N { int32 v; }
+void g() { if constexpr (false) { N(1); } }
+int64 main() { return 0; }
+== dead_space_std
+void g() { if constexpr (false) { std(1); } }
+int64 main() { return 0; }
+== unused_space_fs
+template<typename T> void h(T x) { fs(1); }
+int64 main() { return 0; }
+== unused_dependent_local
+template<typename T> void h(T x) { auto y = x; nope(y); }
+int64 main() { return 0; }
+== unused_dependent_member
+template<typename T> struct W { T v; void m() { nope(v); } };
+int64 main() { return 0; }
+== unused_dependent_this
+template<typename T> struct W { T v; void m() { nope(this); } };
+int64 main() { return 0; }
+== unused_nested_dep
+template<typename T> void h(T x) { nope(x + 1); nope(1, x); nope(x.y); nope(&x); }
+int64 main() { return 0; }
+== block_prototype
+void g() { int32 h(int32 a); int32 h(int32 a); int32 h(float64 a); }
+int64 main() { return 0; }
+== namespace_after
+namespace N { int32 z = 1; void g() { { int32 z = 1; } z = 2; } }
+int64 main() { return 0; }
+== using_after
+namespace N { int32 z = 1; }
+void g() { using namespace N; { int32 z = 1; } z = 2; }
+int64 main() { return 0; }
+== condition_after
+void g() { { int32 z = 1; } if (int32 z = 2) { z = 3; } while (int32 z = 0) { z = 1; } }
+int64 main() { return 0; }
+== enum_after
+enum E { z };
+void g() { { int32 z = 1; } int32 a = z; }
+int64 main() { return 0; }
+== overload_requires
+template<typename T> requires std::is_integral_v<T> int32 f(T a) { return 1; }
+template<typename T> requires (!std::is_integral_v<T>) int32 f(T a) { return 2; }
+int64 main() { return 0; }
+== deduction_guide
+template<typename T> struct W { T v; W(T a) { v = a; } };
+template<typename T> W(T) -> W<T>;
+void g() { W w(1); }
+int64 main() { return 0; }
+== array
+void g() { int32 a[2] = { 1, 2 }; int32 b[2][2] = { { 1, 2 }, { 3, 4 } }; b[0][1] = a[1]; int32* p = b[0]; int32 (&r)[2] = a; r[0] = 1; char t[4] = "abc"; }
+int64 main() { return 0; }
+== lambda_shadow
+struct A { int32 a; }; struct B { int32 b; };
+void g() { A x; auto k = [](auto x) { return x.b; }; k(B()); auto j = [](B x) { return x.b; }; j(B()); x.a = 1; }
+int64 main() { return 0; }
+== host_ctor
+void g() { mat4 a = mat4(); quat b = quat(); json_value c = json_value(); mutex d; label_t e = label_t(); atomic_int32 f; f.add(1); regex h("a"); key_state_t s = key_state_t(); proc_t p = proc_t(); }
+int64 main() { return 0; }
+== return_function_name
+int32 one(int32 a) { return a; }
+int32 (*f())(int32) { return one; }
+using fn_t = int32 (*)(int32);
+fn_t h() { return one; }
+auto k() { return one; }
+int64 main() { return 0; }
+== uninstantiated_by_decltype
+template<typename T> int32 f(T a) { return a.nope(); }
+template<typename T> auto h(T a) { return a; }
+void g() { decltype(f(1)) b = 1; decltype(h(1)) c = 2; int64 n = sizeof(f(1)); }
+int64 main() { return 0; }
+== requires_members
+template<typename T> void f(T a) { if constexpr (requires { a.nope(); }) { a.nope(); } else { } }
+void g() { f(1); }
+int64 main() { return 0; }
+== requires_with_a_dependent_call
+struct S { int32 v; };
+int32 two(int32 a, S s) { return a; }
+template<typename T> bool f(T a) { return requires { two(a, a); }; }
+void g() { f(1); S s; f(s); }
+int64 main() { return 0; }
+== template_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { one(1, 2); }
+int64 main() { return 0; }
+== template_wrong_host_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { key_down(); }
+int64 main() { return 0; }
+== template_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { nope(x); }
+int64 main() { return 0; }
+== template_name_after_its_scope
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { { int32 z = 1; } z = 2; }
+int64 main() { return 0; }
+== template_name_before_its_declaration
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { z = 2; int32 z = 1; }
+int64 main() { return 0; }
+== template_wrong_return
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { return 1; }
+int64 main() { return 0; }
+== auto_parameter_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void h(auto x) { one(1, 2); }
+int64 main() { return 0; }
+== auto_parameter_wrong_literal
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void h(auto x) { one("a"); }
+int64 main() { return 0; }
+== auto_parameter_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void h(auto x) { nope(x); }
+int64 main() { return 0; }
+== auto_parameter_no_overload
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void h(auto x) { two(S(), 1); }
+int64 main() { return 0; }
+== auto_parameter_wrong_intrinsic
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void h(auto x) { std::max(1.0f, 2.0); }
+int64 main() { return 0; }
+== auto_parameter_name_after_its_scope
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void h(auto x) { { int32 z = 1; } z = 2; }
+int64 main() { return 0; }
+== auto_parameter_name_before_its_declaration
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void h(auto x) { z = 2; int32 z = 1; }
+int64 main() { return 0; }
+== auto_parameter_wrong_return
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void h(auto x) { return 1; }
+int64 main() { return 0; }
+== class_template_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> struct W { T t; void m() { int32 x = 1; one(1, 2); } };
+int64 main() { return 0; }
+== class_template_wrong_host_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> struct W { T t; void m() { int32 x = 1; key_down(); } };
+int64 main() { return 0; }
+== class_template_name_after_its_scope
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> struct W { T t; void m() { int32 x = 1; { int32 z = 1; } z = 2; } };
+int64 main() { return 0; }
+== class_template_name_before_its_declaration
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> struct W { T t; void m() { int32 x = 1; z = 2; int32 z = 1; } };
+int64 main() { return 0; }
+== class_template_wrong_return
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> struct W { T t; void m() { int32 x = 1; return 1; } };
+int64 main() { return 0; }
+== used_class_template_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> struct W { T t; void m() { int32 x = 1; one(1, 2); } };
+W<int32> w;
+int64 main() { return 0; }
+== used_class_template_name_after_its_scope
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> struct W { T t; void m() { int32 x = 1; { int32 z = 1; } z = 2; } };
+W<int32> w;
+int64 main() { return 0; }
+== used_class_template_name_before_its_declaration
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> struct W { T t; void m() { int32 x = 1; z = 2; int32 z = 1; } };
+W<int32> w;
+int64 main() { return 0; }
+== used_class_template_wrong_return
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> struct W { T t; void m() { int32 x = 1; return 1; } };
+W<int32> w;
+int64 main() { return 0; }
+== member_template_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+struct W { template<typename T> void m(T x) { one(1, 2); } };
+int64 main() { return 0; }
+== member_template_wrong_literal
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+struct W { template<typename T> void m(T x) { one("a"); } };
+int64 main() { return 0; }
+== member_template_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+struct W { template<typename T> void m(T x) { nope(x); } };
+int64 main() { return 0; }
+== member_template_no_overload
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+struct W { template<typename T> void m(T x) { two(S(), 1); } };
+int64 main() { return 0; }
+== member_template_wrong_return
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+struct W { template<typename T> void m(T x) { return 1; } };
+int64 main() { return 0; }
+== generic_lambda_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { auto k = [](auto x) { one(1, 2); }; }
+int64 main() { return 0; }
+== generic_lambda_wrong_literal
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { auto k = [](auto x) { one("a"); }; }
+int64 main() { return 0; }
+== generic_lambda_wrong_host_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { auto k = [](auto x) { key_down(); }; }
+int64 main() { return 0; }
+== generic_lambda_unknown_function
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { auto k = [](auto x) { nope(1); }; }
+int64 main() { return 0; }
+== generic_lambda_unknown_function_without_arguments
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { auto k = [](auto x) { nope(); }; }
+int64 main() { return 0; }
+== generic_lambda_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { auto k = [](auto x) { nope(x); }; }
+int64 main() { return 0; }
+== generic_lambda_unknown_constant
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { auto k = [](auto x) { NOPE_X; }; }
+int64 main() { return 0; }
+== generic_lambda_no_overload
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { auto k = [](auto x) { two(S(), 1); }; }
+int64 main() { return 0; }
+== generic_lambda_name_after_its_scope
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { auto k = [](auto x) { { int32 z = 1; } z = 2; }; }
+int64 main() { return 0; }
+== generic_lambda_name_before_its_declaration
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { auto k = [](auto x) { z = 2; int32 z = 1; }; }
+int64 main() { return 0; }
+== lambda_template_unknown_function
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { auto k = []<typename T>(T x) { nope(1); }; }
+int64 main() { return 0; }
+== lambda_template_name_after_its_scope
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { auto k = []<typename T>(T x) { { int32 z = 1; } z = 2; }; }
+int64 main() { return 0; }
+== copied_generic_lambda_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { auto k = [](auto x) { one(1, 2); }; auto n = k; }
+int64 main() { return 0; }
+== copied_generic_lambda_unknown_function
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { auto k = [](auto x) { nope(1); }; auto n = k; }
+int64 main() { return 0; }
+== passed_generic_lambda_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename F> void take(F f) { }
+void g() { take([](auto x) { one(1, 2); }); }
+int64 main() { return 0; }
+== passed_generic_lambda_wrong_literal
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename F> void take(F f) { }
+void g() { take([](auto x) { one("a"); }); }
+int64 main() { return 0; }
+== passed_generic_lambda_unknown_function
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename F> void take(F f) { }
+void g() { take([](auto x) { nope(1); }); }
+int64 main() { return 0; }
+== passed_generic_lambda_unknown_function_without_arguments
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename F> void take(F f) { }
+void g() { take([](auto x) { nope(); }); }
+int64 main() { return 0; }
+== passed_generic_lambda_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename F> void take(F f) { }
+void g() { take([](auto x) { nope(x); }); }
+int64 main() { return 0; }
+== passed_generic_lambda_unknown_constant
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename F> void take(F f) { }
+void g() { take([](auto x) { NOPE_X; }); }
+int64 main() { return 0; }
+== passed_generic_lambda_no_overload
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename F> void take(F f) { }
+void g() { take([](auto x) { two(S(), 1); }); }
+int64 main() { return 0; }
+== passed_generic_lambda_name_after_its_scope
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename F> void take(F f) { }
+void g() { take([](auto x) { { int32 z = 1; } z = 2; }); }
+int64 main() { return 0; }
+== passed_generic_lambda_name_before_its_declaration
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename F> void take(F f) { }
+void g() { take([](auto x) { z = 2; int32 z = 1; }); }
+int64 main() { return 0; }
+== dead_arm_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; if constexpr (false) { one(1, 2); } }
+int64 main() { return 0; }
+== dead_arm_wrong_literal
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; if constexpr (false) { one("a"); } }
+int64 main() { return 0; }
+== dead_arm_wrong_host_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; if constexpr (false) { key_down(); } }
+int64 main() { return 0; }
+== dead_arm_no_overload
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; if constexpr (false) { two(S(), 1); } }
+int64 main() { return 0; }
+== dead_arm_wrong_intrinsic
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; if constexpr (false) { std::max(1.0f, 2.0); } }
+int64 main() { return 0; }
+== dead_arm_name_after_its_scope
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; if constexpr (false) { { int32 z = 1; } z = 2; } }
+int64 main() { return 0; }
+== dead_arm_name_before_its_declaration
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; if constexpr (false) { z = 2; int32 z = 1; } }
+int64 main() { return 0; }
+== dead_arm_wrong_return
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; if constexpr (false) { return 1; } }
+int64 main() { return 0; }
+== dependent_arm_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { if constexpr (sizeof(T) == 1) { one(1, 2); } }
+void g() { h(1); }
+int64 main() { return 0; }
+== dependent_arm_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { if constexpr (sizeof(T) == 1) { nope(x); } }
+void g() { h(1); }
+int64 main() { return 0; }
+== dependent_arm_name_after_its_scope
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { if constexpr (sizeof(T) == 1) { { int32 z = 1; } z = 2; } }
+void g() { h(1); }
+int64 main() { return 0; }
+== dependent_arm_name_before_its_declaration
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { if constexpr (sizeof(T) == 1) { z = 2; int32 z = 1; } }
+void g() { h(1); }
+int64 main() { return 0; }
+== dependent_arm_wrong_return
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { if constexpr (sizeof(T) == 1) { return 1; } }
+void g() { h(1); }
+int64 main() { return 0; }
+== dependent_arm_bad_lambda
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { if constexpr (sizeof(T) == 1) { auto r = [](int32 a) -> int32 { }; } }
+void g() { h(1); }
+int64 main() { return 0; }
+== dead_arm_in_a_template_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { if constexpr (false) { one(1, 2); } }
+int64 main() { return 0; }
+== dead_arm_in_a_template_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { if constexpr (false) { nope(x); } }
+int64 main() { return 0; }
+== dead_arm_in_a_template_name_after_its_scope
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { if constexpr (false) { { int32 z = 1; } z = 2; } }
+int64 main() { return 0; }
+== dead_arm_in_a_template_name_before_its_declaration
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { if constexpr (false) { z = 2; int32 z = 1; } }
+int64 main() { return 0; }
+== dead_arm_in_a_template_wrong_return
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { if constexpr (false) { return 1; } }
+int64 main() { return 0; }
+== lambda_in_a_template_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T y) { auto k = [](int32 x) { one(1, 2); }; }
+int64 main() { return 0; }
+== lambda_in_a_template_name_after_its_scope
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T y) { auto k = [](int32 x) { { int32 z = 1; } z = 2; }; }
+int64 main() { return 0; }
+== lambda_in_a_template_name_before_its_declaration
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T y) { auto k = [](int32 x) { z = 2; int32 z = 1; }; }
+int64 main() { return 0; }
+== template_called_by_a_generic_lambda_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { one(1, 2); }
+void g() { auto k = [](auto x) { h(x); }; }
+int64 main() { return 0; }
+== template_called_by_a_generic_lambda_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { nope(x); }
+void g() { auto k = [](auto x) { h(x); }; }
+int64 main() { return 0; }
+== template_called_by_a_generic_lambda_name_after_its_scope
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { { int32 z = 1; } z = 2; }
+void g() { auto k = [](auto x) { h(x); }; }
+int64 main() { return 0; }
+== template_called_by_a_generic_lambda_name_before_its_declaration
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { z = 2; int32 z = 1; }
+void g() { auto k = [](auto x) { h(x); }; }
+int64 main() { return 0; }
+== template_called_by_a_generic_lambda_wrong_return
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { return 1; }
+void g() { auto k = [](auto x) { h(x); }; }
+int64 main() { return 0; }
+== overloaded_template_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { one(1, 2); }
+template<typename T> void h(T x, int32 y) { }
+void g() { h(1, 2); }
+int64 main() { return 0; }
+== overloaded_template_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { nope(x); }
+template<typename T> void h(T x, int32 y) { }
+void g() { h(1, 2); }
+int64 main() { return 0; }
+== overloaded_template_name_after_its_scope
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { { int32 z = 1; } z = 2; }
+template<typename T> void h(T x, int32 y) { }
+void g() { h(1, 2); }
+int64 main() { return 0; }
+== overloaded_template_name_before_its_declaration
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { z = 2; int32 z = 1; }
+template<typename T> void h(T x, int32 y) { }
+void g() { h(1, 2); }
+int64 main() { return 0; }
+== overloaded_template_wrong_return
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) { return 1; }
+template<typename T> void h(T x, int32 y) { }
+void g() { h(1, 2); }
+int64 main() { return 0; }
+== sizeof_operand_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; int64 n = sizeof(one(1, 2)); }
+int64 main() { return 0; }
+== sizeof_operand_wrong_literal
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; int64 n = sizeof(one("a")); }
+int64 main() { return 0; }
+== sizeof_operand_wrong_host_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; int64 n = sizeof(key_down()); }
+int64 main() { return 0; }
+== sizeof_operand_no_overload
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; int64 n = sizeof(two(S(), 1)); }
+int64 main() { return 0; }
+== decltype_operand_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; decltype(one(1, 2))* n = nullptr; }
+int64 main() { return 0; }
+== decltype_operand_wrong_literal
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; decltype(one("a"))* n = nullptr; }
+int64 main() { return 0; }
+== decltype_operand_no_overload
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; decltype(two(S(), 1))* n = nullptr; }
+int64 main() { return 0; }
+== noexcept_operand_wrong_literal
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; bool n = noexcept(one("a")); }
+int64 main() { return 0; }
+== noexcept_operand_unknown_constant
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; bool n = noexcept(NOPE_X); }
+int64 main() { return 0; }
+== concept_body_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> concept K = requires(T x) { one(1, 2); };
+int64 main() { return 0; }
+== concept_body_unknown_function
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> concept K = requires(T x) { nope(1); };
+int64 main() { return 0; }
+== concept_body_unknown_function_without_arguments
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> concept K = requires(T x) { nope(); };
+int64 main() { return 0; }
+== concept_body_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> concept K = requires(T x) { nope(x); };
+int64 main() { return 0; }
+== concept_body_unknown_constant
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> concept K = requires(T x) { NOPE_X; };
+int64 main() { return 0; }
+== requires_in_a_called_template_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> bool h(T x) { return requires { one(1, 2); }; }
+void g() { h(1); }
+int64 main() { return 0; }
+== requires_in_a_called_template_wrong_literal
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> bool h(T x) { return requires { one("a"); }; }
+void g() { h(1); }
+int64 main() { return 0; }
+== requires_in_a_called_template_no_host_overload
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> bool h(T x) { return requires { vec2(1, 2, 3); }; }
+void g() { h(1); }
+int64 main() { return 0; }
+== requires_in_a_called_template_unknown_function
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> bool h(T x) { return requires { nope(1); }; }
+void g() { h(1); }
+int64 main() { return 0; }
+== requires_in_a_called_template_unknown_function_without_arguments
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> bool h(T x) { return requires { nope(); }; }
+void g() { h(1); }
+int64 main() { return 0; }
+== requires_in_a_called_template_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> bool h(T x) { return requires { nope(x); }; }
+void g() { h(1); }
+int64 main() { return 0; }
+== requires_in_a_called_template_no_overload
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> bool h(T x) { return requires { two(S(), 1); }; }
+void g() { h(1); }
+int64 main() { return 0; }
+== requires_in_a_called_template_wrong_intrinsic
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> bool h(T x) { return requires { std::max(1.0f, 2.0); }; }
+void g() { h(1); }
+int64 main() { return 0; }
+== default_argument_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void h(int32 x, int32 y = one(1, 2)) { }
+int64 main() { return 0; }
+== default_argument_unknown_function
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void h(int32 x, int32 y = nope(1)) { }
+int64 main() { return 0; }
+== default_argument_unknown_function_without_arguments
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void h(int32 x, int32 y = nope()) { }
+int64 main() { return 0; }
+== default_argument_unknown_constant
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void h(int32 x, int32 y = NOPE_X) { }
+int64 main() { return 0; }
+== default_argument_of_a_template_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x, int32 y = one(1, 2)) { }
+int64 main() { return 0; }
+== default_argument_of_a_template_unknown_function
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x, int32 y = nope(1)) { }
+int64 main() { return 0; }
+== default_argument_of_a_template_unknown_function_without_arguments
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x, int32 y = nope()) { }
+int64 main() { return 0; }
+== default_argument_of_a_template_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x, int32 y = nope(x)) { }
+int64 main() { return 0; }
+== default_argument_of_a_template_unknown_constant
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x, int32 y = NOPE_X) { }
+int64 main() { return 0; }
+== trailing_result_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> auto h(T x) -> decltype(one(1, 2)) { return one(1, 2); }
+int64 main() { return 0; }
+== trailing_result_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> auto h(T x) -> decltype(nope(x)) { return nope(x); }
+int64 main() { return 0; }
+== variable_template_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> bool k = one(1, 2);
+int64 main() { return 0; }
+== variable_template_unknown_function
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> bool k = nope(1);
+int64 main() { return 0; }
+== variable_template_unknown_function_without_arguments
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> bool k = nope();
+int64 main() { return 0; }
+== variable_template_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> bool k = nope(x);
+int64 main() { return 0; }
+== variable_template_unknown_constant
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> bool k = NOPE_X;
+int64 main() { return 0; }
+== field_of_a_class_template_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> struct W { T x; int32 y = one(1, 2); };
+int64 main() { return 0; }
+== field_of_a_class_template_unknown_function
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> struct W { T x; int32 y = nope(1); };
+int64 main() { return 0; }
+== field_of_a_class_template_unknown_function_without_arguments
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> struct W { T x; int32 y = nope(); };
+int64 main() { return 0; }
+== field_of_a_class_template_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> struct W { T x; int32 y = nope(x); };
+int64 main() { return 0; }
+== field_of_a_class_template_unknown_constant
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> struct W { T x; int32 y = NOPE_X; };
+int64 main() { return 0; }
+== requires_clause_wrong_count
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) requires (one(1, 2)) { }
+int64 main() { return 0; }
+== requires_clause_unknown_function
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) requires (nope(1)) { }
+int64 main() { return 0; }
+== requires_clause_unknown_function_without_arguments
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) requires (nope()) { }
+int64 main() { return 0; }
+== requires_clause_unknown_function_with_a_dependent_argument
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) requires (nope(x)) { }
+int64 main() { return 0; }
+== return_paren
+void a() { }
+void b() { return (a()); }
+int64 main() { return 0; }
+== return_choice
+void a() { }
+void b(bool c) { return c ? a() : a(); }
+int64 main() { return 0; }
+== return_host
+void b() { return println("a"); }
+int64 main() { return 0; }
+== return_cast
+void b(int32 a) { return (void)a; }
+int64 main() { return 0; }
+== return_static_cast
+void b(int32 a) { return static_cast<void>(a); }
+int64 main() { return 0; }
+== return_comma
+void a() { }
+void b(int32 c) { return c++, a(); }
+int64 main() { return 0; }
+== return_throw
+void b() { return throw 1; }
+int64 main() { return 0; }
+== return_delegate
+delegate void cb(int32 a);
+void b(cb c) { return c(1); }
+int64 main() { return 0; }
+== return_pointer
+void b(void (*p)()) { return p(); }
+int64 main() { return 0; }
+== return_template
+template<typename F> void b(F f) { return f(); }
+void a() { }
+void g() { b(a); }
+int64 main() { return 0; }
+== return_lambda
+void b() { auto k = []() { }; return k(); }
+int64 main() { return 0; }
+== rethrow
+int32 f(int32 a) { if (a) return 1; std::rethrow_exception(std::current_exception()); }
+int64 main() { return 0; }
+== own_noreturn
+[[noreturn]] void stop() { throw 1; }
+int32 f(int32 a) { if (a) return 1; stop(); }
+int64 main() { return 0; }
+== terminate_else
+int32 f(int32 a) { if (a) { return 1; } else { std::terminate(); } }
+int64 main() { return 0; }
+== terminate_using
+int32 f(int32 a) { using namespace std; if (a) return 1; terminate(); }
+int64 main() { return 0; }
+== match_block
+int32 f(int32 a) { match (a) { 1 => { return 1; }, _ => { return 2; } } }
+int64 main() { return 0; }
+== template_missing
+template<typename T> int32 h(T x) { }
+int64 main() { return 0; }
+== member_template_missing
+template<typename T> struct W { T v; int32 m() { } };
+W<int32> w;
+int64 main() { return 0; }
+== void_generic
+void g() { auto k = [](auto x) { nope(1); }; k; }
+int64 main() { return 0; }
+== void_generic_decltype
+void g() { auto k = [](auto x) { nope(1); }; decltype(k)* p = nullptr; }
+int64 main() { return 0; }
+== generic_body_by_decltype
+void g() { auto k = [](auto x) { nope(1); }; std::is_same_v<decltype(k(1)), void>; }
+int64 main() { return 0; }
+== generic_move
+void g() { auto k = std::move([](auto x) { nope(1); }); }
+int64 main() { return 0; }
+== generic_member
+struct S { int32 a; void m() { auto k = [](auto x) { nope(1); }; } };
+int64 main() { return 0; }
+== generic_return
+auto g() { return [](auto x) { nope(1); }; }
+int64 main() { return 0; }
+== generic_global
+auto k = [](auto x) { nope(1); };
+int64 main() { return 0; }
+== generic_two_calls
+void g() { auto k = [](auto x) { nope(1); }; auto j = [&](auto y) { k(y); }; }
+int64 main() { return 0; }
+== generic_dead_call
+void g() { auto k = [](auto x) { nope(1); }; if constexpr (false) { k(1); } }
+int64 main() { return 0; }
+== dead_nested
+struct S { int32 v; };
+void one(int32 a) { }
+void g() { if constexpr (false) { if (true) { one(1, 2); } for (int32 i = 0; i < 2; i++) { one("a"); } auto k = [](int32 a) { one(1, 2); }; } }
+int64 main() { return 0; }
+== dead_else_if
+void one(int32 a) { }
+void g() { if constexpr (true) { } else if constexpr (true) { one(1, 2); } else { one("a"); } }
+int64 main() { return 0; }
+== dead_in_called_template
+void one(int32 a) { }
+template<typename T> void h(T x) { if constexpr (sizeof(T) == 1) { one(1, 2); one("a"); } }
+void g() { h(1); }
+int64 main() { return 0; }
+== dead_by_type
+void one(int32 a) { }
+template<typename T> void h(T x) { if constexpr (std::is_same_v<T, std::string>) { one(1, 2); x.size(); } }
+void g() { h(1); }
+int64 main() { return 0; }
+== default_called_with
+void h(int32 a = nope()) { }
+void g() { h(1); }
+int64 main() { return 0; }
+== concept_used
+template<typename T> concept K = requires(T a) { nope(a); };
+template<K T> void h(T a) { }
+int64 main() { return 0; }
+== unused_type_ctor
+template<typename T> void h() { nope(T()); }
+int64 main() { return 0; }
+== unused_type_ctor_two
+template<typename T> void h() { nope(T{}); nope(T(1), 2); }
+int64 main() { return 0; }
+== unused_local_type
+template<typename T> void h() { T y; nope(y); }
+int64 main() { return 0; }
+== unused_vector_type
+template<typename T> void h() { std::vector<T> y; nope(y); }
+int64 main() { return 0; }
+== unused_vector_size
+template<typename T> void h() { std::vector<T> y; nope(y.size()); }
+int64 main() { return 0; }
+== unused_comma
+template<typename T> void h(T x) { nope(1, "a", x); }
+int64 main() { return 0; }
+== unused_nested_call
+int32 one(int32 a) { return a; }
+template<typename T> void h(T x) { nope(one(x)); }
+int64 main() { return 0; }
+== unused_lambda_arg
+template<typename T> void h(T x) { nope([](int32 a) { return a; }); }
+int64 main() { return 0; }
+== unused_lambda_dep
+template<typename T> void h(T x) { nope([x](int32 a) { return a; }); }
+int64 main() { return 0; }
+== unused_range_var
+template<typename T> void h(T x) { for (auto e : x) { nope(e); } }
+int64 main() { return 0; }
+== unused_binding
+template<typename T> void h(T x) { auto [a, b] = x; nope(a); }
+int64 main() { return 0; }
+== unused_pack
+template<typename... T> void h(T... x) { nope(x...); (nope(x), ...); }
+int64 main() { return 0; }
+== class_dependent_uncalled
+template<typename T> struct W { T v; void m() { nope(v); } };
+void g() { W<int32> w; }
+int64 main() { return 0; }
+== dead_arm_dependent
+template<typename T> void h(T x) { if constexpr (sizeof(T) == 1) { nope(x); } }
+void g() { h(1); }
+int64 main() { return 0; }
+== view_null
+void g() { std::string_view v; v = nullptr; }
+int64 main() { return 0; }
+== string_init_null
+void g() { std::string s = nullptr; }
+int64 main() { return 0; }
+== dot_pointer_call
+struct S { int32 f; };
+S* make() { return nullptr; }
+void g() { int32 z = make().f; }
+int64 main() { return 0; }
+== dot_pointer_std
+struct S { int32 f; };
+void g(S* p) { int32 z = std::min(1, p.f); }
+int64 main() { return 0; }
+== block_function_two
+void g() { int32 h(int32 a); int32 h(float32 a); }
+int64 main() { return 0; }
+== host_types_of_colors
+#define S(f, ...) static_assert(std::is_same_v<decltype(&f), __VA_ARGS__>);
+S(checkbox_t::on_change, void(checkbox_t::*)(int64))
+S(checkbox_t::set, void(checkbox_t::*)(bool))
+S(checkbox_t::set_active, void(checkbox_t::*)(bool))
+S(checkbox_t::set_tooltip, void(checkbox_t::*)(const char*))
+S(chr, std::string(*)(int64))
+S(class_name, const std::string&(*)(const window_info_t&))
+S(clear_bit, int64(*)(int64, int64))
+S(clz, int64(*)(int64))
+S(clz_i32, int64(*)(int64))
+S(color::lerp, color(color::*)(color, float64))
+S(color::scale_rgb, color(color::*)(float64))
+S(color::with_alpha, color(color::*)(uint8))
+S(color_from_rgba32, color(*)(uint32))
+S(colorpicker_t::attach_to, void(colorpicker_t::*)(colorpicker_t))
+S(colorpicker_t::get, color(colorpicker_t::*)())
+S(colorpicker_t::on_change, void(colorpicker_t::*)(int64))
+int64 main() { return 0; }
+== host_types_of_pickers_and_frames
+#define S(f, ...) static_assert(std::is_same_v<decltype(&f), __VA_ARGS__>);
+S(disable_cursor, void(*)(bool))
+S(dropdown_t::get, int64(dropdown_t::*)())
+S(dropdown_t::on_change, void(dropdown_t::*)(int64))
+S(dropdown_t::set, void(dropdown_t::*)(int64))
+S(dropdown_t::set_active, void(dropdown_t::*)(bool))
+S(dropdown_t::set_tooltip, void(dropdown_t::*)(const char*))
+S(ease_in, float64(*)(float64))
+S(ease_in_out, float64(*)(float64))
+S(ease_out, float64(*)(float64))
+S(extract_bits, int64(*)(int64, int64, int64))
+S(file_picker_t::close, void(file_picker_t::*)())
+S(file_picker_t::open, void(file_picker_t::*)())
+S(float_to_str, std::string(*)(float64))
+S(fract, float64(*)(float64))
+S(frame_t::attach, void(frame_t::*)(frame_t))
+S(frame_t::get_pos, vec2(frame_t::*)())
+int64 main() { return 0; }
+== host_types_of_json
+#define S(f, ...) static_assert(std::is_same_v<decltype(&f), __VA_ARGS__>);
+S(iso_format_local, std::string(*)(int64))
+S(json_array, json_value(*)())
+S(json_object, json_value(*)())
+S(json_parse, json_value(*)(const std::string&))
+S(json_value::as_bool, bool(json_value::*)() const)
+S(json_value::as_int, int64(json_value::*)() const)
+S(json_value::as_num, float64(json_value::*)() const)
+S(json_value::as_str, std::string(json_value::*)() const)
+S(json_value::get_at, json_value(json_value::*)(int64) const)
+S(json_value::is_array, bool(json_value::*)() const)
+S(json_value::is_bool, bool(json_value::*)() const)
+S(json_value::is_null, bool(json_value::*)() const)
+S(json_value::is_num, bool(json_value::*)() const)
+S(json_value::is_obj, bool(json_value::*)() const)
+S(json_value::is_str, bool(json_value::*)() const)
+S(json_value::is_valid, bool(json_value::*)() const)
+int64 main() { return 0; }
+== host_types_of_matrices
+#define S(f, ...) static_assert(std::is_same_v<decltype(&f), __VA_ARGS__>);
+S(mat4::set, void(mat4::*)(int64, int64, float64))
+S(mat4::sub, mat4(mat4::*)(mat4) const)
+S(mat4::transform_point, vec3(mat4::*)(vec3) const)
+S(mat4::transform_vec3, vec3(mat4::*)(vec3) const)
+S(mat4::transform_vec4, vec4(mat4::*)(vec4) const)
+S(mat4::transpose, mat4(mat4::*)() const)
+S(mat4_from_quat, mat4(*)(quat))
+S(mat4_identity, mat4(*)())
+S(mat4_look_at, mat4(*)(vec3, vec3, vec3))
+S(mat4_orthographic, mat4(*)(float64, float64, float64, float64, float64, float64))
+S(mat4_perspective, mat4(*)(float64, float64, float64, float64))
+S(mat4_rotation_axis, mat4(*)(vec3, float64))
+S(mat4_rotation_x, mat4(*)(float64))
+S(mat4_rotation_y, mat4(*)(float64))
+S(mat4_rotation_z, mat4(*)(float64))
+S(mat4_scale, mat4(*)(vec3))
+int64 main() { return 0; }
+== host_types_of_quaternions
+#define S(f, ...) static_assert(std::is_same_v<decltype(&f), __VA_ARGS__>);
+S(progress_bar_t::set_tooltip, void(progress_bar_t::*)(const char*))
+S(prot_or, uc_prot(*)(uc_prot, uc_prot))
+S(push_bytes, void(*)(zydis_builder_t&, const std::vector<uint8>&))
+S(quat::add, quat(quat::*)(quat) const)
+S(quat::conjugate, quat(quat::*)() const)
+S(quat::dot, float64(quat::*)(quat) const)
+S(quat::inverse, quat(quat::*)() const)
+S(quat::length, float64(quat::*)() const)
+S(quat::length_sq, float64(quat::*)() const)
+S(quat::mul, quat(quat::*)(quat) const)
+S(quat::neg, quat(quat::*)() const)
+S(quat::normalize, quat(quat::*)() const)
+S(quat::rotate, vec3(quat::*)(vec3) const)
+S(quat::scale, quat(quat::*)(float64) const)
+S(quat::slerp, quat(quat::*)(quat, float64) const)
+S(quat::sub, quat(quat::*)(quat) const)
+int64 main() { return 0; }
+== host_types_of_sidebars
+#define S(f, ...) static_assert(std::is_same_v<decltype(&f), __VA_ARGS__>);
+S(sidebar_section_t::create_keybind, keybind_t(sidebar_section_t::*)(const char*))
+S(sidebar_section_t::create_label, label_t(sidebar_section_t::*)(const char*, ui_align))
+S(sidebar_section_t::create_progress_bar, progress_bar_t(sidebar_section_t::*)(const char*, float64, float64, float64, bool))
+S(sidebar_section_t::create_range_slider, range_slider_t(sidebar_section_t::*)(const char*, float64, float64, float64, float64, float64))
+S(sidebar_section_t::create_separator, void(sidebar_section_t::*)())
+S(sidebar_section_t::create_slider, slider_t(sidebar_section_t::*)(const char*, float64, float64, float64, float64))
+S(sidebar_section_t::create_slider_icon, slider_icon_t(sidebar_section_t::*)(const char*, float64, float64, float64, float64))
+S(sidebar_section_t::create_spinner, spinner_t(sidebar_section_t::*)(const char*))
+int64 main() { return 0; }
+== host_types_of_vector_sums
+#define S(f, ...) static_assert(std::is_same_v<decltype(&f), __VA_ARGS__>);
+S(sidebar_section_t::create_text_editor, text_editor_t(sidebar_section_t::*)(const char*, const char*, int64, const char*))
+S(sidebar_section_t::create_text_input, text_input_t(sidebar_section_t::*)(const char*, const char*, int64))
+S(sidebar_section_t::create_value_input, value_input_t(sidebar_section_t::*)(const char*, float64, float64, float64, float64))
+S(sidebar_section_t::set_active, void(sidebar_section_t::*)(bool))
+S(sign, float64(*)(float64))
+S(simd_abs_f32, int64(*)(const std::vector<float32>&, std::vector<float32>&))
+S(simd_abs_f64, int64(*)(const std::vector<float64>&, std::vector<float64>&))
+S(simd_add_f32, int64(*)(const std::vector<float32>&, const std::vector<float32>&, std::vector<float32>&))
+S(simd_add_f64, int64(*)(const std::vector<float64>&, const std::vector<float64>&, std::vector<float64>&))
+int64 main() { return 0; }
+== host_types_of_vector_reductions
+#define S(f, ...) static_assert(std::is_same_v<decltype(&f), __VA_ARGS__>);
+S(simd_div_f32, int64(*)(const std::vector<float32>&, const std::vector<float32>&, std::vector<float32>&))
+S(simd_div_f64, int64(*)(const std::vector<float64>&, const std::vector<float64>&, std::vector<float64>&))
+S(simd_dot_f32, float64(*)(const std::vector<float32>&, const std::vector<float32>&))
+S(simd_dot_f64, float64(*)(const std::vector<float64>&, const std::vector<float64>&))
+S(simd_fma_f64, int64(*)(const std::vector<float64>&, const std::vector<float64>&, const std::vector<float64>&, std::vector<float64>&))
+S(simd_max_f32, int64(*)(const std::vector<float32>&, const std::vector<float32>&, std::vector<float32>&))
+S(simd_max_f64, int64(*)(const std::vector<float64>&, const std::vector<float64>&, std::vector<float64>&))
+S(simd_max_reduce_f64, float64(*)(const std::vector<float64>&))
+S(simd_memcpy, int64(*)(const std::vector<int64>&, std::vector<int64>&))
+int64 main() { return 0; }
+== host_types_of_vector_products
+#define S(f, ...) static_assert(std::is_same_v<decltype(&f), __VA_ARGS__>);
+S(simd_memset, int64(*)(std::vector<int64>&, int64))
+S(simd_min_f32, int64(*)(const std::vector<float32>&, const std::vector<float32>&, std::vector<float32>&))
+S(simd_min_f64, int64(*)(const std::vector<float64>&, const std::vector<float64>&, std::vector<float64>&))
+S(simd_min_reduce_f64, float64(*)(const std::vector<float64>&))
+S(simd_movemask_i8, int64(*)(const std::vector<int8>&))
+S(simd_mul_f32, int64(*)(const std::vector<float32>&, const std::vector<float32>&, std::vector<float32>&))
+S(simd_mul_f64, int64(*)(const std::vector<float64>&, const std::vector<float64>&, std::vector<float64>&))
+S(simd_mul_i16, int64(*)(const std::vector<int16>&, const std::vector<int16>&, std::vector<int16>&))
+S(simd_mul_i32, int64(*)(const std::vector<int32>&, const std::vector<int32>&, std::vector<int32>&))
+int64 main() { return 0; }
+== host_types_of_encoder_requests
+#define S(f, ...) static_assert(std::is_same_v<decltype(&f), __VA_ARGS__>);
+S(zydis_builder_t::set_machine_mode, void(zydis_builder_t::*)(zydis_machine_mode))
+S(zydis_decoded_to_request, zydis_req_t(*)(const std::vector<uint8>&, int64))
+S(zydis_disasm, std::vector<std::string>(*)(const std::vector<uint8>&, int64))
+S(zydis_encode, std::vector<uint8>(*)(zydis_req_t&))
+S(zydis_encode_absolute, std::vector<uint8>(*)(zydis_req_t&, int64))
+S(zydis_mnemonic_to_string, std::string(*)(int64))
+S(zydis_nop_fill, std::vector<uint8>(*)(int64))
+S(zydis_register_to_string, std::string(*)(int64))
+S(zydis_req_t::get_machine_mode, zydis_machine_mode(zydis_req_t::*)())
+S(zydis_req_t::get_mnemonic, int64(zydis_req_t::*)())
+S(zydis_req_t::get_operand_count, int64(zydis_req_t::*)())
+S(zydis_req_t::set_branch_type, void(zydis_req_t::*)(zydis_branch_type))
+S(zydis_req_t::set_branch_width, void(zydis_req_t::*)(zydis_branch_width))
+int64 main() { return 0; }
+== language_forms
+delegate int64 F(int64);
+(int64, int64) two() { return (1, 2); }
+void o(out int64 x) { x = 1; }
+void q() { auto (a, b) = two(); int64 c; o(c); F f = (int64 x) => x; defer { c = 0; } int64 m = match (c) { 1 => 2, _ => 0 }; }
+int64 main() { return 0; }
+== results_of_128_bit_intrinsics
+#define T(e, ...) static_assert(std::is_same_v<decltype(e), __VA_ARGS__>);
+int64 i;
+float64 f;
+const float64* fp;
+float64* fq;
+T(__m128i_and(__m128i(), __m128i()), __m128i)
+T(__m128i_or(__m128i(), __m128i()), __m128i)
+T(__m128i_xor(__m128i(), __m128i()), __m128i)
+T(__m128i_add_epi8(__m128i(), __m128i()), __m128i)
+T(__m128i_add_epi16(__m128i(), __m128i()), __m128i)
+T(__m128i_add_epi32(__m128i(), __m128i()), __m128i)
+T(__m128i_add_epi64(__m128i(), __m128i()), __m128i)
+T(__m128i_sub_epi8(__m128i(), __m128i()), __m128i)
+T(__m128i_sub_epi16(__m128i(), __m128i()), __m128i)
+T(__m128i_sub_epi32(__m128i(), __m128i()), __m128i)
+T(__m128i_sub_epi64(__m128i(), __m128i()), __m128i)
+T(__m128i_mul_epi16(__m128i(), __m128i()), __m128i)
+T(__m128i_mullo_epi32(__m128i(), __m128i()), __m128i)
+T(__m128i_cmp_eq_epi8(__m128i(), __m128i()), __m128i)
+T(__m128i_shuffle_epi8(__m128i(), __m128i()), __m128i)
+T(__m128i_movemask_epi8(__m128i()), int64)
+T(__m128i_lane0(__m128i()), int64)
+int64 main() { return 0; }
+== results_of_wide_intrinsics_and_host_calls
+#define T(e, ...) static_assert(std::is_same_v<decltype(e), __VA_ARGS__>);
+int64 i;
+float64 f;
+const float64* fp;
+float64* fq;
+T(__m512i_mullo_epi32(__m512i(), __m512i()), __m512i)
+T(heap_count(), int64)
+T(set_budget(i), int64)
+T(assert(i, "a"), int64)
+T(time_ms(), int64)
+int64 main() { return 0; }
+== matrix_times_scalar
+void q(int64 n, uint64 u, int8 b) { auto r = mat4() * 2.0; }
+int64 main() { return 0; }
+== matrix_times_vector
+void q(int64 n, uint64 u, int8 b) { auto r = mat4() * vec4(); }
+int64 main() { return 0; }
+== handle_from_a_number
+void q(int64 n, uint64 u, int8 b) { auto r = button_t(1); }
+int64 main() { return 0; }
+== statements_of_vector_intrinsics
+int64 i;
+float64 f;
+const float64* fp;
+float64* fq;
+void q() {
+__asm_pause();
+__asm_mfence();
+__asm_nop();
+__simd_v3_add(i, i, i);
+__simd_v3_sub(i, i, i);
+__simd_v3_mul(i, i, i);
+__simd_v3_scale(i, i, f);
+__simd_v3_neg(i, i);
+__simd_v3_cross(i, i, i);
+__simd_v4_add(i, i, i);
+__simd_v4_sub(i, i, i);
+__simd_v4_mul(i, i, i);
+}
+int64 main() { return 0; }
+== store_intrinsics
+int64 i;
+float64 f;
+const float64* fp;
+float64* fq;
+void q() {
+__simd_v4_scale(i, i, f);
+__simd_v4_neg(i, i);
+__m128d_store(fq, __m128d());
+__m128d_store(i, __m128d());
+__m128_store(i, __m128());
+__m128i_store(i, __m128i());
+__m256_store(i, __m256());
+__m256d_store(i, __m256d());
+__m256i_store(i, __m256i());
+__m512_store(i, __m512());
+__m512d_store(i, __m512d());
+__m512i_store(i, __m512i());
+}
+int64 main() { return 0; }
+== unknown_function_in_an_uncalled_generic_lambda
+void g() { auto h = [](auto x) { nope(1); }; }
+
+void main() {}
+== unknown_function_in_an_unused_template
+template<typename T> void h(T x) { nope(x); }
+
+void main() {}
+== same_enumerator_in_two_enums
+enum class e_t { ONE };
+enum class k_t { ONE };
+
+void main() {}
+== unknown_function_in_a_dead_arm
+int32 f(int32 a, int32 b) { return a + b; }
+void g() { if constexpr (false) { fs(1, 2); } }
+
+void main() {}
+== unknown_function_behind_a_false_constant
+int32 f(int32 a, int32 b) { return a + b; }
+constexpr bool K = false;
+void g() { if constexpr (K) { fs(1, 2); } }
+
+void main() {}
+== wrong_count_in_an_unused_template
+struct S { int32 f; };
+enum E { e_a, e_b };
+enum class K { a, b };
+int32 one(int32 a) { return a; }
+template<typename T> void t(T x) { one(1, 2); }
+int64 main() { return 0; }
+== arrow_on_an_object_in_a_call
+struct S { int32 f; };
+enum E { e_a, e_b };
+enum class K { a, b };
+S make() { return S{1}; }
+struct W { S item; S* operator->() { return &item; } };
+void q0() { S x; int32 z = std::min(1, x->f); }
+int64 main() { return 0; }
+== arrow_on_an_object_in_format
+struct S { int32 f; };
+enum E { e_a, e_b };
+enum class K { a, b };
+S make() { return S{1}; }
+struct W { S item; S* operator->() { return &item; } };
+void q0() { S x; println(std::format("{}", x->f)); }
+int64 main() { return 0; }
+== arrow_on_an_element
+struct S { int32 f; };
+enum E { e_a, e_b };
+enum class K { a, b };
+S make() { return S{1}; }
+struct W { S item; S* operator->() { return &item; } };
+void q0() { std::vector<S> x; int32 z = x[0]->f; }
+int64 main() { return 0; }
+== arrow_on_a_result
+struct S { int32 f; };
+enum E { e_a, e_b };
+enum class K { a, b };
+S make() { return S{1}; }
+struct W { S item; S* operator->() { return &item; } };
+void q0() { int32 z = make()->f; }
+int64 main() { return 0; }
+== overloads_by_rank
+struct S { int32 f; }; struct T1 { int32 a; }; struct T2 { int32 a; };
+T1 b(int64 x) { return T1{1}; } T2 b(float64 x) { return T2{1}; }
+T1 g(int32& x) { return T1{1}; } T2 g(const int32& x) { return T2{1}; }
+template<typename T> T1 h(T x) { return T1{1}; } T2 h(int64 x) { return T2{1}; }
+struct B { }; struct D : B { }; T1 k(B& x) { return T1{1}; } T2 k(D& x) { return T2{1}; }
+struct F { int32 x; F(int32 a) { x = a; } }; struct G { int32 x; G(int32 a) { x = a; } }; void m(F f) { } void m(G g) { }
+T1 n(const char* x) { return T1{1}; } T2 n(bool x) { return T2{1}; } T1 p(int32 a, int32 b = 1) { return T1{1}; } T2 p(int32 a) { return T2{1}; }
+void q0() { float32 x = 1.0f; T2 z = b(x); }
+void q1() { int32 x = 1; const int32 k = 1; T1 z = g(x); T2 y = g(k); T2 w = g(1); }
+void q2() { T1 z = h(1); T2 y = h(1LL); T1 x = h(1.5); }
+void q3() { D d; B b0; T2 z = k(d); T1 y = k(b0); }
+void q4() { T1 z = n("a"); T2 y = n(1); T1 x = p(1, 2); }
+int64 main() { return 0; }
+== string_assigned_from_nullptr
+class A { int32 a; void pm() { } public: int32 b; protected: int32 c; };
+struct S { int32 f; int32 s; };
+struct I { int32 f; };
+void q0() { std::string s; s = nullptr; }
+int64 main() { return 0; }
+== unknown_function_behind_a_false_constant_over_lines
+int32 f(int32 a) {
+    return a;
+}
+
+constexpr bool K = false;
+void g() {
+    if constexpr (K) {
+        fs(1, 2);
+    }
+}
+
+void main() {}
+== wrong_count_in_a_template_a_generic_lambda_calls
+int32 f(int32 a) { return a; }
+template<typename T>
+int32 h(T v) {
+    f(1, 2);
+    
+}
+void g(){
+    auto l = [](auto x) { return h(x); };
+}
+
+void main() {}
+== prototype_beside_a_function_of_the_argument_namespace
+uint32 ticks();
+namespace N { struct S { }; uint32 ticks(S s){ return 1; } }
+void f(){ N::S s; ticks(s); }
+
+void main() {}
+== prototype_and_argument_namespace_behind_a_line_marker
+#line 1 "test_prototype_without_definition__29.em"
+uint32 ticks();
+namespace N { struct S { }; uint32 ticks(S s){ return 1; } }
+void f(){ N::S s; ticks(s); }
+
+void main() {}
+== fragment_without_main
+void f(std::string a) {
+    log(1, a, "b", 2);
+}
+== method_of_another_type
+int32 f(int32 a) { return a; }
+template<typename T> struct W { T v; void clear() { f(1, 2); } };
+W<int32> w;
+void g() { std::vector<int32> v; v.clear(); }
+int64 main() { return 0; }
+== null_and_pointer
+auto f(bool b, int64* p) { if (b) { return nullptr; } return p; }
+int64 main() { return 0; }
+== template_forward
+template<class T> struct S;
+template<class T> struct S { };
+void g() { S<int64> s; }
+int64 main() { return 0; }
+== void_parameter
+int64 f(void) { return 1; }
+int64 g() { return f(); }
+int64 main() { return 0; }
+== void_parameter_in_condition
+int64 f(void) { return 1; }
+void g() { if (f() == 1) { } }
+int64 main() { return 0; }
+== aligned_type
+struct alignas(16) A16 { float64 x; };
+A16 a[3];
+void g() { A16* p = new A16(); }
+int64 main() { return 0; }
+== nested_function_type
+int64 half(int32 v) { return v / 2; }
+template<typename T> struct Sig { using type = T(int32); };
+void g() { Sig<int64>::type* p = half; Sig<int64>::type& r = half; int64 n = p(8) + r(4); }
+int64 main() { return 0; }
+== operator_parameter
+delegate int64 Op(int64 v);
+struct A { int64 n; A& operator+=(const Op& o) { n = o(n); return *this; } };
+int64 main() { return 0; }
+== returned_member_pointer
+struct S { int64 x; int64 add(int64 b) const { return x + b; } };
+int64 (S::*pick(bool plus))(int64) const { return &S::add; }
+void g() { S w{6}; int64 n = (w.*pick(false))(4); }
+int64 main() { return 0; }
+== returned_array_reference
+int64 table[3] = {4, 5, 6};
+int64 (&row())[3] { return table; }
+void g() { row()[1] = 2; }
+int64 main() { return 0; }
+== interface_with_base
+interface Named { int64 id(); };
+interface Sized : Named { int64 size(); };
+struct W : Sized { int64 id() override { return 1; } int64 size() override { return 20; } };
+int64 main() { return 0; }
+== qualified_methods
+struct S { int64 v; int64 a() volatile { return v; } int64 b() & { return 1; } int64 b() && { return 2; } };
+int64 main() { return 0; }
+== constrained_method
+template<typename T> struct S { int64 kind() requires std::is_reference_v<T> { return 1; } };
+int64 main() { return 0; }
+== constrained_function
+template<bool B> int64 on() requires B { return 1; }
+int64 main() { return 0; }
+== requires_with_new
+template<class T> concept Makeable = requires { new T(); };
+int64 main() { return 0; }
+== consteval_branch
+constexpr int64 f() { if consteval { return 1; } else { return 2; } }
+int64 main() { return 0; }
+== using_assignment
+struct B { int64 v = 0; };
+struct D : B { int64 w = 0; using B::operator=; };
+int64 main() { return 0; }
+== function_types_in_one_line
+int64 inc(int64 v) { return v + 1; }
+void g() { int64 (&r)(int64) = inc; bool b = std::is_same_v<decltype(r), int64 (&)(int64)> && std::is_same_v<decltype(r), int64 (&)(int64)>; }
+int64 main() { return 0; }
+== delegate_constructor
+delegate int64 Op(int64 value);
+void g() { Op r = Op(); Op* heap = new Op(); delete heap; }
+int64 main() { return 0; }
+== default_of_block_prototype
+int64 g = 3;
+int64 k(int64 v) { return v; }
+int64 h() { int64 k(int64 v = g); return k() * 10; }
+int64 main() { return 0; }
+== default_argument_second_given
+void h(int32 a, int32 b = nope()) { }
+void g() { h(1, 2); }
+void main() {}
+== default_argument_first_given
+void h(int32 a = nope(), int32 b = 2) { }
+void g() { h(1); }
+void main() {}
+== default_argument_constructor_given
+struct S { S(int32 a = nope()) { } };
+void g() { S s(1); }
+void main() {}
+== default_argument_constructor_unused
+struct S { S(int32 a = nope()) { } };
+void main() {}
+== default_argument_in_template
+void h(int32 a = nope()) { }
+template<typename T> void k(T x) { h(); }
+void main() {}
+== default_argument_in_auto
+void h(int32 a = nope()) { }
+void k(auto x) { h(); }
+void main() {}
+== default_argument_in_generic
+void h(int32 a = nope()) { }
+void g() { auto k = [](auto x) { h(); }; }
+void main() {}
+== default_argument_in_dead
+void h(int32 a = nope()) { }
+void g() { if constexpr (false) { h(); } }
+void main() {}
+== default_argument_in_sizeof
+int32 h(int32 a = nope()) { return 1; }
+void g() { int64 n = sizeof(h()); }
+void main() {}
+== default_argument_in_decltype
+int32 h(int32 a = nope()) { return 1; }
+void g() { decltype(h()) n = 1; }
+void main() {}
+== default_argument_in_default
+int32 h(int32 a = nope()) { return 1; }
+void k(int32 b = h()) { }
+void main() {}
+== default_argument_pointer
+void h(int32 a = nope()) { }
+void g() { auto p = h; p(1); }
+void main() {}
+== default_argument_overloads_other
+void h(int32 a, int32 b = nope()) { }
+void h(std::string a) { }
+void g() { h("a"); }
+void main() {}
+== default_argument_template_given
+template<typename T> void h(T a, int32 b = nope()) { }
+void g() { h(1, 2); }
+void main() {}
+== default_argument_later
+int32 h(int32 a = later()) { return 1; }
+void g() { h(); }
+int32 later() { return 1; }
+void main() {}
+== default_argument_later_value
+int32 h(int32 a = LATER) { return 1; }
+void g() { h(); }
+const int32 LATER = 1;
+void main() {}
+== default_argument_lambda_uncalled
+void g() { auto k = [](int32 a = nope()) { }; }
+void main() {}
+== default_argument_lambda_given
+void g() { auto k = [](int32 a = nope()) { }; k(1); }
+void main() {}
+== default_argument_space_unused
+void h(int64 a = foo::x) { }
+void main() {}
+== default_argument_std_unused
+void h(int64 a = std::nope(1)) { }
+void main() {}
+== default_argument_control
+int32 nine() { return 9; }
+void h(int32 a = nine()) { }
+void g() { h(); }
+void main() {}
+== dependent_compare
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { nope(x == 1); }
+void main() {}
+== dependent_cast_dependent
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { nope(static_cast<T>(1)); }
+void main() {}
+== dependent_c_cast_dependent
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { nope((T)1); }
+void main() {}
+== dependent_sizeof_plus
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { nope(sizeof(x) + x); }
+void main() {}
+== dependent_auto_dependent_size
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { auto y = x.size(); nope(y); }
+void main() {}
+== dependent_auto_dependent_chain
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { auto y = x; auto z = y; nope(z); }
+void main() {}
+== dependent_alias_dependent
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { using U = T; U u; nope(u); }
+void main() {}
+== dependent_alias
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { using U = int32; U u; nope(u); }
+void main() {}
+== dependent_alias_temp
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { using U = T; nope(U()); }
+void main() {}
+== dependent_range
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { std::vector<int32> v; for (auto e : v) nope(e); }
+void main() {}
+== dependent_binding
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { S s; auto [a] = s; nope(a); }
+void main() {}
+== dependent_in_lambda_dependent
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { auto k = [&](int32 a) { nope(x); }; }
+void main() {}
+== dependent_pointer_dependent
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { T* p = nullptr; nope(p); }
+void main() {}
+== dependent_pointer_dependent_deref
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { T* p = nullptr; nope(*p); }
+void main() {}
+== dependent_nested_dependent
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { nope(one(one(x))); }
+void main() {}
+== dependent_member_call_dependent
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { S s; nope(s.v, x); }
+void main() {}
+== dependent_local_struct
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { struct L { int32 q; }; L l; nope(l); }
+void main() {}
+== dependent_local_struct_dependent
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { struct L { T q; }; L l; nope(l); }
+void main() {}
+== dependent_local_struct_dependent_field
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { struct L { T q; int32 r; }; L l; nope(l.r); }
+void main() {}
+== class_template_method_dependent
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+struct B { int32 b; };
+template<typename T> struct W : B { T v; int32 n; S s; static int32 k; int32 f() { return 1; } T dep() { return v; } void m() { nope(v); } };
+void main() {}
+== class_template_method_call
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+struct B { int32 b; };
+template<typename T> struct W : B { T v; int32 n; S s; static int32 k; int32 f() { return 1; } T dep() { return v; } void m() { nope(f()); } };
+void main() {}
+== class_template_method_call_dependent
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+struct B { int32 b; };
+template<typename T> struct W : B { T v; int32 n; S s; static int32 k; int32 f() { return 1; } T dep() { return v; } void m() { nope(dep()); } };
+void main() {}
+== class_template_method_self
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+struct B { int32 b; };
+template<typename T> struct W : B { T v; int32 n; S s; static int32 k; int32 f() { return 1; } T dep() { return v; } void m() { nope(W()); } };
+void main() {}
+== class_template_method_self_local
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+struct B { int32 b; };
+template<typename T> struct W : B { T v; int32 n; S s; static int32 k; int32 f() { return 1; } T dep() { return v; } void m() { W w; nope(w); } };
+void main() {}
+== class_template_method_deref
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+struct B { int32 b; };
+template<typename T> struct W : B { T v; int32 n; S s; static int32 k; int32 f() { return 1; } T dep() { return v; } void m() { nope(*this); } };
+void main() {}
+== auto_parameter_other_dependent
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+void h(auto x, S y) { nope(y, x); }
+void main() {}
+== template_type_vector
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { std::vector<nope_t> y; }
+void main() {}
+== template_type_return
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> nope_t h(T x) { }
+void main() {}
+== template_type_temp_dependent
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { nope_t(x); }
+void main() {}
+== template_type_dependent_name
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { typename T::nope_t y; }
+void main() {}
+== template_type_class_base
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> struct W : nope_t { };
+void main() {}
+== template_type_class_method
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> struct W { nope_t m(); };
+void main() {}
+== template_type_static_dependent
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { T::nope(1); }
+void main() {}
+== template_control
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { S s; one(s.v); one(g_n); }
+void main() {}
+== type_using_template
+template<typename T> using a_t = nope_t;
+void main() {}
+== type_lambda_result
+void g() { auto k = [](int32 a) -> nope_t { return a; }; }
+void main() {}
+== type_lambda_result_called
+void g() { auto k = [](int32 a) -> nope_t { return a; }; k(1); }
+void main() {}
+== type_lambda_parameter_called
+void g() { auto k = [](nope_t a) { }; k(1); }
+void main() {}
+== type_friend
+struct S { friend nope_t; };
+void main() {}
+== type_friend_struct
+struct S { friend struct nope_t; };
+void main() {}
+== type_elaborated
+void g() { struct nope_t* p = nullptr; }
+void main() {}
+== type_elaborated_field
+struct S { struct nope_t* p; };
+void main() {}
+== type_value_parameter
+template<nope_t N> void f() { }
+void main() {}
+== type_concept_parameter
+template<nope_c T> void f(T a) { }
+void main() {}
+== type_instance
+template<typename T> void f(T a) { }
+template void f<nope_t>(nope_t a);
+void main() {}
+== type_tuple_return
+(nope_t, int32) f() { return (1, 2); }
+void main() {}
+== type_dead_vector
+void g() { if constexpr (false) { std::vector<nope_t> v; } }
+void main() {}
+== type_other_space_used
+namespace n { struct a_t { int32 v; }; }
+using namespace n;
+void g() { a_t x; }
+void main() {}
+== type_nested_derived
+struct S { struct in_t { int32 v; }; };
+struct D : S { in_t x; };
+void main() {}
+== type_word_long_name
+int32 long = 1;
+void main() {}
+== type_word_short_use
+void g() { int32 short = 1; int32 b = short + 1; }
+void main() {}
+== type_control
+struct S { int32 v; };
+S f(S a, const S& b) { S x = a; S* p = &x; for (const S& e : std::vector<S>()) { } return S{1}; }
+void main() {}
+== scope_class_enumerator
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { auto a = S::A; }
+void main() {}
+== scope_later
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { p::later(); }
+namespace p { void later() { } }
+void main() {}
+== scope_later_member
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { n::later(); }
+namespace n { void later() { } }
+void main() {}
+== scope_alias_known
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+namespace q = n;
+void g() { auto a = q::k; }
+void main() {}
+== scope_dead_own
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { if constexpr (false) { n::nope_t y; } }
+void main() {}
+== scope_dead_value
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { if constexpr (false) { auto a = e_t::nope; } }
+void main() {}
+== scope_dead_member
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { if constexpr (false) { auto a = S::nope; } }
+void main() {}
+== scope_unused_value
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+template<typename T> void h(T x) { auto a = e_t::nope; }
+void main() {}
+== scope_unused_member
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+template<typename T> void h(T x) { auto a = S::nope; }
+void main() {}
+== scope_generic
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { auto h = [](auto x) { foo::x(1); n::nope(1); std::nope(1); vk::nope; }; }
+void main() {}
+== scope_using_vk_known
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+using namespace vk;
+void g() { auto a = space; }
+void main() {}
+== scope_own_enumerator
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+namespace p { enum u_t { U_A, U_B }; }
+void g() { auto a = p::U_B; }
+void main() {}
+== scope_own_function
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+namespace p { void f() { } }
+void g() { p::f(); }
+void main() {}
+== scope_std_listed
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { std::string s; std::vector<std::string> v; v.push_back(s); }
+void main() {}
+== scope_default_unused
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void h(int32 a = n::nope) { }
+void main() {}
+== scope_new
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { auto a = new foo::x(); }
+void main() {}
+== scope_using_type
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+using a_t = foo::x;
+void main() {}
+== scope_control
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { auto a = n::k + n::m::q; n::a_t x; S::f(); auto b = e_t::ONE; auto c = S::E::A; }
+void main() {}
+== value_index
+void g() { std::vector<int32> v; v[nope] = 1; }
+void main() {}
+== value_noexcept
+void g() { bool a = noexcept(nope); }
+void main() {}
+== value_template_default
+template<int32 N = nope> void f() { }
+void main() {}
+== value_later_global
+void g() { auto a = g_later; }
+int32 g_later = 1;
+void main() {}
+== value_dead_noexcept
+void g() { if constexpr (false) { bool a = noexcept(nope); } }
+void main() {}
+== value_dead_decltype
+void g() { if constexpr (false) { decltype(nope) a = 1; } }
+void main() {}
+== value_extern_value
+extern int32 ext;
+void g() { auto a = ext; }
+void main() {}
+== value_struct_pointer
+struct P { int32 x; } *g_p;
+void g() { auto a = g_p; }
+void main() {}
+== value_struct_paren
+struct P { int32 x; } (*g_p);
+void g() { auto a = g_p; }
+void main() {}
+== value_using_enum
+enum class e_t { ONE, TWO };
+void g() { using e_t::ONE; auto a = ONE; }
+void main() {}
+== value_decltype_declares
+void g() { int64 k = 1; decltype(k)(w); w = 2; }
+void main() {}
+== value_using_std_listed
+void g() { using namespace std; auto a = to_string(1); }
+void main() {}
+== value_using_std_math
+void g() { using namespace std; auto a = sqrt(2.0); }
+void main() {}
+== value_using_std_hidden
+void g() { using namespace std; mutex m; }
+void main() {}
+== value_concept
+template<typename T> concept C = nope;
+void main() {}
+== value_control
+const int32 X = 1;
+struct S { int32 x = X; };
+void g() { S s; s.x = X; auto a = &s; a->x = 2; }
+void main() {}
+== assigned_index_vector
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; v[nope] = 1; }
+void main() {}
+== assigned_index_pointer
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; p[nope] = 1; }
+void main() {}
+== assigned_index_map
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; m[nope] = 1; }
+void main() {}
+== assigned_index_call
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; v[nope()] = 1; }
+void main() {}
+== assigned_index_upper
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; v[NOPE_X] = 1; }
+void main() {}
+== assigned_index_sum
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; v[nope + 1] = 1; }
+void main() {}
+== assigned_index_sum_second
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; v[1 + nope] = 1; }
+void main() {}
+== assigned_index_field
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; s.w[nope] = 1; }
+void main() {}
+== assigned_index_global
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; g_v[nope] = 1; }
+void main() {}
+== assigned_index_member
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; v[nope.x] = 1; }
+void main() {}
+== assigned_index_scope
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; v[foo::x] = 1; }
+void main() {}
+== assigned_index_own
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; v[S::nope] = 1; }
+void main() {}
+== assigned_index_local_other
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; v[other_local] = 1; }
+void main() {}
+== assigned_index_nested
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; v[a[nope]] = 1; }
+void main() {}
+== assigned_index_not_first
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; int32 x = 1; v[nope] = x; }
+void main() {}
+== assigned_index_in_block
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; { v[nope] = 1; } }
+void main() {}
+== assigned_index_in_if
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; if (true) v[nope] = 1; }
+void main() {}
+== assigned_index_in_loop
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; for (int32 i = 0; i < 2; i++) v[nope] = 1; }
+void main() {}
+== assigned_index_paren
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; (v[nope]) = 1; }
+void main() {}
+== assigned_index_return
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; return; v[nope] = 1; }
+void main() {}
+== assigned_index_control
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<int32> v; int32 a[2]; int32* p = a; std::map<int32, int32> m; S s; int32 i = 0; v[i] = 1; a[i] = 1; }
+void main() {}
+== assigned_index_parameter
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g(std::vector<int32>& q) { q[nope] = 1; }
+void main() {}
+== assigned_index_strings
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<std::string> v; v[nope] = "a"; }
+void main() {}
+== assigned_index_matrix
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<std::vector<int32>> v; v[nope][0] = 1; v[0][nope] = 1; }
+void main() {}
+== assigned_index_matrix_second
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::vector<std::vector<int32>> v; v[0][nope] = 1; }
+void main() {}
+== assigned_index_text
+struct S { int32 v; std::vector<int32> w; };
+std::vector<int32> g_v;
+void g() { std::string t; t[nope] = 'a'; }
+void main() {}
+== class_template_using
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { using a_t = nope_t; };
+void main() {}
+== class_template_parameter_proto
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { void m(nope_t a); };
+void main() {}
+== class_template_field_vector
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { std::vector<nope_t> p; };
+void main() {}
+== class_template_field_box
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { box_t<nope_t> p; };
+void main() {}
+== class_template_field_own
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { n::nope_t a; };
+void main() {}
+== class_template_base_root
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W : foo::x { };
+void main() {}
+== class_template_return_root
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { foo::x m(); };
+void main() {}
+== class_template_init_own
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { int32 a = n::nope; };
+void main() {}
+== class_template_init_enum
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { int32 m() { return e_t::nope; } };
+void main() {}
+== class_template_nested
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { struct in_t { nope_t p; }; };
+void main() {}
+== unused_template_box
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { box_t<nope_t> b; }
+void main() {}
+== unused_template_using
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { using a_t = nope_t; }
+void main() {}
+== unused_template_cast_own
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto y = static_cast<n::nope_t>(1); }
+void main() {}
+== unused_template_vector_root
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { std::vector<foo::x> y; }
+void main() {}
+== unused_template_type_own
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { n::nope_t y; }
+void main() {}
+== unused_template_type_std
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { std::nope_t y; }
+void main() {}
+== unused_template_type_std_real
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { std::mutex y; }
+void main() {}
+== unused_template_type_render
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { render::nope_t y; }
+void main() {}
+== unused_template_value_enum_host
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto y = thread_priority::nope; }
+void main() {}
+== unused_template_value_errc
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto y = std::errc::nope; }
+void main() {}
+== unused_template_type_file
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { std::filesystem::nope_t y; }
+void main() {}
+== unused_template_call_member
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { S::nope(1); }
+void main() {}
+== unused_template_call_enum
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { e_t::nope(1); }
+void main() {}
+== unused_template_new_own
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto y = new n::nope_t(); }
+void main() {}
+== unused_template_decltype
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { decltype(nope) y = 1; }
+void main() {}
+== unused_template_noexcept_call
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { bool y = noexcept(nope()); }
+void main() {}
+== unused_template_lambda_result
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto k = [](int32 a) -> nope_t { return a; }; }
+void main() {}
+== unused_template_capture
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto k = [nope]() { }; }
+void main() {}
+== unused_template_capture_init
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto k = [a = nope]() { }; }
+void main() {}
+== unused_template_goto
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { goto nope; }
+void main() {}
+== unused_template_array
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { int32 y[nope]; }
+void main() {}
+== unused_template_argument
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { std::array<int32, nope> y; }
+void main() {}
+== unused_template_method_unknown
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { S s; s.nope(); }
+void main() {}
+== dead_arm_box
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { box_t<nope_t> b; } }
+void main() {}
+== dead_arm_using
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { using a_t = nope_t; } }
+void main() {}
+== dead_arm_cast_own
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto y = static_cast<n::nope_t>(1); } }
+void main() {}
+== dead_arm_vector_root
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { std::vector<foo::x> y; } }
+void main() {}
+== dead_arm_type_own
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { n::nope_t y; } }
+void main() {}
+== dead_arm_type_std
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { std::nope_t y; } }
+void main() {}
+== dead_arm_type_std_real
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { std::mutex y; } }
+void main() {}
+== dead_arm_type_render
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { render::nope_t y; } }
+void main() {}
+== dead_arm_value_enum_host
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto y = thread_priority::nope; } }
+void main() {}
+== dead_arm_value_errc
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto y = std::errc::nope; } }
+void main() {}
+== dead_arm_type_file
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { std::filesystem::nope_t y; } }
+void main() {}
+== dead_arm_call_member
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { S::nope(1); } }
+void main() {}
+== dead_arm_call_enum
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { e_t::nope(1); } }
+void main() {}
+== dead_arm_new_own
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto y = new n::nope_t(); } }
+void main() {}
+== dead_arm_decltype
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { decltype(nope) y = 1; } }
+void main() {}
+== dead_arm_noexcept_call
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { bool y = noexcept(nope()); } }
+void main() {}
+== dead_arm_lambda_result
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto k = [](int32 a) -> nope_t { return a; }; } }
+void main() {}
+== dead_arm_capture
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto k = [nope]() { }; } }
+void main() {}
+== dead_arm_capture_init
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto k = [a = nope]() { }; } }
+void main() {}
+== dead_arm_array
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { int32 y[nope]; } }
+void main() {}
+== dead_arm_argument
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { std::array<int32, nope> y; } }
+void main() {}
+== unknown_scope_using_pointer
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+using a_t = foo::x*;
+void main() {}
+== unknown_scope_typedef
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+typedef foo::x a_t;
+void main() {}
+== unknown_scope_delegate
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+delegate void cb_t(foo::x a);
+void main() {}
+== unknown_scope_lambda_parameter
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { auto k = [](foo::x a) { }; }
+void main() {}
+== unknown_scope_lambda_result
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { auto k = [](int32 a) -> foo::x { return a; }; }
+void main() {}
+== unknown_scope_friend
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+struct W { friend foo::x; };
+void main() {}
+== unknown_scope_value_parameter
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<foo::x N> void f() { }
+void main() {}
+== unknown_scope_noexcept
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { bool a = noexcept(foo::x); }
+void main() {}
+== unknown_scope_noexcept_call
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { bool a = noexcept(foo::x()); }
+void main() {}
+== unknown_scope_index
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { foo::x[0] = 1; }
+void main() {}
+== unknown_scope_new_array
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { auto a = new foo::x[2]; }
+void main() {}
+== unknown_scope_new_plain
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { auto a = new foo::x; }
+void main() {}
+== unknown_scope_new_std_real
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { auto a = new std::mutex(); }
+void main() {}
+== unknown_scope_alias_enum
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+using F = e_t;
+void g() { auto a = F::ONE; }
+void main() {}
+== unknown_scope_specialised
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<> struct box_t<foo::x> { };
+void main() {}
+== default_type_brace
+void h(int64 a = nope_t{1}) { }
+void main() {}
+== default_type_sizeof_root
+void h(int64 a = sizeof(foo::x)) { }
+void main() {}
+== default_type_sizeof_template
+template<typename T> void h(T x, int64 a = sizeof(nope_t)) { }
+void main() {}
+== default_type_sizeof_class
+template<typename T> struct W { void h(int64 a = sizeof(nope_t)) { } };
+void main() {}
+== default_type_sizeof_lambda
+void g() { auto k = [](int64 a = sizeof(nope_t)) { }; }
+void main() {}
+== default_type_lambda_body
+void h(int64 a = [](int32 q) { return nope; }(1)) { }
+void main() {}
+== default_type_used_assert
+int32 h(int32 a = nope()) { return 1; }
+void g() { bool b = noexcept(h()); }
+void main() {}
+== default_type_constructor_vector
+struct W { W(int32 a = nope()) { } };
+void g() { std::vector<W> v; }
+void main() {}
+== default_type_constructor_two
+struct W { W() { } W(int32 a, int32 b = nope()) { } };
+void g() { W w; }
+void main() {}
+== default_type_control
+int32 nine() { return 9; }
+int32 h(int32 a = nine()) { return a; }
+void k(int32 b = h()) { }
+void g() { k(); }
+void main() {}
+== home_of_a_type_out_of_line
+namespace n { struct a_t { int32 v; }; void f(); }
+void n::f() { a_t x; }
+void main() {}
+== home_of_a_type_out_of_line_parameter
+namespace n { struct a_t { int32 v; }; void f(a_t x); }
+void n::f(a_t x) { }
+void main() {}
+== home_of_a_type_reopened
+namespace n { struct a_t { int32 v; }; }
+namespace n { void g() { a_t x; } }
+void main() {}
+== home_of_a_type_nested
+namespace n { struct a_t { int32 v; }; namespace m { void g() { a_t x; } } }
+void main() {}
+== home_of_a_type_used_name
+namespace n { struct a_t { int32 v; }; }
+using n::a_t;
+void g() { a_t x; }
+void main() {}
+== home_of_a_type_inline
+inline namespace n { struct a_t { int32 v; }; }
+void g() { a_t x; }
+void main() {}
+== home_of_a_type_anonymous
+namespace { struct a_t { int32 v; }; }
+void g() { a_t x; }
+void main() {}
+== home_of_a_type_method
+namespace n { struct a_t { int32 v; }; struct b_t { void f(); }; }
+void n::b_t::f() { a_t x; }
+void main() {}
+== home_of_a_type_space_alias
+namespace n { struct a_t { int32 v; }; }
+namespace q = n;
+using namespace q;
+void g() { a_t x; }
+void main() {}
+== home_of_a_type_block_inner
+void g() { struct L { int32 v; }; { L x; } }
+void main() {}
+== home_of_a_type_lambda
+void g() { struct L { int32 v; }; auto k = []() { L x; }; }
+void main() {}
+== home_of_a_type_template_method
+template<typename T> struct W { void m(); };
+template<typename T> void W<T>::m() { T x; }
+void main() {}
+== home_of_a_type_class_static
+struct S { struct in_t { int32 v; }; static in_t f(); };
+S::in_t S::f() { in_t x; return x; }
+void main() {}
+== control_pi
+void g() { auto a = std::numbers::pi; }
+void main() {}
+== control_errc
+void g() { auto a = std::errc::invalid_argument; }
+void main() {}
+== equality_unused
+struct S { int32 v; };
+template<typename T> struct W { T v; bool operator==(const W& o) const { S s; s.nope = 1; } };
+void g() { W<int32> w; w; }
+int64 main() { return 0; }
+== unknown_function_in_a_requires_clause
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+template<typename T> void h(T x) requires (nope(1)) { }
+int64 main() { return 0; }
+== noexcept_literal
+struct S { int32 f; int32 m(int32 a) { return a; } };
+int32 one(int32 a) { return a; }
+int32 two(int32 a, S s) { return a; }
+void nothing() { }
+void g() { int32 x = 1; bool n = noexcept(one("a")); }
+int64 main() { return 0; }
+== early_dependent_call
+template<typename T> void h(T x) { auto y = x; nope(y); }
+int32 nope(int32 a) { return a; }
+int64 main() { return 0; }
+== early_default
+template<typename T> void h(T x, int32 y = nope(1)) { }
+int32 nope(int32 a) { return a; }
+int64 main() { return 0; }
+== early_requires
+template<typename T> concept K = requires(T a) { nope(1); };
+int32 nope(int32 a) { return a; }
+int64 main() { return 0; }
+== early_template_base
+template<typename T> struct W : nope_t { };
+struct nope_t { int32 v; };
+int64 main() { return 0; }
+== early_friend
+struct S { friend nope_t; };
+struct nope_t { int32 v; };
+int64 main() { return 0; }
+== early_elaborated
+struct S { struct nope_t* p; };
+void g() { struct nope_t* p = nullptr; }
+struct nope_t { int32 v; };
+int64 main() { return 0; }
+== early_value_parameter
+template<nope_t N> void f() { }
+struct nope_t { int32 v; };
+int64 main() { return 0; }
+== copy_of_host_type
+void g() { color c(1, 2, 3, 4); auto a = color(c); }
+int64 main() { return 0; }
+== type_behind_const_in_lambda
+struct S { int32 v; };
+void g(const S& s) { auto k = []() { return S(); }; }
+int64 main() { return 0; }
+== assigned_index_arguments
+int32 one(int32 a) { return a; }
+void g() { std::vector<int32> v(3); v[one(1, 2)] = 1; }
+int64 main() { return 0; }
+== path_over_two_lines
+enum E { ONE_A };
+void g() { int32 a = E::
+ONE_A; }
+int64 main() { return 0; }
+== dependent_result_type
+namespace m { void f() { }
+template<typename T> auto h(T x) -> decltype(nope(x)) { return nope(x); } }
+int64 main() { return 0; }
+== local_class_names
+void g() { struct B {
+    int32 fld;
+};
+struct D : B {
+    int32 m() { return fld; }
+}; D d; d.m(); }
+int64 main() { return 0; }
+== delegate_in_a_namespace_line
+namespace n { delegate int64 Op(int64 value);
+int64 g() { bool c = true; Op o = c ? Op() : Op(); return 0; } }
+int64 main() { return 0; }
+== default_no_constructor_reads
+struct Z { int32 a = nope(); Z() : a(1) { } Z(int32 b) : Z() { } };
+int64 main() { return 0; }
+== typedef_over_two_lines
+void g() { typedef int64 L; typedef
+L L; L v = 5; }
+int64 main() { return 0; }
+== loop_body_on_its_own_line
+void g() { int64 z = 0; while (z < 3)
+int64 x = z++;
+int64 x = 1; }
+int64 main() { return 0; }
+== constraint_with_blanks
+template<typename T> concept C = true;
+template<typename T> requires C <T> int64 rank(T t) { return 1; }
+template<typename T> int64 rank() { return 0; }
+void g() { rank(1); }
+int64 main() { return 0; }
+== dependent_call_over_two_lines
+template<typename T> void h(T x) { nope
+(x); }
+int64 main() { return 0; }
+== destructor_with_blanks
+struct S { S(int64 x) { } ~ S ( ) { } };
+int64 main() { return 0; }
+== variable_template_later_function
+template <int64 N> constexpr int64 f
+();
+template <int64 N> constexpr int64 v = f<N>();
+template <int64 N> constexpr int64 f() { return N; }
+int64 main() { return 0; }
+== single_letter_alias
+using a_t = S;
+template<typename T> int32 h(T x) { S s; return 1; }
+int64 main() { return 0; }
+== catch_variable_assigned
+void g() { try { } catch (const std::string& e) { e = e; } }
+int64 main() { return 0; }
+== null_as_second_arm
+void g() { bool b = true; int32 z = b ? 0 : nullptr; }
+int64 main() { return 0; }
+== never_defined_in_unused_class
+int32 ticks();
+template<typename T> struct A { void f() { ticks(); } };
+int64 main() { return 0; }
+== catch_variable_in_defer
+void g() { try { } catch (const std::string& e) { defer { e = e; } } }
+int64 main() { return 0; }
+== constrained_template_nobody_calls
+template<typename T> requires (sizeof(T) > 64) void never(T q) { auto r = std::format(); }
+int64 main() { return 0; }
+== setter_value_in_a_namespace
+namespace n { struct S { bool m; property bool w { get { return m; } set { m = value; } } }; }
+int64 main() { return 0; }
+== setter_value_in_a_class_template
+template<typename T> struct S { T m; property T w { get { return m; } set { if (value != m) { m = value; } } } };
+void g() { S<int32> s; s.w = 1; }
+int64 main() { return 0; }
+== template_call_with_a_dependent_list
+template<typename T> void h() { nope<T>(); }
+int64 main() { return 0; }
+== std_as_a_value_in_an_unused_template
+template<typename T> void g(T x) { auto a = std.max; }
+int64 main() { return 0; }
+== braced_default_no_constructor_reads
+struct Z { int32 a{nope()}; Z() : a(1) { } };
+int64 main() { return 0; }
+== no_template_in_an_unread_default
+int64 main() {
+struct S { };
+auto l = [](int64 n = sizeof(S<int32>)) { };
+return 0;
+}
+== unread_default_of_a_call_operator
+struct S { int32 operator()(int32 a, int32 b = nope()) const { return a; } };
+int64 main() { return 0; }
+== arrow_lambda_in_a_lambda
+int64 main() { std::vector<int64> v = {2, 1}; auto go = [&]() { std::sort(v.begin(), v.end(), (int64 a, int64 b) => { return a < b; }); }; go(); return 0; }
+== constructor_with_a_condition
+struct S { explicit(true) S(int64 a) { } };
+struct U { template<typename A> explicit(sizeof(A) > 4) U(A a) { } };
+int64 main() { return 0; }
+== unknown_name_in_the_condition_of_explicit
+struct S { template<typename A> explicit(nope(1)) S(A a) { } };
+int64 main() { return 0; }
+== defer_behind_a_return
+int64 later(int64 a);
+int64 main() { return 0; defer { later(1); } }
+== unknown_name_in_a_result_of_a_template
+template<typename A> auto f(A a) -> decltype(nope(1)) { return 1; }
+int64 main() { return 0; }
+== static_value_of_a_class_template
+template<typename A> struct S { static inline int64 a = nope; };
+int64 main() { S<int64> s; return 0; }
+== accessor_of_a_class_template
+template<typename A> struct S { property A p { get { return A(); } set { nope(1); } } };
+int64 main() { S<int64> s; return 0; }
+== open_arm_in_a_generic_lambda
+int64 main() { int64 c = 2; auto k = [&](auto q) { if constexpr (sizeof(q) > 64) { return nope(c); } }; k(1); return 0; }
+== function_as_a_default_type
+template<typename... A> int64 one(A... a) { return 0; }
+template<typename T = one> struct W { };
+int64 main() { return 0; }
+== never_defined_in_an_unread_field_value
+int64 later(int64 a);
+struct S { int64 a = later(1); S() : a(1) { } };
+int64 main() { return 0; }
+== condition_of_explicit_over_two_lines
+struct S { template<typename A> explicit(sizeof(A)
+> 4) S(A a) { } };
+int64 main() { return 0; }
+== arrow_lambda_without_a_block
+struct row_t { int64 id = 1; };
+int64 main() {
+    auto f = (row_t& r) => r.id;
+    auto g = (const row_t* p, std::vector<row_t>& l) => p->id + l.size();
+    auto h = (int64 a, int64 b) => a + b;
+    row_t r;
+    const row_t* p = &r;
+    std::vector<row_t> l;
+    int64 a = 1;
+    int64 b = 2;
+    return f(r) + g(p, l) + h(a, b);
+}
+== typed_parameter_of_a_generic_lambda
+void g() { auto k = [](int32 x, auto y) { return x; }; k("a", 1); }
+int64 main() { return 0; }
+== key_name_in_an_unused_template
+bool is_even(int64 a) { return a % 2 == 0; }
+template<typename T> int64 f(T& box, int64 a) { int64 b = box.at(a); return is_even(k) && b == a ? b : 0; }
+int64 main() { return 0; }
+== unknown_template_with_two_arguments
+template<typename T> void h(T x) { nope<T, int32>(x); }
+int64 main() { return 0; }
+== missing_return_in_an_unnamed_method_of_a_full_specialization
+template<typename T> struct N { static int64 k() { return 1; } };
+template<> struct N<int32> { static int64 k() { 2; } };
+int64 main() { return 0; }
+== not_in_front_of_brackets
+int64 my_n = 3;
+int64 main() { my_n = not (my_n > 1); return 0; }
+== template_reads_a_name_of_an_opened_namespace
+namespace n { auto NOPE_X = [](auto... a) { return 1; }; } using namespace n;
+template<typename T> bool k = NOPE_X;
+int64 main() { return 0; }
+int32 NOPE_X = 1;
+== format_and_split_found_through_a_string
+std::string g_text;
+int64 count(std::string line) { auto parts = split(line, " "); println(format("{}", g_text)); return parts.size(); }
+int64 main() { return 0; }
+== unknown_name_in_a_call_inside_a_dependent_call
+template<typename T> int64 twice(T& box, int64 a) { return a * 2; }
+template<typename T> int64 f(T& box) { return twice(box, box.at(1 + NOPE_X)); }
+int64 main() { return 0; }
+== defined_beside_a_prototype
+namespace n { int32 ticks(); } void g() { n::ticks(); } namespace n { int32 ticks() { return 1; } }
+int32 one(); int32 one(int32 a) { return a; } void h() { one(1); }
+struct S { int32 m(); int32 m(int32 a) { return a; } }; void k() { S s; s.m(1); }
+int64 main() { return 0; }
+== unused_conversion_of_a_class_template
+template<typename T> struct W { operator int32() const { return; } };
+int64 main() { return 0; }
+== unknown_name_beside_a_dependent_call
+template<typename M> int32 one(M& m, uint64 a) { return 1; }
+template<typename M> void h(M& m, uint64 t) { one(m, m.r({NOPE_X})); one(m, NOPE_X.r(m)); one(m, m.r(sizeof(nope_t))); }
+int64 main() { return 0; }
+== enumerator_of_std_errc_in_an_unused_template
+template<typename T> void h(T x) { auto r = address_in_use; }
+int64 main() { return 0; }
+== unused_full_specialization_is_not_read
+template<typename T> struct N { static int64 k() { return 1; } };
+template<> struct N<int32> { int32 v; property int32 p { get { } } static int64 k() { return; } int64 m() { return; } int64 c() const { } };
+struct Z { int64 k() { return 1; } }; void g() { Z z; z.k(); N<bool>::k(); }
+int64 main() { return 0; }
+== unknown_template_with_a_number_type
+template<typename T> void h(T x) { int32 a = 1; nope<int32>(x, x); nope<T, int32>(a); nope<int32, T>(x); nope<int32, int32>(x); nope<T, int32>(); }
+int64 main() { return 0; }
+== operator_words
+int64 a = 3; bool b = true;
+void g() { b = b and (a > 1) or (a < 0); a = a xor (1); a = a bitand (1); a = a bitor (1); a = compl (a); b = a not_eq (1); a and_eq (1); a or_eq (1); a xor_eq (1); }
+int64 main() { return 0; }
+== body_below_a_prototype_with_a_default
+int64 f(int64 a, int64 b = 2);
+int64 g() { return f(1); }
+int64 f(int64 a, int64 b) { return a; }
+struct S { static int64 m(int64 a = 8); }; int64 S::m(int64 a) { return a; } int64 k() { return S::m(); }
+int64 main() { return 0; }
+== constructor_template_with_a_condition
+struct S { template<typename A> explicit(sizeof(A) > 4) S(A a) { } };
+int64 main() { return 0; }
+== later_template_called_with_a_list
+template<typename T> int64 f(T a) { return late_t<T>(a); }
+template<typename T> int64 late_t(T a) { return (int64)a; }
+int64 main() { return 0; }
+== later_template_as_a_base
+struct A : tag_t<int32> { };
+template<typename T> struct tag_t { T v; };
+int64 main() { return 0; }
+== enumerator_named_like_a_keyword
+enum class my_e_t { delegate, b };
+int64 main() { return (int64)my_e_t::delegate; }
+== calls_on_the_left_of_an_assigned_index
+std::vector<int32> vec;
+int32 one(int32 x) { return x; }
+void g() { one()[0] = 1; one(1, 2)[0] = 1; vec[one("a")] = 1; }
+int64 main() { return 0; }
+== used_template_with_a_later_name_in_a_dependent_argument
+struct Box { int64 at(int64 a) { return a; } };
+template<typename T> int64 twice(T& box, int64 a) { return a * 2; }
+template<typename T> int64 f(T& box) { return twice(box, box.at(1 + LATE_X)); }
+const int64 LATE_X = 4;
+int64 main() { Box box; return f(box); }
+== member_of_a_number_on_the_left_of_an_assigned_index
+int32 i = 1;
+void g() { i.x[0] = 1; }
+int64 main() { return 0; }
+== member_inside_of_an_assigned_index
+struct S { int32 a; };
+void g(S s) { std::vector<int32> v; v[s.nope] = 1; }
+int64 main() { return 0; }
+== object_of_a_template_used_like_a_namespace
+template<typename T> int64 f(T& box) { return box::at(1); }
+int64 main() { return 0; }
+== arrow_on_an_object_on_the_left_of_an_assigned_index
+struct S { std::vector<int32> m; };
+void f(S& s) { auto k = [&]() { s->m[0] = 1; }; }
+int64 main() { return 0; }
+== ambiguous_member_in_an_unread_default
+struct A { int32 size; }; struct B { int32 size() { return 1; } }; struct D : A, B { };
+void f() { D d; auto k = [](int32 n = d.size + 1) { }; }
+int64 main() { return 0; }
+== later_local_in_an_open_arm_of_a_generic_lambda
+int64 main() { auto k = [&](auto q) { if constexpr (sizeof(q) > 64) { { late = 2; int32 late = 1; } } }; k(1); return 0; }
+== every_name_of_a_typedef
+typedef struct { int32 a; } row_t, *row_p, &row_r;
+namespace n { typedef int32 id_t, *id_p; id_t one(id_p a) { return *a; } }
+struct S { typedef int32 id_t, *id_p; id_t a; id_p b; };
+void g() { typedef int32 id_t, *id_p, id_a[3], (*id_f)(int32); id_t a = 1; id_p b = &a; id_a c; id_f d = nullptr; row_t e; row_p f = &e; row_r h = e; }
+int64 main() { return 0; }
+== functions_that_return_a_pointer
+void* one() { return nullptr; }
+void** two(void** a) { return a; }
+const void* three() { return nullptr; }
+struct S { void* p = nullptr; void* get() const { return p; } static void* none_of() { return nullptr; } };
+template<typename T> void* four(T a) { return nullptr; }
+int64 main() { return one() == nullptr && four(1) == nullptr ? 0 : 1; }
+== words_that_are_a_type_later
+void f(int32 mode) { }
+int32 g(int32 count) { return count + 1; }
+struct A { int32 Later = 0; int32 Other() { return 1; } };
+enum class E { First, Next, b };
+template<typename Node> void h(Node x) { }
+int64 k() { auto one = [](int64 later) { return later; }; int64 local = 1; A a; a.Later = 1; E e = E::Next; return one(local) + a.Later + a.Other(); }
+enum class mode { a, b }; struct count { int32 a; }; struct Later { int32 b; }; struct Other { int32 b; }; struct First { int32 b; };
+struct Next { int32 b; }; struct Node { int32 a; }; struct later { int32 a; }; struct local { int32 a; };
+int64 main() { return 0; }
+== pointer_to_a_type_inside_of_a_template
+template<class T> struct Lst { struct Nd { T v; Nd* next; }; Nd* head = nullptr; Nd one; };
+int64 main() { Lst<int32> l; Lst<int32>::Nd* p = l.head; Lst<int32>::Nd& r = l.one; r.v = 1; return p == nullptr ? 0 : p->v; }
+== same_type_name_in_an_inner_scope
+struct S { int32 a = 0; };
+namespace n { struct S { int32 b = 0; }; void g(S s) { s.b = 1; } }
+struct O { struct S { int32 c = 0; }; void g(S s) { s.c = 1; } };
+int64 main() { struct S { int32 d = 0; }; S s; s.d = 1; return s.d; }
+== type_defined_outside_of_its_owner
+struct A { struct B; enum class E : int32; struct C { struct D; }; };
+struct A::B { B* next = nullptr; int32 v = 1; };
+enum class A::E : int32 { X, Y };
+struct A::C::D { D* next = nullptr; };
+namespace n { struct F; }
+struct n::F { F* self() { return this; } };
+template<typename T> struct G { struct H; };
+template<typename T> struct G<T>::H { T v; H* next; };
+int64 main() { return 0; }
+== products_in_an_initializer_list
+struct A { int32 v; int32 w; A(int32 a, int32 b) : v(a * b), w(a & b) {} };
+class B { public: B(int32 a, int32 b); private: int32 n; };
+B::B(int32 a, int32 b) : n(a * b) {}
+int64 main() { return 0; }
+== what_of_a_class_derived_from_an_exception
+struct E : std::runtime_error { E() : std::runtime_error("e") {} };
+int64 main() { E e; const char* t = e.what(); return t[0]; }
+== own_class_template_inside_of_itself
+template<typename T> struct Ptr { T* p = nullptr; static Ptr wrap(T* x) { Ptr r; r.p = x; return r; } Ptr copy() const { Ptr r; return r; } };
+int64 main() { return 0; }
+== function_declared_through_its_type
+typedef void Plain(int32);
+using Op = int32(int32);
+Plain put;
+Op twice;
+void put(int32 v) { }
+int32 twice(int32 v) { return v * 2; }
+int64 main() { return 0; }
+== constant_pointer_to_a_function
+int32 one(int32 a) { return a; }
+int32 (*const kF)(int32) = one;
+int64 main() { return kF(1); }
+== variable_behind_the_word_struct
+struct Box { int32 n; };
+struct Box g{};
+int64 main() { return g.n; }
+== typedef_of_a_pointer_to_a_member_function
+struct S { int32 f() { return 3; } };
+typedef int32 S::*Field, (S::*Fn)();
+int64 main() { S s; Fn f = &S::f; return (s.*f)(); }
+== later_type_named_like_a_binding
+int32 f() { int32 a[1] = {1}; auto [Later] = a; return Later; }
+struct Later { int32 v; };
+int64 main() { return 0; }
+== arrow_on_an_object_given_to_a_reference
+struct S { int32 a = 0; };
+S g_s;
+bool g(int32& a, const std::string& b) { return a == 1; }
+void f(int32 k) { if (k == 0 && g(g_s->a, "x")) { k = 1; } }
+int64 main() { return 0; }
+== members_inherited_from_a_class_of_the_library
+struct S : std::enable_shared_from_this<S> {
+    std::shared_ptr<S> me() { return shared_from_this(); }
+    std::weak_ptr<S> weak() { auto f = [this]() { return weak_from_this(); }; return f(); }
+    std::shared_ptr<S> later();
+};
+std::shared_ptr<S> S::later() { return shared_from_this(); }
+struct A : std::runtime_error { A() : std::runtime_error("e") { } };
+using base_t = A;
+struct B : base_t { std::string text() const { return what(); } };
+template<typename T> struct C : std::enable_shared_from_this<T> { };
+struct D final : public C<D> { std::shared_ptr<D> me() { return shared_from_this(); } };
+int64 main() { return 0; }
+== outer_name_above_a_local_of_that_name
+struct Vec { int32 x = 1; };
+struct Rect { int32 w = 2; };
+Vec g_pos;
+struct W {
+    Vec pos;
+    int32 f(const std::vector<Rect>& all) { int32 r = pos.x; for (const Rect& pos : all) r += pos.w; return r + pos.x; }
+};
+int32 block() { int32 r = g_pos.x; { Rect g_pos; r += g_pos.w; } return r + g_pos.x; }
+int32 closure() { auto f = [](Rect g_pos) { return g_pos.w; }; return g_pos.x + f(Rect{}); }
+int64 main() { return 0; }
+== products_in_a_call_of_an_initializer_list
+int32 mul(int32 a, int32 b) { return a * b; }
+struct R { int32 area; R(int32 w, int32 h, int32 s) : area(std::max(w * s, h * s)) {} };
+struct B { int32 v; B(int32 a) : v(a) {} };
+struct D : B { D(int32 a, int32 b, int32 w); };
+D::D(int32 a, int32 b, int32 w) : B(mul(a & b, w & b)) {}
+int64 main() { return 0; }
+== default_argument_added_by_a_later_declaration
+int32 f(int32 a, int32 b, int32 c = 1);
+int32 f(int32 a, int32 b = 2, int32 c);
+int32 f(int32 a, int32 b, int32 c) { return a + b + c; }
+int64 main() { return 0; }
+== names_in_parentheses_and_behind_template_arguments
+const int32 N = 2;
+template<typename T, int32 K> struct Buf { T v[K]; };
+int32 (g_one) = 5;
+struct A { int32 (v) = 1; int32 (*p) = nullptr; };
+int32 f(int32 (a), int32 (*b)) { return a + *b; }
+int32 (h)(int32 a) { return a; }
+int64 main() {
+    std::array<int32, (N > 1 ? 4 : 2)> b{};
+    Buf<int32, (8 >> 1)> c{};
+    int32 (x) = 1, (y) = 2;
+    int32 (*p) = &x;
+    return b[0] + c.v[0] + x + y + *p + f(1, p) + h(g_one);
+}
+== operators_defined_outside_of_their_namespace
+namespace n { struct A { int32 v = 1; bool operator<(const A& o) const; A operator-() const; }; }
+bool n::A::operator<(const A& o) const { return v < o.v; }
+n::A n::A::operator-() const { A a; a.v = -v; return a; }
+int64 main() { return 0; }
+== functions_that_return_nothing_or_never_end
+using none_t = void;
+struct P { void operator+(int32 a) { } void go() { } };
+none_t a() { }
+none_t b() { return; }
+void const c() { return; }
+void d(P p) { return p + 1; }
+void e(P* p) { return (*p).go(); }
+void f() { static struct { int32 a; int32 get() { return a; } } p; p.get(); }
+int32 g(int32 x) { while (2) { if (x > 3) return x; ++x; } }
+int32 h(int32 x) { x ? throw 1 : throw 2; }
+template<typename T> T i() { }
+int64 main() { i<void>(); return 0; }
+== later_and_nested_names_of_every_form
+int32 one() { return 1; }
+int32 (*x)() = one;
+struct { int32 v = 2; } y;
+int32 f() { int32 a = x() + y.v; { int32 x = 2; int32 y = 3; a += x + y; } return a + x() + y.v; }
+int32 g(int32 (*one)(int32, int32)) { return one(1, 2); }
+int64 main() { return 0; }
+== constant_locals_in_a_lambda_without_a_capture
+enum class E { A, B };
+template<int32 N> int32 f() { const int32 a = N; auto h = [] { return a; }; return h(); }
+int32 g() { const E a = E::B; auto h = [] { return a; }; return h() == E::B ? 1 : 2; }
+int64 main() { return f<3>() + g(); }
+== a_parameter_named_like_a_function_of_the_host
+int32 q(int32 a, int32 b, int32 c, int32 d, int32 e) { return a; }
+int32 f() { auto [min, k] = std::make_pair(&q, 2); return min(1, 2, 3, 4, 5); }
+int64 main() { return 0; }
+== address_of_a_parameter_in_an_initializer_list
+struct H { int32* p; int32 k; H(int32& a, int32 b) : p(&a), k{b} { } };
+int64 main() { return 0; }
+== constant_binding_of_a_loop
+int64 main() { std::map<int32, int32> m; m[1] = 2; int64 r = 0; for (auto const& [key, val] : m) r += key + val; return r; }
+== own_names_of_a_template_above_a_global_of_that_name
+template<typename T> struct Box { T v; enum Kind { small, big }; Kind k = big; };
+struct B { int32 limit = 1; int32 make() { return 1; } };
+template<typename T> struct D : B { T v; int32 f() { return limit + make(); } };
+int32 small = 6;
+int32 big = 7;
+int32 limit = 8;
+int32 make() { return 9; }
+int64 main() { Box<int32> b; D<int32> d; return (int32)b.k + small + big + limit + d.f() + make(); }
+== functions_that_return_an_elaborated_type
+struct P { int32 v; };
+struct P* f(P* p) { return p; }
+struct P& g(P& p) { return p; }
+int32 P :: *member = &P::v;
+int64 main() { return 0; }
+== spaces_around_the_scope_of_a_method
+struct A { int32 get(); };
+struct B { int32 get(); };
+int32 A :: get() { return 1; }
+int32 B :: get() { return 2; }
+int64 main() { return 0; }
+== objects_of_a_namespace_in_unusual_forms
+int32 one(int32 a) { return a; }
+namespace n {
+    struct { int32 x = 1; } state;
+    enum Mode { slow, fast } mode = fast;
+    auto [px, py] = std::make_pair(1, 2);
+    int32 (*pick())(int32) { return one; }
+}
+int64 main() { return n::state.x + (int32)n::mode + n::py + n::pick()(1); }
+== parameters_that_hide_a_prototype
+int32 helper();
+int32 run(int32 (*helper)()) { return helper(); }
+struct S { int32 helper(); int32 run(int32 (*helper)()) { return helper(); } };
+int64 main() { return 0; }
+== a_receiver_of_another_type_than_the_later_local
+struct P { int32 f(); };
+struct Q { int32 f() { return 1; } };
+Q item;
+int32 g() { int32 r = item.f(); { P item; r += 1; } return r; }
+int64 main() { return 0; }
+== bytes_from_a_text
+int64 main() { uint8 raw[4] = "abc"; int8 small[4] = "ab"; return raw[2] + small[0]; }
+== the_same_alias_in_two_spellings
+using A = int;
+using A = int32;
+using B = const int32;
+using B = int32 const;
+int64 main() { return 0; }
+== call_with_a_local_type_or_function
+struct P { int32 x = 1; };
+struct Tag { int32 id = 3; };
+int32 take(int32 v) { return v; }
+int32 show(std::string s) { return (int32)s.size(); }
+int32 id_of(Tag t) { return t.id; }
+int32 run(int32 (*show)(Tag)) { Tag t; return show(t); }
+int64 main() { using P = int32; P n = 4; return take(n) + run(id_of); }
+== alias_of_the_namespace_std
+namespace m = std;
+m::string g_text = "a";
+int64 main() { return 0; }
+== flow_ret1_static_struct_method
+void f() { static struct { int32 a; int32 get() { return a; } } p; p.get(); }
+int64 main() { return 0; }
+== flow_ret1_struct_base_paren
+template<int32 N> struct B { int32 n = N; };
+void f() { struct P : B<(2)> { int32 get() { return n; } }; P p; p.get(); }
+int64 main() { return 0; }
+== flow_ret1_lambda_cast_void_call
+void f() { (void)[]() { return 1; }(); }
+int64 main() { return 0; }
+== flow_ret1_lambda_and
+void f(bool a) { bool b = a and [] { return true; }(); if (b) { } }
+int64 main() { return 0; }
+== flow_ret1_call_fnptr_star
+void f(void (*p)()) { return (*p)(); }
+int64 main() { return 0; }
+== flow_ret1_call_memptr
+struct S { void go() { } };
+void f(S& s, void (S::*m)()) { return (s.*m)(); }
+int64 main() { return 0; }
+== flow_ret1_chain_arrow_arg
+struct S { void go(int32 a) { } };
+S g_s;
+S& get(int32 a) { return g_s; }
+void f(int32 k) { return get(k - 1).go(k + 1); }
+int64 main() { return 0; }
+== flow_ret1_ret_delete_array
+void f(int32* p) { return delete[] p; }
+int64 main() { return 0; }
+== flow_ret1_alias_void
+using V = void;
+V f() { return; }
+int64 main() { return 0; }
+== flow_ret1_typedef_void_end
+typedef void V;
+V f() { }
+int64 main() { return 0; }
+== flow_ret1_decltype_void
+void g() { }
+decltype(g()) f() { }
+int64 main() { return 0; }
+== flow_ret1_enable_if_template
+template<typename T> std::enable_if_t<std::is_integral_v<T>> f(T x) { }
+int64 main() { f(1); return 0; }
+== flow_ret1_conditional_void
+std::conditional_t<true, void, int32> f() { }
+int64 main() { return 0; }
+== flow_ret1_template_t_void
+template<typename T> T f() { }
+int64 main() { f<void>(); return 0; }
+== flow_ret1_class_t_void
+template<typename T> struct S { T f() { } };
+int64 main() { S<void> s; s.f(); return 0; }
+== flow_ret1_nested_alias_void
+struct S { using R = void; R f() { } };
+int64 main() { S s; s.f(); return 0; }
+== flow_ret1_void_const
+void const f() { return; }
+int64 main() { return 0; }
+== flow_ret2_while_two
+int32 f(int32 x) { while (2) { if (x > 3) return x; ++x; } }
+int64 main() { return 0; }
+== flow_ret2_while_char
+int32 f(int32 x) { while ('a') { if (x > 3) return x; ++x; } }
+int64 main() { return 0; }
+== flow_ret2_noreturn_template
+template<typename T> [[noreturn]] void die(T t) { throw t; }
+int32 f(int32 x) { if (x) return 1; die<int32>(2); }
+int64 main() { return 0; }
+== flow_ret2_throw_expr
+int32 f(int32 x) { x ? throw 1 : throw 2; }
+int64 main() { return 0; }
+== flow_ret2_throw_comma
+int32 f(int32 x) { ++x, throw 1; }
+int64 main() { return 0; }
+== flow_ret2_exit_paren
+int32 f(int32 x) { (std::terminate()); }
+int64 main() { return 0; }
+== flow_arity1_shadow_param
+int32 g(int32 a) { return a; }
+int32 f(int32 (*g)(int32, int32)) { return g(1, 2); }
+int64 main() { return 0; }
+== flow_arity1_namespace_inline
+inline namespace n { int32 g(int32 a, int32 b) { return a + b; } }
+int32 g(int32 a) { return a; }
+int32 f() { return g(1, 2); }
+int64 main() { return 0; }
+== flow_scope1_g_fnptr
+int32 one() { return 1; }
+int32 (*x)() = one;
+int32 f() { { int32 x = 1; ++x; } return x(); }
+int64 main() { return 0; }
+== flow_scope1_g_anon_struct_var
+struct { int32 a = 1; } x;
+int32 f() { { int32 x = 1; ++x; } return x.a; }
+int64 main() { return 0; }
+== flow_scope1_g_memptr
+struct S { int32 a = 3; };
+int32 S::*x = &S::a;
+int32 f() { S s; { int32 x = 1; ++x; } return s.*x; }
+int64 main() { return 0; }
+== flow_scope1_g_decltype
+decltype(1) x = 3;
+int32 f() { { int32 x = 1; ++x; } return x; }
+int64 main() { return 0; }
+== flow_scope1_lambda_capture_paren
+int32 f() { { int32 x = 1; ++x; } auto g = [x(2)] { return x; }; return g(); }
+int64 main() { return 0; }
+== flow_ret3_chain_lambda_plus
+struct S { void each(int32 (*g)(int32)) { } };
+S g_s;
+S& make() { return g_s; }
+void f() { return make().each([](int32 x) { return x + 1; }); }
+int64 main() { return 0; }
+== flow_ret3_operator_plus_void
+struct S { int32 v = 1; };
+void operator+(S a, S b) { }
+void f(S a, S b) { return a + b; }
+int64 main() { return 0; }
+== flow_ret3_trait_void_t
+template<typename T> struct R { using type = void; };
+template<typename T> using R_t = R<T>::type;
+R_t<int32> f() { }
+int64 main() { return 0; }
+== flow_ret3_alias_void_operator
+using V = void;
+struct S { V operator()() { } V operator+=(int32 a) { return; } };
+int64 main() { return 0; }
+== flow_ret3_decltype_auto_void
+decltype(auto) f() { }
+int64 main() { return 0; }
+== flow_ret3_while_hex
+int32 f(int32 x) { while (0x1) { if (x > 3) return x; ++x; } }
+int64 main() { return 0; }
+== flow_ret3_for_two
+int32 f(int32 x) { for (;2;) { if (x > 3) return x; ++x; } }
+int64 main() { return 0; }
+== flow_ret3_noreturn_paren_call
+[[noreturn]] void die() { throw 1; }
+int32 f() { (die)(); }
+int64 main() { return 0; }
+== flow_ret3_lambda_after_cast_type
+void f() { int32 a = (int32)[] { return 1; }(); }
+int64 main() { return 0; }
+== flow_cap1_const_param_template
+template<typename T, int32 N = 3> int32 f(T t) { const int32 a = N; auto h = [] { return a; }; return h(); }
+int64 main() { return f(1); }
+== flow_cap1_const_enum_value
+enum class E { A, B };
+int32 f() { const E a = E::B; auto h = [] { return a; }; return h() == E::B ? 1 : 2; }
+int64 main() { return 0; }
+== flow_cap1_const_static_struct
+int32 f() { static struct { int32 v; } a = { 1 }; auto h = [] { return a.v; }; return h(); }
+int64 main() { return 0; }
+== flow_cap1_const_thread_local
+int32 f() { thread_local int32 a = 3; auto h = [] { return a; }; return h(); }
+int64 main() { return 0; }
+== flow_cap1_const_shadow_enum
+int32 q(int32 K) { return K; }
+enum { K = 3 };
+int32 f() { const int32 a = K; auto h = [] { return a; }; return h() + q(1); }
+int64 main() { return 0; }
+== flow_cap1_own_local_paren
+int32 f() { int32 a = 1; auto h = [] { int32 (a) = 2; return a; }; return h() + a; }
+int64 main() { return 0; }
+== flow_cap1_lambda_in_struct_default
+int32 f() { int32 a = 1; struct P { int32 a = 2; int32 g() { return [this] { return a; }(); } }; P p; return p.g() + a; }
+int64 main() { return 0; }
+== flow_scope2_before_binding
+struct P { int32 a = 1; int32 b = 2; };
+P g_p;
+auto [x, y] = g_p;
+int32 f() { int32 a = x; int32 x = 2; return a + x; }
+int64 main() { return 0; }
+== flow_scope2_lambda_enum_var
+enum class E { A } x = E::A;
+int32 f() { { int32 x = 1; ++x; } auto h = [] { return int32(x); }; return h(); }
+int64 main() { return 0; }
+== flow_scope2_after_array_ref
+int32 g_v[2] = { 1, 2 };
+int32 (&x)[2] = g_v;
+int32 f() { { int32 x = 1; ++x; } return x[0]; }
+int64 main() { return 0; }
+== flow_scope2_later_lambda_capture_brace
+int32 f() { auto g = [x{ 3 }] { return x; }; int32 x = 2; return g() + x; }
+int64 main() { return 0; }
+== flow_scope2_lambda_template_member
+template<typename T> struct Q { struct P { T a = 1; }; };
+Q<int32>::P x;
+int32 f() { { int32 x = 1; ++x; } auto h = [] { return x.a; }; return h(); }
+int64 main() { return 0; }
+== flow_api1_min_binding
+int32 q(int32 a, int32 b, int32 c, int32 d, int32 e) { return a; }
+int32 f() { auto [min, k] = std::make_pair(&q, 2); return min(1, 2, 3, 4, 5); }
+int64 main() { return 0; }
+== flow_api1_color_object_struct
+int32 f() { struct { int32 operator()(int32 a, int32 b, int32 c, int32 d, int32 e) const { return a; } } color; return color(1, 2, 3, 4, 5); }
+int64 main() { return 0; }
+== flow_recv1_str_struct_var
+struct B { int32 v = 1; int32 find(int32 a, int32 b, int32 c, int32 d, int32 e) { return a; } int32 other() { return v; } };
+int32 f(std::vector<B>& list) { int32 r = 0; std::string s; { struct { int32 find(int32 a, int32 b, int32 c, int32 d, int32 e) { return a; } } s; r += s.find(1, 2, 3, 4, 5); } return r; }
+int64 main() { return 0; }
+== flow_recv1_vec_for_init_struct
+struct B { int32 v = 1; int32 push_back(int32 a, int32 b, int32 c, int32 d, int32 e) { return a; } int32 other() { return v; } };
+int32 f(std::vector<B>& list) { int32 r = 0; std::vector<int32> s; for (struct B s; r < 3; ++r) r += s.push_back(1, 2, 3, 4, 5); return r; }
+int64 main() { return 0; }
+== flow_const1_o0643_const
+enum class E { A, B };
+enum P { Q = 2, R };
+struct S { int32 v = 1; };
+struct D { int32 v; int32 w; };
+template<typename T> struct TS { T v; };
+constexpr int32 ce(int32 k = 1) { return k + 1; }
+constexpr int32 KG = 4;
+const int32 CG = 5;
+int32 rt(int32 k = 1) { return k; }
+int32 VG = 6;
+int32 f(int32 k) { const E a = static_cast<E>(1); auto h = [] { return int32(a); }; return h() + k; }
+int64 main() { return 0; }
+== flow_const1_o0900_const
+enum class E { A, B };
+enum P { Q = 2, R };
+struct S { int32 v = 1; };
+struct D { int32 v; int32 w; };
+template<typename T> struct TS { T v; };
+constexpr int32 ce(int32 k = 1) { return k + 1; }
+constexpr int32 KG = 4;
+const int32 CG = 5;
+int32 rt(int32 k = 1) { return k; }
+int32 VG = 6;
+int32 f(int32 k) { const auto& a = KG; auto h = [] { return a; }; return h() + k; }
+int64 main() { return 0; }
+== flow_generic_lambda_tools
+auto compose(auto f, auto g) { return [f, g](auto x) { return g(f(x)); }; }
+auto twice(auto f) { return [f](auto x) { return f(f(x)); }; }
+
+int64 increment(int64 x) { return x + 1; }
+
+int64 main() {
+    auto shout = compose([](const std::string& s) { return std::to_upper(s); }, [](std::string s) { return s + "!"; });
+    auto plus_two = twice(increment);
+    auto sizes = []<typename T, uint64 N>(const T (&)[N]) { return N * sizeof(T); };
+    auto pick = [](bool c, auto a, auto b) -> decltype(a + b) { return c ? a : b; };
+    int32 raw[6] = {};
+    println(shout(std::string("ready")) + " " + std::to_string(plus_two(5)));
+    println(std::format("{} {}", sizes(raw), pick(false, 1, 2.5)));
+    struct Adder {
+        int64 base;
+        auto make() const { return [*this](int64 x) { return x + base; }; }
+        auto live() { return [this](int64 x) { base += x; return base; }; }
+    } a{100};
+    auto copy = a.make();
+    auto live = a.live();
+    live(5);
+    int64 r = [&]() -> int64 { return copy(1) + live(1); }();
+    return r == 207 && sizes(raw) == 24 ? 0 : 1;
+}
+== rules_fw_enum_struct
+enum struct E : int32;
+enum class E : int32 { A, B };
+int64 main() { return 0; }
+== rules_fw_enum_struct2
+enum class E : int32;
+enum struct E : int32 { A, B };
+int64 main() { return 0; }
+== rules_td_later_defaults
+template<typename A, typename B = int32> struct S;
+template<typename A = int32, typename B> struct S { A a; B b; };
+S<> s;
+int64 main() { return 0; }
+== rules_td_swapped_names
+template<typename T, typename U> int32 f(T a, U b) { return 1; }
+template<typename U, typename T> int32 f(T a, U b) { return 2; }
+int64 main() { return 0; }
+== rules_ns_inline_def
+namespace n { inline namespace v1 { int32 f(); } }
+int32 n::f() { return 1; }
+int64 main() { return 0; }
+== rules_ns_anon_def
+namespace n { namespace { int32 f(); } }
+int32 n::f() { return 1; }
+int64 main() { return 0; }
+== rules_en_own_name
+enum Color { Color, Red };
+int64 main() { return 0; }
+== rules_en_own_name_second
+enum Color { Red, Color };
+int64 main() { return 0; }
+== rules_in_inner_alias
+struct Base { int32 v; Base(int32 v) : v(v) { } };
+struct A : Base { using Super = Base; A() : Super(1) { } };
+int64 main() { return 0; }
+== rules_co_ref_constexpr
+int32 g = 1;
+constexpr const int32& r = g;
+int64 main() { return 0; }
+== rules_co_ref_constexpr2
+int32 g = 1;
+constexpr int32& r = g;
+int64 main() { return 0; }
+== rules_cf_text_constexpr
+const char* name() { return "a"; } constexpr const char* n = name();
+int64 main() { return 0; }
+== rules_cp_assign_by_value
+struct A { const int32 k = 1; int32 v = 2; A& operator=(A o) { v = o.v; return *this; } };
+int64 main() { A a; A b; a = b; return a.v; }
+== rules_cp_assign_by_value_ref_field
+int32 g = 1;
+struct A { int32& r; int32 v = 2; A(int32& x) : r(x) { } A& operator=(A o) { v = o.v; return *this; } };
+int64 main() { A a(g); A b(g); a = b; return a.v; }
+== rules_cp_no_copy_overload
+struct A { int32 v = 1; A() { } A(const A&) = delete; A(A& o) { v = o.v; } };
+int64 main() { A a; A b = a; return b.v; }
+== rules_lf_thread_local
+int32& f() { thread_local int32 n = 0; return n; }
+int64 main() { return 0; }
+== rules_lf_thread_object
+struct A { int32 v = 1; }; A* f() { thread_local A a; return &a; }
+int64 main() { return 0; }
+== rules_lf_addr_overload
+struct A { int32 v = 1; A* operator&() { return nullptr; } }; A* f() { A a; return &a; }
+int64 main() { return 0; }
+== rules_lf_lambda_init_capture
+auto f(int32 x) { return [&, y = x] { return y; }; }
+int64 main() { return 0; }
+== rules_lf_lambda_decltype
+auto f(int32 x) { return [&] { decltype(x) y = 1; return y; }; }
+int64 main() { return 0; }
+== rules_tm_spec_using_std
+using namespace std; struct K { int32 v = 1; }; template<> struct hash<K> { uint64 operator()(const K& k) const { return k.v; } };
+int64 main() { return 0; }
+== rules_tm_spec_using_ns
+namespace n { template<typename T> struct S { int32 v = 1; }; } using namespace n; template<> struct S<int32> { int32 v = 2; };
+int64 main() { return 0; }
+== rules_tm_spec_inline
+inline namespace n { template<typename T> struct S { int32 v = 1; }; } template<> struct S<int32> { int32 v = 2; };
+int64 main() { return 0; }
+== rules_tm_spec_anon
+namespace { template<typename T> struct S { int32 v = 1; }; } template<> struct S<int32> { int32 v = 2; };
+int64 main() { return 0; }
+== rules_ac_local_expr
+int32 g(int32 a) { return a; } constexpr int32 f(int32 a) { const int32 b = g(a) + 1; return b; }
+int64 main() { return 0; }
+== rules_lk_all_and_copy_param
+auto f(int32 a) { return [&, a](int32 b) { return a + b; }; }
+int64 main() { return 0; }
+== rules_lk_all_and_copy_this
+struct A { int32 v = 1; auto f(int32 a) { return [&, a] { return v + a; }; } };
+int64 main() { return 0; }
+== rules_lf_lambda_const_size
+auto f() { constexpr int32 k = 3; return [&] { int32 a[k] = {}; return a[0]; }; }
+int64 main() { return 0; }
+== rules_fv_mutex_move
+struct A { mutex m; int32 v = 1; A() { } A(A&& o) { v = o.v; } }; int64 main() { std::vector<A> l; l.emplace_back(); l.reserve(4); return l.size(); }
+== rules_fv_mutex_move_push
+struct A { mutex m; int32 v = 1; A() { } A(A&& o) { v = o.v; } }; int64 main() { std::vector<A> l; l.push_back(A()); l.resize(3); return l.size(); }
+== rules_cl_dominance_iface
+interface I { int32 f(); }; interface J : virtual I { }; struct B : virtual I { int32 f() override { return 2; } }; struct C : J, B { }; int64 main() { C c; return 0; }
+== rules_ai_overload
+int32 g(int32 a) { return 1; } int32 g(float32 a) { return 1; } constexpr int32 f() { return g(1); }
+int64 main() { return 0; }
+== rules_ai_comma_locals
+int32 g() { return 1; } constexpr int32 f() { int32 a = g(), b = 2; return a + b; }
+int64 main() { return 0; }
+== rules_ai_param_local
+int32 g(int32 a) { return a; } constexpr int32 f(int32 a) { int32 b = g(a); return b; }
+int64 main() { return 0; }
+== rules_th_goto
+int64 main() { int32 n = 0; if (n) goto end; thread_local int32 k = 3; n = k; end: return n; }
+== rules_th_case
+int64 main() { int32 a = 1; switch (a) { case 1: thread_local int32 x = 5; return x; case 2: return 2; } return 0; }
+== rules_cc_template_ctor
+struct A { int32 v = 1; A() { } A(const A&) = delete; template<typename T> A(T& o) { v = 2; } }; int64 main() { A a; A b = a; return b.v; }
+== rules_ad_overload_temp
+struct A { int32 v = 1; int32* operator&() { return nullptr; } }; A make() { return A(); } int64 main() { int32* p = &make(); return p == nullptr; }
+== rules_ce_ptr
+int32* g() { return nullptr; } constexpr int32* p = g();
+int64 main() { return 0; }
+== rules_ce_text_static
+const char* g() { return "a"; } struct A { static constexpr const char* p = g(); };
+int64 main() { return 0; }
+== rules_ce_ref_auto_local
+int64 main() { int32 w = 1; constexpr int32& p = w; return p; }
+== rules_ia_inner_alias_after
+struct Base { int32 v; Base(int32 a) : v(a) { } }; struct A : Base { A() : Super(1) { } using Super = Base; };
+int64 main() { return 0; }
+== rules_ia_inner_alias_base
+struct Base { using Self = Base; int32 v; Base(int32 a) : v(a) { } }; struct A : Base { A() : Self(1) { } };
+int64 main() { return 0; }
+== rules_key_field_of_reference_type
+struct P { std::string s; };
+struct A { P& w; A(P& p) : w(p) { w.s += 'a'; } };
+int64 main() { return 0; }
+== rules_cs_copy_move_value
+struct B { int32 n = 0; B() { } B(const B& o) : n(o.n) { } B(B&& o) : n(o.n) { } B& operator=(B o) { n = o.n; return *this; } }; int64 main() { B a, b; b = a; return b.n; }
+== rules_cs_copy_move_out
+struct B { int32 n = 0; B(); B(const B& o); B(B&& o); B& operator=(B o); }; B::B() { } B::B(const B& o) : n(o.n) { } B::B(B&& o) : n(o.n) { } B& B::operator=(B o) { n = o.n; return *this; } int64 main() { B a, b; b = a; return b.n; }
+== rules_vi_iface_impl_second
+interface I { int32 f(); }; struct A : virtual I { int32 f() override { return 1; } }; interface J : virtual I { int32 g(); }; struct C : J, A { int32 g() override { return 2; } }; int64 main() { C c; return c.g(); }
+== flow_unread1_api_F_class_spec_out
+int32 one(int32 a) { return a; }
+template<typename T> struct S { };
+template<> struct S<int32> { int32 f(int32 k); };
+int32 S<int32>::f(int32 k) { min(1, 2, 3, 4, 5); return 1; }
+int64 main() { return 0; }
+== flow_unread1_api_S_field_default_unused
+int32 one(int32 a) { return a; }
+struct S { int32 (*g)(int32) = [](int32 k) { min(1, 2, 3, 4, 5); return 1; }; S() : g(nullptr) { } };
+int64 main() { S s; return 0; }
+== flow_unread1_api_S_if_consteval
+int32 one(int32 a) { return a; }
+int32 f(int32 k) { if consteval { min(1, 2, 3, 4, 5); return 1; } return 1; }
+int64 main() { return 0; }
+== flow_unread1_api_S_if_constexpr_oct
+int32 one(int32 a) { return a; }
+constexpr int32 N = 010;
+int32 f(int32 k) { if constexpr (N == 10) { min(1, 2, 3, 4, 5); return 1; } return 1; }
+int64 main() { return 0; }
+== flow_unread1_method_S_if_consteval
+int32 one(int32 a) { return a; }
+int32 f(int32 k) { if consteval { std::string s; s.find("a", 1, 2, 3, 4); return 1; } return 1; }
+int64 main() { return 0; }
+== flow_unread1_end_S_default_arg_unused
+int32 one(int32 a) { return a; }
+int32 f(int32 q, int32 (*g)(int32) = [](int32 k) { if (k) return 1; }) { return q; }
+int64 main() { return f(1, nullptr); }
+== flow_unread1_end_S_field_default_unused
+int32 one(int32 a) { return a; }
+struct S { int32 (*g)(int32) = [](int32 k) { if (k) return 1; }; S() : g(nullptr) { } };
+int64 main() { S s; return 0; }
+== flow_unread1_capture_S_generic_lambda_passed
+int32 one(int32 a) { return a; }
+template<typename T> int32 take(T g) { return 1; }
+int32 f(int32 q) { return take([](auto k) { int32 x = 1; auto h = [] { return x; }; return h(); }); }
+int64 main() { return 0; }
+== flow_unread1_scope_F_class_spec_out
+int32 one(int32 a) { return a; }
+template<typename T> struct S { };
+template<> struct S<int32> { int32 f(int32 k); };
+int32 S<int32>::f(int32 k) { { int32 x = 1; ++x; } return x; }
+int64 main() { return 0; }
+== flow_misc2_lam_noreturn
+[[noreturn]] void die() { throw 1; }
+int32 f(int32 k) { auto g = [](int32 k) { if (k) return k; die(); }; return g(k); }
+int64 main() { return 0; }
+== flow_misc2_lam_noreturn_template
+template<typename T> [[noreturn]] void die(T a) { throw a; }
+int32 f(int32 k) { auto g = [](int32 k) -> int32 { if (k) return k; die<int32>(1); }; return g(k); }
+int64 main() { return 0; }
+== flow_misc2_lam_alias_void_name
+namespace n { struct V { int32 a = 1; }; }
+using V = void;
+int32 f() { auto g = []() -> V { }; g(); return 1; }
+int64 main() { return 0; }
+== flow_misc2_type_using_local
+int32 g(int32 a, int32 b) { return a; }
+int32 f() { using g = int32; return g(2.5); }
+int64 main() { return 0; }
+== flow_shadow1_const_alignas
+struct P { int32 a = 1; int32 go(int32 k) { return k; } };
+struct S { int32 a = 3; };
+int32 one() { return 1; }
+int32 g_v[2] = { 1, 2 };
+int32 f() { int32 r = 0; const int32 x = 1; { alignas(16) int32 x = 2; x = 3; r += x; } return r; }
+int64 main() { return 0; }
+== flow_shadow1_for_fnptr
+struct P { int32 a = 1; int32 go(int32 k) { return k; } };
+struct S { int32 a = 3; };
+int32 one() { return 1; }
+int32 g_v[2] = { 1, 2 };
+int32 f() { int32 r = 0; const int32 x = 1; for (int32 (*x)() = nullptr; r < 9;) { r += 9; x = one; r += x(); } return r; }
+int64 main() { return 0; }
+== flow_shadow1_tmpl_array_ptr
+struct P { int32 a = 1; int32 go(int32 k) { return k; } };
+struct S { int32 a = 3; };
+int32 one() { return 1; }
+int32 g_v[2] = { 1, 2 };
+template<typename T> int32 f(T k) { int32 r = 0; const T x = k; { int32 (*x)[2] = &g_v; x = &g_v; (*x)[0] = 3; r += (*x)[1]; } return r; }
+int64 main() { return f(1); }
+== flow_shadow1_guser_alignas
+struct P { int32 a = 1; int32 go(int32 k) { return k; } };
+struct S { int32 a = 3; };
+int32 one() { return 1; }
+int32 g_v[2] = { 1, 2 };
+S x;
+int32 f() { int32 r = 0; alignas(16) int32 x = 2; x = 3; r += x; return r; }
+int64 main() { return 0; }
+== flow_angle2_object_fn
+struct P { int32 a = 1; };
+int32 g_i = 3;
+constexpr int32 n() { return 2; }
+template<typename F> struct Fn { int32 a = 1; int32 operator()(int32 a, int32 b, int32 c, int32 d, int32 e) const { return a; } int32 find(int32 a, int32 b, int32 c, int32 d, int32 e) const { return b; } };
+template<bool B> struct Z { int32 a = 1; int32 operator()(int32 a, int32 b, int32 c, int32 d, int32 e) const { return a; } int32 find(int32 a, int32 b, int32 c, int32 d, int32 e) const { return b; } };
+template<int32 N> struct V { int32 a = N; int32 operator()(int32 a, int32 b, int32 c, int32 d, int32 e) const { return a; } int32 find(int32 a, int32 b, int32 c, int32 d, int32 e) const { return b; } };
+int32 one(int32 a) { return a; }
+int32 g(int32 a) { return a; }
+int32 f() { Fn<int32(int32)> g; return g(1, 2, 3, 4, 5); }
+int64 main() { return 0; }
+== flow_over2_fn_template_less
+struct P { int32 a = 1; struct Q { int32 a = 1; }; using I = int32; };
+template<typename T> struct W { using type = T; T a = 1; };
+template<typename F> struct Fn { int32 a = 1; };
+template<int32 N> struct V { int32 a = N; };
+enum class E { u };
+int32 one(int32 a) { return a; }
+int32 g_i = 3;
+int32 g_v[2] = { 1, 2 };
+P g_p;
+namespace n { struct R { int32 a = 1; }; }
+int32 g(int32 a) { return a; }
+template<bool B = (1 < 2)> int32 g(int32 a, int32 b, int32 c, int32 d, int32 e) { return a; }
+int32 f() { return g(1) + g(1, 2, 3, 4, 5); }
+int64 main() { return 0; }
+== flow_oq_ptr_void
+int32 h10(const void* p) { return 1; } int32 h10(void* p) { return 2; }
+int64 main() { int32 i = 1; const int32 c = 2; return h10(&i) + h10(&c); }
+== flow_morph1_glued_for_for
+int32 f(){int32 r=0;for(int32 i=0;i<3;++i){r+=i;}for(int32 i=0;i<3;++i){r+=i;}return r;}
+int64 main() { return 0; }
+== flow_morph2_glued_for_empty
+int32 f(int32 k) { for (int32 i = 0; i < 3; ++i);for (int32 i = 0; i < 3; ++i); return k; }
+int64 main() { return 0; }
+== flow_morph1_glued_catch
+int32 f(){try{throw 1;}catch(int32 e){}for(int32 e=0;e<3;++e){}try{throw 2;}catch(int32 e){return e;}return 1;}
+int64 main() { return 0; }
+== flow_morph2_glued_for_in_for
+int32 f(int32 k){for(int32 i=0;i<3;++i)for(int32 j=0;j<3;++j)k+=i+j;for(int32 i=0;i<3;++i)for(int32 j=0;j<3;++j)k+=i+j;return k;}
+int64 main() { return 0; }
+== template_arguments_with_operators
+template<bool N> struct A { bool v = N; };
+template<typename T, bool B = (sizeof(T) < 80)> int32 f(T a) { return nope(a); }
+int64 main() { A<(2 > 1)> a; return a.v; }
+== namespace_named_like_a_macro
+namespace NNN { int32 a = 1; }
+namespace NNN { int32 b = 2; }
+namespace r = render;
+int64 main() { return NNN::a + NNN::b; }
+== string_in_a_class_kept_by_a_container
+struct U { vec3 origin; string label; };
+std::vector<U> g_units;
+int64 main() { return 0; }
+== prototype_with_braces_in_a_default_argument
+struct S { int32 v = 1; };
+int32 f(std::vector<int32> a = {1, 2}, S s = {});
+int32 f(std::vector<int32> a, S s) { return a.size() + s.v; }
+int64 main() { return f(); }
+== values_in_the_arguments_of_a_base
+template<typename T, int32 N> struct Fixed { T l[N]; };
+constexpr int32 SIZE = 2;
+struct A : Fixed<int32, SIZE * 2> { int32 k = 1; };
+int64 main() { A a; return a.k; }
+== enum_in_front_of_a_loop_variable
+enum class E { X, Y };
+int64 main() { enum E a[2] = {E::X, E::Y}; int32 n = 0; for (enum E e : a) n += (int32)e; return n; }
+== literal_operator_with_spaces
+int32 operator "" _len(const char* s, uint64 n) { return int32(n); }
+int64 main() { return "abc"_len; }
+== calls_in_unused_constrained_templates
+template<typename T> std::enable_if_t<(sizeof(T) < 80), int32> f(T a) { return nope(a); }
+template<typename T> requires requires(T b) { b.x; } int32 g(T a) { return nope(a); }
+template<typename T> int32 h(T a) requires requires(T b) { b.x; } { return nope(a); }
+int64 main() { return 0; }
+== function_of_a_namespace_that_returns_a_function
+namespace n { int32 one(int32 a) { return a; } int32 (*pick(int32 a))(int32); }
+int32 (*n::pick(int32 a))(int32) { return &n::one; }
+int64 main() { return n::pick(1)(2); }
+== array_result_of_a_function_of_a_namespace
+namespace n { int32 l[3] = {1, 2, 3}; int32 (&all())[3]; }
+int32 (&n::all())[3] { return l; }
+int64 main() { return n::all()[1]; }
+== string_in_a_class_kept_by_a_class_in_a_container
+struct U { string x; size_t n; };
+struct W { U u; };
+std::vector<W> g_all;
+int64 main() { return 0; }
+== dependent_call_in_a_method_outside_of_its_template
+template<typename T> struct S { T a = 1; int32 f(); int32 g() { return a; } };
+template<typename T> int32 S<T>::f() { return nope(a); }
+int64 main() { S<int32> s; return s.g(); }
+== class_templates_with_requirements_or_braces_in_the_head
+struct P { int32 x = 1; };
+template<typename T> requires requires(T b) { b.x; } struct S { T a; int32 f() { return a.x; } };
+template<int32 N = int32{ 3 }> struct R { int32 a = N; };
+template<typename T> requires requires(T b) { b.x; } int32 g(T a) { P p; return p.nope; }
+int64 main() { S<P> s; R<> r; R<4> t; return s.f() + r.a + t.a; }
+== flow_tpl1_unread_arity_rr
+int32 two(int32 a, int32 b) { return a + b; }
+template<typename T> requires requires(T b) { b.x; } int32 f(T a) { return two(1); }
+int64 main() { return 0; }
+== flow_tpl1_unread_method_rr
+struct P { int32 x = 1; int32 run(int32 k) { return k; } };
+template<typename T> requires requires(T b) { b.x; } int32 f(T a) { P p; return p.run(); }
+int64 main() { return 0; }
+== flow_tpl1_unread_api_rr
+template<typename T> requires requires(T b) { b.x; } int32 f(T a) { std::string s; return (int32)s.find(1, 2, 3, 4, 5); }
+int64 main() { return 0; }
+== flow_tpl1_unread_empty_rr
+template<typename T> requires requires(T b) { b.x; } int32 f(T a) { return; }
+int64 main() { return 0; }
+== flow_tpl1_unread_empty_concept_auto
+template<typename T> concept Any = sizeof(T) > 0;
+int32 f(Any auto a) { return; }
+int64 main() { return 0; }
+== flow_zf_member_lines
+struct P { int32 x = 1; int32 y = 2; };
+struct S { P pt; S* me() { return this; } P get() const { return pt; } };
+int64 main() {
+    S s; P pt; S* u = &s;
+    std::optional<P> v = u->
+        pt;
+    P w = u
+        ->me()
+        ->get();
+    int32 x = u->
+        pt
+        .x;
+    return v->x + w.x + x + pt.x;
+}
+== flow_zf_member_blank
+struct S { int32 count = 1; };
+int64 main() { S s; S* p = &s; int32 count = 2; std::optional<int32> n = p-> count; return *n + count; }
+== flow_zf_member_break_vector
+struct S { int32 count = 1; S* me() { return this; } };
+int64 main() {
+    S s; S* p = &s; int32 count = 2;
+    std::vector<int32> l = {1, 2}; std::optional<int32> n = p->
+        count;
+    return *n + count;
+}
+== flow_deep3_sqrt_two_returns
+auto len(float32 x, float32 y) { if (x == 0.0f) return 0.0f; return std::sqrt(x * x + y * y); }
+int64 main() { float32 v = len(3.0f, 4.0f); return (int64)v; }
+== flow_deep3_pow_two_returns
+auto fade(float32 x) { if (x < 0.0f) return 0.0f; return std::pow(x, 2.0f); }
+int64 main() { return (int64)fade(3.5f); }
+== less_than_in_a_template_argument
+template<int32 N> struct Buf { int32 v[N]; };
+const int32 kN = 2;
+int64 main() { Buf<kN < 3 ? 1 : 2> h{}; return h.v[0]; }
+== logic_in_a_template_argument
+template<bool N> struct A { bool v = N; }; int64 main() { A<(1 > 0) && (2 > 1)> a; return a.v; }
+== name_in_parentheses_with_a_value_in_parentheses
+int64 main() { int32 (a)(6); return a; }
+== name_in_parentheses_with_a_value_in_braces
+int64 main() { int32 (a){6}; return a; }
+== function_name_in_parentheses
+int32 (min)(int32 a, int32 b, int32 c, int32 d, int32 e) { return a; }
+int32 f() { return min(1, 2, 3, 4, 5); }
+int64 main() { return 0; }
+== method_name_in_parentheses
+struct P { int32 a = 1; };
+template<typename T> struct W { using type = T; T a = 1; };
+template<typename F> struct Fn { int32 a = 1; };
+template<int32 N> struct V { int32 a = N; };
+enum class E { u };
+int32 one(int32 a = 1) { return a; }
+int32 g_i = 3;
+int32 g_v[2] = { 1, 2 };
+struct A { int32 (x)(int32 a) { return a; }
+ int32 h() { return x(1); } };
+int32 x(int32 a, int32 b) { return a; }
+int32 f() { A s; return s.h() + s.x(1); }
+int64 main() { return 0; }
+== function_name_in_parentheses_before_a_struct
+struct P { int32 a = 1; struct Q { int32 a = 1; }; using I = int32; };
+template<typename T> struct W { using type = T; T a = 1; };
+template<typename F> struct Fn { int32 a = 1; };
+template<int32 N> struct V { int32 a = N; };
+enum class E { u };
+int32 one(int32 a) { return a; }
+int32 g_i = 3;
+int32 g_v[2] = { 1, 2 };
+P g_p;
+namespace n { struct R { int32 a = 1; }; }
+int32 g(int32 a) { return a; }
+int32 (g)(int32 a, int32 b, int32 c, int32 d, int32 e) { return a; }
+struct A { int32 h() { return g(1, 2, 3, 4, 5); } };
+int32 f() { return A().h(); }
+int64 main() { return 0; }
+== function_name_in_parentheses_in_a_namespace
+struct P { int32 a = 1; struct Q { int32 a = 1; }; using I = int32; };
+template<typename T> struct W { using type = T; T a = 1; };
+template<typename F> struct Fn { int32 a = 1; };
+template<int32 N> struct V { int32 a = N; };
+enum class E { u };
+int32 one(int32 a) { return a; }
+int32 g_i = 3;
+int32 g_v[2] = { 1, 2 };
+P g_p;
+namespace n { struct R { int32 a = 1; }; }
+int32 g(int32 a) { return a; }
+namespace z {
+int32 (g)(int32 a, int32 b, int32 c, int32 d, int32 e) { return a; }
+int32 f(); }
+int32 z::f() { return g(1, 2, 3, 4, 5); }
+int64 main() { return 0; }
+== parameter_name_in_parentheses_of_a_method
+struct P { int32 a = 1; struct Q { int32 a = 1; }; using I = int32; };
+template<typename T> struct W { using type = T; struct Q { T a = 1; }; T a = 1; };
+template<bool B> struct Z { int32 a = 1; };
+enum E { E1 = 1, E2 };
+int32 one() { return 1; }
+int32 g_v[2] = { 1, 2 };
+int32 g_i = 3;
+P g_p;
+int32* g_q = &g_i;
+struct A { int32 f(int32 (x)); };
+int32 A::f(int32 (x)) { { int32 x = 1; ++x; } return x; }
+int64 main() { return A().f(2); }
+== binding_in_a_namespace
+struct P { int64 x = 1; int64 y = 2; };
+P mk() { return P(); }
+namespace n { auto [px, py] = mk(); }
+int64 main() { return n::px + n::py; }
+== function_that_returns_a_function_pointer_in_a_namespace
+struct P { int32 x = 1; };
+int32 one(int32 v) { return v; }
+namespace n { int32 (*pick())(int32) { return one; } }
+int64 main() { return n::pick()(1); }
+== capture_with_a_value_in_parentheses
+int32 f() { int32 a = 1; auto h = [b(a)] { return b; }; return h(); }
+int64 main() { return 0; }
+== capture_in_parentheses_named_like_a_host_function
+int32 f() { auto q = [](int32 a, int32 b, int32 c, int32 d, int32 e) { return a; }; auto h = [get_pixel(q)] { return get_pixel(1, 2, 3, 4, 5); }; return h(); }
+int64 main() { return 0; }
+== capture_of_a_parameter_with_a_comparison_in_its_type
+struct P { int32 a = 1; struct Q { int32 a = 1; }; using I = int32; };
+template<typename T> struct W { using type = T; struct Q { T a = 1; }; T a = 1; };
+template<bool B> struct Z { int32 a = 1; };
+enum E { E1 = 1, E2 };
+int32 one() { return 1; }
+int32 g_v[2] = { 1, 2 };
+int32 g_i = 3;
+P g_p;
+int32* g_q = &g_i;
+int32 f(Z<(1 > 2)> x) { auto h = [x] { return x.a; }; auto i = [&x] { return x.a; }; return h() + i(); }
+int64 main() { return f(Z<false>()); }
+== literal_suffix_behind_a_space
+int32 operator "" _len(const char* s, uint64 n) { return int32(n); }
+int32 f() { return "abc"_len; }
+int64 main() { return 0; }
+== attribute_with_nested_parentheses
+int32 g(int32 a) { return a; }
+int32 f(int32 a) { [[assume(g((a + (1))) > 0)]]; return a; }
+int64 main() { return 0; }
+== parameter_named_like_a_function_without_a_body
+int32 helper();
+int32 run(int32 (*helper)()) { return helper(); }
+int32 one() { return 1; }
+int64 main() { return run(one); }
+== parameter_named_like_a_method_without_a_body
+struct S { int32 helper(); int32 run(int32 (*helper)()) { return helper(); } };
+int32 one() { return 1; }
+int64 main() { S s; return s.run(one); }
+== parsed_alias_of_the_namespace_std
+int32 g(int32 a) { return a; }
+int32 g_k = 1;
+struct Z { int32 z = 1; };
+template<bool B> struct Q { int32 q = 1; };
+template<typename F> struct Fn { int32 q = 1; };
+template<int32 N> struct V { int32 q = N; };
+constexpr int32 n() { return 2; }
+namespace m = std;
+struct A { int32 g(int32 a, int32 b, int32 c, int32 d, int32 e) { return a; } int32 h() { return g(1, 2, 3, 4, 5); } };
+int32 f() { A s; return s.h(); }
+int64 main() { return f(); }
+== rules_vi_iface_struct_mid
+interface I { int32 f(); }; struct A : virtual I { }; struct B : virtual I { int32 f() override { return 1; } }; struct C : A, B { }; int64 main() { C c; return 0; }
+== rules_vi_struct_pure_mid
+struct I { virtual int32 f() = 0; }; struct J : virtual I { virtual int32 g() = 0; }; struct B : virtual I { int32 f() override { return 1; } }; struct C : J, B { int32 g() override { return 2; } }; int64 main() { C c; return c.g(); }
+== rules_au_offset_after_explicit
+struct A { [[offset(0)]] int32 k; union { int32 i; float32 f; }; [[offset(8)]] int32 b; };
+int64 main() { return 0; }
+== rules_au_offset_inside_eight
+struct A { int64 k; union { [[offset(8)]] int32 i; [[offset(8)]] float32 f; }; };
+int64 main() { return 0; }
+== rules_au_const_object_given
+struct A { int32 kind = 0; union { int32 i = 1; float32 f; }; }; int64 main() { const A a; return a.kind; }
+== rules_au_const_global
+struct A { union { int32 i = 1; float32 f; }; }; const A g; int64 main() { return g.i; }
+== rules_uc_bits_octal
+struct A { uint8 a : 010; uint32 b : 0x10; uint32 c : 0b11; };
+int64 main() { A a = {}; return a.a; }
+== rules_uc_union_first_value
+struct A { union { int32 i; float32 f = 1; }; int32 k = 2; };
+int64 main() { const A a; return a.k; }
+== rules_misc5_int_consteval
+int32 consteval f() { return 1; }
+int64 main() { constexpr int32 k = f(); return k; }
+== rules_xc_override_iterator
+interface I { int32 f(std::map<int32, std::vector<int32>>::iterator* a); };
+struct M : I { int32 f(std::map<int32, std::vector<int32>>::iterator* a) override { return 1; } };
+int64 main() { M o; return o.f(nullptr); }
+== rules_function_behind_one_in_parentheses
+namespace z { int32 (g)(int32 a, int32 b) { return a; } int32 f(); }
+int32 z::f() { return g(1, 2); }
+struct A { int32 (x)(int32 a) { return a; } int32 h() { return x(1); } int32 i(); };
+int32 A::i() { return x(1); }
+int64 main() { return 0; }
+== rules_vi_iface_struct_mid
+interface I { int32 f(); }; struct A : virtual I { }; struct B : virtual I { int32 f() override { return 1; } }; struct C : A, B { }; int64 main() { C c; return 0; }
+== rules_vi_struct_pure_mid
+struct I { virtual int32 f() = 0; }; struct J : virtual I { virtual int32 g() = 0; }; struct B : virtual I { int32 f() override { return 1; } }; struct C : J, B { int32 g() override { return 2; } }; int64 main() { C c; return c.g(); }
+== rules_au_offset_after_explicit
+struct A { [[offset(0)]] int32 k; union { int32 i; float32 f; }; [[offset(8)]] int32 b; };
+int64 main() { return 0; }
+== rules_au_offset_inside_eight
+struct A { int64 k; union { [[offset(8)]] int32 i; [[offset(8)]] float32 f; }; };
+int64 main() { return 0; }
+== rules_au_const_object_given
+struct A { int32 kind = 0; union { int32 i = 1; float32 f; }; }; int64 main() { const A a; return a.kind; }
+== rules_au_const_global
+struct A { union { int32 i = 1; float32 f; }; }; const A g; int64 main() { return g.i; }
+== full_specialization_that_is_only_mentioned
+int32 one(int32 x) { return x; }
+template<typename T> struct Box { T v; };
+template<> struct Box<int32>;
+template<> struct Box<int32> { int32 v = one(1, 2); void run() { one(1, 2); } struct In { void run() { one(1, 2); } }; };
+struct D { Box<int32>* b; };
+template<typename T> void make(T x) { Box<int32> b; }
+void g() { if constexpr (false) { Box<int32> b; } }
+int64 main() { return 0; }
+== field_of_a_full_specialization_nobody_makes
+int32 one(int32 x) { return x; }
+template<typename T> struct Box { T v; static int32 f() { return 1; } };
+template<> struct Box<int32> { int32 v = one(1, 2); static int32 f() { return 1; } };
+Box<int32>* g_box = nullptr;
+void g(Box<int32> a, const Box<int32>& b) { int64 n = sizeof(Box<int32>); Box<int32>::f(); }
+int64 main() { return 0; }
+== overloads_in_a_local_class
+int64 main() {
+    struct Row { int32 length(size_t mode) const { return 1; } bool length() const { return true; } };
+    Row r;
+    return r.length(2);
+}
+== constants_named_like_a_later_type
+int32 scale(int32 const Unit, const int32 Factor) { int32 const Later = 1; return Unit * Factor * Later; }
+struct Unit { int32 v; };
+struct Later { int32 v; };
+int64 main() { Unit u{1}; Later l{2}; return scale(2, 3) - u.v - l.v; }
+== volatile_behind_the_parameters
+struct R { int32 n = 0; auto read() volatile -> int32 { return n; } };
+int64 main() { R r; return r.read(); }
+== size_of_a_keyword_that_is_a_value
+int64 main() { return sizeof(true) + sizeof(false) + sizeof(nullptr); }
+== type_parameter_named_like_a_later_type
+template<typename Item>
+Item decode(int32 k) {
+    Item packet;
+    return packet;
+}
+namespace shop {
+struct Item { int32 a = 1; };
+}
+int64 main() { return 0; }
+== prototype_and_body_with_two_names_of_one_type
+struct S { float64 area(int32 r) const; };
+float64 area(int32 r);
+float32 half(int32 r);
+int32 twice(int32 r);
+double S::area(int32 r) const { return r * 2.0; }
+double area(int32 r) { return r * 2.0; }
+float half(int r) { return r * 0.5f; }
+int twice(int r) { return r * 2; }
+int64 main() { S s; return (int64)(s.area(2) + area(2) + half(4)) + twice(2) - 14; }
+== overload_with_a_body_beside_a_prototype_without_one
+struct Mark { int32 v = 0; };
+int32 grade(const Mark& m);
+char grade(int32 points) { return points > 5 ? 'A' : 'B'; }
+int32 rank(const Mark& m);
+decltype(auto) rank(int32 points) { return points > 5 ? 1 : 2; }
+int64 main() { return grade(9) - 'A' + rank(9) - 1; }
+== alignment_above_an_aligned_class
+int64 f() { alignas(16) int32 x = 5; return x; }
+struct alignas(32) Page { uint8 b[32]; };
+int64 main() { return f() + alignof(Page) - 37; }
+== string_as_an_argument_of_a_container
+std::vector<string> g_all;
+std::map<int64, size_t> g_sizes;
+int64 main() { return 0; }
+== memory_functions_called_on_an_object
+struct S { int32 v = 0; };
+int64 main() { S s; s.memcpy(); s.memset(); s.memmove(); s.memcmp(); return 0; }
+== match_with_arms_that_return
+int32 f(int32 a) { match (a) { 1 => { return 1; }, _ => { return 2; } } }
+int64 main() { return f(1) - 1; }
+== call_with_a_type_parameter_waits_for_the_use
+template<typename T, int32 N> void h(T x) { nope(x, N); }
+int64 main() { return 0; }
+== match_with_an_arm_that_throws
+int32 f(int32 a) { match (a) { 0 => { return 1; }, _ => { throw 1; } } }
+int32 g(int32 a) { match (a) { 0 => throw 1, _ => throw 2 }; }
+int32 h(int32 a) { match (a) { 0 => 1, _ => 2 }; while (true) { } }
+int64 main() { return f(0) - 1; }
+== line_mark_in_front_of_a_specialization
+#line 1 "a.em"
+template<typename T> struct S { };
+#line 1 "main.em"
+template<> struct S<int32> { int32 f(int32 k); };
+int32 S<int32>::f(int32 k) { { int32 x = 1; ++x; } return x; }
+int64 main() { return 0; }
+== type_of_a_choice_with_a_number_over_two_lines
+int64 main() { int64 a = 2; auto z = a == 1 ? 1 : a; static_assert(
+std::is_same_v<decltype(z), int32>); return 0; }
+== caught_name_that_hides_a_parameter
+struct A { int32 x; };
+int32 f(A e) { try { return e.x; } catch (const std ::exception& e) { return std::string(e.what()).size(); } }
+int64 main() { return 0; }
+== namespace_opened_again_behind_the_call_with_two_parameters
+namespace n { void g(int32 a) { } }
+void f() { n::g(1, 2); }
+namespace n { void g(int32 a, int32 b) { } }
+int64 main() { return 0; }
+== namespace_opened_again_behind_the_call_without_parameters
+namespace n { void g(int32 a) { } }
+void f() { n::g(); }
+namespace n { void g() { } }
+int64 main() { return 0; }
+== type_of_a_choice_between_zero_and_a_pointer_over_lines
+int64 main() { int32 a = 2; int32* p = &a; bool b = true; auto z = b
+? 0
+: p; static_assert(
+std::is_same_v<decltype(z), int32>); return 0; }
+== full_specialization_calls_a_function_from_further_down
+template<typename T> float64 length_of(T item) { return 0.0; }
+template<> float64 length_of<int32>(int32 item) {
+    int64 cost =
+#line 60 "part.em"
+price_of(3);
+    return 1.0;
+}
+int64 main() { return 0; }
+int64 price_of(int64 many) { return many * 2; }

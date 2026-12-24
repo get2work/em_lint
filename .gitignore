@@ -1,2 +1,12 @@
 _scratch/
 __pycache__/
+.enma/
+docs/
+/bin/
+/rust/.cargo/
+/rust/PORTING.md
+/rust/src/model/library/api.json
+/rust/src/model/library/generate.py
+/rust/src/model/library/overrides.txt
+/rust/src/model/library/proof.txt
+/rust/src/api/tools/

@@ -1,0 +1,1091 @@
+use std::sync::{Mutex, OnceLock};
+
+use super::rules::ADVISORY_RULES;
+use crate::base::tokens::{Block, TokenIndex};
+use crate::base::{constexpr_arms, Finding, HashMap, Unit};
+use crate::model::words::{Op, Symbol};
+
+macro_rules! places {
+    ($($name:ident)*) => { places!(@ 0u32, $($name)*); };
+    (@ $n:expr, $name:ident $($rest:ident)*) => { const $name: u64 = 1 << ($n); places!(@ $n + 1, $($rest)*); };
+    (@ $n:expr,) => { };
+}
+
+places! {
+    ACCESSOR_TYPE ACCESSOR_LAMBDA DEAD_ARM_IN_FIELD FIELD_LAMBDA_UNUSED NAMESPACE_NAME_IN_CODE NAMESPACE_NAME_IN_TEMPLATE USING_NAMESPACE_IN_CODE USING_NAME_IN_CODE ASSIGNED_INDEX
+    FUNCTION_HEAD CLASS_HEAD FULL_HEAD PARTIAL_HEAD
+    TEMPLATE_UNUSED FULL_FUNCTION
+    CLASS_UNUSED CLASS_USED CLASS_METHOD_UNUSED
+    FULL_UNUSED FULL_USED FULL_METHOD_UNUSED FULL_METHOD_USED
+    PARTIAL_UNUSED PARTIAL_USED PARTIAL_METHOD_UNUSED PARTIAL_METHOD_USED
+    GENERIC_LAMBDA_UNUSED LOCAL_MEMBER LOCAL_METHOD SETTER GETTER FIELD_LAMBDA
+    DEFAULT_UNUSED DEFAULT_USED UNEVALUATED DEAD_ARM DEAD_ARM_IN_TEMPLATE CONSTEVAL_ARM OPEN_ARM BEHIND_RETURN DEFER_BEHIND_RETURN WRITTEN_INSIDE
+    SPECIAL_END
+    CLASS_METHOD_USED TEMPLATE_USED GENERIC_LAMBDA_USED IN_DEFER MATCH_ARM FREE METHOD METHOD_UNUSED STATIC_METHOD
+    CONSTRUCTOR DESTRUCTOR LAMBDA CLASS_BODY NESTED FILE
+}
+
+const SPECIAL: u64 = SPECIAL_END - 1;
+const COMBINED: u64 = SPECIAL | IN_DEFER | MATCH_ARM | NESTED;
+const EVERYWHERE: [&str; 3] = ["balance", "cycle", "literal"];
+const KEY_LENGTH: usize = 90;
+const DEPTH: u32 = 6;
+const TEMPLATES: u64 = TEMPLATE_UNUSED | TEMPLATE_USED | CLASS_METHOD_UNUSED | CLASS_METHOD_USED;
+const LEAVE: [Symbol; 5] = [Symbol::RETURN, Symbol::THROW, Symbol::BREAK, Symbol::CONTINUE, Symbol::GOTO];
+
+const PROVEN: &str = include_str!("proven.txt");
+
+#[derive(Default)]
+struct Answers {
+    accepted: u64,
+    refused: Vec<u64>,
+}
+
+impl Answers {
+    fn prove(&self, places: u64) -> bool {
+        places & self.accepted == 0 && (places & SPECIAL == 0 || self.refused.contains(&(places & COMBINED)))
+    }
+}
+
+fn proven() -> &'static HashMap<&'static str, Answers> {
+    static TABLE: OnceLock<HashMap<&'static str, Answers>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mask = |text: &str| u64::from_str_radix(text, 16).unwrap_or_default();
+        let read = |line: &'static str| {
+            let (masks, key) = line.split_once(' ')?;
+            let mut masks = masks.split(',').map(mask);
+            Some((key, Answers { accepted: masks.next()?, refused: masks.collect() }))
+        };
+        PROVEN.lines().filter_map(read).collect()
+    })
+}
+
+#[cfg(feature = "trace")]
+pub mod trace {
+    use std::cell::RefCell;
+
+    pub struct Seen {
+        pub rule: &'static str,
+        pub key: String,
+        pub places: u64,
+        pub line: usize,
+        pub column: Option<usize>,
+        pub is_kept: bool,
+    }
+
+    thread_local! {
+        pub static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+    }
+}
+
+/// Whether the compiler reads a place such as an unused template differs from message to message.
+pub fn is_proven(unit: &Unit, finding: &Finding) -> bool {
+    if finding.advisory || EVERYWHERE.contains(&finding.rule) || ADVISORY_RULES.contains(&finding.rule) {
+        return true;
+    }
+    let key = key(&finding.message);
+    let unknown = Answers::default();
+    let answers = proven().get(key.as_str()).unwrap_or(&unknown);
+    let places = Places::new(unit).of_finding(finding);
+    let mut proofs = places.iter().map(|&places| answers.prove(places));
+    let is_kept = if finding.offsets.is_empty() { proofs.all(|proof| proof) } else { proofs.any(|proof| proof) };
+    #[cfg(feature = "trace")]
+    {
+        let seen = places.iter().enumerate().map(|(k, &places)| {
+            let at = finding.offsets.get(k).map(|&at| (unit.line_of(at), at));
+            let line = at.map_or(finding.line, |(line, _)| unit.at(line).1);
+            let column = at.map(|(line, at)| at - unit.starts[line]);
+            trace::Seen { rule: finding.rule, key: key.clone(), places, line, column, is_kept }
+        });
+        trace::SEEN.with_borrow_mut(|all| all.extend(seen));
+        true
+    }
+    #[cfg(not(feature = "trace"))]
+    is_kept
+}
+
+pub(super) fn names_in(message: &str) -> Vec<(usize, &str)> {
+    let called = message.match_indices("()").filter_map(|(end, _)| {
+        let name = message[..end].rsplit(|c: char| !c.is_alphanumeric() && c != '_').next()?;
+        Some((end - name.len(), name)).filter(|(_, name)| !name.is_empty())
+    });
+    let quoted = message
+        .split(['`', '\''])
+        .skip(1)
+        .step_by(2)
+        .map(|name| (name.as_ptr() as usize - message.as_ptr() as usize, name));
+    let mut names: Vec<_> = quoted.chain(called).chain(redefined(message).map(|name| (0, name))).collect();
+    names.sort_unstable();
+    names
+}
+
+fn redefined(message: &str) -> Option<&str> {
+    let name = message.strip_prefix("redefinition of ")?.split(' ').next()?;
+    (!name.contains(['`', '/'])).then_some(name)
+}
+
+fn key(message: &str) -> String {
+    if redefined(message).is_some() {
+        return "redefinition of _".to_string();
+    }
+    let message =
+        message.strip_suffix(" in this file)").and_then(|rest| rest.rsplit_once(" (")).map_or(message, |cut| cut.0);
+    let end = [" (declared at", " (first declared at"].iter().filter_map(|mark| message.find(mark)).min();
+    let is_place = |word: &&str| {
+        let line = word.trim_end_matches([',', ';', ')']).rsplit_once(':');
+        line.is_some_and(|(file, line)| {
+            !file.is_empty() && !line.is_empty() && line.bytes().all(|c| c.is_ascii_digit())
+        })
+    };
+    let words = message[..end.unwrap_or(message.len())].split(' ');
+    let message = words.map(|word| if is_place(&word) { "_" } else { word }).collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    let mut chars = message.chars().peekable();
+    let mut word = String::new();
+    while let Some(c) = chars.next() {
+        if c == '`' || c == '\'' && !out.ends_with(char::is_alphanumeric) && word.is_empty() {
+            chars.by_ref().find(|&end| end == c);
+            out.push_str(&std::mem::take(&mut word));
+            out.push('_');
+        } else if c.is_alphanumeric() || matches!(c, '_' | ':' | '.') {
+            word.push(c);
+        } else {
+            let called = c == '(' && !word.is_empty() && chars.peek() == Some(&')');
+            out.push_str(if called { "_" } else { &word });
+            word.clear();
+            out.push(c);
+        }
+    }
+    out.push_str(&word);
+    let mut short = String::new();
+    for c in out.chars() {
+        if !c.is_ascii_digit() {
+            short.push(c);
+        } else if !short.ends_with('#') {
+            short.push('#');
+        }
+    }
+    short.chars().take(KEY_LENGTH).collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Layer {
+    token: usize,
+    method: Option<usize>,
+    inner: u64,
+    depth: u32,
+}
+
+/// The last token before a change, whether what follows it is behind a jump, and whether a statement starts there.
+type Jumps = Vec<(usize, bool, bool)>;
+
+#[derive(Default)]
+struct Known {
+    layers: Mutex<HashMap<Layer, u64>>,
+    jumps: Mutex<HashMap<usize, Jumps>>,
+    lines: OnceLock<HashMap<usize, Vec<usize>>>,
+    words: OnceLock<HashMap<Symbol, Vec<usize>>>,
+}
+
+pub(super) struct Places<'u> {
+    unit: &'u Unit,
+    pub tokens: &'u TokenIndex,
+    known: &'u Known,
+}
+
+struct Head {
+    name: Option<usize>,
+    is_class: bool,
+    is_full: bool,
+    is_partial: bool,
+}
+
+impl<'u> Places<'u> {
+    pub fn new(unit: &'u Unit) -> Places<'u> {
+        Places { unit, tokens: TokenIndex::of(unit), known: unit.cached(Known::default) }
+    }
+
+    fn of_finding(&self, finding: &Finding) -> Vec<u64> {
+        if self.tokens.is_empty() {
+            return vec![FILE];
+        }
+        if !finding.offsets.is_empty() {
+            return finding.offsets.iter().map(|&at| self.of(self.token(at), DEPTH)).collect();
+        }
+        let line = self.on_line(&finding.file, finding.line);
+        let names = names_in(&finding.message);
+        let after = line.last().map_or(0, |&last| last + 1);
+        let ends = |&i: &usize| matches!(self.tokens.op(i), Some(Op::Semicolon | Op::OpenBrace | Op::CloseBrace));
+        let is_open = after > 0 && !ends(&(after - 1));
+        let end = if is_open { (after..self.tokens.len()).find(ends).unwrap_or(self.tokens.len()) } else { after };
+        let sites = |&(_, name): &(usize, &str)| {
+            let is_named = |&i: &usize| self.tokens.is_name(i) && self.tokens.text(self.unit, i) == name;
+            let sites: Vec<usize> = line.iter().copied().filter(is_named).collect();
+            let sites = if sites.is_empty() { (after..end).find(is_named).into_iter().collect() } else { sites };
+            (!sites.is_empty()).then_some(sites)
+        };
+        let chosen = names.iter().find_map(sites).unwrap_or(line);
+        chosen.into_iter().map(|i| self.of(i, DEPTH)).collect()
+    }
+
+    pub fn rows<'p>(&'p self, file: &'p str, number: usize) -> impl Iterator<Item = usize> + 'p {
+        let unit = self.unit;
+        let lines = self.known.lines.get_or_init(|| {
+            let mut lines: HashMap<usize, Vec<usize>> = HashMap::default();
+            for i in 0..unit.line_count() {
+                lines.entry(unit.at(i).1).or_default().push(i);
+            }
+            lines
+        });
+        lines.get(&number).into_iter().flatten().copied().filter(move |&i| **unit.at(i).0 == *file)
+    }
+
+    pub fn on_line(&self, file: &str, number: usize) -> Vec<usize> {
+        let starts = &self.unit.starts;
+        let start = |i: usize| starts.get(i).map_or(self.tokens.len(), |&at| self.tokens.count_before(at));
+        self.rows(file, number).flat_map(|i| start(i)..start(i + 1)).collect()
+    }
+
+    fn sites(&self, word: Option<Symbol>) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        let words = self.known.words.get_or_init(|| {
+            let mut words: HashMap<Symbol, Vec<usize>> = HashMap::default();
+            for i in 0..self.tokens.len() {
+                if let Some(word) = self.tokens.word(i) {
+                    words.entry(word).or_default().push(i);
+                }
+            }
+            words
+        });
+        word.and_then(|word| words.get(&word)).into_iter().flatten().copied()
+    }
+
+    fn token(&self, at: usize) -> usize {
+        let i = self.tokens.count_before(at + 1).saturating_sub(1);
+        // Attributes are no tokens; they belong to what follows them.
+        if self.tokens.end(i) <= at && i + 1 < self.tokens.len() {
+            i + 1
+        } else {
+            i
+        }
+    }
+
+    fn layer(&self, layer: Layer) -> (u64, Option<Layer>) {
+        let tokens = self.tokens;
+        let Layer { token: mut k, mut method, mut inner, depth } = layer;
+        let mut mask = 0;
+        while let Some(up) = tokens.parent(k).filter(|&up| !tokens.is(up, Op::OpenBrace)) {
+            mask |= self.in_paren(up, k);
+            k = up;
+        }
+        mask |= self.in_statement(k, method, depth);
+        let first = self.first_word(k);
+        if tokens.is_any_word(first, &[Symbol::STRUCT, Symbol::CLASS, Symbol::UNION, Symbol::ENUM]) {
+            inner |= ACCESSOR_TYPE;
+        }
+        if k > first && self.is_code(self.around(k)) {
+            mask |= match tokens.word(first) {
+                Some(Symbol::NAMESPACE) => NAMESPACE_NAME_IN_CODE,
+                Some(Symbol::USING) if tokens.is_word(first + 1, Symbol::NAMESPACE) => USING_NAMESPACE_IN_CODE,
+                Some(Symbol::USING) if !tokens.is(first + 2, Op::Assign) => USING_NAME_IN_CODE,
+                _ => 0,
+            };
+        }
+        if self.block(k) == Some(Block::Type) {
+            method = None;
+        }
+        let Some(brace) = tokens.parent(k) else { return (mask, None) };
+        if self.is_behind(brace, k) {
+            mask |= BEHIND_RETURN;
+        }
+        let place = self.in_brace(brace, method, depth);
+        mask |= place;
+        if place & (LAMBDA | GENERIC_LAMBDA_UNUSED | GENERIC_LAMBDA_USED) != 0 {
+            inner |= ACCESSOR_LAMBDA;
+        }
+        if self.is_accessor(brace) {
+            mask |= inner;
+        }
+        if self.block(brace) == Some(Block::Function) && self.around(brace) == Block::Type {
+            method = method.or(Some(brace));
+        }
+        (mask, Some(Layer { token: brace, method, inner, depth }))
+    }
+
+    fn layers(&self, at: usize, depth: u32) -> u64 {
+        let known = |layer: &Layer| self.known.layers.lock().ok()?.get(layer).copied();
+        let (mut mask, mut passed) = (0, Vec::new());
+        let mut next = Some(Layer { token: at, method: None, inner: 0, depth });
+        while let Some(layer) = next {
+            if let Some(found) = known(&layer) {
+                mask = found;
+                break;
+            }
+            let (own, around) = self.layer(layer);
+            passed.push((layer, own));
+            next = around;
+        }
+        if let Ok(mut known) = self.known.layers.lock() {
+            for (layer, own) in passed.into_iter().rev() {
+                mask |= own;
+                known.insert(layer, mask);
+            }
+        }
+        mask
+    }
+
+    fn of(&self, at: usize, depth: u32) -> u64 {
+        let tokens = self.tokens;
+        let mut mask = self.layers(at, depth);
+        if mask & FIELD_LAMBDA != 0 && mask & (CLASS_UNUSED | FULL_UNUSED | PARTIAL_UNUSED) != 0 {
+            mask |= FIELD_LAMBDA_UNUSED;
+        }
+        if mask & NAMESPACE_NAME_IN_CODE != 0 && mask & TEMPLATES != 0 {
+            mask |= NAMESPACE_NAME_IN_TEMPLATE;
+        }
+        let at = tokens.at(at);
+        for arm in constexpr_arms(&self.unit.text).iter().filter(|arm| (arm.start..arm.end).contains(&at)) {
+            mask |= match arm.live {
+                Some(true) => 0,
+                Some(false) if mask & FIELD_LAMBDA != 0 => DEAD_ARM_IN_FIELD,
+                Some(false) if mask & TEMPLATES != 0 => DEAD_ARM_IN_TEMPLATE,
+                Some(false) => DEAD_ARM,
+                None => OPEN_ARM,
+            };
+        }
+        if mask & IN_DEFER != 0 && mask & BEHIND_RETURN != 0 {
+            mask = mask & !(IN_DEFER | BEHIND_RETURN) | DEFER_BEHIND_RETURN;
+        }
+        if mask == 0 {
+            FILE
+        } else {
+            mask
+        }
+    }
+
+    fn is_accessor(&self, brace: usize) -> bool {
+        let tokens = self.tokens;
+        let last = brace.wrapping_sub(1);
+        let word = if tokens.is_word(last, Symbol::CONST) { last.wrapping_sub(1) } else { last };
+        matches!(tokens.text(self.unit, word), "get" | "set")
+            && tokens.parent(brace).is_some_and(|up| {
+                tokens.is(up, Op::OpenBrace) && (tokens.head(up)..up).any(|n| tokens.is_word(n, Symbol::PROPERTY))
+            })
+    }
+
+    fn block(&self, brace: usize) -> Option<Block> {
+        self.tokens.block(brace).map(|block| if self.is_accessor(brace) { Block::Function } else { block })
+    }
+
+    fn around(&self, brace: usize) -> Block {
+        let mut up = self.tokens.parent(brace);
+        while let Some(open) = up.filter(|&open| !self.tokens.is(open, Op::OpenBrace)) {
+            up = self.tokens.parent(open);
+        }
+        up.and_then(|open| self.block(open)).unwrap_or(Block::File)
+    }
+
+    fn is_code(&self, block: Block) -> bool {
+        matches!(block, Block::Function | Block::Lambda | Block::Control | Block::Block)
+    }
+
+    fn first_word(&self, k: usize) -> usize {
+        let tokens = self.tokens;
+        let mut first = tokens.head(k);
+        while tokens.is_any_word(first, &[Symbol::PUBLIC, Symbol::PRIVATE, Symbol::PROTECTED])
+            && tokens.is(first + 1, Op::Colon)
+        {
+            first += 2;
+        }
+        first
+    }
+
+    fn in_paren(&self, open: usize, k: usize) -> u64 {
+        const OPERANDS: [Symbol; 6] =
+            [Symbol::SIZEOF, Symbol::DECLTYPE, Symbol::NOEXCEPT, Symbol::ALIGNOF, Symbol::TYPEID, Symbol::REQUIRES];
+        let tokens = self.tokens;
+        let before = open.wrapping_sub(1);
+        if tokens.is(open, Op::OpenBracket) && self.is_assigned_index(open) {
+            return ASSIGNED_INDEX;
+        }
+        if !tokens.is(open, Op::OpenParen) {
+            return 0;
+        }
+        if tokens.is_any_word(before, &OPERANDS) {
+            return UNEVALUATED;
+        }
+        let Some(close) = tokens.partner(open) else { return 0 };
+        let is_list =
+            (tokens.is_name(before) || tokens.is(before, Op::CloseBracket) || tokens.is(before, Op::CloseParen))
+                && !tokens.is_certain_call(open)
+                && (matches!(
+                    tokens.op(close + 1),
+                    Some(Op::OpenBrace | Op::Arrow | Op::FatArrow | Op::Semicolon | Op::Colon | Op::Assign)
+                ) || tokens.is_any_word(
+                    close + 1,
+                    &[Symbol::CONST, Symbol::NOEXCEPT, Symbol::OVERRIDE, Symbol::FINAL, Symbol::MUTABLE],
+                ));
+        if !is_list {
+            return 0;
+        }
+        let commas = self.level(open + 1, close).filter(|&n| tokens.is(n, Op::Comma));
+        let start = commas.take_while(|&n| n < k).last().unwrap_or(open) + 1;
+        let given = self.level(start, k).find(|&n| tokens.is(n, Op::Assign));
+        if given.is_none_or(|given| given < start + 2) {
+            return 0;
+        }
+        let name = if tokens.is_name(before) { Some(before) } else { self.bound_name(before) };
+        let count = self.count(open, close);
+        let is_short = |paren: usize| tokens.partner(paren).is_some_and(|end| self.count(paren, end) < count);
+        let used = name.is_some_and(|name| self.calls(name).any(|n| is_short(n + 1)));
+        if used {
+            DEFAULT_USED
+        } else {
+            DEFAULT_UNUSED
+        }
+    }
+
+    /// Of `a[k] = 1;` the compiler does not read `k` if `a` is an array of the file.
+    fn is_assigned_index(&self, open: usize) -> bool {
+        let tokens = self.tokens;
+        let array = open.wrapping_sub(1);
+        if !tokens.is_name(array) || !tokens.partner(open).is_some_and(|close| tokens.is(close + 1, Op::Assign)) {
+            return false;
+        }
+        let word = tokens.word(array);
+        let is_type = |n: usize| {
+            tokens.word(n).is_some() && !tokens.is_any_word(n, &LEAVE)
+                || matches!(tokens.op(n), Some(Op::Greater | Op::Star))
+        };
+        let declares = |&n: &usize| tokens.is(n + 1, Op::OpenBracket) && n > 0 && is_type(n - 1);
+        let mut declared = self.sites(word).filter(declares).peekable();
+        declared.peek().is_some() && declared.all(|n| tokens.parent(n).is_none())
+    }
+
+    fn level(&self, start: usize, end: usize) -> impl Iterator<Item = usize> + '_ {
+        let mut next = start;
+        std::iter::from_fn(move || {
+            let k = (next < end).then_some(next)?;
+            let opens = matches!(self.tokens.op(k), Some(Op::OpenParen | Op::OpenBracket | Op::OpenBrace));
+            next = self.tokens.partner(k).filter(|&close| opens && close > k).unwrap_or(k) + 1;
+            Some(k)
+        })
+    }
+
+    fn count(&self, open: usize, close: usize) -> usize {
+        let commas = self.level(open + 1, close).filter(|&n| self.tokens.is(n, Op::Comma)).count();
+        if open + 1 == close {
+            0
+        } else {
+            commas + 1
+        }
+    }
+
+    fn bound_name(&self, bracket: usize) -> Option<usize> {
+        let open = self.tokens.partner(bracket)?;
+        let is_bound = self.tokens.is(open.wrapping_sub(1), Op::Assign) && self.tokens.is_name(open.wrapping_sub(2));
+        is_bound.then(|| open - 2)
+    }
+
+    fn calls(&self, name: usize) -> impl Iterator<Item = usize> + '_ {
+        let tokens = self.tokens;
+        let word = tokens.word(name);
+        self.sites(word).filter(move |&n| n != name && tokens.is_certain_call(n + 1))
+    }
+
+    fn is_declared(&self, function: usize) -> bool {
+        let tokens = self.tokens;
+        let Some(word) = tokens.word(function) else { return true };
+        self.sites(Some(word)).any(|n| tokens.is(n + 1, Op::OpenParen) && !tokens.is_certain_call(n + 1))
+    }
+
+    fn statement_end(&self, k: usize) -> usize {
+        let tokens = self.tokens;
+        let ends = |&n: &usize| {
+            matches!(tokens.op(n), Some(Op::Semicolon | Op::CloseBrace))
+                || tokens.is(n, Op::OpenBrace) && !matches!(self.block(n), Some(Block::Init | Block::Lambda))
+        };
+        let end = self.level(k, tokens.len()).find(ends).unwrap_or(tokens.len());
+        tokens.partner(end).filter(|_| tokens.is(end, Op::OpenBrace)).unwrap_or(end)
+    }
+
+    fn body_start(&self, first: usize, is_class: bool) -> usize {
+        let tokens = self.tokens;
+        let starts = |&n: &usize| match tokens.op(n) {
+            Some(Op::Semicolon | Op::Assign) => true,
+            Some(Op::Colon) => !is_class,
+            Some(Op::OpenBrace) => !tokens.is_word(n.wrapping_sub(1), Symbol::REQUIRES),
+            _ => false,
+        };
+        let mut first = first;
+        while let Some(end) = tokens.is_word(first, Symbol::TEMPLATE).then(|| tokens.template_end(first)).flatten() {
+            first = end + 1;
+        }
+        self.level(first, tokens.len()).find(starts).unwrap_or(tokens.len())
+    }
+
+    fn template_head(&self, first: usize) -> Option<Head> {
+        let tokens = self.tokens;
+        let mut is_full = false;
+        let mut j = first;
+        while tokens.is_word(j, Symbol::TEMPLATE) {
+            let close = tokens.template_end(j)?;
+            is_full |= close == j + 2;
+            j = close + 1;
+        }
+        while j < tokens.len() {
+            match tokens.word(j) {
+                Some(Symbol::STRUCT | Symbol::CLASS | Symbol::UNION) => {
+                    let name = self.level(j + 1, tokens.len()).find(|&n| tokens.is_name(n));
+                    let is_partial = name.is_some_and(|name| tokens.is(name + 1, Op::Less));
+                    return Some(Head { name, is_class: true, is_full, is_partial });
+                }
+                Some(Symbol::USING | Symbol::CONCEPT) => {
+                    return Some(Head { name: Some(j + 1), is_class: false, is_full, is_partial: false });
+                }
+                Some(Symbol::REQUIRES) if tokens.is(j + 1, Op::OpenParen) => {
+                    j = tokens.partner(j + 1)? + 1;
+                    continue;
+                }
+                _ => {}
+            }
+            if matches!(tokens.op(j), Some(Op::OpenParen | Op::OpenBrace | Op::Semicolon | Op::Assign)) {
+                let last = j.wrapping_sub(1);
+                let open = tokens.angle(last).filter(|_| tokens.is(last, Op::Greater));
+                let name = Some(open.map_or(last, |open| open.wrapping_sub(1))).filter(|&name| tokens.is_name(name));
+                return Some(Head { name, is_class: false, is_full, is_partial: false });
+            }
+            j += 1;
+        }
+        None
+    }
+
+    fn in_statement(&self, k: usize, method: Option<usize>, depth: u32) -> u64 {
+        let tokens = self.tokens;
+        let first = self.first_word(k);
+        let mut mask = 0;
+        let is_member = tokens.parent(k).is_some_and(|up| self.block(up) == Some(Block::Type));
+        if is_member {
+            let end = self.statement_end(first).min(tokens.len());
+            let paren = self.level(first, end).find(|&n| tokens.is(n, Op::OpenParen));
+            let written = paren.is_some_and(|paren| {
+                tokens.is_name(paren.wrapping_sub(1)) && tokens.is(paren.wrapping_sub(2), Op::Scope)
+            });
+            let converts = paren.is_some_and(|paren| (first..paren).any(|n| tokens.is_word(n, Symbol::OPERATOR)));
+            if written && !converts && !self.level(first, k).any(|n| tokens.is(n, Op::Assign)) {
+                mask |= WRITTEN_INSIDE;
+            }
+        }
+        if !tokens.is_word(first, Symbol::TEMPLATE) {
+            return mask;
+        }
+        let Some(head) = self.template_head(first) else { return mask | TEMPLATE_UNUSED };
+        if k < self.body_start(first, head.is_class) {
+            return mask
+                | match head {
+                    Head { is_full: true, .. } => FULL_HEAD,
+                    Head { is_partial: true, .. } => PARTIAL_HEAD,
+                    Head { is_class: true, .. } => CLASS_HEAD,
+                    _ => FUNCTION_HEAD,
+                };
+        }
+        if !head.is_class {
+            return mask
+                | if head.is_full {
+                    FULL_FUNCTION
+                } else if self.is_used(head.name, (first, self.statement_end(k)), depth) {
+                    TEMPLATE_USED
+                } else {
+                    TEMPLATE_UNUSED
+                };
+        }
+        let used = head.name.is_some_and(|name| self.is_made(name, &head, method.is_none(), depth));
+        let called = method.is_some_and(|body| used && (head.is_full || self.is_method_called(body, head.name)));
+        let of = |unused: u64, made: u64, dead: u64, live: u64| match (method, used, called) {
+            (Some(_), _, true) => live,
+            (Some(_), ..) => dead,
+            (None, true, _) => made,
+            (None, false, _) => unused,
+        };
+        mask | if head.is_full {
+            of(FULL_UNUSED, FULL_USED, FULL_METHOD_UNUSED, FULL_METHOD_USED)
+        } else if head.is_partial {
+            of(PARTIAL_UNUSED, PARTIAL_USED, PARTIAL_METHOD_UNUSED, PARTIAL_METHOD_USED)
+        } else {
+            of(CLASS_UNUSED, CLASS_USED, CLASS_METHOD_UNUSED, CLASS_METHOD_USED)
+        }
+    }
+
+    fn is_used(&self, name: Option<usize>, own: (usize, usize), depth: u32) -> bool {
+        let Some(name) = name else { return false };
+        let word = self.tokens.word(name);
+        let is_use = |n: usize| {
+            self.tokens.is_certain_call(n + 1)
+                || self.tokens.is(n + 1, Op::Less)
+                    && !self.tokens.is_word(self.first_word(self.outermost(n)), Symbol::TEMPLATE)
+        };
+        self.sites(word).any(|n| !(own.0..=own.1).contains(&n) && is_use(n) && self.is_live(n, depth))
+    }
+
+    fn outermost(&self, mut k: usize) -> usize {
+        while let Some(up) = self.tokens.parent(k).filter(|&up| !self.tokens.is(up, Op::OpenBrace)) {
+            k = up;
+        }
+        k
+    }
+
+    fn is_live(&self, n: usize, depth: u32) -> bool {
+        const DEAD: u64 = TEMPLATE_UNUSED
+            | DEAD_ARM
+            | DEAD_ARM_IN_TEMPLATE
+            | DEAD_ARM_IN_FIELD
+            | CONSTEVAL_ARM
+            | CLASS_UNUSED
+            | CLASS_METHOD_UNUSED
+            | PARTIAL_UNUSED
+            | PARTIAL_METHOD_UNUSED
+            | FULL_UNUSED
+            | FULL_METHOD_UNUSED
+            | GENERIC_LAMBDA_UNUSED;
+        depth > 0 && self.of(n, depth - 1) & DEAD == 0
+    }
+
+    /// The methods of a full specialization are read when it is named, its fields when an object of it is made.
+    fn is_full_use(&self, n: usize, makes_object: bool) -> bool {
+        let tokens = self.tokens;
+        let Some(next) = tokens.angle(n + 1).map(|close| close + 1) else { return false };
+        let up = tokens.parent(n);
+        let in_class = up.is_some_and(|up| self.block(up) == Some(Block::Type));
+        if in_class && matches!(tokens.op(next), Some(Op::Star | Op::Amp | Op::And)) {
+            return false;
+        }
+        if !makes_object {
+            return true;
+        }
+        let first = self.first_word(self.outermost(n));
+        let is_explicit = tokens.is_word(first, Symbol::TEMPLATE) && !tokens.is(first + 1, Op::Less);
+        let in_paren = up.is_some_and(|up| tokens.is(up, Op::OpenParen));
+        match tokens.op(next) {
+            Some(Op::OpenParen | Op::OpenBrace) => true,
+            Some(Op::Semicolon) => !is_explicit && !in_paren,
+            None => tokens.is_name(next) && !in_paren,
+            _ => false,
+        }
+    }
+
+    fn is_made(&self, name: usize, head: &Head, makes_object: bool, depth: u32) -> bool {
+        let tokens = self.tokens;
+        let word = tokens.word(name);
+        let args = |n: usize| {
+            let close = tokens.angle(n + 1).filter(|_| tokens.is(n + 1, Op::Less))?;
+            Some((n + 2..close).map(|n| tokens.text(self.unit, n)).collect::<Vec<_>>())
+        };
+        let own = args(name);
+        self.sites(word).any(|n| {
+            let declares = || {
+                let first = self.first_word(self.outermost(n));
+                tokens.is_word(first, Symbol::TEMPLATE)
+                    && self.template_head(first).is_some_and(|other| other.is_class && other.name == Some(n))
+            };
+            let within = || {
+                let mut around = std::iter::successors(tokens.parent(n), |&up| tokens.parent(up));
+                around.any(|up| {
+                    self.block(up) == Some(Block::Type)
+                        && self.template_head(self.first_word(up)).is_some_and(|other| {
+                            other.is_class && other.name.is_some_and(|name| tokens.word(name) == word)
+                        })
+                })
+            };
+            matches!(tokens.op(n + 1), Some(Op::Less | Op::OpenParen | Op::OpenBrace))
+                && (!head.is_full || args(n) == own && self.is_full_use(n, makes_object))
+                && !declares()
+                && !within()
+                && !(head.is_full && self.names_owner(n))
+                && self.is_live(n, depth)
+        })
+    }
+
+    fn owner(&self, body: usize) -> Option<usize> {
+        let tokens = self.tokens;
+        let mut first = self.first_word(body);
+        // Behind the braces of `S<int32>::S() : a{1} {` the token index starts a new head.
+        while let Some(open) =
+            first.checked_sub(1).filter(|&end| tokens.is(end, Op::CloseBrace)).and_then(|end| tokens.partner(end))
+        {
+            if self.block(open) != Some(Block::Init) {
+                break;
+            }
+            first = self.first_word(open);
+        }
+        let paren = self.level(first, body).find(|&n| tokens.is(n, Op::OpenParen))?;
+        let is_scope = |n: usize| tokens.angle(n).is_some_and(|close| close < paren && tokens.is(close + 1, Op::Scope));
+        let list = (first..paren).rev().find(|&n| tokens.is(n, Op::Less) && is_scope(n))?;
+        list.checked_sub(1).filter(|&name| tokens.is_name(name) && !tokens.is_word(first, Symbol::TEMPLATE))
+    }
+
+    fn names_owner(&self, n: usize) -> bool {
+        let ends = |&k: &usize| {
+            self.tokens.is(k, Op::Semicolon) || self.tokens.is(k, Op::OpenBrace) && self.block(k) != Some(Block::Init)
+        };
+        let end = self.level(self.first_word(self.outermost(n)), self.tokens.len()).find(ends);
+        end.is_some_and(|end| self.block(end) == Some(Block::Function) && self.owner(end) == Some(n))
+    }
+
+    fn function_name(&self, body: usize) -> (Option<usize>, bool) {
+        let tokens = self.tokens;
+        let first = self.first_word(body);
+        if self.is_accessor(body) {
+            let owner = tokens.parent(body).map(|up| up.wrapping_sub(1));
+            return (owner.filter(|&name| tokens.is_name(name)), false);
+        }
+        let open = self.level(first, body).find(|&n| {
+            tokens.is(n, Op::OpenParen) && !tokens.is_any_word(n.wrapping_sub(1), &[Symbol::ALIGNAS, Symbol::REQUIRES])
+        });
+        let name = open.and_then(|open| open.checked_sub(1)).filter(|&name| tokens.is_name(name));
+        let typed = name.is_some_and(|name| name > first && !tokens.is(name - 1, Op::Tilde));
+        let words = [Symbol::EXPLICIT, Symbol::CONSTEXPR, Symbol::INLINE, Symbol::VIRTUAL];
+        let builds = name.is_some_and(|name| (first..name).all(|n| tokens.is_any_word(n, &words)));
+        (name, name.is_some() && (!typed || builds))
+    }
+
+    fn is_method_called(&self, body: usize, class: Option<usize>) -> bool {
+        let tokens = self.tokens;
+        let (Some(name), builds) = self.function_name(body) else { return false };
+        if builds {
+            return class.is_some();
+        }
+        let word = tokens.word(name);
+        let is_accessor = self.is_accessor(body);
+        let (mut called, mut declared) = (false, 0);
+        for n in self.sites(word).filter(|&n| n != name) {
+            let before = n.wrapping_sub(1);
+            let reached = matches!(tokens.op(before), Some(Op::Dot | Op::Arrow | Op::Scope));
+            called |= reached && (is_accessor || tokens.is(n + 1, Op::OpenParen) || tokens.is(n + 1, Op::Less));
+            declared += usize::from(!reached && tokens.is(n + 1, Op::OpenParen) && !tokens.is_certain_call(n + 1));
+        }
+        called && declared == 0
+    }
+
+    fn is_label(&self, n: usize) -> bool {
+        let tokens = self.tokens;
+        tokens.is_any_word(n, &[Symbol::CASE, Symbol::DEFAULT]) || tokens.is_name(n) && tokens.is(n + 1, Op::Colon)
+    }
+
+    fn jumps(&self, brace: usize) -> Jumps {
+        let tokens = self.tokens;
+        let mut out = vec![(brace, false, true)];
+        let (mut starts, mut in_label, mut leaves, mut behind) = (true, false, false, false);
+        for n in self.level(brace + 1, tokens.partner(brace).unwrap_or(tokens.len())) {
+            if starts && self.is_label(n) {
+                (in_label, leaves, behind) = (true, false, false);
+            } else if starts && tokens.is_any_word(n, &LEAVE) {
+                leaves = true;
+            }
+            behind |= leaves && tokens.is(n, Op::Semicolon);
+            let ends_label = in_label && tokens.is(n, Op::Colon);
+            in_label &= !ends_label;
+            starts = ends_label || matches!(tokens.op(n), Some(Op::Semicolon | Op::OpenBrace));
+            if out.last().is_some_and(|&(_, was_behind, started)| (was_behind, started) != (behind, starts)) {
+                out.push((n, behind, starts));
+            }
+        }
+        out
+    }
+
+    fn is_behind(&self, brace: usize, k: usize) -> bool {
+        if matches!(self.tokens.block(brace), Some(Block::Init | Block::Enum)) {
+            return false;
+        }
+        let Ok(mut known) = self.known.jumps.lock() else { return false };
+        let jumps = known.entry(brace).or_insert_with(|| self.jumps(brace));
+        let (_, behind, starts) = jumps[jumps.partition_point(|&(n, ..)| n < k).max(1) - 1];
+        behind && !(starts && self.is_label(k))
+    }
+
+    fn in_brace(&self, brace: usize, method: Option<usize>, depth: u32) -> u64 {
+        let tokens = self.tokens;
+        let last = brace.wrapping_sub(1);
+        let before_paren = |close: usize| {
+            tokens.partner(close).filter(|_| tokens.is(close, Op::CloseParen)).map(|open| open.wrapping_sub(1))
+        };
+        if tokens.is_word(last, Symbol::REQUIRES)
+            || before_paren(last).is_some_and(|word| tokens.is_word(word, Symbol::REQUIRES))
+        {
+            return UNEVALUATED;
+        }
+        let around = self.around(brace);
+        match self.block(brace) {
+            Some(Block::Control) if tokens.is(last, Op::FatArrow) => {
+                let body = tokens.parent(brace).map(|up| up.wrapping_sub(1));
+                let is_arm = body.and_then(before_paren).is_some_and(|word| tokens.is_word(word, Symbol::MATCH));
+                if is_arm {
+                    MATCH_ARM
+                } else {
+                    self.of_lambda(brace, last.wrapping_sub(1), around, depth)
+                }
+            }
+            Some(Block::Control) if tokens.is_word(last, Symbol::DEFER) => IN_DEFER,
+            Some(Block::Control) if self.is_consteval_arm(last) => CONSTEVAL_ARM,
+            Some(Block::Lambda) => self.of_lambda(brace, last, around, depth),
+            Some(Block::Function) => self.of_function(brace, around, depth),
+            Some(Block::Type)
+                if self.level(self.first_word(brace), brace).any(|n| tokens.is_word(n, Symbol::PROPERTY)) =>
+            {
+                0
+            }
+            Some(Block::Type) if self.is_code(around) => {
+                if method.is_some() {
+                    LOCAL_METHOD
+                } else {
+                    LOCAL_MEMBER
+                }
+            }
+            Some(Block::Type) if around == Block::Type => NESTED,
+            Some(Block::Type) if method.is_none() => CLASS_BODY,
+            _ => 0,
+        }
+    }
+
+    fn is_consteval_arm(&self, last: usize) -> bool {
+        let tokens = self.tokens;
+        let is_else = tokens.is_word(last, Symbol::ELSE);
+        let word =
+            if is_else { tokens.partner(last.wrapping_sub(1)).map(|open| open.wrapping_sub(1)) } else { Some(last) };
+        word.is_some_and(|word| {
+            tokens.is_word(word, Symbol::CONSTEVAL) && tokens.is(word.wrapping_sub(1), Op::Not) == is_else
+        })
+    }
+
+    fn of_lambda(&self, brace: usize, last: usize, around: Block, depth: u32) -> u64 {
+        let tokens = self.tokens;
+        let first = tokens.head(brace);
+        let (mut k, mut params) = (last, None);
+        while k > first && k < tokens.len() {
+            if tokens.is(k, Op::CloseBracket) {
+                break;
+            }
+            if let Some(open) = tokens.partner(k).filter(|_| tokens.is(k, Op::CloseParen)) {
+                let arrow = tokens.is(brace.wrapping_sub(1), Op::FatArrow);
+                if arrow || matches!(tokens.op(open.wrapping_sub(1)), Some(Op::CloseBracket | Op::Greater)) {
+                    params = Some(open);
+                    k = open.wrapping_sub(1);
+                    break;
+                }
+                k = open;
+            }
+            k = k.wrapping_sub(1);
+        }
+        let is_generic = params.is_some_and(|open| {
+            tokens.is(open.wrapping_sub(1), Op::Greater)
+                || tokens.partner(open).is_some_and(|close| (open..close).any(|n| tokens.is_word(n, Symbol::AUTO)))
+        });
+        let mut mask = if around == Block::Type { FIELD_LAMBDA } else { 0 };
+        if !is_generic {
+            return mask | LAMBDA;
+        }
+        let bracket = tokens.angle(k).filter(|_| tokens.is(k, Op::Greater)).map_or(k, |open| open.wrapping_sub(1));
+        let end = tokens.partner(brace).unwrap_or(brace);
+        let name = self.bound_name(bracket);
+        let is_called = match name {
+            Some(name) => self.calls(name).any(|n| !(name..=end).contains(&n) && self.is_live(n, depth)),
+            None => {
+                tokens.is(end + 1, Op::OpenParen)
+                    || tokens
+                        .parent(brace)
+                        .is_some_and(|up| tokens.is_certain_call(up) && !self.is_declared(up.wrapping_sub(1)))
+            }
+        };
+        mask |= if is_called { GENERIC_LAMBDA_USED } else { GENERIC_LAMBDA_UNUSED };
+        mask
+    }
+
+    fn of_function(&self, brace: usize, around: Block, depth: u32) -> u64 {
+        let tokens = self.tokens;
+        let first = self.first_word(brace);
+        if self.is_accessor(brace) {
+            return if tokens.text(self.unit, first) == "set" { SETTER } else { GETTER };
+        }
+        let (name, builds) = self.function_name(brace);
+        let params = name.map(|name| name + 1).and_then(|open| Some((open, tokens.partner(open)?)));
+        let is_generic = params.is_some_and(|(open, close)| (open..close).any(|n| tokens.is_word(n, Symbol::AUTO)));
+        if is_generic && !tokens.is_word(first, Symbol::TEMPLATE) {
+            let own = (first, tokens.partner(brace).unwrap_or(brace));
+            return if self.is_used(name, own, depth) { TEMPLATE_USED } else { TEMPLATE_UNUSED };
+        }
+        if around != Block::Type {
+            let Some(owner) = self.owner(brace) else { return FREE };
+            let head = Head { name: Some(owner), is_class: true, is_full: true, is_partial: false };
+            return if self.is_made(owner, &head, false, depth) { FULL_METHOD_USED } else { FULL_METHOD_UNUSED };
+        }
+        if builds {
+            let destroys = name.is_some_and(|name| tokens.is(name.wrapping_sub(1), Op::Tilde));
+            return if destroys { DESTRUCTOR } else { CONSTRUCTOR };
+        }
+        if self.level(first, brace).any(|n| tokens.is_word(n, Symbol::STATIC)) {
+            return STATIC_METHOD;
+        }
+        if self.is_method_called(brace, name) {
+            METHOD
+        } else {
+            METHOD_UNUSED
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn places(text: &str) -> u64 {
+        let unit = Unit::new(&text.replace('@', " "), "x.em").expect("readable");
+        let places = Places::new(&unit);
+        places.of(places.token(text.find('@').expect("a mark") + 1), DEPTH)
+    }
+
+    #[test]
+    fn keys_leave_out_what_differs() {
+        for (message, expected) in [
+            ("`a` takes 2 argument(s), got 13", "_ takes # argument(s), got #"),
+            ("undefined function 'f'; did you mean 'g'?", "undefined function _; did you mean _?"),
+            ("std.f() expects 1 argument(s)", "_() expects # argument(s)"),
+            ("`a` is already declared in this block at x.em:1", "_ is already declared in this block at _"),
+            ("redefinition of `a` (first declared at x.em:1)", "redefinition of _"),
+            ("redefinition of a (first declared at x.em:1)", "redefinition of _"),
+            ("undefined symbol 'a' (2 more uses in this file)", "undefined symbol _"),
+        ] {
+            assert_eq!(key(message), expected);
+        }
+    }
+
+    #[test]
+    fn a_combination_needs_its_own_answer() {
+        let answers = Answers { accepted: LAMBDA, refused: vec![GETTER | LOCAL_METHOD, SETTER] };
+        for (places, expected) in [
+            (FREE, true),
+            (SETTER | FREE, true),
+            (GETTER | FREE, false),
+            (GETTER | LOCAL_METHOD | METHOD, true),
+            (GETTER | LOCAL_METHOD | IN_DEFER, false),
+            (SETTER | LOCAL_METHOD, false),
+            (DEAD_ARM, false),
+            (LAMBDA | FREE, false),
+        ] {
+            assert_eq!(answers.prove(places), expected, "{places:x}");
+        }
+    }
+
+    #[test]
+    fn every_layer_counts() {
+        const MADE: &str = " int64 main() { S<int64> s; s.f(); return 0; }";
+        const PRIMARY: &str = "template<class T> struct S { };";
+        for (text, expected) in [
+            ("@int64 a = 1;", FILE),
+            ("void f() { @a; }", FREE),
+            ("struct S { @a b; };", CLASS_BODY),
+            ("template<class T> void f(T a) { @a; }", TEMPLATE_UNUSED | FREE),
+            ("template<class T> void f(T a) { @a; } void g() { f(1); }", TEMPLATE_USED | FREE),
+            ("template<class T> void f(T a) { @a; } template<class T> void g(T a) { f(a); }", TEMPLATE_UNUSED | FREE),
+            ("template<class T> struct S { void f() { @a; } };", CLASS_METHOD_UNUSED | METHOD_UNUSED),
+            (&format!("template<class T> struct S {{ void f() {{ @a; }} }};{MADE}"), CLASS_METHOD_USED | METHOD),
+            (
+                &format!("template<class T> struct S {{ void g() {{ @a; }} }};{MADE}"),
+                CLASS_METHOD_UNUSED | METHOD_UNUSED,
+            ),
+            (&format!("{PRIMARY} template<> struct S<int64> {{ @a b; }};"), FULL_UNUSED | CLASS_BODY),
+            (&format!("{PRIMARY} template<> struct S<int64> {{ @a b; }};{MADE}"), FULL_USED | CLASS_BODY),
+            (&format!("{PRIMARY} template<> struct S<int32> {{ @a b; }};{MADE}"), FULL_UNUSED | CLASS_BODY),
+            (&format!("{PRIMARY} template<class T> struct S<T*> {{ @a b; }};"), PARTIAL_UNUSED | CLASS_BODY),
+            ("void f() { auto g = [](auto a) { @a; }; }", GENERIC_LAMBDA_UNUSED | FREE),
+            ("void f() { auto g = [](auto a) { @a; }; g(1); }", GENERIC_LAMBDA_USED | FREE),
+            ("void take(auto f) { } void g() { take([](auto a) { @a; }); }", GENERIC_LAMBDA_UNUSED | FREE),
+            ("void g() { std::for_each(b, e, [](auto a) { @a; }); }", GENERIC_LAMBDA_USED | FREE),
+            ("void f() { if consteval { @a; } }", CONSTEVAL_ARM | FREE),
+            ("void f() { if consteval { } else { @a; } }", FREE),
+            ("void f() { if !consteval { @a; } }", FREE),
+            ("void f() { if !consteval { } else { @a; } }", CONSTEVAL_ARM | FREE),
+            (
+                &format!("{PRIMARY} template<> struct S<int64> {{ S(); void f(); }}; S<int64>::S() : a{{1}} {{ }} void S<int64>::f() {{ @a; }}"),
+                FULL_METHOD_UNUSED,
+            ),
+            (&format!("{PRIMARY} template<> struct S<int64> {{ S(); }}; S<int64>::S() : a{{1}}, b{{2}} {{ @a; }}"), FULL_METHOD_UNUSED),
+            (
+                &format!("{PRIMARY} template<> struct S<int64> {{ void f(); }}; void S<int64>::f() {{ @a; }}{MADE}"),
+                FULL_METHOD_USED,
+            ),
+            (&format!("{PRIMARY} S<int64> g(S<int64> a) {{ @a; }}"), FREE),
+            ("void f() { struct L { @a b; }; }", LOCAL_MEMBER | FREE),
+            ("void f() { struct L { void g() { @a; } }; }", LOCAL_METHOD | METHOD_UNUSED | FREE),
+            ("struct S { property int64 p { get { return @a; } } };", GETTER | CLASS_BODY),
+            ("struct S { property int64 p { get { return 1; } set { @a; } } };", SETTER | CLASS_BODY),
+            (
+                "struct S { property int64 p { get { return 1; } set { struct L { @a b; }; } } };",
+                ACCESSOR_TYPE | SETTER | LOCAL_MEMBER | CLASS_BODY,
+            ),
+            (
+                "struct S { property int64 p { get { struct L { void f() { @a; } }; return 1; } } };",
+                ACCESSOR_TYPE | GETTER | LOCAL_METHOD | METHOD_UNUSED | CLASS_BODY,
+            ),
+            ("struct S { property int64 p { get { enum E : @int32& { a }; } } };", ACCESSOR_TYPE | GETTER | CLASS_BODY),
+            ("struct S { property int64 p { get const { @a; } } };", GETTER | CLASS_BODY),
+            (
+                "struct S { property int64 p { get { auto l = []() { @a; }; } } };",
+                ACCESSOR_LAMBDA | GETTER | LAMBDA | CLASS_BODY,
+            ),
+            (
+                "struct S { int64 a = []() { if constexpr (false) { @a; } return 1; }(); };",
+                DEAD_ARM_IN_FIELD | FIELD_LAMBDA | LAMBDA | CLASS_BODY,
+            ),
+            (
+                "template<class T> struct S { int64 a = []() { return @a; }(); };",
+                FIELD_LAMBDA_UNUSED | CLASS_UNUSED | FIELD_LAMBDA | LAMBDA | CLASS_BODY,
+            ),
+            ("void f() { namespace a = @b; }", NAMESPACE_NAME_IN_CODE | FREE),
+            ("void f() { using namespace @b; }", USING_NAMESPACE_IN_CODE | FREE),
+            ("void f() { using @b::c; }", USING_NAME_IN_CODE | FREE),
+            ("void f() { using c = @b; }", FREE),
+            ("template<class T = int32, class @U> struct S { };", CLASS_HEAD),
+            ("template<class T, class U = T> struct S { @a b; }; S<int32> s;", CLASS_USED | CLASS_BODY),
+            (&format!("{PRIMARY} template<> struct S<int64> {{ @a b; }}; S<int64>* s;"), FULL_UNUSED | CLASS_BODY),
+            (&format!("{PRIMARY} template<> struct S<int64> {{ @a b; }}; S<int64> s;"), FULL_USED | CLASS_BODY),
+            (
+                &format!("{PRIMARY} template<> struct S<int64> {{ void f() {{ @a; }} }}; S<int64>* s;"),
+                FULL_METHOD_USED | METHOD_UNUSED,
+            ),
+            (
+                &format!("{PRIMARY} template<> struct S<int64> {{ void f() {{ @a; }} }}; struct D {{ S<int64>* s; }};"),
+                FULL_METHOD_UNUSED | METHOD_UNUSED,
+            ),
+            ("namespace a = @b;", FILE),
+            ("void f() { [[@align]] struct L { int64 a; }; }", FREE),
+            ("struct S { int64 a = []() { return @a; }(); };", FIELD_LAMBDA | LAMBDA | CLASS_BODY),
+            ("void f(int64 a = @b) { }", DEFAULT_UNUSED),
+            ("void f(int64 a = @b) { } void g() { f(); }", DEFAULT_USED),
+            ("void f(int64 a = @b) { } void g() { f(1); }", DEFAULT_UNUSED),
+            ("void f() { sizeof(@a); }", UNEVALUATED | FREE),
+            ("void f() { if constexpr (false) { @a; } }", DEAD_ARM | FREE),
+            ("void f() { return; @a; }", BEHIND_RETURN | FREE),
+            ("void f() { return; g([]() { @a; }); }", BEHIND_RETURN | LAMBDA | FREE),
+            ("void f() { if (a) { return; } @a; }", FREE),
+            ("void f() { switch (b) { case 1: break; case 2: @a; break; } }", FREE),
+            ("void f() { switch (b) { case 1: break; default: { @a; } } }", FREE),
+            ("void f() { switch (b) { case 1: break; @a; case 2: break; } }", BEHIND_RETURN | FREE),
+            ("void f() { switch (b) { case 1: break; case @a: break; } }", FREE),
+            ("void f() { goto end; end: @a; }", FREE),
+            ("template<class T> struct S<@a> { };", PARTIAL_HEAD),
+            ("template<> struct S<@a> { };", FULL_HEAD),
+            ("template<class T> struct S : @a { };", CLASS_HEAD),
+            ("template<class T> @a f() { }", FUNCTION_HEAD),
+            ("template<class T> void f(T b) requires (@a) { }", FUNCTION_HEAD | UNEVALUATED),
+            ("template<class T> constexpr bool v = @a;", TEMPLATE_UNUSED),
+            ("int64 b[4]; void f() { b[@a] = 1; }", ASSIGNED_INDEX | FREE),
+            ("int64 b[4]; void f() { b[0] = @a; }", FREE),
+            ("int64 b[4]; void f() { int64 c = b[@a]; }", FREE),
+            ("void f() { int64 b[4]; b[@a] = 1; }", FREE),
+            ("struct S { int64 T::f(int64 a) { @a; } };", WRITTEN_INSIDE | METHOD_UNUSED),
+            ("struct S { operator n::T() { @a; } };", METHOD_UNUSED),
+            ("void f() { defer { @a; } }", IN_DEFER | FREE),
+            ("void f() { match (1) { 1 => { @a; } }; }", MATCH_ARM | FREE),
+        ] {
+            assert_eq!(places(text), expected, "{text}");
+        }
+    }
+}

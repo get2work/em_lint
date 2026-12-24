@@ -1,0 +1,104 @@
+use std::fmt;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Finding {
+    pub rule: &'static str,
+    pub file: String,
+    pub line: usize,
+    pub message: String,
+    pub offsets: Vec<usize>,
+    pub advisory: bool,
+    pub hint: Option<String>,
+    pub unknown_value: Option<String>,
+}
+
+impl Finding {
+    pub fn new(rule: &'static str, file: impl AsRef<str>, line: usize, message: impl Into<String>) -> Finding {
+        Finding { rule, file: file.as_ref().to_string(), line, message: message.into(), ..Finding::default() }
+    }
+
+    pub fn with_offsets(mut self, offsets: Vec<usize>) -> Finding {
+        self.offsets = offsets;
+        self
+    }
+
+    pub fn with_advisory(mut self, advisory: bool) -> Finding {
+        self.advisory = advisory;
+        self
+    }
+
+    pub fn with_hint(mut self, hint: Option<String>) -> Finding {
+        self.hint = hint;
+        self
+    }
+}
+
+impl fmt::Display for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}:{}: {}: {}", self.file, self.line, self.rule, self.message)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StripError(pub String);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LintInputError {
+    pub path: String,
+    pub reason: String,
+}
+
+impl LintInputError {
+    pub fn new(path: impl Into<String>, reason: impl Into<String>) -> LintInputError {
+        LintInputError { path: path.into(), reason: reason.into() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LintError {
+    Input(LintInputError),
+    Strip(StripError),
+    Recursion,
+    Value(String),
+    Runtime(String),
+    Os(Option<String>, String),
+}
+
+impl fmt::Display for StripError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Display for LintInputError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.reason)
+    }
+}
+
+impl fmt::Display for LintError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            LintError::Input(error) => error.fmt(f),
+            LintError::Strip(error) => error.fmt(f),
+            LintError::Recursion => f.write_str("maximum recursion depth exceeded"),
+            LintError::Value(text) | LintError::Runtime(text) | LintError::Os(_, text) => f.write_str(text),
+        }
+    }
+}
+
+impl std::error::Error for StripError {}
+impl std::error::Error for LintInputError {}
+impl std::error::Error for LintError {}
+
+impl From<StripError> for LintError {
+    fn from(error: StripError) -> LintError {
+        LintError::Strip(error)
+    }
+}
+
+impl From<LintInputError> for LintError {
+    fn from(error: LintInputError) -> LintError {
+        LintError::Input(error)
+    }
+}

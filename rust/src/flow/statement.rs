@@ -1,0 +1,546 @@
+use memchr::memmem;
+
+use super::offsets::{ident_end, matching_bracket, next_char, skip_space, word_here};
+use crate::base::{py_strip, slice, BracketPairs, Text, TextIndex, FLOW_DEPTH_MAX, KEYWORDS, SYNTAX_NUMBER};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Statement {
+    pub next: usize,
+    pub completes: Option<bool>,
+    pub breaks: Option<bool>,
+}
+
+fn statement(next: usize, completes: Option<bool>, breaks: Option<bool>) -> Statement {
+    Statement { next, completes, breaks }
+}
+
+fn unwrapped(text: &str) -> &str {
+    let mut value = py_strip(text);
+    while value.starts_with('(') && matching_bracket(value, 0, b'(', b')', value.len()) + 1 == value.len() {
+        value = py_strip(&value[1..value.len() - 1]);
+    }
+    value
+}
+
+fn always_throws(expression: &str) -> bool {
+    let value = unwrapped(expression);
+    if word_here(value, 0, "throw") {
+        return true;
+    }
+    let parts = split_top_level(value, b',');
+    if parts.len() > 1 {
+        return parts.into_iter().any(always_throws);
+    }
+    let test = split_top_level(value, b'?')[0].len();
+    let Some(arms) = value[test..].strip_prefix('?') else { return false };
+    let arms = split_top_level(arms, b':');
+    arms.len() == 2 && arms.into_iter().all(always_throws)
+}
+
+fn ends_program(statement: &str) -> bool {
+    let after_scope = |text: &'_ str| text.trim_start().strip_prefix("::").map(|rest| statement.len() - rest.len());
+    let start = after_scope(statement).unwrap_or(0);
+    let name = statement[start..].trim_start();
+    let start = name.strip_prefix("std").and_then(after_scope).unwrap_or(statement.len() - name.len());
+    let name = statement[start..].trim_start();
+    let size = ident_end(name, 0, name.len()).unwrap_or(0);
+    matches!(
+        &name[..size],
+        "terminate" | "exit" | "abort" | "unreachable" | "rethrow_exception" | "quick_exit" | "_Exit"
+    ) && name[size..].trim_start().starts_with('(')
+}
+
+type Outcome = (Option<bool>, Option<bool>);
+
+const UNDECIDED: Outcome = (None, None);
+
+struct HasGoto(bool);
+
+impl TextIndex for HasGoto {
+    fn build(text: &Text) -> Self {
+        HasGoto(memmem::find_iter(text.as_bytes(), "goto").any(|at| word_here(text, at, "goto")))
+    }
+}
+
+pub fn close_of(text: &Text, at: usize, end: usize) -> usize {
+    close_in(text.index(), at, end)
+}
+
+fn close_in(pairs: &BracketPairs, at: usize, end: usize) -> usize {
+    pairs.get(at).map_or(end, |close| close.min(end))
+}
+
+pub fn statement_tail(text: &Text, at: usize, end: usize) -> usize {
+    tail_in(text, text.index(), at, end)
+}
+
+fn tail_in(text: &str, pairs: &BracketPairs, at: usize, end: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut at = at;
+    while at < end {
+        match bytes[at] {
+            b';' => return at + 1,
+            b'(' | b'[' | b'{' => at = close_in(pairs, at, end) + 1,
+            _ => at += 1,
+        }
+    }
+    end
+}
+
+fn either(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (None, _) | (_, None) => None,
+        _ => Some(false),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Condition {
+    True,
+    False,
+    Unknown,
+    Open,
+}
+
+fn flow_condition(condition: &str) -> Condition {
+    let value = unwrapped(condition.rsplit(';').next().unwrap_or(""));
+    match value {
+        "true" | "1" => Condition::True,
+        "false" | "0" => Condition::False,
+        "nullptr" => Condition::Unknown,
+        _ if SYNTAX_NUMBER.fullmatch(value).is_some() => Condition::Unknown,
+        _ => Condition::Open,
+    }
+}
+
+fn statement_label(text: &str, at: usize, end: usize) -> Option<(usize, usize)> {
+    let name_end = ident_end(text, at, end)?;
+    let colon = skip_space(text, name_end, end);
+    let bytes = &text.as_bytes()[..end];
+    (bytes.get(colon) == Some(&b':') && bytes.get(colon + 1) != Some(&b':')).then_some((name_end, colon + 1))
+}
+
+fn loop_completes(keyword: &str, condition: &str, breaks: Option<bool>) -> Option<bool> {
+    let cond = if keyword == "for" {
+        let parts = split_top_level(condition, b';');
+        if parts.len() < 3 && parts.last().is_some_and(|part| split_top_level(part, b':').len() > 1) {
+            return Some(true);
+        }
+        if parts.len() != 3 {
+            return None;
+        }
+        parts[1]
+    } else {
+        condition
+    };
+    if keyword == "for" && py_strip(cond).is_empty() || is_always_true(unwrapped(cond))? {
+        breaks
+    } else {
+        Some(true)
+    }
+}
+
+/// `None` for a literal in quotes, which is all zeros here: `'a'` is true, but `"a"` ends the loop.
+fn is_always_true(value: &str) -> Option<bool> {
+    if !value.starts_with(|c: char| c.is_ascii_digit()) {
+        return Some(value == "true");
+    }
+    let digits = value.trim_end_matches(['u', 'U', 'l', 'L']);
+    let hex = digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X"));
+    let is_whole =
+        hex.map_or(digits.bytes().all(|b| b.is_ascii_digit()), |hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    if !is_whole {
+        let is_word = value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'\'' || b == b'_');
+        return if is_word { None } else { Some(false) };
+    }
+    if hex.unwrap_or(digits).bytes().any(|b| b != b'0') {
+        Some(true)
+    } else if hex.is_some() || value.len() < 3 {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn split_top_level(text: &str, separator: u8) -> Vec<&str> {
+    let (mut parts, mut depth, mut start) = (Vec::new(), 0i64, 0);
+    for (i, b) in text.bytes().enumerate() {
+        match b {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            _ if b == separator && depth == 0 => {
+                parts.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+pub(crate) struct Flow<'t> {
+    source: &'t Text,
+    text: &'t str,
+    pairs: &'t BracketPairs,
+}
+
+impl<'t> Flow<'t> {
+    pub(crate) fn new(source: &'t Text) -> Self {
+        Flow { source, text: source, pairs: source.index() }
+    }
+
+    fn close(&self, at: usize, end: usize) -> usize {
+        close_in(self.pairs, at, end)
+    }
+
+    fn opens_block(&self, at: usize) -> bool {
+        self.text.as_bytes().get(at) == Some(&b'{')
+    }
+
+    fn case_label_end(&self, at: usize, end: usize) -> Option<usize> {
+        let bytes = self.text.as_bytes();
+        let (mut at, mut ternary) = (at, 0usize);
+        while at < end {
+            match bytes[at] {
+                b'(' | b'[' => at = self.close(at, end) + 1,
+                b':' if at + 1 < end && bytes[at + 1] == b':' => at += 2,
+                b':' if ternary == 0 => return Some(at + 1),
+                b':' => {
+                    ternary -= 1;
+                    at += 1;
+                }
+                b'?' => {
+                    ternary += 1;
+                    at += 1;
+                }
+                b';' | b'{' | b'}' => return None,
+                _ => at += 1,
+            }
+        }
+        None
+    }
+
+    pub(crate) fn statement(&self, at: usize, end: usize, depth: usize, flow: bool) -> Statement {
+        let text = self.text;
+        let (mut at, mut depth) = (at, depth);
+        // A loop, not recursion: nothing bounds the number of labels.
+        let mut labelled_case = false;
+        let word = loop {
+            at = skip_space(text, at, end);
+            if at >= end {
+                break "";
+            }
+            let word = ident_end(text, at, end).map_or("", |stop| &text[at..stop]);
+            if matches!(word, "return" | "throw" | "break" | "continue" | "goto") {
+                break word;
+            }
+            if !KEYWORDS.contains(word) {
+                if let Some((_, inside)) = statement_label(text, at, end) {
+                    (at, depth) = (inside, depth + 1);
+                    continue;
+                }
+            }
+            if matches!(word, "case" | "default") {
+                if let Some(inside) = self.case_label_end(at, end) {
+                    (at, depth) = (inside, depth + 1);
+                    labelled_case = true;
+                    continue;
+                }
+            }
+            break word;
+        };
+        let found = if at >= end {
+            statement(end, Some(true), Some(false))
+        } else {
+            self.unlabelled(word, at, end, depth, flow)
+        };
+        if labelled_case {
+            statement(found.next, None, None)
+        } else {
+            found
+        }
+    }
+
+    fn unlabelled(&self, word: &str, at: usize, end: usize, depth: usize, flow: bool) -> Statement {
+        let text = self.text;
+        if self.opens_block(at) {
+            let close = self.close(at, end);
+            let (completes, breaks) = if flow { self.block(at + 1, close, depth + 1, false) } else { UNDECIDED };
+            return statement((close + 1).min(end), completes, breaks);
+        }
+        match word {
+            "return" | "throw" | "break" | "continue" | "goto" => {
+                return statement(tail_in(text, self.pairs, at, end), Some(false), Some(word == "break"));
+            }
+            "defer" => {
+                let body = skip_space(text, at + word.len(), end);
+                let close = if self.opens_block(body) { self.close(body, end) } else { end };
+                return if close < end {
+                    statement(close + 1, Some(true), Some(false))
+                } else {
+                    statement(end, None, None)
+                };
+            }
+            _ => {}
+        }
+        if depth >= FLOW_DEPTH_MAX {
+            return statement(end, None, None);
+        }
+        match word {
+            "if" | "switch" | "for" | "while" => self.controlled(word, at, end, depth, flow),
+            "do" => self.do_while(at, end, depth, flow),
+            "try" => self.try_catch(at, end, depth, flow),
+            "match" if self.match_body(at, end).is_some() => {
+                let (open, close) = self.match_body(at, end).unwrap_or((end, end));
+                let (completes, breaks) = if flow { self.arms(open + 1, close, depth) } else { (None, Some(false)) };
+                statement((close + 1).min(end), completes, breaks)
+            }
+            _ => {
+                let next = tail_in(text, self.pairs, at, end);
+                let expression = text[at..next].trim_end_matches(';');
+                let stops =
+                    ends_program(unwrapped(expression)) || expression.contains("throw") && always_throws(expression);
+                statement(next, if stops { None } else { Some(true) }, Some(false))
+            }
+        }
+    }
+
+    fn match_body(&self, at: usize, end: usize) -> Option<(usize, usize)> {
+        let open = skip_space(self.text, at + "match".len(), end);
+        let body = skip_space(self.text, self.close(open, end) + 1, end);
+        (self.text[open..].starts_with('(') && self.opens_block(body)).then(|| (body, self.close(body, end)))
+    }
+
+    /// A `match` without a `_` arm can be passed by, also if it names every enumerator.
+    fn arms(&self, start: usize, end: usize, depth: usize) -> (Option<bool>, Option<bool>) {
+        let (mut completes, mut breaks, mut has_rest, mut from) = (Some(false), Some(false), false, start);
+        for arm in split_top_level(slice(self.text, start, end), b',') {
+            let (at, stop) = (from, from + arm.len());
+            from = stop + 1;
+            if arm.trim().is_empty() {
+                continue;
+            }
+            let Some((pattern, value)) = arm.split_once("=>") else { return UNDECIDED };
+            let pattern = pattern.trim();
+            has_rest |= pattern == "_";
+            let is_word = ident_end(pattern, 0, pattern.len()) == Some(pattern.len());
+            if pattern != "_" && (is_word || pattern.contains(['(', '[', '{'])) {
+                return UNDECIDED;
+            }
+            let body = skip_space(self.text, at + arm.len() - value.len(), stop);
+            let own = if self.opens_block(body) {
+                self.block(body + 1, self.close(body, stop), depth + 1, false)
+            } else {
+                let value = value.trim();
+                let stops = value.contains("throw") || ends_program(unwrapped(value));
+                (if stops { None } else { Some(true) }, Some(false))
+            };
+            completes = either(completes, own.0);
+            breaks = either(breaks, own.1);
+        }
+        (if has_rest { completes } else { Some(true) }, if breaks == Some(false) { breaks } else { None })
+    }
+
+    fn controlled(&self, word: &str, at: usize, end: usize, depth: usize, flow: bool) -> Statement {
+        let text = self.text;
+        let mut cond = skip_space(text, at + word.len(), end);
+        let folded = word == "if" && word_here(text, cond, "constexpr");
+        if folded {
+            cond = skip_space(text, cond + "constexpr".len(), end);
+        }
+        if cond >= end || text.as_bytes()[cond] != b'(' {
+            return statement(end, None, None);
+        }
+        let close = self.close(cond, end);
+        let condition = slice(text, cond + 1, close);
+        if word == "switch" {
+            let body = skip_space(text, close + 1, end);
+            if flow && self.opens_block(body) {
+                let stop = self.close(body, end);
+                let completes = self.block(body + 1, stop, depth + 1, true).0;
+                return statement((stop + 1).min(end), completes, Some(false));
+            }
+            return statement(self.statement(close + 1, end, depth + 1, false).next, None, Some(false));
+        }
+        let body = self.statement(close + 1, end, depth + 1, flow);
+        let (mut next, mut completes, mut breaks) = (body.next, body.completes, body.breaks);
+        if word != "if" {
+            let completes = if flow { loop_completes(word, condition, breaks) } else { None };
+            return statement(next, completes, Some(false));
+        }
+        // At the depth limit `next` is only a conservative stop, so it cannot prove there was no matching else.
+        let mut other = if (completes, breaks) == UNDECIDED { UNDECIDED } else { (Some(true), Some(false)) };
+        let tail = skip_space(text, next, end);
+        if word_here(text, tail, "else") {
+            let arm = self.statement(tail + "else".len(), end, depth + 1, flow);
+            next = arm.next;
+            other = (arm.completes, arm.breaks);
+        }
+        if !flow {
+            return statement(next, None, None);
+        }
+        let value = flow_condition(condition);
+        match value {
+            Condition::True => other = (completes, breaks),
+            Condition::False => (completes, breaks) = other,
+            _ => {}
+        }
+        completes = either(completes, other.0);
+        breaks = either(breaks, other.1);
+        if value == Condition::Unknown || folded {
+            completes = completes.filter(|&known| !known);
+            breaks = breaks.filter(|&known| !known);
+        }
+        statement(next, completes, breaks)
+    }
+
+    fn do_while(&self, at: usize, end: usize, depth: usize, flow: bool) -> Statement {
+        let text = self.text;
+        let body = self.statement(at + "do".len(), end, depth + 1, flow);
+        let tail = skip_space(text, body.next, end);
+        let stop = tail_in(text, self.pairs, body.next, end);
+        if !flow || !word_here(text, tail, "while") || body.breaks != Some(false) {
+            return statement(stop, None, Some(false));
+        }
+        let cond = skip_space(text, tail + "while".len(), end);
+        let never = body.completes == Some(false)
+            || py_strip(slice(text, next_char(text, cond), self.close(cond, end))) == "true";
+        statement(stop, if never { Some(false) } else { None }, Some(false))
+    }
+
+    fn try_catch(&self, at: usize, end: usize, depth: usize, flow: bool) -> Statement {
+        let text = self.text;
+        let Statement { mut next, mut completes, mut breaks } = self.statement(at + "try".len(), end, depth + 1, flow);
+        loop {
+            let tail = skip_space(text, next, end);
+            if !word_here(text, tail, "catch") {
+                break;
+            }
+            let from = tail + "catch".len();
+            let Some(cond) = slice(text, from, end).find('(').map(|i| from + i) else {
+                return statement(end, None, None);
+            };
+            let caught = self.statement(self.close(cond, end) + 1, end, depth + 1, flow);
+            next = caught.next;
+            completes = either(completes, caught.completes);
+            breaks = either(breaks, caught.breaks);
+        }
+        statement(next, if completes == Some(false) { Some(false) } else { None }, breaks)
+    }
+
+    pub(crate) fn block(&self, start: usize, end: usize, depth: usize, switch: bool) -> Outcome {
+        let text = self.text;
+        if depth >= FLOW_DEPTH_MAX {
+            return UNDECIDED;
+        }
+        let (mut at, mut reachable, mut breaks) = (start, Some(!switch), Some(false));
+        let (mut labels, mut default) = (false, false);
+        loop {
+            at = skip_space(text, at, end);
+            if at >= end {
+                break;
+            }
+            let word = ident_end(text, at, end).map_or("", |stop| &text[at..stop]);
+            if switch && matches!(word, "case" | "default") {
+                let Some(inside) = self.case_label_end(at, end) else {
+                    return UNDECIDED;
+                };
+                (at, reachable, labels) = (inside, Some(true), true);
+                default = default || word == "default";
+                continue;
+            }
+            if !word.is_empty() && !KEYWORDS.contains(word) {
+                if let Some((_, inside)) = statement_label(text, at, end) {
+                    (at, reachable) = (inside, reachable.filter(|&live| live));
+                    continue;
+                }
+            }
+            let Statement { next, completes, breaks: mut broke } = self.statement(at, end, depth, true);
+            if next <= at {
+                return UNDECIDED;
+            }
+            if broke == Some(true) && reachable != Some(true) {
+                broke = if reachable.is_none() || self.source.index::<HasGoto>().0 { None } else { Some(false) };
+            }
+            breaks = either(breaks, broke);
+            reachable = match (reachable, completes) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), completes) => completes,
+                (None, _) => None,
+            };
+            at = next;
+        }
+        if !switch {
+            return (reachable, breaks);
+        }
+        if !labels || (!default && breaks.is_none()) {
+            return UNDECIDED;
+        }
+        (if default { either(reachable, breaks) } else { Some(true) }, Some(false))
+    }
+}
+
+pub fn parse_flow_statement(text: &Text, at: usize, end: usize, depth: usize, flow: bool) -> Statement {
+    Flow::new(text).statement(at, end, depth, flow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(source: &str) -> Outcome {
+        let text = Text::new(source);
+        Flow::new(&text).block(0, source.len(), 0, false)
+    }
+
+    #[test]
+    fn conditions() {
+        assert_eq!(flow_condition("int32 i = 0; ((true))"), Condition::True);
+        assert_eq!(flow_condition(" 0 "), Condition::False);
+        assert_eq!(flow_condition("0x10u"), Condition::Unknown);
+        assert_eq!(flow_condition("(a) && (b)"), Condition::Open);
+        assert_eq!(loop_completes("for", "int32 i = 0; ; i++", Some(false)), Some(false));
+        for endless in ["1", "( 1 )", "((true))", "2", "0x1", "1u"] {
+            assert_eq!(loop_completes("while", endless, Some(false)), Some(false), "{endless}");
+            assert_eq!(loop_completes("for", &format!(";{endless};"), Some(false)), Some(false), "{endless}");
+        }
+        for ending in ["0", "1.5", "-1", "!false", "1 == 1", "0x0"] {
+            assert_eq!(loop_completes("while", ending, Some(false)), Some(true), "{ending}");
+        }
+        assert_eq!(loop_completes("while", "000", Some(false)), None);
+        assert_eq!(loop_completes("while", "x", Some(false)), Some(true));
+    }
+
+    #[test]
+    fn completion() {
+        assert_eq!(block("return 1;").0, Some(false));
+        assert_eq!(block("if (x) return 1;").0, Some(true));
+        assert_eq!(block("if (x) return 1; else { throw e; }").0, Some(false));
+        assert_eq!(block("while (true) { if (x) break; }").0, Some(true));
+        assert_eq!(block("for (;;) { }").0, Some(false));
+        assert_eq!(block("switch (x) { case A::B: return 1; default: return 2; }").0, Some(false));
+        assert_eq!(block("switch (x) { case 1: return 1; }").0, Some(true));
+        assert_eq!(block("do { x(); } while (true);").0, Some(false));
+        assert_eq!(block("try { return 1; } catch (E e) { return 2; }").0, Some(false));
+        assert_eq!(block("return 1; done: x();").0, None);
+        for stops in ["(throw 1)", "++x, throw 1", "x ? throw 1 : throw 2", "(std::terminate())", "((throw 1), 2)"] {
+            assert_eq!(block(&format!("{stops};")).0, None, "{stops}");
+        }
+        for goes_on in
+            ["x ? throw 1 : 2", "x && (throw 1, true)", "++x, std::terminate()", "x", "(void)std::terminate()"]
+        {
+            assert_eq!(block(&format!("{goes_on};")).0, Some(true), "{goes_on}");
+        }
+        assert_eq!(block("if constexpr (N > 1) x();").0, None);
+    }
+
+    #[test]
+    fn statement_ends() {
+        let text = Text::new("if (a) { b; } else c(d; e); f;");
+        assert_eq!(parse_flow_statement(&text, 0, text.len(), 0, false).next, 27);
+        let labels = Text::new("a: ".repeat(5000) + "return;");
+        assert_eq!(parse_flow_statement(&labels, 0, labels.len(), 0, true).completes, Some(false));
+    }
+}

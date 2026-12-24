@@ -104,7 +104,7 @@ def prepare(item, fixtures, out):
     entry = fixtures / item["file"]
     if entry.name == "main.em":
         # The validator cannot resolve relative includes, so a multi-file fixture is compiled flattened.
-        flat = subprocess.run([sys.executable, "-B", str(ROOT / "em_lint.py"), "-E", "main.em"], cwd=entry.parent,
+        flat = subprocess.run([sys.executable, "-B", str(ROOT / "reference/em_lint.py"), "-E", "main.em"], cwd=entry.parent,
                               capture_output=True, encoding="utf-8", errors="replace")
         result["flattened"] = True
         if flat.returncode:

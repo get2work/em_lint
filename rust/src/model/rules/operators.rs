@@ -1,0 +1,227 @@
+use super::{kinds, lifetime, named, typed, DECLARATION};
+use crate::model::problem::Parts;
+use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, ScopeKind};
+use crate::model::syntax::{ExprId, ExprKind};
+use crate::model::typer::{Place, Typer};
+use crate::model::types::{Binding, Number, Owner, QTy, TyKind};
+use crate::model::words::{Op, Symbol};
+
+kinds! {
+    PARAMETERS DECLARATION, "`{name}` cannot have {number} parameters here";
+    ONLY_MEMBER DECLARATION, "`{name}` must be a member function";
+    ONLY_NUMBERS DECLARATION, "`{name}` needs a parameter of a class or enum type";
+    STATIC_MEMBER DECLARATION, "`{name}` cannot be a static member";
+    DEFAULT DECLARATION, "a parameter of `{name}` cannot have a default value";
+    POSTFIX DECLARATION, "the parameter that marks a postfix `{name}` must be an `int32`, not {type}";
+    EQUAL_RESULT DECLARATION, "a defaulted `{name}` must return `bool`, not {type}";
+    ADDRESS "operand", "this is no object with an address";
+    KEY_ADDRESS "operand", "the compiler takes `{name}` here for a constant of the host; write `this->{name}`";
+    KEY_BOUND "convert", "the compiler takes `{name}` here for a constant of the host; write `this->{name}`";
+    ENUMERATOR_ADDRESS "operand", "`{name}` is an enumerator and has no address";
+    DEFAULTED DECLARATION, "a defaulted `{name}` must be `const` and take a constant reference to {type}";
+}
+
+pub(super) fn check(typer: &mut Typer) {
+    for id in typer.all_decls() {
+        let decl = *typer.program.decl(id);
+        let DeclKind::Operator(op) = decl.kind else { continue };
+        let scope = typer.program.scope_of(decl.scope);
+        let member = scope.kind == ScopeKind::Class;
+        let mark = member && decl.flags.has(Flags::FRIEND);
+        let unknown = !member && typer.is_qualified(&decl) || decl.flags.has(Flags::VARIADIC);
+        if decl.live != Live::Always || mark || unknown {
+            continue;
+        }
+        if !decl.flags.has(Flags::STATIC) {
+            operator(typer, id, &decl, op, member);
+        } else if member {
+            typer.refuse_name(decl.at, &STATIC_MEMBER, decl.name);
+        }
+    }
+}
+
+fn operator(typer: &mut Typer, id: DeclId, decl: &Decl, op: Op, member: bool) {
+    let params: Vec<DeclId> = typer.program.list(decl.params).collect();
+    if params.iter().any(|&param| typer.program.decl(param).flags.has(Flags::PACK)) {
+        return;
+    }
+    let only_member = matches!(op, Op::Call | Op::Index | Op::Assign | Op::Arrow);
+    if only_member && !member {
+        typer.refuse_name(decl.at, &ONLY_MEMBER, decl.name);
+        return;
+    }
+    const COMPARISONS: [Op; 7] =
+        [Op::Spaceship, Op::Less, Op::Greater, Op::LessEqual, Op::GreaterEqual, Op::Equal, Op::NotEqual];
+    if member && COMPARISONS.contains(&op) && decl.flags.has(Flags::DEFAULTED) && params.len() == 1 {
+        let refused = defaulted(typer, decl, params[0]);
+        if refused || matches!(op, Op::Spaceship | Op::Less) {
+            return;
+        }
+    }
+    let (least, most) = match op {
+        Op::Plus | Op::Minus => (1, 2),
+        Op::Increment | Op::Decrement => (1, 2),
+        Op::Not => (1, 1),
+        Op::Slash | Op::Percent | Op::ShiftLeft | Op::ShiftRight => (2, 2),
+        Op::Equal | Op::NotEqual | Op::Less | Op::Greater | Op::LessEqual | Op::GreaterEqual => (2, 2),
+        Op::Star => (1, 2),
+        Op::And | Op::Or => (2, 2),
+        Op::PlusAssign | Op::MinusAssign | Op::StarAssign | Op::SlashAssign | Op::PercentAssign => (2, 2),
+        _ => return,
+    };
+    let count = params.len() + usize::from(member);
+    if count < least || count > most {
+        let parts = Parts { numbers: [params.len() as i64, 0], ..named(decl.name) };
+        typer.refuse(decl.at, &PARAMETERS, parts);
+        return;
+    }
+    if params.iter().any(|&param| typer.program.decl(param).init != Init::None) {
+        typer.refuse_name(decl.at, &DEFAULT, decl.name);
+        return;
+    }
+    let types: Vec<QTy> = params.iter().map(|&param| typer.declared(param)).collect();
+    let is_number = |typer: &Typer, ty: QTy| matches!(typer.types.kind(ty.id), TyKind::Number(_));
+    let is_plain = |ty: QTy| match typer.types.kind(ty.id) {
+        TyKind::Pointer(to) => is_number(typer, to) || typer.plain_class(to).is_some(),
+        _ => is_number(typer, ty),
+    };
+    let counted = types.len() == 2 || types.len() == 1 && matches!(op, Op::Plus | Op::Minus);
+    if !member && counted && types.iter().all(|&ty| is_plain(ty)) {
+        typer.refuse_name(decl.at, &ONLY_NUMBERS, decl.name);
+        return;
+    }
+    if matches!(op, Op::Increment | Op::Decrement) && count == 2 {
+        let mark = types[types.len() - 1];
+        if is_number(typer, mark) && mark.id != QTy::INT32.id {
+            typer.refuse(decl.at, &POSTFIX, typed(mark, decl.name));
+        }
+    }
+    if op == Op::Equal && decl.flags.has(Flags::DEFAULTED) {
+        let result = typer.declared(id);
+        if is_number(typer, result) && result.id != QTy::number(Number::Bool).id {
+            typer.refuse(decl.at, &EQUAL_RESULT, typed(result, decl.name));
+        }
+    }
+}
+
+fn defaulted(typer: &mut Typer, decl: &Decl, param: DeclId) -> bool {
+    let class = typer.program.scope_of(decl.scope).owner;
+    let taken = typer.declared(param);
+    let (of, binding) = typer.types.referred(taken);
+    let own = matches!(typer.types.kind(of.id), TyKind::Class(Owner::Script(own), _) if Some(own) == class);
+    let fits = decl.flags.has(Flags::CONST) && binding == Some(Binding::Lvalue) && of.constant;
+    let refused = own && !fits;
+    if refused {
+        typer.refuse(decl.at, &DEFAULTED, typed(of.without_const(), decl.name));
+    }
+    refused
+}
+
+/// Where a method needs the field itself and not its value, the compiler takes its name for a key of the host.
+pub(super) fn is_key_field(typer: &mut Typer, expr: ExprId) -> Option<Symbol> {
+    let ExprKind::Name { path, .. } = typer.program.expr_kind(expr) else { return None };
+    let Found::Decl(id) = typer.program.found(expr, &typer.library) else { return None };
+    let decl = *typer.program.decl(id);
+    let field = decl.kind == DeclKind::Field && !decl.flags.has(Flags::STATIC) && path.end == path.start + 1;
+    if !field || !is_key(typer, decl.name) {
+        return None;
+    }
+    let ty = typer.declared(id);
+    (!typer.is_open(ty) && !matches!(typer.types.kind(ty.id), TyKind::Array(..))).then_some(decl.name)
+}
+
+const HOST_ENUMS: &[&str] = &[
+    "keybind_mode",
+    "std::errc",
+    "thread_priority",
+    "toast_kind",
+    "uc_hook",
+    "uc_prot",
+    "uc_reg",
+    "ui_align",
+    "ui_anchor",
+    "ui_callback",
+    "ui_color",
+    "ui_edge",
+    "ui_hook",
+    "ui_layout",
+    "vk::codes",
+    "widget_attr",
+    "zydis_branch_type",
+    "zydis_branch_width",
+    "zydis_machine_mode",
+];
+
+fn is_key(typer: &Typer, name: Symbol) -> bool {
+    let text = typer.program.tokens.names.text(name);
+    let hidden = typer.program.decls.iter().any(|decl| {
+        let scope = typer.program.scope_of(decl.scope).kind;
+        decl.name == name && matches!(scope, ScopeKind::File | ScopeKind::Namespace)
+    });
+    !hidden && HOST_ENUMS.iter().any(|of| typer.library.find(&format!("{of}::{text}")).is_some())
+}
+
+pub(super) fn key_bound(typer: &mut Typer, value: ExprId) {
+    let span = typer.program.expr_span(value);
+    if let Some(name) = is_key_field(typer, value).filter(|_| !typer.reported_in(span.start, span.end)) {
+        typer.refuse_name(span.start, &KEY_BOUND, name);
+    }
+}
+
+/// `w.text = s;` calls an operator, which the compiler accepts; `w.number = 1;` it does not.
+pub(super) fn key_written(typer: &mut Typer, target: ExprId) {
+    let ExprKind::Member { base, arrow: false, .. } = typer.program.expr_kind(target) else { return };
+    let Found::Decl(id) = typer.program.found(base, &typer.library) else { return };
+    let (ty, of) = (typer.quiet(target).ty, typer.declared(id));
+    let is_number = matches!(typer.types.kind(ty.id), TyKind::Number(_));
+    if is_number && !matches!(typer.types.kind(of.id), TyKind::Reference(..)) {
+        key_bound(typer, base);
+    }
+}
+
+fn is_scoped_enumerator(typer: &Typer, decl: &Decl) -> bool {
+    let owner = typer.program.scope_of(decl.scope).owner;
+    owner.is_some_and(|owner| typer.program.decl(owner).flags.has(Flags::SCOPED))
+}
+
+pub(super) fn bound(typer: &mut Typer, value: ExprId, to: QTy) {
+    let TyKind::Reference(target, Binding::Lvalue) = typer.types.kind(to.id) else { return };
+    if target.constant {
+        return;
+    }
+    key_bound(typer, value);
+}
+
+pub(super) fn address(typer: &mut Typer, expr: ExprId, operand: ExprId) {
+    let span = typer.program.expr_span(expr);
+    let none = match typer.program.expr_kind(operand) {
+        ExprKind::Name { .. } => {
+            if let Found::Decl(id) = typer.program.found(operand, &typer.library) {
+                let decl = *typer.program.decl(id);
+                if typer.reported_in(span.start, span.end) {
+                    return;
+                }
+                if is_key_field(typer, operand).is_some() {
+                    typer.refuse_name(span.start, &KEY_ADDRESS, decl.name);
+                } else if decl.kind == DeclKind::Enumerator && is_scoped_enumerator(typer, &decl) {
+                    typer.refuse_name(span.start, &ENUMERATOR_ADDRESS, decl.name);
+                }
+            }
+            return;
+        }
+        ExprKind::Call { .. } => {
+            let value = typer.quiet(operand);
+            let object =
+                matches!(typer.types.kind(value.ty.id), TyKind::Number(_)) || typer.plain_class(value.ty).is_some();
+            value.place == Place::Temporary && object && !lifetime::has_own_address(typer, value.ty)
+        }
+        ExprKind::Binary { op: Op::Plus | Op::Minus | Op::Star | Op::Slash, .. } => {
+            let ty = typer.quiet(operand).ty;
+            matches!(typer.types.kind(ty.id), TyKind::Number(_))
+        }
+        _ => false,
+    };
+    if none && !typer.reported_in(span.start, span.end) {
+        typer.refuse_name(span.start, &ADDRESS, Symbol::NONE);
+    }
+}

@@ -1,0 +1,309 @@
+use super::{decimal, kinds, DECLARATION};
+use crate::base::HashMap;
+use crate::model::problem::Parts;
+use crate::model::program::{DeclId, DeclKind, Flags, ScopeKind};
+use crate::model::tokens::TokenKind;
+use crate::model::typer::Typer;
+use crate::model::types::{QTy, TyKind};
+use crate::model::words::{Op, Symbol};
+
+kinds! {
+    UNKNOWN DECLARATION, "`[[{name}]]` is no attribute of {name2}";
+    NO_OPERAND DECLARATION, "`[[{name}]]` takes no value in parentheses";
+    FUNCTION_NO_OPERAND DECLARATION, "`[[{name}]]` takes no value in parentheses";
+    OPERAND DECLARATION, "`[[{name}]]` needs a value in parentheses";
+    ALIGNMENT DECLARATION, "an alignment must be a power of two and at most 4096, not {number}";
+    OVERLAPS DECLARATION, "`{name}` at offset {number} overlaps the field `{name2}`";
+    LAYOUT DECLARATION, "`[[{name}]]` applies to a type or a field, not to {name2}";
+}
+
+const PLAIN: &[&str] = &[
+    "nodiscard",
+    "maybe_unused",
+    "deprecated",
+    "noreturn",
+    "carries_dependency",
+    "likely",
+    "unlikely",
+    "fallthrough",
+    "assume",
+];
+const CLASS: &[&str] = &["packed", "align", "reflect", "serialize", "no_vtable"];
+const FUNCTION: &[&str] = &["inline", "noinline", "noopt", "noescape", "dll"];
+const FIELD: &[&str] = &["align", "offset", "no_unique_address"];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Class,
+    Union,
+    Enum,
+    Statement,
+    Function,
+    Field,
+    Variable,
+}
+
+struct Attribute {
+    at: u32,
+    name: String,
+    operand: Option<String>,
+}
+
+pub(super) fn check(typer: &mut Typer) {
+    if memchr::memmem::find(typer.program.tokens.source.as_bytes(), b"[[").is_none() {
+        return;
+    }
+    let mut end = 0;
+    let mut offsets: HashMap<DeclId, i64> = HashMap::default();
+    let mut decls: Vec<(u32, DeclId)> = typer.all_decls().map(|id| (typer.program.decl(id).at, id)).collect();
+    decls.sort_unstable();
+    for k in 0..=typer.program.tokens.len() {
+        let token = typer.program.tokens.get(k);
+        let gap = typer.program.tokens.source.get(end as usize..token.at as usize).unwrap_or("");
+        if gap.contains("[[") {
+            let list = read(gap, end);
+            let starts = k == 0
+                || [Op::Semicolon, Op::OpenBrace, Op::CloseBrace].iter().any(|&op| typer.program.tokens.is(k - 1, op));
+            if let Some(target) = target(typer, &decls, k).filter(|_| starts) {
+                list.iter().for_each(|one| attribute(typer, one, target));
+                let offset = list.iter().find(|one| target == Target::Field && one.name == "offset");
+                if let Some(offset) = offset.and_then(|one| decimal(one.operand.as_ref()?.trim())) {
+                    if let Some(&(_, id)) = decls.get(decls.partition_point(|&(one, _)| one <= token.at)) {
+                        offsets.insert(id, offset);
+                    }
+                }
+            }
+        }
+        end = token.end;
+    }
+    let mut classes: Vec<DeclId> =
+        offsets.keys().filter_map(|&id| typer.program.scope_of(typer.program.decl(id).scope).owner).collect();
+    classes.sort_unstable();
+    classes.dedup();
+    for class in classes {
+        overlaps(typer, class, &offsets);
+    }
+}
+
+/// Where a field without an offset goes after a step back is not certain.
+fn overlaps(typer: &mut Typer, class: DeclId, offsets: &HashMap<DeclId, i64>) {
+    if !typer.is_plain_class(class) || !has_plain_layout(typer, class) {
+        return;
+    }
+    let mut placed: Vec<(Symbol, i64, i64)> = Vec::new();
+    let mut end = 0;
+    for id in typer.members_of(class) {
+        let decl = *typer.program.decl(id);
+        if decl.kind != DeclKind::Field || decl.flags.has(Flags::STATIC) {
+            continue;
+        }
+        let ty = typer.declared(id);
+        let Some((size, align)) = layout(typer, ty, 0).filter(|_| !decl.flags.has(Flags::BIT_FIELD)) else { return };
+        let start = match offsets.get(&id) {
+            Some(&offset) => offset,
+            None if placed.iter().any(|&(.., to)| to > end) => return,
+            None => (end + align - 1) / align * align,
+        };
+        end = start + size;
+        let over = placed.iter().find(|&&(_, from, to)| start < to && from < end);
+        if let Some(&(name, ..)) = over.filter(|_| offsets.contains_key(&id)) {
+            let parts = Parts { names: [decl.name, name], numbers: [start, 0], ..Parts::default() };
+            typer.refuse(decl.at, &OVERLAPS, parts);
+            return;
+        }
+        placed.push((decl.name, start, end));
+    }
+}
+
+fn has_plain_layout(typer: &Typer, class: DeclId) -> bool {
+    let decl = typer.program.decl(class);
+    typer.program.bases_of(class).is_empty()
+        && !decl.flags.has(Flags::UNION)
+        && typer.unnamed_unions(class).is_empty()
+        && typer.members_of(class).iter().all(|&id| {
+            let member = typer.program.decl(id);
+            !member.flags.has(Flags::VIRTUAL) && !matches!(member.kind, DeclKind::Unsure | DeclKind::Using)
+        })
+}
+
+pub(super) fn layout(typer: &mut Typer, ty: QTy, depth: u32) -> Option<(i64, i64)> {
+    match typer.types.kind(ty.id) {
+        TyKind::Pointer(_) => Some((8, 8)),
+        TyKind::Array(element, Some(count)) => {
+            let (size, align) = layout(typer, element, depth + 1)?;
+            Some((size.checked_mul(i64::try_from(count).ok()?)?, align))
+        }
+        TyKind::Number(number) => {
+            let size = i64::from(number.bits()).max(8) / 8;
+            Some((size, size))
+        }
+        TyKind::Class(..) => {
+            let class = typer.plain_class(ty).filter(|&class| depth < 8 && typer.is_plain_class(class))?;
+            let head = typer.program.tokens.at_offset(typer.program.decl(class).at);
+            let plain_head =
+                matches!(typer.program.tokens.name(head.checked_sub(1)?), Some(Symbol::STRUCT | Symbol::CLASS));
+            if !plain_head || !has_plain_layout(typer, class) || is_marked(typer, class) {
+                return None;
+            }
+            let (mut end, mut widest) = (0, 1);
+            for id in typer.members_of(class) {
+                let decl = *typer.program.decl(id);
+                if decl.kind != DeclKind::Field || decl.flags.has(Flags::STATIC) {
+                    continue;
+                }
+                let ty = typer.declared(id);
+                let (size, align) = layout(typer, ty, depth + 1).filter(|_| !decl.flags.has(Flags::BIT_FIELD))?;
+                if end % align != 0 {
+                    return None;
+                }
+                end += size;
+                widest = widest.max(align);
+            }
+            (end > 0 && end % widest == 0).then_some((end, widest))
+        }
+        _ => None,
+    }
+}
+
+fn is_marked(typer: &Typer, class: DeclId) -> bool {
+    let tokens = &typer.program.tokens;
+    let name = tokens.at_offset(typer.program.decl(class).at);
+    let Some(end) = tokens.partner(name + 1) else { return true };
+    let start = name.checked_sub(2).map_or(0, |before| tokens.get(before).at);
+    let text = tokens.source.get(start as usize..tokens.get(end).end as usize).unwrap_or("[[");
+    text.contains("[[") || text.contains("alignas")
+}
+
+fn read(gap: &str, start: u32) -> Vec<Attribute> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(open) = gap[from..].find("[[") {
+        let inside = from + open + 2;
+        let Some(length) = gap[inside..].find("]]") else { break };
+        let text = &gap[inside..inside + length];
+        from = inside + length + 2;
+        let trimmed = text.trim();
+        let name: String =
+            trimmed.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':')).collect();
+        let rest = trimmed[name.len()..].trim();
+        let operand = rest.strip_prefix('(').and_then(|rest| rest.strip_suffix(')'));
+        if !name.is_empty() && (rest.is_empty() || operand.is_some()) {
+            out.push(Attribute { at: start + inside as u32, name, operand: operand.map(str::to_string) });
+        }
+    }
+    out
+}
+
+fn target(typer: &Typer, decls: &[(u32, DeclId)], start: u32) -> Option<Target> {
+    let tokens = &typer.program.tokens;
+    let mut k = start;
+    match tokens.name(k)? {
+        Symbol::STRUCT | Symbol::CLASS => return Some(Target::Class),
+        Symbol::ENUM => return Some(Target::Enum),
+        Symbol::UNION => return Some(Target::Union),
+        Symbol::NAMESPACE | Symbol::USING | Symbol::TYPEDEF | Symbol::TEMPLATE => return None,
+        word if tokens.names.text(word) == "interface" => return None,
+        _ => {}
+    }
+    let first = tokens.get(start).at;
+    loop {
+        match tokens.get(k).kind {
+            TokenKind::Op(Op::Semicolon | Op::OpenBrace | Op::Assign | Op::Colon) | TokenKind::End => return None,
+            TokenKind::Name(_) => {
+                let at = tokens.get(k).at;
+                let next = tokens.get(k + 1).kind;
+                let ends = matches!(
+                    next,
+                    TokenKind::Op(
+                        Op::OpenParen
+                            | Op::Semicolon
+                            | Op::Assign
+                            | Op::OpenBracket
+                            | Op::Comma
+                            | Op::OpenBrace
+                            | Op::Colon
+                    )
+                );
+                if ends && at > first {
+                    return kind_at(typer, decls, at);
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+}
+
+fn kind_at(typer: &Typer, decls: &[(u32, DeclId)], at: u32) -> Option<Target> {
+    let (_, id) = decls.get(decls.partition_point(|&(one, _)| one < at)).filter(|(one, _)| *one == at)?;
+    let decl = typer.program.decl(*id);
+    let scope = typer.program.scope_of(decl.scope).kind;
+    Some(match decl.kind {
+        DeclKind::Function => Target::Function,
+        DeclKind::Field => Target::Field,
+        DeclKind::Variable if matches!(scope, ScopeKind::File | ScopeKind::Namespace) => Target::Variable,
+        DeclKind::Variable if scope == ScopeKind::Block => Target::Statement,
+        _ => return None,
+    })
+}
+
+fn attribute(typer: &mut Typer, one: &Attribute, target: Target) {
+    let (names, word) = match target {
+        Target::Class => (CLASS, "a class"),
+        Target::Union => (CLASS, "a union"),
+        Target::Enum => (&[][..], "an enum"),
+        Target::Statement => (&[][..], "a statement"),
+        Target::Function => (FUNCTION, "a function"),
+        Target::Field => (FIELD, "a field"),
+        Target::Variable => (&[][..], "a variable"),
+    };
+    let name = typer.program.tokens.names.add(&one.name);
+    let word = typer.program.tokens.names.add(word);
+    let both = Parts { names: [name, word], ..Parts::default() };
+    let text = one.name.as_str();
+    let known = PLAIN.contains(&text)
+        || matches!(target, Target::Enum | Target::Statement)
+            && [CLASS, FUNCTION, FIELD].iter().any(|names| names.contains(&text))
+        || target == Target::Enum && text.contains(':');
+    let on_object = target == Target::Variable && matches!(text, "align" | "offset" | "reflect")
+        || matches!(target, Target::Enum | Target::Statement) && text == "align";
+    if on_object || text == "packed" && matches!(target, Target::Variable | Target::Enum | Target::Statement) {
+        return typer.refuse(one.at, &LAYOUT, both);
+    }
+    if known
+        || target == Target::Variable
+            && text != "inline"
+            && [CLASS, FUNCTION, FIELD].iter().any(|names| names.contains(&text))
+    {
+        return;
+    }
+    if !names.contains(&text) {
+        return typer.refuse(one.at, &UNKNOWN, both);
+    }
+    let bare: &[&str] = match target {
+        Target::Class => &["packed", "no_vtable", "reflect", "serialize"],
+        Target::Union => &["packed"],
+        Target::Function => &["inline", "noinline", "noopt"],
+        _ => &[],
+    };
+    if bare.contains(&text) && one.operand.is_some() {
+        let kind = if target == Target::Function { &FUNCTION_NO_OPERAND } else { &NO_OPERAND };
+        return typer.refuse(one.at, kind, both);
+    }
+    let takes_number =
+        target == Target::Class && text == "align" || target == Target::Field && matches!(text, "align" | "offset");
+    if !takes_number {
+        return;
+    }
+    let Some(operand) = one.operand.as_deref().map(str::trim) else {
+        return typer.refuse(one.at, &OPERAND, both);
+    };
+    if text == "offset" {
+        return;
+    }
+    let number = decimal(operand);
+    let is_wrong = |number: i64| number == 0 || number & (number - 1) != 0 || number > 4096;
+    if let Some(number) = number.filter(|&number| number >= 0 && is_wrong(number)) {
+        typer.refuse(one.at, &ALIGNMENT, Parts { numbers: [number, 0], ..Parts::default() });
+    }
+}

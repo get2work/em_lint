@@ -1,0 +1,1894 @@
+== method_is_no_function 2: undeclared: undefined function
+struct S { public: void go() { } };
+void g() { go(); }
+int64 main() { return 0; }
+== block_prototype_ends 2: undeclared: undefined function
+void h() { extern void go(); }
+void g() { go(); }
+int64 main() { return 0; }
+== namespace_hides 2: undeclared: undefined function
+namespace N { extern void go(); }
+void g() { go(); }
+int64 main() { return 0; }
+== method_of_another_class 1: arity: 
+void f(int32 x){} struct S{void f(int32 n){}}; struct T{void h(){f();}};
+int64 main() { return 0; }
+== named_constant_arm 3: arity: 
+int32 f(int32 a) { return a; }
+constexpr int32 N = 1;
+void g() { if constexpr (N == 1) { f(1, 2); } }
+int64 main() { return 0; }
+== negated_constant_arm 3: arity: 
+int32 f(int32 a) { return a; }
+constexpr bool K = !false;
+void g() { if constexpr (K) { f(1, 2); } }
+int64 main() { return 0; }
+== called_template 2: arity: 
+int32 f(int32 a) { return a; }
+template<typename T> void h(T x) { f(1, 2); }
+void g() { h(1); }
+int64 main() { return 0; }
+== called_generic_lambda 2: arity: 
+int32 f(int32 a) { return a; }
+void g() { auto k = [](auto x) { f(1, 2); }; k(1); }
+int64 main() { return 0; }
+== unused_template_needs_names 1: undeclared: undefined function
+template<typename T> void h(T x) { nope(sizeof(T)); }
+int64 main() { return 0; }
+== unused_template_needs_order 1: order: 
+template<typename T> void h(T x) { later(1); }
+void later(int32 a) { }
+int64 main() { return 0; }
+== discarded_arm_needs_names 1: undeclared: undefined function
+void g() { if constexpr (false) { nope(1); } }
+int64 main() { return 0; }
+== unused_lambda_repeats_a_name 1: scope: 
+void g() { auto k = [](auto x) { int32 a = 1; int32 a = 2; }; }
+int64 main() { return 0; }
+== empty_assignment 2: separator: 
+struct B { };
+int32 a = ;
+int64 main() { return 0; }
+== called_template_and_a_method 2: arity: 
+int64 one(int64 a) { return a; }
+template<typename T> T twice(T a) { one(1, 2); return a; }
+struct Box { int64 twice(int64 a) { return a; } };
+void g() { twice(1); Box b; b.twice(2); }
+int64 main() { return 0; }
+== comparison_is_no_default 1: undeclared: undefined symbol
+void g(int32 a) { if ((a == NOPE_X || a == 2) && a != 3) { } }
+int64 main() { return 0; }
+== cast_is_no_declaration 1: undeclared: undefined function
+void g() { (void) nope(1); }
+int64 main() { return 0; }
+== comparison_is_no_type 1: undeclared: `NOPE_X` is not declared
+void g(int32 n) { if (n < 0 || n > NOPE_X) { } }
+int64 main() { return 0; }
+== template_named_with_arguments 2: arity: 
+int32 f(int32 a) { return a; }
+template<typename T> void h(T x) { f(1, 2); }
+void g() { void (*p)(int32) = h<int32>; }
+int64 main() { return 0; }
+== method_template 2: arity: 
+int32 f(int32 a) { return a; }
+struct W { template<typename T> void h(T x) { f(1, 2); } };
+void g() { W w; w.h(1); }
+int64 main() { return 0; }
+== key_name_ended 1: scope: 
+int32 f() { { int32 z = 1; } return z; }
+int64 main() { return 0; }
+== noexcept_operand 2: arity: 
+int32 f(int32 a) { return a; }
+void g() { bool n = noexcept(f(1, 2)); }
+int64 main() { return 0; }
+== sorted_lambda 2: arity: 
+int32 f(int32 a) { return a; }
+void g() { std::vector<int32> v; std::sort(v.begin(), v.end(), [](auto x, auto y) { f(1, 2); return true; }); }
+int64 main() { return 0; }
+== fixed_type_is_not_dependent 1: undeclared: undefined function
+template<typename T> void h(T x) { int32 y = 1; nope(y); }
+int64 main() { return 0; }
+== count_in_a_loop 2: arity: 
+int32 f(int32 a) { return a; }
+void g(std::vector<int32> v) { for (auto x : v) { f(1, 2); } }
+int64 main() { return 0; }
+== arrow_on_a_value 2: `S`
+struct S { int32 f; };
+void g() { S x; int32 z = x->f; }
+int64 main() { return 0; }
+== names_default_argument_constructor_brace 1: undeclared: undefined function 'nope'
+struct S { S(int32 a = nope()) { } };
+void g() { S s{}; }
+void main() {}
+== names_default_argument_lambda_called 1: undeclared: undefined function 'nope'
+void g() { auto k = [](int32 a = nope()) { }; k(); }
+void main() {}
+== names_default_argument_type_unused 1: undeclared: unknown type `nope_t`
+void h(int64 a = sizeof(nope_t)) { }
+void main() {}
+== names_default_argument_space 1: undeclared: unknown namespace or type `foo`
+void h(int64 a = foo::x) { }
+void g() { h(); }
+void main() {}
+== names_default_argument_std 1: undeclared: undefined function `std::nope`
+void h(int64 a = std::nope(1)) { }
+void g() { h(); }
+void main() {}
+== names_template_std_dependent 6: undeclared: undefined function `std::nope`
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { std::nope(x); }
+void main() {}
+== names_template_space_dependent 6: undeclared: unknown namespace or type `foo`
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { foo::nope(x); }
+void main() {}
+== names_template_own_dependent 7: undeclared: undefined function `n::nope`
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+namespace n { int32 k; }
+template<typename T> void h(T x) { n::nope(x); }
+void main() {}
+== names_template_type_args 6: undeclared: unknown type `nope_t`
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { nope_t<T> y; }
+void main() {}
+== names_template_type_constructor 6: undeclared: unknown type `nope_t`
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { nope_t y(x); }
+void main() {}
+== names_template_type_cast 6: undeclared: unknown type `nope_t`
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { auto y = static_cast<nope_t>(x); }
+void main() {}
+== names_template_type_scope 6: undeclared: unknown namespace or type `nope_t`
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { auto y = nope_t::k; }
+void main() {}
+== names_template_type_parameter 6: undeclared: unknown type `nope_t`
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x, nope_t y) { }
+void main() {}
+== names_template_type_pointer 6: undeclared: unknown type `nope_t`
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> void h(T x) { nope_t* p = nullptr; }
+void main() {}
+== names_template_type_class_method_parameter 6: undeclared: unknown type `nope_t`
+struct S { int32 v; int32 m() { return 1; } };
+int32 one(int32 a) { return a; }
+enum E { E_A };
+enum class K { a };
+int32 g_n = 1;
+template<typename T> struct W { void m(nope_t a) { } };
+void main() {}
+== names_type_return_pointer 1: undeclared: unknown type `nope_t`
+nope_t* f() { return nullptr; }
+void main() {}
+== names_type_return_proto 1: undeclared: unknown type `nope_t`
+nope_t f();
+void main() {}
+== names_type_method_return_proto 1: undeclared: unknown type `nope_t`
+struct S { nope_t f(); };
+void main() {}
+== names_type_method_parameter 1: undeclared: unknown type `nope_t`
+struct S { void f(nope_t a) { } };
+void main() {}
+== names_type_method_parameter_proto 1: undeclared: unknown type `nope_t`
+struct S { void f(nope_t a); };
+void main() {}
+== names_type_method_parameter_const 1: undeclared: unknown type `nope_t`
+struct S { void f(const nope_t& a) const { } };
+void main() {}
+== names_type_virtual_pure 1: undeclared: unknown type `nope_t`
+struct S { virtual nope_t f() = 0; };
+void main() {}
+== names_type_virtual_pure_parameter 1: undeclared: unknown type `nope_t`
+struct S { virtual void f(nope_t a) = 0; };
+void main() {}
+== names_type_constructor_parameter 1: undeclared: unknown type `nope_t`
+struct S { S(nope_t a) { } };
+void main() {}
+== names_type_constructor_parameter_init 1: undeclared: unknown type `nope_t`
+struct S { int32 v; S(nope_t a) : v(1) { } };
+void main() {}
+== names_type_operator_return 1: undeclared: unknown type `nope_t`
+struct S { nope_t operator+(int32 a) { } };
+void main() {}
+== names_type_operator_parameter 1: undeclared: unknown type `nope_t`
+struct S { int32 operator+(nope_t a) { return 1; } };
+void main() {}
+== names_type_parameter_second 1: undeclared: unknown type `nope_t`
+void f(int32 a, nope_t b) { }
+void main() {}
+== names_type_parameter_array 1: undeclared: unknown type `nope_t`
+void f(nope_t a[2]) { }
+void main() {}
+== names_type_parameter_default 1: undeclared: unknown type `nope_t`
+void f(nope_t a = 1) { }
+void main() {}
+== names_type_parameter_vector 1: undeclared: unknown type `nope_t`
+void f(std::vector<nope_t> a) { }
+void main() {}
+== names_type_static_field 1: undeclared: unknown type `nope_t`
+struct S { static nope_t f; };
+void main() {}
+== names_type_field_array 1: undeclared: unknown type `nope_t`
+struct S { nope_t f[2]; };
+void main() {}
+== names_type_field_init 1: undeclared: unknown type `nope_t`
+struct S { nope_t f = 1; };
+void main() {}
+== names_type_field_const 1: undeclared: unknown type `nope_t`
+struct S { const nope_t f; };
+void main() {}
+== names_type_field_vector 1: undeclared: unknown type `nope_t`
+struct S { std::vector<nope_t> f; };
+void main() {}
+== names_type_field_public 1: undeclared: unknown type `nope_t`
+struct S { public: nope_t f; };
+void main() {}
+== names_type_field_two 1: undeclared: unknown type `nope_t`
+struct S { nope_t a, b; };
+void main() {}
+== names_type_union_field 1: undeclared: unknown type `nope_t`
+union U { nope_t a; int32 b; };
+void main() {}
+== names_type_global 1: undeclared: unknown type `nope_t`
+nope_t g_x;
+void main() {}
+== names_type_global_init 1: undeclared: unknown type `nope_t`
+nope_t g_x = 1;
+void main() {}
+== names_type_global_const 1: undeclared: unknown type `nope_t`
+const nope_t g_x = 1;
+void main() {}
+== names_type_global_pointer 1: undeclared: unknown type `nope_t`
+nope_t* g_x;
+void main() {}
+== names_type_global_array 1: undeclared: unknown type `nope_t`
+nope_t g_x[2];
+void main() {}
+== names_type_global_extern 1: undeclared: unknown type `nope_t`
+extern nope_t g_x;
+void main() {}
+== names_type_global_static 1: undeclared: unknown type `nope_t`
+static nope_t g_x;
+void main() {}
+== names_type_global_in_space 1: undeclared: unknown type `nope_t`
+namespace n { nope_t g_x; }
+void main() {}
+== names_type_local 1: undeclared: unknown type `nope_t`
+void g() { nope_t x; }
+void main() {}
+== names_type_local_init 1: undeclared: unknown type `nope_t`
+void g() { nope_t x = 1; }
+void main() {}
+== names_type_local_constructor 1: undeclared: unknown type `nope_t`
+void g() { nope_t x(1); }
+void main() {}
+== names_type_local_brace 1: undeclared: unknown type `nope_t`
+void g() { nope_t x{1}; }
+void main() {}
+== names_type_local_array 1: undeclared: unknown type `nope_t`
+void g() { nope_t x[2]; }
+void main() {}
+== names_type_local_pointer 1: undeclared: unknown type `nope_t`
+void g() { nope_t* p = nullptr; }
+void main() {}
+== names_type_local_reference 1: undeclared: unknown type `nope_t`
+void g() { int32 a = 1; nope_t& r = a; }
+void main() {}
+== names_type_local_const 1: undeclared: unknown type `nope_t`
+void g() { const nope_t x = 1; }
+void main() {}
+== names_type_local_static 1: undeclared: unknown type `nope_t`
+void g() { static nope_t x; }
+void main() {}
+== names_type_local_two 1: undeclared: unknown type `nope_t`
+void g() { nope_t a, b; }
+void main() {}
+== names_type_local_template 1: undeclared: unknown type `nope_t`
+void g() { nope_t<int32> x; }
+void main() {}
+== names_type_local_nested_if 1: undeclared: unknown type `nope_t`
+void g() { if (true) { nope_t x; } }
+void main() {}
+== names_type_loop_range 1: undeclared: unknown type `nope_t`
+void g() { std::vector<int32> v; for (nope_t e : v) { } }
+void main() {}
+== names_type_loop_range_ref 1: undeclared: unknown type `nope_t`
+void g() { std::vector<int32> v; for (const nope_t& e : v) { } }
+void main() {}
+== names_type_loop_init 1: undeclared: unknown type `nope_t`
+void g() { for (nope_t i = 0; ; ) { } }
+void main() {}
+== names_type_if_init 1: undeclared: unknown type `nope_t`
+void g() { if (nope_t x = 1) { } }
+void main() {}
+== names_type_catch_plain 1: undeclared: unknown type `nope_t`
+void g() { try { } catch (nope_t e) { } }
+void main() {}
+== names_type_base_second 2: undeclared: unknown type `nope_t`
+struct B { };
+struct S : B, nope_t { };
+void main() {}
+== names_type_base_public 1: undeclared: unknown type `nope_t`
+struct S : public nope_t { };
+void main() {}
+== names_type_using_pointer 1: undeclared: unknown type `nope_t`
+using a_t = nope_t*;
+void main() {}
+== names_type_using_local 1: undeclared: unknown type `nope_t`
+void g() { using a_t = nope_t; }
+void main() {}
+== names_type_using_field 1: undeclared: unknown type `nope_t`
+struct S { using a_t = nope_t; };
+void main() {}
+== names_type_enum_base 1: undeclared: unknown type `nope_t`
+enum E : nope_t { A };
+void main() {}
+== names_type_enum_class_base 1: undeclared: unknown type `nope_t`
+enum class E : nope_t { A };
+void main() {}
+== names_type_sizeof_pointer 1: undeclared: unknown type `nope_t`
+void g() { int64 n = sizeof(nope_t*); }
+void main() {}
+== names_type_alignof 1: undeclared: unknown type `nope_t`
+void g() { int64 n = alignof(nope_t); }
+void main() {}
+== names_type_typeid 1: undeclared: unknown type `nope_t`
+void g() { auto n = typeid(nope_t); }
+void main() {}
+== names_type_offsetof 1: undeclared: unknown type `nope_t`
+void g() { auto n = offsetof(nope_t, x); }
+void main() {}
+== names_type_new_plain 1: undeclared: unknown type `nope_t`
+void g() { auto p = new nope_t; }
+void main() {}
+== names_type_new_array 1: undeclared: unknown type `nope_t`
+void g() { auto p = new nope_t[2]; }
+void main() {}
+== names_type_const_cast 1: undeclared: unknown type `nope_t`
+void g() { int32 a = 1; auto p = const_cast<nope_t*>(&a); }
+void main() {}
+== names_type_dynamic_cast 1: undeclared: unknown type `nope_t`
+void g() { int32* a = nullptr; auto p = dynamic_cast<nope_t*>(a); }
+void main() {}
+== names_type_temp_brace 1: undeclared: unknown type `nope_t`
+void g() { auto y = nope_t{1}; }
+void main() {}
+== names_type_temp_brace_empty 1: undeclared: unknown type `nope_t`
+void g() { auto y = nope_t{}; }
+void main() {}
+== names_type_vector_nested 1: undeclared: unknown type `nope_t`
+void g() { std::vector<std::vector<nope_t>> v; }
+void main() {}
+== names_type_map_first 1: undeclared: unknown type `nope_t`
+void g() { std::map<nope_t, int32> v; }
+void main() {}
+== names_type_map_second 1: undeclared: unknown type `nope_t`
+void g() { std::map<int32, nope_t> v; }
+void main() {}
+== names_type_pair_second 1: undeclared: unknown type `nope_t`
+void g() { std::pair<int32, nope_t> v; }
+void main() {}
+== names_type_unique 1: undeclared: unknown type `nope_t`
+void g() { std::unique_ptr<nope_t> v; }
+void main() {}
+== names_type_shared 1: undeclared: unknown type `nope_t`
+void g() { std::shared_ptr<nope_t> v; }
+void main() {}
+== names_type_optional 1: undeclared: unknown type `nope_t`
+void g() { std::optional<nope_t> v; }
+void main() {}
+== names_type_array 1: undeclared: unknown type `nope_t`
+void g() { std::array<nope_t, 2> v; }
+void main() {}
+== names_type_variant 1: undeclared: unknown type `nope_t`
+void g() { std::variant<int32, nope_t> v; }
+void main() {}
+== names_type_tuple 1: undeclared: unknown type `nope_t`
+void g() { std::tuple<int32, nope_t> v; }
+void main() {}
+== names_type_vector_temp 1: undeclared: unknown type `nope_t`
+void g() { auto v = std::vector<nope_t>(); }
+void main() {}
+== names_type_make_unique 1: undeclared: unknown type `nope_t`
+void g() { auto p = std::make_unique<nope_t>(); }
+void main() {}
+== names_type_make_shared 1: undeclared: unknown type `nope_t`
+void g() { auto p = std::make_shared<nope_t>(); }
+void main() {}
+== names_type_is_same 1: undeclared: unknown type `nope_t`
+void g() { bool b = std::is_same_v<nope_t, int32>; }
+void main() {}
+== names_type_is_same_second 1: undeclared: unknown type `nope_t`
+void g() { bool b = std::is_same_v<int32, nope_t>; }
+void main() {}
+== names_type_numeric 1: undeclared: unknown type `nope_t`
+void g() { auto n = std::numeric_limits<nope_t>::max(); }
+void main() {}
+== names_type_own_template 2: undeclared: unknown type `nope_t`
+template<typename T> struct box_t { T v; };
+void g() { box_t<nope_t> b; }
+void main() {}
+== names_type_own_template_unused 2: undeclared: unknown type `nope_t`
+template<typename T> struct box_t { };
+void g() { box_t<nope_t> b; }
+void main() {}
+== names_type_own_template_second 2: undeclared: unknown type `nope_t`
+template<typename T, typename U> struct two_t { T a; U b; };
+void g() { two_t<int32, nope_t> b; }
+void main() {}
+== names_type_own_function 2: undeclared: unknown type `nope_t`
+template<typename T> void f(int32 a) { }
+void g() { f<nope_t>(1); }
+void main() {}
+== names_type_delegate 1: undeclared: unknown type `nope_t`
+delegate void cb_t(nope_t a);
+void main() {}
+== names_type_delegate_return 1: undeclared: unknown type `nope_t`
+delegate nope_t cb_t(int32 a);
+void main() {}
+== names_type_typedef 1: undeclared: unknown type `nope_t`
+typedef nope_t a_t;
+void main() {}
+== names_type_typedef_pointer 1: undeclared: unknown type `nope_t`
+typedef nope_t* a_t;
+void main() {}
+== names_type_lambda_body 1: undeclared: unknown type `nope_t`
+void g() { auto k = []() { nope_t a; }; }
+void main() {}
+== names_type_out_of_class 1: undeclared: unknown namespace or type `nope_t`
+void nope_t::f() { }
+void main() {}
+== names_type_out_of_class_return 2: undeclared: unknown type `nope_t`
+struct S { int32 f(); };
+nope_t S::f() { }
+void main() {}
+== names_type_trailing 1: undeclared: unknown type `nope_t`
+auto f() -> nope_t { }
+void main() {}
+== names_type_trailing_parameter 1: undeclared: unknown type `nope_t`
+auto f(nope_t a) -> int32 { return 1; }
+void main() {}
+== names_type_operator_free 2: undeclared: unknown type `nope_t`
+struct S { };
+nope_t operator+(S a, S b) { }
+void main() {}
+== names_type_dead_pointer 1: undeclared: unknown type `nope_t`
+void g() { if constexpr (false) { nope_t* p = nullptr; } }
+void main() {}
+== names_type_dead_cast 1: undeclared: unknown type `nope_t`
+void g() { if constexpr (false) { auto y = static_cast<nope_t>(1); } }
+void main() {}
+== names_type_dead_loop 1: undeclared: unknown type `nope_t`
+void g() { if constexpr (false) { std::vector<int32> v; for (nope_t e : v) { } } }
+void main() {}
+== names_type_other_space 2: undeclared: unknown type `a_t`
+namespace n { struct a_t { int32 v; }; }
+void g() { a_t x; }
+void main() {}
+== names_type_other_space_parameter 2: undeclared: unknown type `a_t`
+namespace n { struct a_t { int32 v; }; }
+void g(a_t x) { }
+void main() {}
+== names_type_other_space_field 2: undeclared: unknown type `a_t`
+namespace n { struct a_t { int32 v; }; }
+struct S { a_t x; };
+void main() {}
+== names_type_nested_outside 2: undeclared: unknown type `in_t`
+struct S { struct in_t { int32 v; }; };
+void g() { in_t x; }
+void main() {}
+== names_type_local_elsewhere 2: undeclared: unknown type `L`
+void f() { struct L { int32 v; }; }
+void g() { L x; }
+void main() {}
+== names_type_parameter_outside 2: undeclared: unknown type `T`
+template<typename T> void f(T a) { }
+void g() { T x; }
+void main() {}
+== names_type_value_as_type 2: undeclared: unknown type `g_v`
+int32 g_v = 1;
+void g() { g_v x; }
+void main() {}
+== names_type_namespace_as_type 2: undeclared: unknown type `n`
+namespace n { int32 v; }
+void g() { n x; }
+void main() {}
+== names_type_function_as_type 2: undeclared: unknown type `f`
+void f() { }
+void g() { f x; }
+void main() {}
+== names_type_word_auto_parameter 1: undeclared: unknown type `unsigned`
+void f(unsigned a) { }
+void main() {}
+== names_type_word_return 1: undeclared: unknown type `long`
+long f() { return 1; }
+void main() {}
+== names_type_word_vector 1: undeclared: unknown type `unsigned`
+void g() { std::vector<unsigned> v; }
+void main() {}
+== names_type_word_cast 1: undeclared: unknown type `unsigned`
+void g() { auto a = static_cast<unsigned>(1); }
+void main() {}
+== names_type_word_sizeof 1: undeclared: unknown type `long`
+void g() { auto a = sizeof(long); }
+void main() {}
+== names_scope_own_type 4: undeclared: unknown name `n::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { n::nope_t<int32> x; }
+void main() {}
+== names_scope_using_unknown 4: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+using foo::x;
+void main() {}
+== names_scope_vector_arg 4: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { std::vector<foo::x> v; }
+void main() {}
+== names_scope_vector_own 4: undeclared: unknown name `n::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { std::vector<n::nope_t> v; }
+void main() {}
+== names_scope_parameter 4: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void f(foo::x a) { }
+void main() {}
+== names_scope_parameter_own 4: undeclared: unknown name `n::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void f(n::nope_t a) { }
+void main() {}
+== names_scope_parameter_std 4: undeclared: unknown name `std::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void f(std::nope_t a) { }
+void main() {}
+== names_scope_field 4: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+struct T { foo::x a; };
+void main() {}
+== names_scope_field_own 4: undeclared: unknown name `n::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+struct T { n::nope_t a; };
+void main() {}
+== names_scope_field_std 4: undeclared: unknown name `std::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+struct T { std::nope_t a; };
+void main() {}
+== names_scope_field_pointer 4: undeclared: unknown name `n::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+struct T { n::nope_t* a; };
+void main() {}
+== names_scope_base 4: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+struct T : foo::x { };
+void main() {}
+== names_scope_base_own 4: undeclared: unknown name `n::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+struct T : n::nope_t { };
+void main() {}
+== names_scope_base_std 4: undeclared: unknown name `std::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+struct T : std::nope_t { };
+void main() {}
+== names_scope_cast 4: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { auto a = static_cast<foo::x>(1); }
+void main() {}
+== names_scope_cast_own 4: undeclared: unknown name `n::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { auto a = static_cast<n::nope_t>(1); }
+void main() {}
+== names_scope_dead 4: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { if constexpr (false) { foo::x y; } }
+void main() {}
+== names_scope_unused_own 4: undeclared: unknown name `n::nope`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+template<typename T> void h(T x) { auto a = n::nope; }
+void main() {}
+== names_scope_render_type 4: undeclared: unknown name `render::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { render::nope_t a; }
+void main() {}
+== names_scope_kernel_type 4: undeclared: unknown name `kernel::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { kernel::nope_t a; }
+void main() {}
+== names_scope_std_vec2 4: undeclared: unknown name `std::vec2`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { std::vec2 v; }
+void main() {}
+== names_scope_std_ranges 4: undeclared: unknown name `std::ranges`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { std::vector<int32> v; std::ranges::sort(v); }
+void main() {}
+== names_scope_sizeof 4: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { auto a = sizeof(foo::x); }
+void main() {}
+== names_scope_new_own 4: undeclared: undefined function `n::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { auto a = new n::nope_t(); }
+void main() {}
+== names_scope_catch 4: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; namespace m { int32 q = 1; } }
+struct S { int32 v; static int32 c; static void f() { } enum E { A }; enum class F { B }; };
+enum class e_t { ONE };
+void g() { try { } catch (foo::x e) { } }
+void main() {}
+== names_value_dead_sizeof 1: undeclared: unknown type `nope`
+void g() { if constexpr (false) { int64 a = sizeof(nope); } }
+void main() {}
+== names_class_template_static 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { static nope_t f; };
+void main() {}
+== names_class_template_operator 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { nope_t operator+(int32 a) { } };
+void main() {}
+== names_class_template_operator_parameter 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { int32 operator+(nope_t a) { return 1; } };
+void main() {}
+== names_class_template_pointer 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { nope_t* p; };
+void main() {}
+== names_class_template_method_return 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { nope_t m() { } };
+void main() {}
+== names_class_template_constructor_parameter 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { W(nope_t a) { } };
+void main() {}
+== names_class_template_conversion 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { operator nope_t() { } };
+void main() {}
+== names_class_template_field_root 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { foo::x a; };
+void main() {}
+== names_class_template_array 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { nope_t p[2]; };
+void main() {}
+== names_class_template_used_field 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> struct W { nope_t p; };
+void g() { W<int32> w; }
+void main() {}
+== names_unused_template_brace 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto y = nope_t{1}; }
+void main() {}
+== names_unused_template_brace_empty 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto y = nope_t{}; }
+void main() {}
+== names_unused_template_sizeof 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { int64 y = sizeof(nope_t); }
+void main() {}
+== names_unused_template_alignof 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { int64 y = alignof(nope_t); }
+void main() {}
+== names_unused_template_typeid 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto y = typeid(nope_t); }
+void main() {}
+== names_unused_template_caught 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { try { } catch (nope_t e) { } }
+void main() {}
+== names_unused_template_pointer_cast 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto y = reinterpret_cast<nope_t*>(0); }
+void main() {}
+== names_unused_template_loop 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { for (nope_t i = 0; ; ) { } }
+void main() {}
+== names_unused_template_make 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto y = std::make_unique<nope_t>(); }
+void main() {}
+== names_unused_template_same 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { bool y = std::is_same_v<nope_t, int32>; }
+void main() {}
+== names_unused_template_template 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { nope_t<int32> y; }
+void main() {}
+== names_unused_template_cast_root 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto y = static_cast<foo::x>(1); }
+void main() {}
+== names_unused_template_type_root 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { foo::x y; }
+void main() {}
+== names_unused_template_value_own 5: undeclared: unknown name `n::nope`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto y = n::nope; }
+void main() {}
+== names_unused_template_address_own 5: undeclared: unknown name `n::nope`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto y = &n::nope; }
+void main() {}
+== names_unused_template_value_std 5: undeclared: unknown name `std::nope`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto y = std::nope; }
+void main() {}
+== names_unused_template_new_root 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { auto y = new foo::x(); }
+void main() {}
+== names_unused_template_number 5: undeclared: unknown type `unsigned`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { unsigned y = 1; }
+void main() {}
+== names_unused_template_this 5: undeclared: undefined function 'nope'
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+template<typename T> void h(T x) { nope(this); }
+void main() {}
+== names_dead_arm_brace 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto y = nope_t{1}; } }
+void main() {}
+== names_dead_arm_brace_empty 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto y = nope_t{}; } }
+void main() {}
+== names_dead_arm_sizeof 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { int64 y = sizeof(nope_t); } }
+void main() {}
+== names_dead_arm_alignof 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { int64 y = alignof(nope_t); } }
+void main() {}
+== names_dead_arm_typeid 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto y = typeid(nope_t); } }
+void main() {}
+== names_dead_arm_caught 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { try { } catch (nope_t e) { } } }
+void main() {}
+== names_dead_arm_pointer_cast 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto y = reinterpret_cast<nope_t*>(0); } }
+void main() {}
+== names_dead_arm_loop 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { for (nope_t i = 0; ; ) { } } }
+void main() {}
+== names_dead_arm_make 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto y = std::make_unique<nope_t>(); } }
+void main() {}
+== names_dead_arm_same 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { bool y = std::is_same_v<nope_t, int32>; } }
+void main() {}
+== names_dead_arm_template 5: undeclared: unknown type `nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { nope_t<int32> y; } }
+void main() {}
+== names_dead_arm_cast_root 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto y = static_cast<foo::x>(1); } }
+void main() {}
+== names_dead_arm_type_root 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { foo::x y; } }
+void main() {}
+== names_dead_arm_value_own 5: undeclared: unknown name `n::nope`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto y = n::nope; } }
+void main() {}
+== names_dead_arm_address_own 5: undeclared: unknown name `n::nope`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto y = &n::nope; } }
+void main() {}
+== names_dead_arm_value_std 5: undeclared: unknown name `std::nope`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto y = std::nope; } }
+void main() {}
+== names_dead_arm_new_root 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { auto y = new foo::x(); } }
+void main() {}
+== names_dead_arm_number 5: undeclared: unknown type `unsigned`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { if constexpr (false) { unsigned y = 1; } }
+void main() {}
+== names_unknown_scope_using_own_pointer 5: undeclared: unknown name `n::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+using a_t = n::nope_t*;
+void main() {}
+== names_unknown_scope_using_std 5: undeclared: unknown name `std::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+using a_t = std::nope_t;
+void main() {}
+== names_unknown_scope_using_vector 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+using a_t = std::vector<foo::x>;
+void main() {}
+== names_unknown_scope_decltype 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { decltype(foo::x) a = 1; }
+void main() {}
+== names_unknown_scope_sizeof_call 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { auto a = sizeof(foo::x()); }
+void main() {}
+== names_unknown_scope_typeid 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { auto a = typeid(foo::x); }
+void main() {}
+== names_unknown_scope_alignof 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { auto a = alignof(foo::x); }
+void main() {}
+== names_unknown_scope_dynamic 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { int32* p = nullptr; auto a = dynamic_cast<foo::x*>(p); }
+void main() {}
+== names_unknown_scope_make 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { auto a = std::make_unique<foo::x>(); }
+void main() {}
+== names_unknown_scope_box 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { box_t<foo::x> a; }
+void main() {}
+== names_unknown_scope_new_std 5: undeclared: undefined function `std::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { auto a = new std::nope_t(); }
+void main() {}
+== names_unknown_scope_new_own_array 5: undeclared: unknown name `n::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { auto a = new n::nope_t[2]; }
+void main() {}
+== names_unknown_scope_brace 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { auto a = foo::x{1}; }
+void main() {}
+== names_unknown_scope_brace_own 5: undeclared: unknown name `n::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { auto a = n::nope_t{1}; }
+void main() {}
+== names_unknown_scope_brace_std 5: undeclared: unknown name `std::nope_t`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { auto a = std::nope_t{1}; }
+void main() {}
+== names_unknown_scope_default_enum 5: undeclared: unknown name `e_t::nope`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void h(int32 a = e_t::nope) { }
+void g() { h(); }
+void main() {}
+== names_unknown_scope_default_own 5: undeclared: unknown name `n::nope`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void h(int32 a = n::nope) { }
+void g() { h(); }
+void main() {}
+== names_unknown_scope_operator 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+foo::x operator+(S a, S b) { }
+void main() {}
+== names_unknown_scope_extern 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+extern foo::x g_x;
+void main() {}
+== names_unknown_scope_static 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+struct W { static foo::x a; };
+void main() {}
+== names_unknown_scope_const 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+const foo::x g_x = 1;
+void main() {}
+== names_unknown_scope_pointer 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { foo::x* p = nullptr; }
+void main() {}
+== names_unknown_scope_reference 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g(foo::x& a) { }
+void main() {}
+== names_unknown_scope_macro_like 5: undeclared: unknown namespace or type `foo`
+namespace n { int32 k = 1; struct a_t { int32 v; }; }
+struct S { int32 v; };
+enum class e_t { ONE };
+template<typename T> struct box_t { T v; };
+void g() { foo::x a, b; }
+void main() {}
+== names_default_type_cast 1: undeclared: unknown type `nope_t`
+void h(int64 a = static_cast<nope_t>(1)) { }
+void main() {}
+== names_default_type_vector 1: undeclared: unknown type `nope_t`
+void h(int64 a = std::vector<nope_t>().size()) { }
+void main() {}
+== names_default_type_new 1: undeclared: unknown type `nope_t`
+void h(int32* a = new nope_t()) { }
+void main() {}
+== names_default_type_alignof 1: undeclared: unknown type `nope_t`
+void h(int64 a = alignof(nope_t)) { }
+void main() {}
+== names_default_type_sizeof_value 1: undeclared: unknown type `nope`
+void h(int64 a = sizeof(nope)) { }
+void main() {}
+== names_default_type_sizeof_method 1: undeclared: unknown type `nope_t`
+struct W { void h(int64 a = sizeof(nope_t)) { } };
+void main() {}
+== names_default_type_used_nested 1: undeclared: undefined function 'nope'
+int32 h(int32 a = nope()) { return 1; }
+void k(int32 b = h()) { }
+void g() { k(); }
+void main() {}
+== names_default_type_constructor_field 1: undeclared: undefined function 'nope'
+struct W { W(int32 a = nope()) { } };
+struct Q { W w; };
+void g() { Q q; }
+void main() {}
+== names_default_type_constructor_field_unused 1: undeclared: undefined function 'nope'
+struct W { W(int32 a = nope()) { } };
+struct Q { W w; };
+void main() {}
+== names_home_of_a_type_nested_outside 1: undeclared: unknown type `a_t`
+namespace n { namespace m { struct a_t { int32 v; }; } void g() { a_t x; } }
+void main() {}
+== names_home_of_a_type_nested_short 2: undeclared: unknown type `a_t`
+namespace n::m { struct a_t { int32 v; }; }
+namespace n { void g() { a_t x; } }
+void main() {}
+== names_home_of_a_type_enum 2: undeclared: unknown type `a_t`
+namespace n { enum class a_t { ONE }; }
+void g() { a_t x; }
+void main() {}
+== names_home_of_a_type_alias 2: undeclared: unknown type `a_t`
+namespace n { using a_t = int32; }
+void g() { a_t x = 1; }
+void main() {}
+== names_home_of_a_type_vector 2: undeclared: unknown type `a_t`
+namespace n { struct a_t { int32 v; }; }
+void g() { std::vector<a_t> x; }
+void main() {}
+== names_home_of_a_type_cast 2: undeclared: unknown type `a_t`
+namespace n { enum a_t { ONE }; }
+void g() { auto x = static_cast<a_t>(1); }
+void main() {}
+== names_home_of_a_type_derived 2: undeclared: unknown type `a_t`
+namespace n { struct a_t { int32 v; }; struct b_t { a_t w; }; }
+struct D : n::b_t { a_t x; };
+void main() {}
+== names_home_of_a_type_block 1: undeclared: unknown type `L`
+void g() { { struct L { int32 v; }; } L x; }
+void main() {}
+== names_home_of_a_type_template_later 2: undeclared: unknown type `T`
+template<typename T> void f(T a) { }
+void g(T x) { }
+void main() {}
+== names_home_of_a_type_template_field 2: undeclared: unknown type `T`
+template<typename T> struct W { T v; };
+struct S { T x; };
+void main() {}
+== names_home_of_a_type_template_unused 2: undeclared: unknown type `T`
+template<typename T> void f(T a) { }
+template<typename U> void g(U a) { T x; }
+void main() {}
+== names_home_of_a_type_class 2: undeclared: unknown type `in_t`
+struct S { struct in_t { int32 v; }; };
+void g(in_t x) { }
+void main() {}
+== names_home_of_a_type_class_field 2: undeclared: unknown type `in_t`
+struct S { struct in_t { int32 v; }; };
+struct Q { in_t x; };
+void main() {}
+== names_filesystem_copy 1: undeclared: undefined function `std::filesystem::copy`
+void g() { std::filesystem::copy(1); }
+void main() {}
+== names_filesystem_is_regular_file 1: undeclared: undefined function `std::filesystem::is_regular_file`
+void g() { std::filesystem::is_regular_file(1); }
+void main() {}
+== names_filesystem_current_path 1: undeclared: undefined function `std::filesystem::current_path`
+void g() { std::filesystem::current_path(1); }
+void main() {}
+== names_filesystem_temp_directory_path 1: undeclared: undefined function `std::filesystem::temp_directory_path`
+void g() { std::filesystem::temp_directory_path(1); }
+void main() {}
+== names_filesystem_directory_iterator 1: undeclared: unknown name `std::filesystem::directory_iterator`
+void g() { std::filesystem::directory_iterator v; }
+void main() {}
+== names_filesystem_recursive_directory_iterator 1: undeclared: unknown name `std::filesystem::recursive_directory_iterator`
+void g() { std::filesystem::recursive_directory_iterator v; }
+void main() {}
+== names_filesystem_directory_entry 1: undeclared: unknown name `std::filesystem::directory_entry`
+void g() { std::filesystem::directory_entry v; }
+void main() {}
+== names_filesystem_file_status 1: undeclared: unknown name `std::filesystem::file_status`
+void g() { std::filesystem::file_status v; }
+void main() {}
+== names_filesystem_perms 1: undeclared: unknown name `std::filesystem::perms`
+void g() { std::filesystem::perms v; }
+void main() {}
+== names_filesystem_filesystem_error 1: undeclared: unknown name `std::filesystem::filesystem_error`
+void g() { std::filesystem::filesystem_error v; }
+void main() {}
+== names_filesystem_canonical 1: undeclared: undefined function `std::filesystem::canonical`
+void g() { std::filesystem::canonical(1); }
+void main() {}
+== names_filesystem_weakly_canonical 1: undeclared: undefined function `std::filesystem::weakly_canonical`
+void g() { std::filesystem::weakly_canonical(1); }
+void main() {}
+== names_filesystem_relative 1: undeclared: undefined function `std::filesystem::relative`
+void g() { std::filesystem::relative(1); }
+void main() {}
+== names_filesystem_proximate 1: undeclared: undefined function `std::filesystem::proximate`
+void g() { std::filesystem::proximate(1); }
+void main() {}
+== names_filesystem_equivalent 1: undeclared: undefined function `std::filesystem::equivalent`
+void g() { std::filesystem::equivalent(1); }
+void main() {}
+== names_filesystem_resize_file 1: undeclared: undefined function `std::filesystem::resize_file`
+void g() { std::filesystem::resize_file(1); }
+void main() {}
+== names_filesystem_space 1: undeclared: undefined function `std::filesystem::space`
+void g() { std::filesystem::space(1); }
+void main() {}
+== names_filesystem_space_info 1: undeclared: unknown name `std::filesystem::space_info`
+void g() { std::filesystem::space_info v; }
+void main() {}
+== names_filesystem_status 1: undeclared: undefined function `std::filesystem::status`
+void g() { std::filesystem::status(1); }
+void main() {}
+== names_filesystem_status_known 1: undeclared: undefined function `std::filesystem::status_known`
+void g() { std::filesystem::status_known(1); }
+void main() {}
+== names_filesystem_symlink_status 1: undeclared: undefined function `std::filesystem::symlink_status`
+void g() { std::filesystem::symlink_status(1); }
+void main() {}
+== names_filesystem_is_empty 1: undeclared: undefined function `std::filesystem::is_empty`
+void g() { std::filesystem::is_empty(1); }
+void main() {}
+== names_filesystem_is_symlink 1: undeclared: undefined function `std::filesystem::is_symlink`
+void g() { std::filesystem::is_symlink(1); }
+void main() {}
+== names_filesystem_is_other 1: undeclared: undefined function `std::filesystem::is_other`
+void g() { std::filesystem::is_other(1); }
+void main() {}
+== names_filesystem_is_block_file 1: undeclared: undefined function `std::filesystem::is_block_file`
+void g() { std::filesystem::is_block_file(1); }
+void main() {}
+== names_filesystem_is_character_file 1: undeclared: undefined function `std::filesystem::is_character_file`
+void g() { std::filesystem::is_character_file(1); }
+void main() {}
+== names_filesystem_is_fifo 1: undeclared: undefined function `std::filesystem::is_fifo`
+void g() { std::filesystem::is_fifo(1); }
+void main() {}
+== names_filesystem_is_socket 1: undeclared: undefined function `std::filesystem::is_socket`
+void g() { std::filesystem::is_socket(1); }
+void main() {}
+== names_filesystem_hard_link_count 1: undeclared: undefined function `std::filesystem::hard_link_count`
+void g() { std::filesystem::hard_link_count(1); }
+void main() {}
+== names_filesystem_create_symlink 1: undeclared: undefined function `std::filesystem::create_symlink`
+void g() { std::filesystem::create_symlink(1); }
+void main() {}
+== names_filesystem_create_hard_link 1: undeclared: undefined function `std::filesystem::create_hard_link`
+void g() { std::filesystem::create_hard_link(1); }
+void main() {}
+== names_filesystem_create_directory_symlink 1: undeclared: undefined function `std::filesystem::create_directory_symlink`
+void g() { std::filesystem::create_directory_symlink(1); }
+void main() {}
+== names_filesystem_read_symlink 1: undeclared: undefined function `std::filesystem::read_symlink`
+void g() { std::filesystem::read_symlink(1); }
+void main() {}
+== names_filesystem_copy_symlink 1: undeclared: undefined function `std::filesystem::copy_symlink`
+void g() { std::filesystem::copy_symlink(1); }
+void main() {}
+== names_filesystem_copy_options 1: undeclared: unknown name `std::filesystem::copy_options`
+void g() { std::filesystem::copy_options v; }
+void main() {}
+== names_filesystem_directory_options 1: undeclared: unknown name `std::filesystem::directory_options`
+void g() { std::filesystem::directory_options v; }
+void main() {}
+== names_filesystem_file_type 1: undeclared: unknown name `std::filesystem::file_type`
+void g() { std::filesystem::file_type v; }
+void main() {}
+== names_filesystem_file_time_type 1: undeclared: unknown name `std::filesystem::file_time_type`
+void g() { std::filesystem::file_time_type v; }
+void main() {}
+== names_filesystem_perm_options 1: undeclared: unknown name `std::filesystem::perm_options`
+void g() { std::filesystem::perm_options v; }
+void main() {}
+== names_filesystem_permissions 1: undeclared: undefined function `std::filesystem::permissions`
+void g() { std::filesystem::permissions(1); }
+void main() {}
+== names_filesystem_u8path 1: undeclared: undefined function `std::filesystem::u8path`
+void g() { std::filesystem::u8path(1); }
+void main() {}
+== names_filesystem_begin 1: undeclared: undefined function `std::filesystem::begin`
+void g() { std::filesystem::begin(1); }
+void main() {}
+== names_filesystem_end 1: undeclared: undefined function `std::filesystem::end`
+void g() { std::filesystem::end(1); }
+void main() {}
+== names_filesystem_swap 1: undeclared: undefined function `std::filesystem::swap`
+void g() { std::filesystem::swap(1); }
+void main() {}
+== names_filesystem_hash_value 1: undeclared: undefined function `std::filesystem::hash_value`
+void g() { std::filesystem::hash_value(1); }
+void main() {}
+== names_filesystem_read_file 1: undeclared: undefined function `std::filesystem::read_file`
+void g() { std::filesystem::read_file(1); }
+void main() {}
+== names_filesystem_write_file 1: undeclared: undefined function `std::filesystem::write_file`
+void g() { std::filesystem::write_file(1); }
+void main() {}
+== names_filesystem_file_exists 1: undeclared: undefined function `std::filesystem::file_exists`
+void g() { std::filesystem::file_exists(1); }
+void main() {}
+== names_filesystem_list_dir 1: undeclared: undefined function `std::filesystem::list_dir`
+void g() { std::filesystem::list_dir(1); }
+void main() {}
+== names_filesystem_mkdir 1: undeclared: undefined function `std::filesystem::mkdir`
+void g() { std::filesystem::mkdir(1); }
+void main() {}
+== names_filesystem_rmdir 1: undeclared: undefined function `std::filesystem::rmdir`
+void g() { std::filesystem::rmdir(1); }
+void main() {}
+== names_filesystem_unlink 1: undeclared: undefined function `std::filesystem::unlink`
+void g() { std::filesystem::unlink(1); }
+void main() {}
+== names_filesystem_file_close 1: undeclared: undefined function `std::filesystem::file_close`
+void g() { std::filesystem::file_close(1); }
+void main() {}
+== names_filesystem_file_delete 1: undeclared: undefined function `std::filesystem::file_delete`
+void g() { std::filesystem::file_delete(1); }
+void main() {}
+== names_filesystem_file_append 1: undeclared: undefined function `std::filesystem::file_append`
+void g() { std::filesystem::file_append(1); }
+void main() {}
+== names_filesystem_append_file 1: undeclared: undefined function `std::filesystem::append_file`
+void g() { std::filesystem::append_file(1); }
+void main() {}
+== names_filesystem_read_text 1: undeclared: undefined function `std::filesystem::read_text`
+void g() { std::filesystem::read_text(1); }
+void main() {}
+== names_filesystem_write_text 1: undeclared: undefined function `std::filesystem::write_text`
+void g() { std::filesystem::write_text(1); }
+void main() {}
+== names_filesystem_extension 1: undeclared: undefined function `std::filesystem::extension`
+void g() { std::filesystem::extension(1); }
+void main() {}
+== names_filesystem_filename 1: undeclared: undefined function `std::filesystem::filename`
+void g() { std::filesystem::filename(1); }
+void main() {}
+== names_filesystem_parent_path 1: undeclared: undefined function `std::filesystem::parent_path`
+void g() { std::filesystem::parent_path(1); }
+void main() {}
+== names_filesystem_stem 1: undeclared: undefined function `std::filesystem::stem`
+void g() { std::filesystem::stem(1); }
+void main() {}
+== names_filesystem_join 1: undeclared: undefined function `std::filesystem::join`
+void g() { std::filesystem::join(1); }
+void main() {}
+== names_numbers_inv_sqrtpi 1: undeclared: unknown name `std::numbers::inv_sqrtpi`
+void g() { auto a = std::numbers::inv_sqrtpi; }
+void main() {}
+== names_numbers_inv_sqrt3 1: undeclared: unknown name `std::numbers::inv_sqrt3`
+void g() { auto a = std::numbers::inv_sqrt3; }
+void main() {}
+== names_numbers_log10e 1: undeclared: unknown name `std::numbers::log10e`
+void g() { auto a = std::numbers::log10e; }
+void main() {}
+== names_numbers_tau 1: undeclared: unknown name `std::numbers::tau`
+void g() { auto a = std::numbers::tau; }
+void main() {}
+== names_numbers_e_v 1: undeclared: unknown name `std::numbers::e_v`
+void g() { auto a = std::numbers::e_v; }
+void main() {}
+== names_numbers_pi_v 1: undeclared: unknown name `std::numbers::pi_v`
+void g() { auto a = std::numbers::pi_v; }
+void main() {}
+== names_numbers_phi_v 1: undeclared: unknown name `std::numbers::phi_v`
+void g() { auto a = std::numbers::phi_v; }
+void main() {}
+== names_numbers_egamma_v 1: undeclared: unknown name `std::numbers::egamma_v`
+void g() { auto a = std::numbers::egamma_v; }
+void main() {}
+== names_numbers_inv_pi_v 1: undeclared: unknown name `std::numbers::inv_pi_v`
+void g() { auto a = std::numbers::inv_pi_v; }
+void main() {}
+== names_numbers_inv_sqrtpi_v 1: undeclared: unknown name `std::numbers::inv_sqrtpi_v`
+void g() { auto a = std::numbers::inv_sqrtpi_v; }
+void main() {}
+== names_numbers_ln2_v 1: undeclared: unknown name `std::numbers::ln2_v`
+void g() { auto a = std::numbers::ln2_v; }
+void main() {}
+== names_numbers_ln10_v 1: undeclared: unknown name `std::numbers::ln10_v`
+void g() { auto a = std::numbers::ln10_v; }
+void main() {}
+== names_numbers_sqrt2_v 1: undeclared: unknown name `std::numbers::sqrt2_v`
+void g() { auto a = std::numbers::sqrt2_v; }
+void main() {}
+== names_numbers_sqrt3_v 1: undeclared: unknown name `std::numbers::sqrt3_v`
+void g() { auto a = std::numbers::sqrt3_v; }
+void main() {}
+== names_numbers_inv_sqrt3_v 1: undeclared: unknown name `std::numbers::inv_sqrt3_v`
+void g() { auto a = std::numbers::inv_sqrt3_v; }
+void main() {}
+== names_numbers_log2e_v 1: undeclared: unknown name `std::numbers::log2e_v`
+void g() { auto a = std::numbers::log2e_v; }
+void main() {}
+== names_numbers_log10e_v 1: undeclared: unknown name `std::numbers::log10e_v`
+void g() { auto a = std::numbers::log10e_v; }
+void main() {}
+== names_numbers_tau_v 1: undeclared: unknown name `std::numbers::tau_v`
+void g() { auto a = std::numbers::tau_v; }
+void main() {}
+== names_this_thread_id 1: undeclared: unknown name `std::this_thread::id`
+void g() { std::this_thread::id v; }
+void main() {}
+== names_this_thread_stop_requested 1: undeclared: undefined function `std::this_thread::stop_requested`
+void g() { std::this_thread::stop_requested(1); }
+void main() {}
+== names_this_thread_sleep 1: undeclared: undefined function `std::this_thread::sleep`
+void g() { std::this_thread::sleep(1); }
+void main() {}
+== names_this_thread_sleep_ms 1: undeclared: undefined function `std::this_thread::sleep_ms`
+void g() { std::this_thread::sleep_ms(1); }
+void main() {}
+== names_this_thread_sleep_us 1: undeclared: undefined function `std::this_thread::sleep_us`
+void g() { std::this_thread::sleep_us(1); }
+void main() {}
+== names_errc_success 1: undeclared: unknown name `std::errc::success`
+void g() { auto a = std::errc::success; }
+void main() {}
+== names_errc_unknown 1: undeclared: unknown name `std::errc::unknown`
+void g() { auto a = std::errc::unknown; }
+void main() {}
+== names_errc_out_of_memory 1: undeclared: unknown name `std::errc::out_of_memory`
+void g() { auto a = std::errc::out_of_memory; }
+void main() {}
+== names_key_down 1: undeclared: undefined function `std::key_down`
+void g() { std::key_down(1); }
+void main() {}
+== names_live_explicit 1: undeclared: there is no function `nope`
+void g() { nope<int32>(1); }
+void main() {}
+== names_live_explicit_value 1: undeclared: there is no function `nope`
+void g() { auto a = nope<int32>(1); }
+void main() {}
+== names_near_getenvs 1: undeclared: undefined function `std::sotr`
+void g() { std::sotr(1); }
+void main() {}
+== names_equality_used 2: member: no field `nope` on type `S`
+struct S { int32 v; };
+template<typename T> struct W { T v; bool operator==(const W& o) const { S s; s.nope = 1; return true; } };
+void g() { W<int32> w; bool b = w == w; }
+int64 main() { return 0; }
+== names_dead_space_alias 3: undeclared: undefined function 'ln'
+namespace long_n { int32 v; }
+namespace ln = long_n;
+void g() { if constexpr (false) { ln(1); fs(1); } }
+int64 main() { return 0; }
+== names_operator_not_equal 2: member: no field `nope` on type `S`
+struct S { int32 v; };
+template<typename T> struct W { T v; bool operator!=(const W& o) const { S s; s.nope = 1; return true; } };
+void g() { W<int32> w; bool b = w != w; }
+int64 main() { return 0; }
+== names_operator_less 2: member: no field `nope` on type `S`
+struct S { int32 v; };
+template<typename T> struct W { T v; bool operator<(const W& o) const { S s; s.nope = 1; return true; } };
+void g() { W<int32> w; bool b = w < w; }
+int64 main() { return 0; }
+== names_operator_greater 2: member: no field `nope` on type `S`
+struct S { int32 v; };
+template<typename T> struct W { T v; bool operator>(const W& o) const { S s; s.nope = 1; return true; } };
+void g() { W<int32> w; bool b = w > w; }
+int64 main() { return 0; }
+== names_operator_less_or_equal 2: member: no field `nope` on type `S`
+struct S { int32 v; };
+template<typename T> struct W { T v; bool operator<=(const W& o) const { S s; s.nope = 1; return true; } };
+void g() { W<int32> w; bool b = w <= w; }
+int64 main() { return 0; }
+== names_operator_greater_or_equal 2: member: no field `nope` on type `S`
+struct S { int32 v; };
+template<typename T> struct W { T v; bool operator>=(const W& o) const { S s; s.nope = 1; return true; } };
+void g() { W<int32> w; bool b = w >= w; }
+int64 main() { return 0; }
+== names_operator_plus 2: member: no field `nope` on type `S`
+struct S { int32 v; };
+template<typename T> struct W { T v; W operator+(const W& o) const { S s; s.nope = 1; return *this; } };
+void g() { W<int32> w; auto b = w + w; }
+int64 main() { return 0; }
+== names_operator_index 2: member: no field `nope` on type `S`
+struct S { int32 v; };
+template<typename T> struct W { T v; T operator[](int32 i) const { S s; s.nope = 1; return v; } };
+void g() { W<int32> w; auto b = w[0]; }
+int64 main() { return 0; }
+== names_operator_call 2: member: no field `nope` on type `S`
+struct S { int32 v; };
+template<typename T> struct W { T v; T operator()(int32 i) const { S s; s.nope = 1; return v; } };
+void g() { W<int32> w; auto b = w(0); }
+int64 main() { return 0; }
+== names_operator_dereference 2: member: no field `nope` on type `S`
+struct S { int32 v; };
+template<typename T> struct W { T v; T operator*() const { S s; s.nope = 1; return v; } };
+void g() { W<int32> w; auto b = *w; }
+int64 main() { return 0; }
+== names_operator_equal_in_a_condition 2: member: no field `nope` on type `S`
+struct S { int32 v; };
+template<typename T> struct W { T v; bool operator==(const W& o) const { S s; s.nope = 1; return true; } };
+void g() { W<int32> w; if (w == w) { } }
+int64 main() { return 0; }
+== names_operator_equal_of_two 2: member: no field `nope` on type `S`
+struct S { int32 v; };
+template<typename T> struct W { T v; bool operator==(const W& o) const { S s; s.nope = 1; return true; } };
+void g() { W<int32> w; W<int32> x; bool b = w == x; }
+int64 main() { return 0; }
+== early_variable_template 1: order: `nope` is not declared
+template<typename T> bool k = nope(1);
+int32 nope(int32 a) { return a; }
+int64 main() { return 0; }
+== early_constraint 1: order: `nope` is not declared
+template<typename T> void h(T x) requires (nope(1)) { }
+int32 nope(int32 a) { return a; }
+int64 main() { return 0; }
+== early_lambda_parameter 1: type-order: `nope_t` is used before
+void g() { auto h = [](nope_t x) { }; }
+struct nope_t { int32 v; };
+int64 main() { return 0; }
+== array_index_arguments 2: arity: 
+int32 one(int32 a) { return a; }
+void g() { int32 a[3]; a[one(1, 2)] = 1; }
+int64 main() { return 0; }
+== unknown_member_type 2: undeclared: unknown type `S::nope_t`
+struct S { int32 v; };
+void g() { S::nope_t x; }
+int64 main() { return 0; }
+== unknown_pointer 1: undeclared: unknown type `nope_t`
+void g() { nope_t* p; }
+int64 main() { return 0; }
+== unknown_global_type 1: undeclared: unknown type `::nope_t`
+void g() { ::nope_t a; }
+int64 main() { return 0; }
+== unknown_property 1: undeclared: unknown type `nope_t`
+struct S { property nope_t p { get { return 1; } } };
+int64 main() { return 0; }
+== unused_lambda_parameter 1: undeclared: unknown type `nope_t`
+template<typename T> void h(T x) { auto k = [](nope_t a) { }; }
+int64 main() { return 0; }
+== default_through_base 1: undeclared: undefined function
+struct S { S(int32 a = nope()) { } };
+struct D : S { D() { } };
+void g() { D d; }
+int64 main() { return 0; }
+== default_through_vector 1: undeclared: undefined function
+struct W { W(int32 a = nope()) { } };
+void g() { std::vector<W> v(3); }
+int64 main() { return 0; }
+== unknown_default_type 1: undeclared: unknown type `nope_t`
+template<typename T = nope_t> void h() { }
+int64 main() { return 0; }
+== unknown_result_path 1: undeclared: unknown namespace
+auto f() -> foo::x { }
+int64 main() { return 0; }
+== unknown_typename_path 1: undeclared: unknown namespace
+void g() { typename foo::x a; }
+int64 main() { return 0; }
+== unknown_explicit_template 1: undeclared: undefined function `nope`
+template<typename T> void h(T x) { nope<T>(1); }
+int64 main() { return 0; }
+== unknown_static_method 2: undeclared: undefined function `Elem::widths`
+template<typename T> struct Elem { static int64 width() { return 0; } };
+int64 g() { return Elem<int32>::widths(); }
+int64 main() { return 0; }
+== concept_as_type 2: undeclared: unknown type `C`
+template<class T> concept C = true;
+void g() { C c; }
+int64 main() { return 0; }
+== used_class_template_result 1: undeclared: unknown type `nope_t`
+template<typename T> struct W { nope_t m(); };
+void g() { W<int32> w; }
+int64 main() { return 0; }
+== used_class_template_base 1: undeclared: unknown type `nope_t`
+template<typename T> struct W : nope_t { };
+void g() { W<int32> w; }
+int64 main() { return 0; }
+== used_class_template_value 1: undeclared: undefined symbol
+template<typename T> struct S { T t; int32 x = nope; };
+void g() { S<int32> s; }
+int64 main() { return 0; }
+== unknown_default_value 1: undeclared: undefined symbol
+void h(int32 a = nope) { }
+void g() { h(); }
+int64 main() { return 0; }
+== host_function_without_space 1: undeclared: 
+void g() { draw_line(vec2(), vec2(), color(), 1.0); }
+int64 main() { return 0; }
+== unknown_std_function 1: undeclared: undefined function `std::to_string_`
+void g() { println(std::to_string_(1)); }
+int64 main() { return 0; }
+== local_using_elsewhere 3: undeclared: unknown type `a_t`
+namespace n { struct a_t { int32 v; }; }
+void f() { using namespace n; a_t x; }
+void g() { a_t x; }
+int64 main() { return 0; }
+== never_defined_function 2: undeclared: function 'ticks'
+int32 ticks();
+void g() { ticks(); }
+int64 main() { return 0; }
+== never_defined_method 2: undeclared: method 'S::m'
+struct S { int32 m(); };
+void g() { S s; s.m(); }
+int64 main() { return 0; }
+== alias_of_a_type_of_a_later_namespace 1: type-order: `my_s` is used before
+using my_a = my_s;
+namespace n { struct my_s { int64 v; }; }
+using namespace n;
+int64 main() { return 0; }
+== host_function_in_dead_code 1: undeclared: 'draw_line' is not visible here
+void g() { if constexpr (false) { draw_line(vec2(), vec2(), color(), 1.0); } }
+int64 main() { return 0; }
+== unknown_template_with_arguments 1: undeclared: undefined function `nope`
+template<typename T> void h(T x) { nope<T>(x); }
+int64 main() { return 0; }
+== unknown_parameter_in_a_used_class_template 1: undeclared: unknown type `nope_t`
+template<typename T> struct W { T v; void m(nope_t a); };
+void g() { W<int32> w; }
+int64 main() { return 0; }
+== unknown_element_in_a_used_class_template 1: undeclared: unknown type `nope_t`
+template<typename T> struct W { T v; std::vector<nope_t> l; };
+void g() { W<int32> w; }
+int64 main() { return 0; }
+== unknown_result_path_of_a_method 1: undeclared: unknown namespace
+struct S { auto f() -> foo::x { } };
+int64 main() { return 0; }
+== unknown_function_in_a_reached_defer 1: undeclared: undefined function
+int64 main() { defer { nope(1); } return 0; }
+== prototype_in_a_namespace 2: undeclared: function 'n::ticks' is declared
+namespace n { int32 ticks(); }
+void g() { n::ticks(); }
+int64 main() { return 0; }
+== prototype_beside_another_overload 2: undeclared: function 'ticks' is declared
+int32 ticks(); int32 ticks(int32 a) { return a; }
+void g() { ticks(); }
+int64 main() { return 0; }
+== method_prototype_called_through_a_pointer 2: undeclared: method 'S::m' is declared
+struct S { virtual int32 m(); int32 v; };
+void g(S* s) { s->m(); }
+int64 main() { return 0; }
+== operator_without_a_return 1: return: control reaches the end of `operator+`
+struct W { int32 operator+(int32 a) { } };
+int64 main() { return 0; }
+== conversion_without_a_value 1: return: non-void function `operator int32` must return a value
+struct W { operator int32() const { return; } };
+int64 main() { return 0; }
+== getter_without_a_return 1: return: control reaches the end of `p`
+struct W { int32 v; property int32 p { get { } set { v = value; } } };
+int64 main() { return 0; }
+== function_with_a_template_result_without_a_return 1: return: control reaches the end of `f`
+std::vector<int32> f() { std::vector<int32> v; v.push_back(1); }
+int64 main() { return 0; }
+== string_split_is_no_function_of_std 1: undeclared
+void g(std::string s) { auto v = std::string_split(s, ","); }
+int64 main() { return 0; }
+== format_with_numbers_needs_std 1: undeclared: undefined function 'format'
+void g(int32 a) { auto s = format("{} {}", a, 1); }
+int64 main() { return 0; }
+== unknown_template_with_two_number_types 1: undeclared: undefined function `nope`
+template<typename T> void g(T x) { nope<int32, bool>(1, true); }
+int64 main() { return 0; }
+== class_template_used_above_its_declaration 1: type-order: `tag_t` is used before its declaration
+void g(const tag_t<int32>& t) { }
+template<typename T> struct tag_t { T v; };
+int64 main() { return 0; }
+== class_template_as_an_argument_above_its_declaration 1: type-order: `tag_t` is used before its declaration
+void g() { std::vector<tag_t<int32>> l; }
+template<typename T> struct tag_t { T v; };
+int64 main() { return 0; }
+== variable_template_reads_a_later_function_template 1: order: `f` is not declared
+template<int64 N> constexpr int64 a = f<N>();
+template<int64 N> constexpr int64 f() { return N; }
+int64 main() { return a<3>; }
+== function_that_ends_in_a_range_for 1: return: control reaches the end of `f`
+bool f(std::vector<int32> v) { for (int32 a : v) { if (a > 1) return true; } }
+int64 main() { return 0; }
+== template_compares_with_a_later_constant 1: order: `LATE_X` is not declared
+template<typename T> bool f(T a, int32 b) { return b < 1 && b > LATE_X; }
+const int32 LATE_X = 4;
+int64 main() { return 0; }
+== int64_with_underscores_is_no_type 1: undeclared: unknown type `__int64`
+void g(bool a, __int64 b) { }
+int64 main() { return 0; }
+== template_returns_the_result_of_a_later_function 3: order: `late` is not declared
+template<typename T>
+bool f(T& a, int64 b) {
+return late(b);
+}
+bool late(int64 a) { return a > 1; }
+int64 main() { return 0; }
+== names_host_function_used_like_a_namespace 1: undeclared: undefined function `log::info`
+void f() { log::info("a"); }
+int64 main() { return 0; }
+== pointer_function_with_an_empty_return 1: return: non-void function `gp` must return a value
+void* gp() { return; }
+int64 main() { return 0; }
+== pointer_function_without_a_return 1: return: control reaches the end of `gp`
+void* gp() { int64 a = 1; }
+int64 main() { return 0; }
+== parameter_of_a_type_declared_below 1: type-order: `mode` is used before its declaration
+void f(mode a) { }
+struct mode { int32 a; };
+int64 main() { return 0; }
+== method_of_a_used_full_specialization 3: arity: 
+int32 one(int32 x) { return x; }
+template<typename T> struct Box { T v; };
+template<> struct Box<int32> { int32 v; void run() { one(1, 2); } };
+Box<int32>* g_box = nullptr;
+int64 main() { return 0; }
+== field_of_a_full_specialization_somebody_makes 3: arity: 
+int32 one(int32 x) { return x; }
+template<typename T> struct Box { T v; };
+template<> struct Box<int32> { int32 v = one(1, 2); };
+void g() { Box<int32> b; }
+int64 main() { return 0; }
+== member_of_a_library_class_that_is_no_base 1: undeclared: undefined function 'shared_from_this'
+struct S { int32 v; std::shared_ptr<S> me() { return shared_from_this(); } };
+struct D : std::enable_shared_from_this<D> { int32 v; };
+int64 main() { return 0; }
+== function_without_a_return 1: return: control reaches the end of `f`
+int32 f() { }
+int64 main() { return f(); }
+== function_with_a_return_in_a_branch_only 1: return: control reaches the end of `find`
+bool find(int32 k) { if (k > 1) return true; }
+int64 main() { return find(1); }
+== string_in_a_class_kept_by_another_template 1: undeclared: unknown type `string`
+struct U { string x; };
+std::optional<U> g_u;
+int64 main() { return 0; }
+== string_as_a_parameter_in_a_class_kept_by_a_container 1: undeclared: unknown type `string`
+struct U { int32 v; void f(string x) { } };
+std::vector<U> g_u;
+int64 main() { return 0; }
+== names_type_long_long 1: undeclared: unknown type `long`
+int64 main() { long long x = 1; return x; }
+== names_type_long_long_alias 1: undeclared: unknown type `long`
+typedef long long A;
+using A = int64;
+int64 main() { return 0; }
+== static_method_of_a_type_declared_below_the_template 1: order: `tag_t` is not declared
+template<typename T> void h(T x) { tag_t::make(); }
+void g() { h(1); }
+struct tag_t { int32 v; static void make() { } };
+int64 main() { return 0; }
+== malloc_called_on_an_object 2: member: no method `malloc()` on type `S`
+struct S { int32 v = 0; };
+int64 main() { S s; s.malloc(); return 0; }
+== std_with_a_dot 1: undeclared: undefined symbol 'std'
+int64 main() { int64 a = std.max(1, 2); return a; }
+== unknown_function_with_a_value_parameter 1: undeclared: undefined function 'nope'
+template<int32 N> void h() { nope(N); }
+int64 main() { return 0; }
+== match_that_gives_a_value_nobody_returns 1: return: control reaches the end of `cost_of`
+int64 cost_of(int64 kind) { match (kind) { 0 => 12, 1 => 9, _ => 15 }; }
+int64 main() { return cost_of(1) == 9 ? 0 : 1; }
+== match_with_an_arm_that_does_not_return 1: return: control reaches the end of `f`
+int32 f(int32 a) { match (a) { 0 => { return 1; }, _ => { } } }
+int64 main() { return 0; }
+== match_over_all_enumerators_without_a_rest 2: return: control reaches the end of `f`
+enum class K { A, B };
+int32 f(K a) { match (a) { K::A => { return 1; }, K::B => { return 2; } } }
+int64 main() { return 0; }
+== namespace_opened_again_behind_the_call_with_another_type 2: call-type: argument 1 (`a`) of `n::g`
+namespace n { void g(int32 a) { } }
+void f() { n::g("x"); }
+namespace n { void g(const char* a) { } }
+int64 main() { return 0; }
+== nearer_namespace_declares_the_name_behind_the_call 2: arity: call to `g` passes 2 argument(s), but it takes 1
+void g(int32 a) { }
+namespace n { void f() { g(1, 2); } void g(int32 a, int32 b) { } }
+int64 main() { return 0; }
