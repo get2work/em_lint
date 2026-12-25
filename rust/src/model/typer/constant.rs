@@ -1,9 +1,10 @@
 use std::cmp::Ordering;
 
 use super::convert::{common_number, promoted_number};
+use super::interpret::{Fault, Stop};
 use super::{Context, Typer};
 use crate::base::HashMap;
-use crate::model::program::{DeclId, DeclKind, Flags, Found, Init, Live, ScopeId};
+use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, ScopeId, ScopeKind};
 use crate::model::syntax::{Constant, ExprId, ExprKind, Literal, Path, TypeNodeId};
 use crate::model::types::{Number, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -11,7 +12,7 @@ use crate::model::words::{Op, Symbol};
 const STEPS: u32 = 4096;
 const DEPTH: u32 = 100;
 
-type Typed = (Constant, Number);
+pub(super) type Typed = (Constant, Number);
 
 struct Budget {
     steps: u32,
@@ -21,6 +22,18 @@ struct Budget {
 impl Typer {
     pub fn constant(&mut self, expr: ExprId) -> Option<Constant> {
         self.evaluate(expr, &mut Budget { steps: STEPS, depth: DEPTH }).map(|(value, _)| value)
+    }
+
+    pub(super) fn typed_constant(&mut self, expr: ExprId) -> Option<Typed> {
+        self.evaluate(expr, &mut Budget { steps: STEPS, depth: DEPTH })
+    }
+
+    pub(super) fn number_of_name(&mut self, expr: ExprId) -> Option<Typed> {
+        let ExprKind::Name { path, scope } = self.program.expr_kind(expr) else { return None };
+        let mut budget = Budget { steps: STEPS, depth: DEPTH };
+        let value = self.named_constant(path, scope, self.start(expr), &mut budget);
+        self.interpreted += STEPS - budget.steps;
+        value
     }
 
     fn evaluate(&mut self, expr: ExprId, budget: &mut Budget) -> Option<Typed> {
@@ -34,13 +47,16 @@ impl Typer {
     fn evaluate_kind(&mut self, expr: ExprId, budget: &mut Budget) -> Option<Typed> {
         match self.program.expr_kind(expr) {
             ExprKind::Literal(Literal::Number(number, Some(value))) => Some((value, number)),
+            ExprKind::Name { path, .. } if self.program.path(path).iter().any(|part| part.args.is_some()) => {
+                self.known_condition(expr)
+            }
             ExprKind::Name { path, scope } => {
                 let at = self.start(expr);
                 self.named_constant(path, scope, at, budget)
             }
-            ExprKind::Unary { op, value, postfix: false } => {
+            ExprKind::Unary { op: op @ (Op::Plus | Op::Minus | Op::Not | Op::Tilde), value, postfix: false } => {
                 let value = self.evaluate(value, budget)?;
-                unary(op, value)
+                negated(op, value).ok()
             }
             ExprKind::Binary { op: op @ (Op::And | Op::Or), left, right } => {
                 let left = is_true(self.evaluate(left, budget)?.0);
@@ -50,7 +66,7 @@ impl Typer {
             ExprKind::Binary { op, left, right } => {
                 let left = self.evaluate(left, budget)?;
                 let right = self.evaluate(right, budget)?;
-                binary(op, left, right)
+                arithmetic(op, left, right).ok()
             }
             ExprKind::Conditional { test, yes, no } => {
                 let test = is_true(self.evaluate(test, budget)?.0);
@@ -63,6 +79,11 @@ impl Typer {
                 let value = self.program.list(args).next()?;
                 self.cast_constant(ty, value, budget)
             }
+            ExprKind::SizeOf | ExprKind::Requires { .. } => self.known_condition(expr),
+            ExprKind::Unary { op: Op::Star, .. }
+            | ExprKind::Call { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Member { .. } => self.computed(expr),
             _ => None,
         }
     }
@@ -76,15 +97,19 @@ impl Typer {
 
     fn named_constant(&mut self, path: Path, scope: ScopeId, at: u32, budget: &mut Budget) -> Option<Typed> {
         let parts = self.program.path(path);
-        if parts.iter().any(|part| part.args.is_some()) {
-            return None;
-        }
         let names: Vec<Symbol> = parts.iter().map(|part| part.name).collect();
         let Found::Decl(id) = self.program.find(&names, path.global, scope, at, &self.library) else { return None };
         let decl = *self.program.decl(id);
         match decl.kind {
-            DeclKind::Enumerator => self.enumerator(id, budget),
+            DeclKind::Enumerator => {
+                let context = self.context_of_member(&decl, path, scope);
+                self.within(context, |typer| typer.enumerator(id, budget))
+            }
             DeclKind::Variable | DeclKind::Field => {
+                let is_own = decl.kind == DeclKind::Field && !decl.flags.has(Flags::STATIC);
+                if is_own && !decl.flags.has(Flags::CONSTEXPR) {
+                    return None;
+                }
                 let ty = self.declared(id);
                 let TyKind::Number(number) = self.types.kind(ty.id) else { return None };
                 let readable = decl.flags.has(Flags::CONSTEXPR) || (ty.constant && !number.is_float());
@@ -99,7 +124,11 @@ impl Typer {
                     }
                     _ => init,
                 };
-                let (value, _) = if readable { self.evaluate(init, budget)? } else { return None };
+                if !readable {
+                    return None;
+                }
+                let context = self.context_of_member(&decl, path, scope);
+                let (value, _) = self.within(context, |typer| typer.evaluate(init, budget))?;
                 Some((fit(value, number)?, number))
             }
             DeclKind::ValueParameter => {
@@ -114,6 +143,32 @@ impl Typer {
             }
             _ => None,
         }
+    }
+
+    /// The arguments around a name are those of its class only for `size` and `Box::size` in `Box` itself, not for a base or an alias.
+    pub(super) fn is_of_this_instance(&self, decl: &Decl, path: Path, scope: ScopeId) -> bool {
+        let around = self.program.scope_of(decl.scope);
+        let owner = around.owner.filter(|_| matches!(around.kind, ScopeKind::Class | ScopeKind::Enum));
+        let owner = owner.map(|owner| self.program.decl(owner));
+        let (class, home) = match owner {
+            Some(owner) if around.kind == ScopeKind::Enum => {
+                let outer = self.program.scope_of(owner.scope);
+                (outer.owner.filter(|_| outer.kind == ScopeKind::Class).map(|id| self.program.decl(id)), owner.scope)
+            }
+            owner => (owner, decl.scope),
+        };
+        let Some(class) = class.filter(|class| !class.templates.is_empty()) else { return true };
+        let is_named = match self.program.path(path) {
+            [_] => true,
+            [own, _] => own.name == class.name && own.args.is_none(),
+            _ => false,
+        };
+        is_named && self.program.reaches(scope, |scope| scope == home)
+    }
+
+    fn context_of_member(&self, decl: &Decl, path: Path, scope: ScopeId) -> Context {
+        let arguments = self.context.arguments.filter(|_| self.is_of_this_instance(decl, path, scope));
+        Context { arguments, ..self.context }
     }
 
     pub fn constant_for(&mut self, class: QTy, test: ExprId) -> Option<Constant> {
@@ -176,7 +231,7 @@ fn as_float(value: Constant) -> f64 {
     }
 }
 
-fn fit(value: Constant, number: Number) -> Option<Constant> {
+pub(super) fn fit(value: Constant, number: Number) -> Option<Constant> {
     if number == Number::Bool {
         return Some(Constant::Int(is_true(value).into()));
     }
@@ -194,7 +249,7 @@ fn fit(value: Constant, number: Number) -> Option<Constant> {
     })
 }
 
-fn wrapped(value: i128, number: Number) -> i128 {
+pub(super) fn wrapped(value: i128, number: Number) -> i128 {
     let bits = number.bits();
     let low = value & ((1 << bits) - 1);
     let signed = number.is_signed() || number == Number::Char;
@@ -205,9 +260,9 @@ fn wrapped(value: i128, number: Number) -> i128 {
     }
 }
 
-fn unary(op: Op, (value, number): Typed) -> Option<Typed> {
+pub(super) fn negated(op: Op, (value, number): Typed) -> Result<Typed, Stop> {
     if op == Op::Not {
-        return Some((Constant::Int((!is_true(value)).into()), Number::Bool));
+        return Ok((Constant::Int((!is_true(value)).into()), Number::Bool));
     }
     let number = promoted_number(number);
     let value = match (op, value) {
@@ -215,14 +270,24 @@ fn unary(op: Op, (value, number): Typed) -> Option<Typed> {
         (Op::Minus, Constant::Int(value)) => checked(-value, number)?,
         (Op::Minus, Constant::Float(value)) => Constant::Float(-value),
         (Op::Tilde, Constant::Int(value)) => Constant::Int(wrapped(!value, number)),
-        _ => return None,
+        _ => return Err(Stop::Unknown),
     };
-    Some((value, number))
+    Ok((value, number))
 }
 
-fn checked(value: i128, number: Number) -> Option<Constant> {
+fn checked(value: i128, number: Number) -> Result<Constant, Stop> {
     let fitting = wrapped(value, number);
-    (fitting == value || !number.is_signed()).then_some(Constant::Int(fitting))
+    let is_kept = fitting == value || !number.is_signed();
+    is_kept.then_some(Constant::Int(fitting)).ok_or(Stop::Fault(Fault::Overflow(number)))
+}
+
+pub(super) fn whole_range(number: Number) -> Option<(i128, i128)> {
+    if number.is_float() || number == Number::Bool {
+        return None;
+    }
+    let bits = number.bits();
+    let signed = number.is_signed() || number == Number::Char;
+    Some(if signed { (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) } else { (0, (1 << bits) - 1) })
 }
 
 fn order(left: Constant, right: Constant) -> Option<Ordering> {
@@ -232,56 +297,68 @@ fn order(left: Constant, right: Constant) -> Option<Ordering> {
     }
 }
 
-fn binary(op: Op, (left, left_number): Typed, (right, right_number): Typed) -> Option<Typed> {
+pub(super) fn arithmetic(op: Op, (left, left_number): Typed, (right, right_number): Typed) -> Result<Typed, Stop> {
     if matches!(op, Op::ShiftLeft | Op::ShiftRight) {
         let number = promoted_number(left_number);
-        let (Constant::Int(left), Constant::Int(right)) = (left, right) else { return None };
-        let by = u32::try_from(right).ok().filter(|by| *by < number.bits())?;
+        let (Constant::Int(left), Constant::Int(right)) = (left, right) else { return Err(Stop::Unknown) };
+        let Some(by) = u32::try_from(right).ok().filter(|by| *by < number.bits()) else {
+            let shown = right.clamp(i64::MIN.into(), i64::MAX.into()) as i64;
+            return Err(Stop::Fault(Fault::Shift(shown, number)));
+        };
         let value = if op == Op::ShiftLeft { left << by } else { left >> by };
-        return Some((Constant::Int(wrapped(value, number)), number));
+        return Ok((Constant::Int(wrapped(value, number)), number));
     }
     let number = common_number(left_number, right_number);
+    let fitted = |value: Constant, own: Number| fit(value, own).and_then(|value| fit(value, number));
     // `0.1f != 0.1` holds.
-    let (left, right) = (fit(left, left_number)?, fit(right, right_number)?);
-    let (left, right) = (fit(left, number)?, fit(right, number)?);
-    let holds = |value: bool| Some((Constant::Int(value.into()), Number::Bool));
+    let (Some(left), Some(right)) = (fitted(left, left_number), fitted(right, right_number)) else {
+        return Err(Stop::Unknown);
+    };
+    let holds = |wanted: fn(Ordering) -> bool| match order(left, right) {
+        Some(order) => Ok((Constant::Int(wanted(order).into()), Number::Bool)),
+        None => Err(Stop::Unknown),
+    };
     match op {
-        Op::Equal => return holds(left == right),
-        Op::NotEqual => return holds(left != right),
-        Op::Less => return holds(order(left, right)?.is_lt()),
-        Op::LessEqual => return holds(order(left, right)?.is_le()),
-        Op::Greater => return holds(order(left, right)?.is_gt()),
-        Op::GreaterEqual => return holds(order(left, right)?.is_ge()),
+        Op::Equal => return holds(Ordering::is_eq),
+        Op::NotEqual => return holds(Ordering::is_ne),
+        Op::Less => return holds(Ordering::is_lt),
+        Op::LessEqual => return holds(Ordering::is_le),
+        Op::Greater => return holds(Ordering::is_gt),
+        Op::GreaterEqual => return holds(Ordering::is_ge),
         _ => {}
     }
     let value = match (left, right) {
+        (Constant::Int(_), Constant::Int(0)) if matches!(op, Op::Slash | Op::Percent) => {
+            return Err(Stop::Fault(Fault::Zero));
+        }
         (Constant::Int(a), Constant::Int(b)) => {
             let value = match op {
                 Op::Plus => a + b,
                 Op::Minus => a - b,
-                Op::Star => a.checked_mul(b)?,
-                Op::Slash => a.checked_div(b)?,
-                Op::Percent => a.checked_rem(b)?,
+                Op::Star => a.checked_mul(b).ok_or(Stop::Unknown)?,
+                Op::Slash => a / b,
+                Op::Percent => a % b,
                 Op::Amp => a & b,
                 Op::Pipe => a | b,
                 Op::Caret => a ^ b,
-                _ => return None,
+                _ => return Err(Stop::Unknown),
             };
             checked(value, number)?
         }
+        (Constant::Float(_), Constant::Float(0.0)) if op == Op::Slash => return Err(Stop::Fault(Fault::Zero)),
         (Constant::Float(a), Constant::Float(b)) => {
             let value = match op {
                 Op::Plus => a + b,
                 Op::Minus => a - b,
                 Op::Star => a * b,
-                Op::Slash if b != 0.0 => a / b,
-                _ => return None,
+                Op::Slash => a / b,
+                _ => return Err(Stop::Unknown),
             };
-            fit(Constant::Float(value), number)?
+            fit(Constant::Float(value), number).ok_or(Stop::Unknown)?
         }
-        _ => return None,
+        _ => return Err(Stop::Unknown),
     };
-    Some((value, number))
+    Ok((value, number))
 }
 
 #[cfg(test)]

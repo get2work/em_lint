@@ -1,7 +1,7 @@
 use super::{Reader, SAME_NAME};
 use crate::model::parse::Tail;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Live, Program, ScopeId, ScopeKind};
-use crate::model::syntax::{List, Part, Path, TypeNode, TypeNodeId};
+use crate::model::syntax::{ExprId, ExprKind, List, Part, Path, Span, TypeNode, TypeNodeId};
 use crate::model::tokens::TokenKind;
 use crate::model::words::{Op, Symbol};
 
@@ -150,7 +150,15 @@ impl Reader<'_, '_> {
         let Some((params, variadic)) = self.parser.parameters() else { return false };
         let flags = if variadic { flags.with(Flags::VARIADIC) } else { flags };
         self.function(Function { kind, name, at, ty, params, flags }, target)
-            && (self.parser.take(Op::Semicolon) || self.ended_by_body())
+            && (self.parser.take(Op::Semicolon) || self.ended_by_body() || self.ended_by_word())
+    }
+
+    fn ended_by_word(&self) -> bool {
+        let (tokens, at) = (&self.parser.program.tokens, self.parser.at);
+        at > 1
+            && tokens.is(at - 2, Op::Assign)
+            && (matches!(tokens.name(at - 1), Some(Symbol::DEFAULT | Symbol::DELETE))
+                || tokens.get(at - 1).kind == TokenKind::Number)
     }
 
     fn ended_by_body(&self) -> bool {
@@ -227,8 +235,19 @@ impl Reader<'_, '_> {
                 if self.ended_by_body() {
                     return true;
                 }
-            } else if !self.variable(name, declarator.at, declarator.ty, flags, target) {
-                return false;
+                // The compiler asks for no `;` behind `= default`, `= delete` and `= 0`.
+                if self.ended_by_word() {
+                    self.parser.take(Op::Semicolon);
+                    return true;
+                }
+            } else {
+                let first = self.parser.program.decls.len();
+                if !self.variable(name, declarator.at, declarator.ty, flags, target) {
+                    return false;
+                }
+                if let Some(decl) = self.parser.program.decls.get_mut(first) {
+                    decl.arguments = last.and_then(|part| part.args);
+                }
             }
             if !self.parser.take(Op::Comma) {
                 return self.parser.take(Op::Semicolon) || self.parser.token().kind == TokenKind::End;
@@ -292,6 +311,13 @@ impl Reader<'_, '_> {
         }
     }
 
+    fn both_constraints(&mut self, head: Option<ExprId>, tail: Option<ExprId>) -> Option<ExprId> {
+        let (Some(left), Some(right)) = (head, tail) else { return tail.or(head) };
+        let program = &mut *self.parser.program;
+        let span = program.expr_span(right);
+        Some(program.expr(ExprKind::Binary { op: Op::And, left, right }, span))
+    }
+
     fn function(&mut self, function: Function, target: Target) -> bool {
         let Function { kind, name, at, ty, params, flags } = function;
         let inner = self.parser.scope;
@@ -301,7 +327,7 @@ impl Reader<'_, '_> {
             ty: result.or(ty),
             params,
             templates: self.header.templates,
-            constraint: constraint.or(self.header.constraint),
+            constraint: self.both_constraints(self.header.constraint, constraint),
             inner: Some(inner),
             access: self.access,
             flags,
@@ -410,7 +436,13 @@ impl Reader<'_, '_> {
             let at = program.decl(param).at;
             let name = program.tokens.names.add(&format!("<auto {}>", added.len()));
             let live = Live::WhenInstantiated;
-            added.push(program.declare(Decl { live, ..Decl::new(DeclKind::TypeParameter, name, at, scope) }));
+            let constraint = program
+                .constrained
+                .get(&leaf)
+                .copied()
+                .map(|(path, scope)| program.expr(ExprKind::Name { path, scope }, Span { start: at, end: at }));
+            let parameter = Decl::new(DeclKind::TypeParameter, name, at, scope);
+            added.push(program.declare(Decl { live, constraint, ..parameter }));
             let path = program.add_path([Part { name, at, args: None }], false);
             program.type_nodes[leaf.0 as usize] = TypeNode::Named { path, scope };
         }
@@ -442,6 +474,7 @@ impl Reader<'_, '_> {
         });
         self.parser.program.scopes[inner.0 as usize].owner = Some(id);
         self.own_header(id);
-        self.parser.take(Op::Semicolon)
+        self.parser.take(Op::Semicolon);
+        true
     }
 }

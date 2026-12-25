@@ -692,7 +692,7 @@ fn specifiers_behind_the_type() {
         ("struct A { int32 static n; }; int32 A::n = 4; int64 main() { return A::n; }", ""),
         ("struct A { int32 const static k = 4; }; int64 main() { int32 v[A::k]; return A::k; }", ""),
         ("struct A { int32 constexpr static k = 4; }; int64 main() { return A::k; }", ""),
-        ("struct A { int32 static* p; }; int64 main() { A::p = nullptr; return 0; }", ""),
+        ("struct A { int32 static* p; }; int64 main() { A::p = nullptr; return 0; }", "never defined"),
         ("struct A { static int32 m; int32 n; }; int64 main() { return A::n; }", "needs an object here"),
     ]);
 }

@@ -1,5 +1,5 @@
 use super::operator::{is_stored, Converted};
-use super::{Answer, Call, Choice, Init, Place, Shape, Typer, Use, Value};
+use super::{Answer, Call, Candidate, Choice, Init, Overloads, Place, Shape, Typer, Use, Value};
 use crate::model::problem::{Kind, Parts, Problem};
 use crate::model::program::Live;
 use crate::model::syntax::{ExprId, ExprKind, List};
@@ -13,8 +13,15 @@ static NO_HASH: Kind = Kind {
     silent: None,
 };
 
+enum Check {
+    Always,
+    WhereRead,
+    Never,
+}
+
 impl Typer {
-    pub(super) fn index_value(&mut self, _expr: ExprId, base: ExprId, args: List, usage: Use) -> Value {
+    pub(super) fn index_value(&mut self, expr: ExprId, base: ExprId, args: List, usage: Use) -> Value {
+        self.unread_indexes.remove(&expr);
         let object = self.value(base, Use::default());
         let indexes = self.arguments(args, false);
         if self.is_open(object.ty) {
@@ -25,11 +32,18 @@ impl Typer {
         if index.expr.is_some_and(|expr| self.refuse_arms(expr)) {
             return Value::UNKNOWN;
         }
+        // `m[a[1.5]] += 1` binds the key of a map.
+        if let Some(key) = index.expr.filter(|_| !self.has_bound_key(object.ty)) {
+            self.refuse_index(key);
+        }
+        if matches!(self.types.kind(object.ty.id), TyKind::Pointer(_)) {
+            self.refuse_index(base);
+        }
         if index.expr.is_some_and(|expr| matches!(self.program.expr_kind(expr), ExprKind::Opaque)) {
             return Value::UNKNOWN;
         }
         if self.is_class_value(&object) {
-            return self.class_element(&object, &indexes, usage, at);
+            return self.class_element(expr, &object, &indexes, usage, at);
         }
         if matches!(self.types.kind(object.ty.id), TyKind::Functions(_)) {
             self.report(at, Problem::NoSubscript { base: object.ty }, &[object, *index]);
@@ -37,7 +51,7 @@ impl Typer {
         }
         let ty = self.decayed_type(object.ty);
         match self.types.kind(ty.id) {
-            TyKind::Pointer(of) => self.pointed_element(&object, of, index, usage, at),
+            TyKind::Pointer(of) => self.pointed_element(expr, &object, of, index, usage),
             TyKind::Number(_) | TyKind::Enum(_)
                 if !self.may_be_address(index) && (is_stored(&object) || self.number_of(ty).is_some()) =>
             {
@@ -53,8 +67,16 @@ impl Typer {
             || matches!(self.types.kind(value.ty.id), TyKind::Pointer(_) | TyKind::Array(..) | TyKind::Class(..))
     }
 
-    fn pointed_element(&mut self, object: &Value, of: QTy, index: &Value, usage: Use, at: u32) -> Value {
+    fn has_bound_key(&self, ty: QTy) -> bool {
+        self.is_of(ty, "std::map") || self.is_of(ty, "std::unordered_map")
+    }
+
+    fn pointed_element(&mut self, expr: ExprId, object: &Value, of: QTy, index: &Value, usage: Use) -> Value {
+        let at = self.start(expr);
         if of.id == TyId::VOID {
+            if usage.written {
+                return Value::UNKNOWN;
+            }
             self.report(at, Problem::NoSubscript { base: object.ty }, &[*object, *index]);
             return Value::UNKNOWN;
         }
@@ -62,14 +84,66 @@ impl Typer {
             return Value::UNKNOWN;
         }
         if self.is_index(index).is_no() {
-            let problem = Problem::Subscript { base: object.ty, index: index.ty, written: usage.written };
-            self.report(at, problem, &[*object, *index]);
-            return Value::UNKNOWN;
+            let problem = Problem::Subscript { base: object.ty, index: index.ty, written: usage.assigned };
+            match self.index_check(object, of, index, usage) {
+                Check::Always => {
+                    self.report(at, problem, &[*object, *index]);
+                    return Value::UNKNOWN;
+                }
+                Check::WhereRead => {
+                    self.unread_indexes.insert(expr, (problem, [*object, *index]));
+                }
+                Check::Never => {}
+            }
         }
         let is_array = matches!(self.types.kind(object.ty.id), TyKind::Array(..));
         let temporary = is_array && object.place != Place::Object;
         let ty = self.types.reference(of, if temporary { Binding::Rvalue } else { Binding::Lvalue });
         self.value_of(ty, Shape::Index)
+    }
+
+    /// The compiler takes any type for the index in `&a[k]`, `int32& r = a[k];`, `a[k][1]` and `grid[1][k] += 1`.
+    fn index_check(&self, object: &Value, of: QTy, index: &Value, usage: Use) -> Check {
+        let scoped = matches!(self.types.kind(index.ty.id), TyKind::Enum(_));
+        let in_row = object.shape == Shape::Index && matches!(self.types.kind(object.ty.id), TyKind::Array(..));
+        let of_class = matches!(self.types.kind(of.id), TyKind::Class(..));
+        let of_row = matches!(self.types.kind(of.id), TyKind::Array(..));
+        let never = if self.is_class_value(object) {
+            scoped
+        } else if usage.address {
+            true
+        } else if usage.assigned {
+            of_class && in_row
+        } else {
+            usage.written && (scoped || of_row || in_row && !of_class)
+        };
+        let always = self.is_class_value(object) || of_class || usage.written && !usage.assigned;
+        match (never, always) {
+            (true, _) => Check::Never,
+            (false, true) => Check::Always,
+            (false, false) => Check::WhereRead,
+        }
+    }
+
+    pub(super) fn refuse_index(&mut self, expr: ExprId) -> bool {
+        if self.unread_indexes.is_empty() {
+            return false;
+        }
+        if let ExprKind::Conditional { yes, no, .. } = self.program.expr_kind(expr) {
+            let refused = self.refuse_index(yes);
+            return self.refuse_index(no) || refused;
+        }
+        if let Some((problem, operands)) = self.unread_indexes.remove(&expr) {
+            return self.report(self.start(expr), problem, &operands);
+        }
+        let ExprKind::Index { args, .. } = self.program.expr_kind(expr) else { return false };
+        let key = self.program.list::<ExprId>(args).last();
+        key.is_some_and(|key| self.refuse_index(key))
+    }
+
+    pub(super) fn refuse_index_for(&mut self, to: QTy, expr: ExprId) -> bool {
+        matches!(self.types.kind(to.id), TyKind::Number(_) | TyKind::Enum(_) | TyKind::Pointer(_))
+            && self.refuse_index(expr)
     }
 
     fn is_index(&mut self, index: &Value) -> Answer<()> {
@@ -129,7 +203,8 @@ impl Typer {
         (!own_hash).then_some(Problem::Other { kind: &NO_HASH, parts })
     }
 
-    fn class_element(&mut self, object: &Value, indexes: &[Value], usage: Use, at: u32) -> Value {
+    fn class_element(&mut self, expr: ExprId, object: &Value, indexes: &[Value], usage: Use, at: u32) -> Value {
+        let changed = usage.written && !usage.assigned;
         let set = self.operators(Op::Index, object.ty, None);
         let index = indexes[indexes.len() - 1];
         let problem = if set.list.is_empty() {
@@ -139,7 +214,7 @@ impl Typer {
             match self.converted_operand(object) {
                 Converted::Nothing => Problem::NoSubscript { base: object.ty },
                 Converted::One(inner) => match self.types.kind(inner.ty.id) {
-                    TyKind::Pointer(of) => return self.pointed_element(object, of, &index, usage, at),
+                    TyKind::Pointer(of) => return self.pointed_element(expr, object, of, &index, usage),
                     TyKind::Number(_) if !self.may_be_address(&index) => Problem::NoSubscript { base: object.ty },
                     _ => return Value::UNKNOWN,
                 },
@@ -166,6 +241,8 @@ impl Typer {
                     }
                     return self.value_of(result, Shape::Index);
                 }
+                // `m[1] += 1` compiles for a const map.
+                Choice::Const if changed => return Value::UNKNOWN,
                 Choice::Const if set.complete => {
                     Problem::ConstCall { base: object.ty, name: Symbol::operator(Op::Index) }
                 }
@@ -175,14 +252,32 @@ impl Typer {
                 {
                     return Value::UNKNOWN;
                 }
+                Choice::Argument { .. } | Choice::Nothing if self.takes_any_index(object, &index, &set, usage) => {
+                    return Value::UNKNOWN;
+                }
                 Choice::Argument { .. } | Choice::Nothing if set.complete => {
-                    Problem::Subscript { base: object.ty, index: index.ty, written: usage.written }
+                    Problem::Subscript { base: object.ty, index: index.ty, written: usage.assigned }
                 }
                 _ => return Value::UNKNOWN,
             }
         };
         self.report(at, problem, &[*object, index]);
         Value::UNKNOWN
+    }
+
+    /// `v[pointer] = 1`, and for an own `operator[](const std::string&)` also `s[1] = 1`.
+    fn takes_any_index(&self, object: &Value, index: &Value, set: &Overloads, usage: Use) -> bool {
+        let is_number = |ty: QTy| matches!(self.types.kind(ty.id), TyKind::Number(_) | TyKind::Enum(_));
+        if !self.is_script_class(object.ty) {
+            let changed = usage.written && !usage.assigned;
+            let is_pointer = matches!(self.types.kind(index.ty.id), TyKind::Pointer(_));
+            return is_pointer && (changed || !self.has_bound_key(object.ty));
+        }
+        let takes_number = |one: &Candidate| {
+            let params = &self.types.signature(one.signature).params;
+            params.first().is_some_and(|&param| is_number(self.types.referred(param).0))
+        };
+        index.ty.id == TyId::NULL || is_number(index.ty) && !set.list.iter().all(takes_number)
     }
 }
 
@@ -218,6 +313,7 @@ mod tests {
             let args = self.typer.program.add_list([index]);
             let expr = self.expr(ExprKind::Index { base, args });
             let value = self.typer.value(expr, Use::default());
+            self.typer.refuse_index(expr);
             self.typer.spell(value.ty)
         }
     }
@@ -246,6 +342,26 @@ mod tests {
             let expr = bench.expr(ExprKind::Index { base, args });
             let value = bench.typer.value(expr, Use::default());
             assert_eq!((bench.typer.spell(value.ty).as_str(), value.place), wanted);
+        }
+    }
+
+    #[test]
+    fn indexes_count_where_the_element_is_read() {
+        let mut bench = bench();
+        let [array, index] = ["int32[4]", "K"].map(|ty| {
+            let (value, expr) = (bench.object(ty, Shape::Name), bench.expr(ExprKind::This));
+            bench.typer.remember(expr, value);
+            expr
+        });
+        let changed = Use { written: true, ..Use::default() };
+        for usage in [Use::default(), Use { address: true, ..Use::default() }, changed] {
+            let args = bench.typer.program.add_list([index]);
+            let expr = bench.expr(ExprKind::Index { base: array, args });
+            let value = bench.typer.value(expr, usage);
+            assert_eq!(bench.typer.spell(value.ty), "int32");
+            assert!(bench.messages().is_empty());
+            assert_eq!(bench.typer.refuse_index(expr), usage == Use::default());
+            bench.typer.reports.clear();
         }
     }
 

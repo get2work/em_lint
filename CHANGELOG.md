@@ -29,6 +29,15 @@
 - `literal` reports an unknown suffix (`60.0_cm`).
 - New checks: fields and constants that a `T&&` parameter cannot take, elements and loop variables that cannot be returned as a reference, bit-fields without an address, doubled constructors and destructors, classes whose size is not known yet, `static_assert` that is false for the given arguments, loops over mixed lists, `json_value` set to an unsigned number, unknown host methods, and constructors of host types.
 - Deeply nested and very long files are checked faster.
+- Every name behind `std::` that Enma does not have is an error, also behind `::std::`, in typedefs, delegates, `std::numbers`, `std::filesystem` and `std::this_thread`; `using namespace std;` no longer turns it into a warning.
+- Concepts, `requires`, `std::enable_if` and constrained `auto` are evaluated: a call or class whose arguments do not satisfy them is an error.
+- `constexpr` functions are evaluated for `static_assert`, `case` labels, array bounds and `consteval` calls, with overflow, division by zero and reads behind the end of an array.
+- Broken syntax is found wherever the parser of the type model stops: `expected ... before ...`.
+- Declared but never defined: constructors, destructors, operators, conversions, virtual methods and static fields that are used.
+- Copies of objects that cannot be copied are found in loops, returns, arguments, lambdas and container methods, and containers of such objects as parameters by value.
+- Private types and constructors, methods without an object, types and namespaces in front of a `.`, classes used above their definition, missing arguments behind `make_unique`, `make_shared` and `emplace`, and deleted overloads are reported.
+- Host types such as frames, key states, sounds and controls have no operators; colors, key states and JSON values are no numbers.
+- `std::format` reports pointers and containers, `match` without values is no value, and `*=` and `/=` on vectors are reported.
 
 ### Fixed
 
@@ -53,6 +62,9 @@ These errors of the first Rust version were wrong, because the compiler accepts 
 - `arity` and `call-type`: calls of a function that is declared as `(int64, int64) f(...)`. The compiler does not check their arguments when `f` has no overload, so a wrong count is a warning.
 - `convert`: bodies of templates with a constraint when it is not clear which overload is chosen, and an element, a field or a calculation assigned to a pointer (`p = table[i];`).
 - `literal`: an unknown suffix in a generic lambda that is never called.
+- `operand`: the index of an element that is only named, bound or changed, such as `spent[phase] += e` with an `enum class`, and the second index of `new int64[2][3]`.
+- `declaration` and `operand`: `Box<char>` with `template<std::integral T> struct Box`, `void f(std::name auto a)`, and `make_format_args` behind `using namespace std`.
+- `stmt`: a `requires { ... }` behind the parameters of a template.
 - In files without `main`, more findings that depend on the including file are warnings, also those in files that hold only a part of a function, a class or a list.
 
 ### Changes to existing rules

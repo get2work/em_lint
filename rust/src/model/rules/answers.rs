@@ -705,7 +705,7 @@ pub(super) const REFUSED: &[(&str, &str)] = &[
     ("struct T { static int64 operator()(int64 a) { return a; } };", "declaration: `operator()` cannot be a static member"),
     ("struct T { static int64 operator-(T a, T b) { return 1; } };", "declaration: `operator-` cannot be a static member"),
     ("struct T { static mutable int64 n; };", "class: `n` cannot be `mutable`: it is static, const or a reference"),
-    ("struct T { static std::unique_ptr<int64> p; }; std::unique_ptr<int64> f() { return T::p; }", "class: `std::unique_ptr<int64>` cannot be copied; move it with `std::move` or pass a reference"),
+    ("struct T { static std::unique_ptr<int64> p; }; std::unique_ptr<int64> f() { return T::p; }", "class: the static field `p` is declared but never defined; write `inline` or define it outside of the class"),
     ("struct T { std::optional<int64&> m; };", "declaration: `std::optional` cannot hold the reference `int64&`"),
     ("struct T { std::string s; }; std::string* f() { T t; return &t.s; }", "return: `t` ends with this function, so its address cannot be returned"),
     ("struct T { std::string to_string() const { return \"a\"; } }; int64 main() { T v; std::string s = std::format(\"{}\", v); return 0; }", "constant: `std::format` cannot print `T`: there is no `to_string` for it"),
@@ -788,6 +788,6 @@ pub(super) const REFUSED: &[(&str, &str)] = &[
     ("void f(mutex m) { } int64 main() { mutex a; f(a); return 0; }", "class: `mutex` cannot be copied; move it with `std::move` or pass a reference"),
     ("void f(proc_t p) { } int64 main() { proc_t a; f(a); return 0; }", "class: `proc_t` cannot be copied; move it with `std::move` or pass a reference"),
     ("void f(regex m) { } int64 main() { regex a(\"x\"); f(a); return 0; }", "class: `regex` cannot be copied; move it with `std::move` or pass a reference"),
-    ("void f(std::vector<std::unique_ptr<int64>> v) { } int64 main() { std::vector<std::unique_ptr<int64>> v; f(v); return 0; }", "class: `std::vector<std::unique_ptr<int64>>` cannot be copied; move it with `std::move` or pass a reference"),
+    ("void f(std::vector<std::unique_ptr<int64>> v) { } int64 main() { std::vector<std::unique_ptr<int64>> v; f(v); return 0; }", "class: a parameter of type `std::vector<std::unique_ptr<int64>>` is always copied, even from `std::move`, and its elements cannot be copied; take it by `&&`"),
     ("void f(std::vector<void>& v) { }", "declaration: the elements of a `std::vector` cannot be `void`"),
 ];

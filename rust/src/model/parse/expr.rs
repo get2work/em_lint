@@ -1,7 +1,7 @@
 use super::skim::is_builtin;
 use super::ty::PathIn;
 use super::Parser;
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Init, Live, ScopeId, ScopeKind};
+use crate::model::program::{Decl, DeclId, DeclKind, Flags, Init, Live, ScopeId, ScopeKind, Stuck};
 use crate::model::syntax::{
     Arm, CastKind, Constant, ExprId, ExprKind, List, Literal, Match, Path, Span, StmtKind, TypeNode, TypeNodeId,
 };
@@ -106,7 +106,7 @@ impl Parser<'_> {
             Op::OpenParen => match self.cast_here() {
                 Some(true) => self.plain_cast(),
                 Some(false) => self.postfix(),
-                None => self.give_up(),
+                None => self.skip_unclear(),
             },
             _ => self.postfix(),
         }
@@ -141,7 +141,11 @@ impl Parser<'_> {
     fn plain_cast(&mut self) -> ExprId {
         let start = self.offset();
         let Some(close) = self.closing() else { return self.give_up() };
-        let (Some(ty), true) = self.inside(close, |parser| parser.type_id()) else { return self.give_up() };
+        let mark = self.program.stuck.len();
+        let (Some(ty), true) = self.inside(close, |parser| parser.type_id()) else {
+            self.program.stuck.truncate(mark);
+            return self.skip_unclear();
+        };
         let value = self.operand();
         self.made(ExprKind::Cast { kind: CastKind::Plain, ty, value }, start)
     }
@@ -161,11 +165,25 @@ impl Parser<'_> {
             let TokenKind::Op(op) = self.token().kind else { return value };
             let kind = match op {
                 Op::OpenParen => {
+                    let mark = self.program.stuck.len();
+                    let tokens = &self.program.tokens;
+                    let is_builtin = tokens
+                        .name(self.at.wrapping_sub(1))
+                        .is_some_and(|name| tokens.names.text(name).starts_with("__"));
                     let args = self.arguments();
+                    if is_builtin {
+                        self.program.stuck.truncate(mark);
+                    }
                     ExprKind::Call { callee: value, args }
                 }
                 Op::OpenBracket => {
+                    let mark = self.program.stuck.len();
                     let args = self.arguments();
+                    let tokens = &self.program.tokens;
+                    let is_range = |at: u32| tokens.is(at, Op::Colon) && !tokens.is(at + 1, Op::CloseBracket);
+                    if self.program.stuck[mark..].iter().any(|&(at, _)| is_range(at)) {
+                        self.program.stuck.truncate(mark);
+                    }
                     ExprKind::Index { base: value, args }
                 }
                 Op::Dot | Op::Arrow => {
@@ -191,6 +209,7 @@ impl Parser<'_> {
             TokenKind::Name(word) if word.is_reserved() => self.reserved(word, start),
             TokenKind::Name(Symbol::MATCH) if self.is_match() => {
                 let (from, end, scope, mark) = (self.at, self.end, self.scope, self.pending.len());
+                let stops = self.program.stuck.len();
                 if let Some(found) = self.deeper(|parser| parser.read_match()) {
                     let expr = self.made(ExprKind::Opaque, start);
                     self.program.matches.insert(expr, found);
@@ -198,6 +217,7 @@ impl Parser<'_> {
                 }
                 (self.at, self.end, self.scope) = (from, end, scope);
                 self.pending.truncate(mark);
+                self.program.stuck.truncate(stops);
                 self.at = self.partner(self.at + 1).and_then(|close| self.partner(close + 1)).unwrap_or(self.at) + 1;
                 self.made(ExprKind::Opaque, start)
             }
@@ -214,7 +234,11 @@ impl Parser<'_> {
             TokenKind::Name(_) | TokenKind::Op(Op::Scope) => self.named(),
             TokenKind::Op(Op::OpenParen) => {
                 let Some(close) = self.closing() else { return self.give_up() };
+                let mark = self.program.stuck.len();
                 let (value, complete) = self.inside(close, |parser| parser.expression());
+                if self.program.stuck[mark..].iter().any(|&(at, _)| self.program.tokens.is(at, Op::Ellipsis)) {
+                    self.program.stuck.truncate(mark);
+                }
                 if complete {
                     value
                 } else {
@@ -267,6 +291,10 @@ impl Parser<'_> {
                 TokenKind::Name(word) if self.program.tokens.names.text(word) == "_" => self.at += 1,
                 TokenKind::Name(word) if !word.is_reserved() && self.kind(self.at + 1) == TokenKind::Op(Op::Scope) => {
                     self.path_in(PathIn::Expression)?;
+                }
+                TokenKind::Name(Symbol::DEFAULT) => {
+                    self.program.stuck.push((self.at, Stuck::Value));
+                    return None;
                 }
                 _ => return None,
             }
@@ -392,7 +420,9 @@ impl Parser<'_> {
                 self.operand();
             }
         }
-        self.made(ExprKind::SizeOf, start)
+        let expr = self.made(ExprKind::SizeOf, start);
+        self.program.homes.insert(expr, self.scope);
+        expr
     }
 
     fn new_expression(&mut self) -> ExprId {
@@ -406,7 +436,14 @@ impl Parser<'_> {
         let mut ty = self.pointers(plain);
         let mut size = None;
         if let Some(close) = self.closing().filter(|_| self.is(Op::OpenBracket)) {
-            size = Some(self.inside(close, |parser| parser.expression()).0);
+            if close == self.at + 1 {
+                self.program.unread.push((self.at, close));
+                let start = self.offset();
+                self.at = close + 1;
+                size = Some(self.made(ExprKind::Opaque, start));
+            } else {
+                size = Some(self.inside(close, |parser| parser.expression()).0);
+            }
             while let Some(close) = self.closing().filter(|_| self.is(Op::OpenBracket)) {
                 let (more, _) = self.inside(close, |parser| parser.expression());
                 ty = self.program.type_node(TypeNode::Array(ty, Some(more)));
@@ -487,6 +524,11 @@ impl Parser<'_> {
     }
 
     pub(super) fn give_up(&mut self) -> ExprId {
+        self.program.stuck.push((self.at, Stuck::Value));
+        self.skip_unclear()
+    }
+
+    fn skip_unclear(&mut self) -> ExprId {
         let (start, from) = (self.offset(), self.at);
         while self.at < self.end && !matches!(self.token().kind, TokenKind::Op(Op::Comma | Op::Semicolon)) {
             self.at = self.closing().unwrap_or(self.at) + 1;
@@ -519,8 +561,10 @@ impl Parser<'_> {
             }
         });
         let items = self.list_from(mark);
+        let expr = self.made(ExprKind::Requires { params, items }, start);
+        self.program.homes.insert(expr, self.scope);
         self.scope = outer;
-        self.made(ExprKind::Requires { params, items }, start)
+        expr
     }
 
     fn requirement(&mut self) {

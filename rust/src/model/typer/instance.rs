@@ -40,7 +40,7 @@ struct ConditionNames {
 }
 
 #[derive(Default)]
-struct Parts {
+pub(super) struct Parts {
     exprs: Vec<ExprId>,
     decls: Vec<DeclId>,
 }
@@ -195,6 +195,7 @@ impl Typer {
         if !asked || !packed || self.context.live != Live::Always || self.instances.known.len() >= MOST {
             return;
         }
+        self.check_pack(id, given);
         let open: Vec<QTy> =
             (0..decl.templates.len()).map(|k| self.types.id(TyKind::Parameter(k as u16)).plain()).collect();
         let args = self.types.arguments(&open);
@@ -362,9 +363,7 @@ impl Typer {
         }
         let TyKind::Class(Owner::Script(held), _) = self.types.kind(ty.id) else { return None };
         let class = self.program.decl(held);
-        let is_whole = self.program.extent == Extent::Whole && self.program.unread.is_empty();
-        let is_never =
-            is_whole && class.templates.is_empty() && class.arguments.is_none() && self.definition(held).is_none();
+        let is_never = self.is_only_declared(held);
         let is_inside = match inside {
             Some(inside) => class.scope == inside,
             None => self.program.scope_of(class.scope).kind == ScopeKind::Class,
@@ -372,7 +371,16 @@ impl Typer {
         (!is_inside && (is_never || self.is_defined_behind(ty, at))).then(|| ty.without_const())
     }
 
-    fn is_defined_behind(&self, ty: QTy, at: u32) -> bool {
+    pub fn is_only_declared(&self, class: DeclId) -> bool {
+        let decl = self.program.decl(class);
+        self.program.extent == Extent::Whole
+            && self.program.unread.is_empty()
+            && decl.templates.is_empty()
+            && decl.arguments.is_none()
+            && self.definition(class).is_none()
+    }
+
+    pub fn is_defined_behind(&self, ty: QTy, at: u32) -> bool {
         let TyKind::Class(Owner::Script(class), _) = self.types.kind(ty.id) else { return false };
         let Some(class) = self.definition(class) else { return false };
         let head = self.program.tokens.get(self.head_with_body(class)).at;
@@ -483,6 +491,14 @@ impl Typer {
         if let Some(known) = self.instances.parts.get(&function) {
             return Rc::clone(known);
         }
+        let mut parts = self.parts_within(range);
+        parts.decls.retain(|&id| id != function);
+        let parts = Rc::new(parts);
+        self.instances.parts.insert(function, Rc::clone(&parts));
+        parts
+    }
+
+    pub(super) fn parts_within(&mut self, range: (u32, u32)) -> Parts {
         if self.instances.places.exprs.is_empty() {
             let mut all = Parts {
                 exprs: (0..self.program.exprs.len() as u32).map(ExprId).collect(),
@@ -498,13 +514,10 @@ impl Typer {
         let exprs = all.exprs[from..to].to_vec();
         let from = all.decls.partition_point(|&id| self.program.decl(id).at < range.0);
         let to = all.decls.partition_point(|&id| self.program.decl(id).at < range.1);
-        let decls = all.decls[from..to].iter().copied().filter(|&id| id != function).collect();
-        let parts = Rc::new(Parts { exprs, decls });
-        self.instances.parts.insert(function, Rc::clone(&parts));
-        parts
+        Parts { exprs, decls: all.decls[from..to].to_vec() }
     }
 
-    fn forget(&mut self, parts: &Parts) {
+    pub(super) fn forget(&mut self, parts: &Parts) {
         for expr in &parts.exprs {
             self.values[expr.0 as usize] = None;
             self.objects.remove(expr);

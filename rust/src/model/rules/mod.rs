@@ -1,13 +1,20 @@
+mod ambiguous;
 #[cfg(test)]
 mod answers;
 mod attributes;
+mod bodiless;
 mod classes;
 mod code;
 mod constants;
 mod copies;
 mod declarations;
+mod duplicated;
+mod early;
+mod field_defaults;
 mod format;
 mod forwarded;
+mod handed;
+mod hidden_types;
 mod imports;
 mod jumps;
 mod lambdas;
@@ -18,6 +25,8 @@ mod storage;
 mod templates;
 #[cfg(test)]
 mod tests;
+mod too_early;
+mod undecided;
 
 use super::problem::{Kind, Parts, Problem};
 use super::program::{Decl, DeclId, DeclKind, Extent, Flags, Init, Live, Program, ScopeId, ScopeKind};
@@ -51,12 +60,17 @@ pub fn check(typer: &mut Typer) {
     declarations::check(typer);
     operators::check(typer);
     templates::check(typer);
+    hidden_types::check(typer);
+    too_early::check(typer);
     attributes::check(typer);
     imports::check(typer);
     jumps::check(typer);
     lambdas::check(typer);
     constants::check(typer);
+    handed::check(typer);
     code::check(typer, &mut classes);
+    bodiless::check(typer);
+    early::check(typer);
     drop_unread(typer, known);
 }
 
@@ -64,6 +78,7 @@ pub fn check_instances(typer: &mut Typer) {
     let known = typer.reports.len();
     code::check_instances(typer, &mut classes::Classes::default());
     drop_unread(typer, known);
+    field_defaults::drop_unused(typer);
 }
 
 fn drop_unread(typer: &mut Typer, known: usize) {

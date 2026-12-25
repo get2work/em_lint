@@ -6,7 +6,7 @@ use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{Constant, ExprId, ExprKind, List, Literal, StmtId, StmtKind, TypeNode, TypeNodeId};
-use crate::model::typer::Typer;
+use crate::model::typer::{Fault, Typer};
 use crate::model::types::{Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -34,6 +34,7 @@ kinds! {
     ENUM_LATER CONSTANT, "an enumerator needs a constant, but `{name}` is declared after it";
     ENUM_RANGE CONSTANT, "`{name}` = {number} does not fit the type of its enum";
     TEMPLATE_VARIABLE CONSTANT, "a template argument must be a constant, but `{name}` is known only at run time";
+    TEMPLATE_ELEMENT CONSTANT, "a template argument cannot read an element of a plain array; use a `std::array` or a named constant";
     CONSTINIT_FUNCTION CONSTANT, "a `constinit` variable needs a constant, but `{name}` is no `constexpr` function";
     LABEL_FLOAT "switch", "a `case` label must be a whole number, not {type}";
     VECTOR CONSTANT, "`{name}` cannot be `constexpr`: {type} gets its memory at run time";
@@ -53,6 +54,11 @@ kinds! {
     SIZE_WHOLE CONSTANT, "the size of an array must be a whole number";
     TWO_LABELS "switch", "the value {number} has two `case` labels in this `switch`";
     ALWAYS_CALLS CONSTANT, "`{name}` cannot be `constexpr`: it always calls `{name2}`, which is not `constexpr`";
+    CALL_OVERFLOW CONSTANT, "a constant is needed here, but this call leaves the range of {type}";
+    CALL_INDEX CONSTANT, "a constant is needed here, but this call reads element {number} of {number2}";
+    CALL_RANGE CONSTANT, "a constant is needed here, but this call loops over a `std::array`, which only works at run time";
+    CALL_ZERO CONSTANT, "a constant is needed here, but this call divides by zero";
+    CALL_THROWS CONSTANT, "a constant is needed here, but this call throws";
     INDEX CONSTANT, "index {number} is outside of `{name}`, which has {number2} elements";
 }
 
@@ -193,6 +199,15 @@ const RUN_TIME: &[&str] = &[
     "uptime_ms",
     "wrap",
 ];
+const ELEMENTS: &[&str] = &[
+    "std::array",
+    "std::optional",
+    "std::shared_ptr",
+    "std::string",
+    "std::string_view",
+    "std::unique_ptr",
+    "std::vector",
+];
 const COMPILE_TIME: &[&str] = &["std::clamp", "std::max", "std::min", "std::move"];
 
 #[derive(Clone, Copy)]
@@ -238,29 +253,35 @@ impl Typer {
             ExprKind::Call { callee, args } => self
                 .call_blocker(callee)
                 .or_else(|| self.argument_blocker(callee, args, next))
-                .or_else(|| self.receiver_blocker(callee)),
+                .or_else(|| self.receiver_blocker(callee))
+                .or_else(|| self.size_blocker(callee, args)),
             ExprKind::Member { .. } => {
                 let ty = self.quiet(expr).ty;
                 let is_plain = matches!(self.types.kind(ty.id), TyKind::Number(_) | TyKind::Enum(_));
                 self.object_blocker(expr).filter(|_| is_plain)
             }
             ExprKind::Index { base, args } => {
-                let ty = self.quiet(base).ty;
-                if !matches!(self.types.kind(ty.id), TyKind::Array(..)) || !self.is_plain_local(base) {
+                if !self.is_read_in_memory(base) {
                     return None;
                 }
                 let args: Vec<ExprId> = self.program.list(args).collect();
                 self.object_blocker(base).or_else(|| args.into_iter().find_map(|arg| self.blocker(arg, next)))
             }
+            ExprKind::Unary { op: Op::Star, value, .. } if self.is_read_in_memory(value) => self.object_blocker(value),
             _ => None,
         }
     }
 
-    fn is_plain_local(&self, expr: ExprId) -> bool {
-        let Found::Decl(id) = self.program.found(expr, &self.library) else { return false };
-        let decl = self.program.decl(id);
-        let local = self.program.scope_of(decl.scope).kind == ScopeKind::Block;
-        decl.kind == DeclKind::Variable && local && !decl.flags.has(Flags::STATIC)
+    /// The compiler reads no element of a list, not even of a `const` one with known values, and follows no pointer.
+    fn is_read_in_memory(&mut self, list: ExprId) -> bool {
+        let ty = self.quiet(list).ty;
+        let ty = self.types.referred(ty).0;
+        match self.types.kind(ty.id) {
+            TyKind::Array(..) => true,
+            TyKind::Pointer(_) => true,
+            TyKind::Class(Owner::Library(k), _) => ELEMENTS.contains(&self.library.type_name(k)),
+            _ => false,
+        }
     }
 
     /// Only a `constexpr` object has constant members, and `constexpr` members are no exception.
@@ -291,24 +312,23 @@ impl Typer {
         None
     }
 
-    fn is_reference(&mut self, expr: ExprId) -> bool {
-        let Found::Decl(id) = self.program.found(expr, &self.library) else { return false };
-        let ty = self.declared(id);
-        matches!(self.types.kind(ty.id), TyKind::Reference(..))
+    /// `std::size(list)` calls a method of a `std::vector` or `std::array`, which has no value at compile time.
+    fn size_blocker(&mut self, callee: ExprId, args: List) -> Option<Blocker> {
+        let Found::Library(LibraryName::Function(k)) = self.program.found(callee, &self.library) else { return None };
+        let list = self.program.list::<ExprId>(args).next().filter(|_| args.len() == 1)?;
+        if self.library.function_name(k) != "std::size" {
+            return None;
+        }
+        let ty = self.quiet(list).ty;
+        let is_list = matches!(self.types.kind(self.types.referred(ty).0.id), TyKind::Class(Owner::Library(_), _));
+        is_list.then(|| Blocker::Function(self.program.tokens.names.add("std::size")))
     }
 
     fn receiver_blocker(&mut self, callee: ExprId) -> Option<Blocker> {
         let ExprKind::Member { base, .. } = self.program.expr_kind(callee) else { return None };
         let object = self.quiet(base).ty;
         let TyKind::Class(Owner::Library(k), _) = self.types.kind(object.id) else { return None };
-        let is_name = matches!(self.program.expr_kind(base), ExprKind::Name { .. });
-        let known = match self.library.type_name(k) {
-            "std::array" | "std::string" => !object.constant || is_name,
-            "std::vector" => !object.constant || self.is_reference(base),
-            "std::string_view" => object.constant && is_name && !self.is_reference(base),
-            _ => false,
-        };
-        self.object_blocker(base).filter(|_| known)
+        self.object_blocker(base).filter(|_| self.library.type_name(k).starts_with("std::"))
     }
 
     fn variable_blocker(&mut self, id: DeclId, depth: u32) -> Option<Blocker> {
@@ -320,7 +340,12 @@ impl Typer {
         }
         let declared = self.declared(id);
         let (ty, binding) = self.types.referred(declared);
-        if self.is_open(ty) || !matches!(self.types.kind(ty.id), TyKind::Number(_) | TyKind::Enum(_)) {
+        let is_kind = match self.types.kind(ty.id) {
+            TyKind::Number(_) | TyKind::Enum(_) => true,
+            TyKind::Pointer(_) => !ty.constant && binding.is_none(),
+            _ => false,
+        };
+        if self.is_open(ty) || !is_kind {
             return None;
         }
         let variable = Some(Blocker::Variable(decl.name, decl.kind, decl.scope));
@@ -542,8 +567,35 @@ impl Typer {
         }
     }
 
+    /// `static_assert(part(7, 0) == 0)` with a `constexpr` function that divides
+    fn fails(&mut self, expr: ExprId) -> bool {
+        let span = self.program.expr_span(expr);
+        let tokens = &self.program.tokens;
+        let mut within = tokens.at_offset(span.start)..tokens.at_offset(span.end);
+        if !within.any(|k| tokens.is(k, Op::OpenParen) || tokens.is(k, Op::OpenBracket)) {
+            return false;
+        }
+        let Some(fault) = self.fault(expr) else { return false };
+        if self.reported_in(span.start, span.end) {
+            return true;
+        }
+        let (kind, parts) = match fault {
+            Fault::Overflow(number) => (&CALL_OVERFLOW, typed(QTy::number(number), Symbol::NONE)),
+            Fault::Shift(by, number) => {
+                let bits = i64::from(number.bits());
+                (&SHIFT, Parts { numbers: [by, bits], ..typed(QTy::number(number), Symbol::NONE) })
+            }
+            Fault::Index(at, count) => (&CALL_INDEX, Parts { numbers: [at, count], ..Parts::default() }),
+            Fault::Range => (&CALL_RANGE, Parts::default()),
+            Fault::Zero => (&CALL_ZERO, Parts::default()),
+            Fault::Thrown => (&CALL_THROWS, Parts::default()),
+        };
+        self.refuse(span.start, kind, parts);
+        true
+    }
+
     fn need_constant(&mut self, expr: ExprId, texts: Texts) -> bool {
-        let Some(blocker) = self.blocker(expr, 0) else { return true };
+        let Some(blocker) = self.blocker(expr, 0) else { return !self.fails(expr) };
         if let Blocker::Variable(_, kind, scope) = blocker {
             let counts = texts.inside_constexpr || texts.parameters && kind == DeclKind::Parameter;
             if !counts && self.is_in_constexpr(scope) {
@@ -586,6 +638,43 @@ impl Typer {
         kind == DeclKind::Parameter || local && found.is_some_and(|id| !self.declared(id).constant)
     }
 
+    /// `Ring<count> all;`: a class that is built needs the value, a pointer to it does not.
+    fn made_values(&mut self, node: TypeNodeId) {
+        let TypeNode::Named { path, scope } = self.program.node(node) else { return };
+        let Some(args) = self.program.path(path).last().and_then(|part| part.args) else { return };
+        let params: Vec<bool> = match self.program.find_path(path, scope, &self.library) {
+            Found::Decl(class) if self.program.decl(class).kind == DeclKind::Class => {
+                let params = self.program.list::<DeclId>(self.program.decl(class).templates);
+                params.map(|id| self.program.decl(id).kind == DeclKind::ValueParameter).collect()
+            }
+            Found::Library(LibraryName::Type(k)) if self.library.type_name(k) == "std::array" => vec![false, true],
+            _ => return,
+        };
+        for (arg, _) in
+            self.program.list::<TypeNodeId>(args).collect::<Vec<_>>().into_iter().zip(params).filter(|one| one.1)
+        {
+            let TypeNode::Value(value) = self.program.node(arg) else { continue };
+            let at = self.start(value);
+            if self.reads_plain_array(value, 0) && !self.reported_in(at, at) {
+                self.refuse(at, &TEMPLATE_ELEMENT, Default::default());
+            }
+        }
+    }
+
+    fn reads_plain_array(&mut self, value: ExprId, depth: u32) -> bool {
+        match self.program.expr_kind(value) {
+            _ if depth > DEPTH => false,
+            ExprKind::Binary { left, right, .. } => {
+                self.reads_plain_array(left, depth + 1) || self.reads_plain_array(right, depth + 1)
+            }
+            ExprKind::Index { base, .. } if matches!(self.program.expr_kind(base), ExprKind::Name { .. }) => {
+                let ty = self.quiet(base).ty;
+                matches!(self.types.kind(ty.id), TyKind::Array(..))
+            }
+            _ => false,
+        }
+    }
+
     fn template_values(&mut self, node: TypeNodeId, depth: u32) {
         if depth > DEPTH {
             return;
@@ -607,7 +696,11 @@ impl Typer {
                             Blocker::Variable(_, _, of) => !self.is_read_in_class(value, of),
                             _ => true,
                         });
-                        if blocker.is_some_and(|one| self.is_no_argument(one)) {
+                        let is_read = matches!(
+                            self.program.expr_kind(value),
+                            ExprKind::Member { .. } | ExprKind::Index { .. } | ExprKind::Call { .. }
+                        );
+                        if blocker.is_some_and(|one| is_read || self.is_no_argument(one)) {
                             self.need_constant(value, of_template());
                         }
                     }
@@ -782,7 +875,7 @@ pub(super) fn labels(typer: &mut Typer, body: StmtId) {
         let is_name = matches!(typer.program.expr_kind(value), ExprKind::Name { .. })
             && matches!(typer.program.found(value, &typer.library), Found::Decl(id)
                 if matches!(typer.program.decl(id).kind, DeclKind::Variable | DeclKind::Enumerator))
-            || matches!(typer.program.expr_kind(value), ExprKind::Binary { .. });
+            || matches!(typer.program.expr_kind(value), ExprKind::Binary { .. } | ExprKind::Call { .. });
         let written = matches!(typer.program.expr_kind(value), ExprKind::Literal(_));
         let Some(Constant::Int(number)) = typer.constant(value).filter(|_| is_name || written) else { continue };
         if seen.insert(number, is_name).is_some_and(|before| before || is_name) {
@@ -857,8 +950,8 @@ fn named_extents(typer: &mut Typer, decl: &Decl) {
     let outside = matches!(typer.program.scope_of(decl.scope).kind, ScopeKind::File | ScopeKind::Namespace);
     let (Init::Braces(value) | Init::Value(value)) = decl.init else { return };
     let ExprKind::Braces { items, .. } = typer.program.expr_kind(value) else { return };
-    let is_row = |item| matches!(typer.program.expr_kind(item), ExprKind::Braces { .. });
-    let is_listed = typer.program.list(items).next().is_some_and(is_row);
+    let is_row = |item| matches!(typer.program.expr_kind(item), ExprKind::Braces { items, .. } if items.len() > 1);
+    let is_listed = typer.program.list(items).any(is_row);
     let is_asked = decl.kind == DeclKind::Variable && decl.flags.has(Flags::CONSTEXPR) && outside && is_listed;
     if is_asked && is_name(rows) && is_name(columns) && !typer.reported_in(decl.at, decl.at) {
         typer.refuse_name(decl.at, &NAMED_EXTENTS, decl.name);
@@ -913,6 +1006,9 @@ pub(super) fn variable(typer: &mut Typer, id: DeclId) {
     }
     if let Some(node) = node {
         typer.template_values(node, 0);
+        if decl.kind == DeclKind::Variable && decl.live == Live::Always && decl.templates.is_empty() {
+            typer.made_values(node);
+        }
     }
 }
 
@@ -998,7 +1094,12 @@ fn array_size(typer: &mut Typer, size: ExprId, decl: &Decl) {
     }
 }
 
-pub(super) fn consteval(typer: &mut Typer, function: DeclId, callee: ExprId, args: List, within: Option<DeclId>) {
+pub(super) fn consteval(
+    typer: &mut Typer,
+    function: DeclId,
+    (call, callee, args): (ExprId, ExprId, List),
+    within: Option<DeclId>,
+) {
     let decl = *typer.program.decl(function);
     if !decl.flags.has(Flags::CONSTEVAL) || !decl.templates.is_empty() {
         return;
@@ -1019,6 +1120,7 @@ pub(super) fn consteval(typer: &mut Typer, function: DeclId, callee: ExprId, arg
             return;
         }
     }
+    typer.fails(call);
 }
 
 /// `&a[n]` may name the place behind the last element, and `&s.a[n]` and `&a[0][n]` any place.

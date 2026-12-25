@@ -205,6 +205,13 @@ pub fn start_type_check(unit: &Unit, rules: &[&str]) -> Option<TypeCheck> {
     (wanted && !TYPE_RULES.is_empty()).then(|| TypeCheck::start(unit))
 }
 
+/// The parser of the model stops where another rule has already found the same mistake.
+#[cfg(feature = "model")]
+fn tells_syntax(old: &Finding, new: &Finding) -> bool {
+    let is_of_parser = new.message.starts_with("expected ");
+    is_of_parser && matches!(old.rule, "stmt" | "separator" | "balance") && !old.advisory && old.file == new.file
+}
+
 #[derive(Default)]
 pub struct Checked {
     pub guessed: Vec<Finding>,
@@ -243,6 +250,8 @@ impl Checked {
         proven.retain(|f| f.rule != "redeclared" || !is_allowed(f));
         #[cfg(feature = "model")]
         proven.retain(|f| is_proven(unit, f) && !broken.explain(f));
+        #[cfg(feature = "model")]
+        proven.retain(|new| new.rule != "stmt" || !findings.iter().any(|old| tells_syntax(old, new)));
         let mut checked = Checked { guessed: findings, proven };
         checked.keep_one_message();
         #[cfg(feature = "model")]
@@ -314,6 +323,8 @@ fn is_confirmed(unit: &Unit, finding: &Finding) -> bool {
     match finding.rule {
         "undeclared" if finding.message.ends_with("but never defined") => true,
         "undeclared" if finding.message.contains(" is an alias inside ") => true,
+        // The names of `std` are all listed; the model doubts them behind any `using namespace`.
+        "undeclared" if finding.message.contains(" `std::") => true,
         "undeclared" => finding.offsets.iter().all(|&at| lacks_a_name(unit, at)),
         _ => true,
     }

@@ -1,6 +1,6 @@
 use super::skim::{is_builtin, is_free_name, is_specifier};
 use super::Parser;
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, ScopeId, ScopeKind};
+use crate::model::program::{Decl, DeclId, DeclKind, Flags, ScopeId, ScopeKind, Stuck};
 use crate::model::syntax::{ExprId, ExprKind, List, Part, Path, Span, TypeNode, TypeNodeId};
 use crate::model::tokens::TokenKind;
 use crate::model::types::Binding;
@@ -114,7 +114,7 @@ impl Parser<'_> {
             }
             self.at += 1;
         };
-        let mut trailing = Flags::default();
+        let (mut trailing, mut constraint) = (Flags::default(), None);
         loop {
             match self.name() {
                 Some(Symbol::CONST) => constant = true,
@@ -129,13 +129,19 @@ impl Parser<'_> {
                         _ => Flags::default(),
                     });
                 }
-                Some(Symbol::AUTO) if matches!(node, TypeNode::Named { .. }) => node = TypeNode::Auto,
+                Some(Symbol::AUTO) => match node {
+                    TypeNode::Named { path, scope } => (node, constraint) = (TypeNode::Auto, Some((path, scope))),
+                    _ => break,
+                },
                 _ => break,
             }
             self.at += 1;
         }
         self.trailing = trailing;
         let ty = self.program.type_node(node);
+        if let Some(constraint) = constraint {
+            self.program.constrained.insert(ty, constraint);
+        }
         Some(if constant { self.program.type_node(TypeNode::Const(ty)) } else { ty })
     }
 
@@ -175,13 +181,34 @@ impl Parser<'_> {
         self.at += 1;
         let close = self.closing()?;
         let auto = self.token_at(1).kind == TokenKind::Name(Symbol::AUTO) && close == self.at + 2;
-        let (value, _) = self.inside(close, |parser| if auto { None } else { Some(parser.expression()) });
+        let (value, _) = self.inside(close, |parser| {
+            if auto {
+                parser.at = parser.end;
+                return None;
+            }
+            Some(parser.expression())
+        });
         let mut node = value.map_or(TypeNode::Opaque, TypeNode::Decltype);
         while self.is(Op::Scope) && is_free_name(self.token_at(1).kind) {
             self.at += 2;
             node = TypeNode::Opaque;
         }
         Some(node)
+    }
+
+    /// What stands in `sizeof(...)`, if it is certainly a type.
+    pub(in crate::model) fn sized_type(&mut self) -> Option<TypeNodeId> {
+        let skimmed = self.skim_type(self.at)?;
+        self.names_a_type(&skimmed).filter(|&is_type| is_type)?;
+        self.type_id()
+    }
+
+    /// The concept behind `->` in `{ a.size() } -> std::same_as<int64>;`
+    pub(in crate::model) fn condition(&mut self) -> Option<ExprId> {
+        let start = self.offset();
+        let path = self.path_in(PathIn::Type)?;
+        let span = Span { start, end: self.end_before(self.at) };
+        Some(self.program.expr(ExprKind::Name { path, scope: self.scope }, span))
     }
 
     pub fn type_id(&mut self) -> Option<TypeNodeId> {
@@ -252,7 +279,13 @@ impl Parser<'_> {
                 return Some(out);
             }
             if out.path.is_some() {
-                let (params, variadic) = self.parameters()?;
+                let mark = self.program.stuck.len();
+                let in_code = self.program.scope_of(self.scope).kind == ScopeKind::Block;
+                let read = self.parameters();
+                if in_code {
+                    self.program.stuck.truncate(mark);
+                }
+                let (params, variadic) = read?;
                 (out.params, out.variadic) = (Some(params), variadic);
                 return Some(out);
             }
@@ -357,8 +390,9 @@ impl Parser<'_> {
                         TokenKind::Number => Flags::PURE,
                         _ => break,
                     };
-                    self.at += 1;
-                    flag
+                    tail.flags = tail.flags.with(flag);
+                    self.at += 2;
+                    break;
                 }
                 _ => break,
             };
@@ -380,7 +414,15 @@ impl Parser<'_> {
             let one = match self.token().kind {
                 TokenKind::Op(Op::OpenParen) => {
                     let close = self.closing()?;
-                    self.inside(close, |parser| parser.expression()).0
+                    if self.kind(close - 1) == TokenKind::Op(Op::Ellipsis) {
+                        self.at = close + 1;
+                        let fold =
+                            self.program.expr(ExprKind::Opaque, Span { start: from, end: self.end_before(close) });
+                        self.program.homes.insert(fold, self.scope);
+                        fold
+                    } else {
+                        self.inside(close, |parser| parser.expression()).0
+                    }
                 }
                 TokenKind::Name(Symbol::REQUIRES) => self.requires_expression(),
                 _ => {
@@ -412,6 +454,7 @@ impl Parser<'_> {
         let close = self.closing()?;
         let outer = std::mem::replace(&mut self.scope, scope);
         let mark = self.pending.len();
+        let mut stopped = 0;
         let (variadic, complete) = self.inside(close, |parser| {
             if parser.end == parser.at + 1 && parser.take_word(Symbol::VOID) {
                 return false;
@@ -420,7 +463,9 @@ impl Parser<'_> {
                 if parser.take(Op::Ellipsis) {
                     return true;
                 }
+                stopped = parser.at;
                 let Some(param) = parser.parameter() else { return false };
+                stopped = parser.at;
                 parser.pending.push(param.0);
                 if parser.is(Op::Ellipsis) {
                     continue;
@@ -434,6 +479,7 @@ impl Parser<'_> {
         let params = self.list_from(mark);
         let ended = self.kind(close - 1) != TokenKind::Op(Op::Comma);
         if !(complete && ended) {
+            self.program.stuck.push((stopped, Stuck::Parameters));
             self.scope = outer;
             return None;
         }
@@ -455,7 +501,8 @@ impl Parser<'_> {
         if self.is(Op::Ellipsis) {
             self.at += 1;
             flags = flags.with(Flags::PACK);
-            plain = self.program.type_node(TypeNode::Opaque);
+            let written = std::mem::replace(&mut plain, self.program.type_node(TypeNode::Opaque));
+            self.program.expanded.insert(plain, written);
         }
         let found = self.declarator_in(plain, true)?;
         let ty = match found.params {
@@ -534,7 +581,8 @@ impl Parser<'_> {
         } else {
             let skimmed = self.skim_type(self.at)?;
             let named = is_free_name(self.kind(skimmed.end)) || self.kind(skimmed.end) == TokenKind::Op(Op::Ellipsis);
-            if skimmed.certain || !named || self.names_a_type(&skimmed) == Some(true) {
+            let is_type = skimmed.certain || !named || self.names_a_type(&skimmed) == Some(true);
+            if is_type && !(named && self.names_a_concept(&skimmed)) {
                 return self.value_parameter(decl);
             }
             let start = self.offset();

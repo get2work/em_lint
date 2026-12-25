@@ -52,6 +52,11 @@ impl<'u> Unknown<'u> {
         self.dependence.get_or_init(|| Dependence::new(self.unit))
     }
 
+    /// `using namespace x;` adds nothing to a name behind `std::`.
+    fn closes_std(&self) -> bool {
+        self.facts.has_main && !self.facts.has_import
+    }
+
     pub fn is_ready(&self) -> bool {
         !self.state.api.is_empty() && self.state.bundle_errors.is_empty()
     }
@@ -157,7 +162,9 @@ impl<'u> Unknown<'u> {
         {
             return;
         }
-        if names(self.unit, at) || self.is_own_root(i) && is_unsure(self.unit, at) {
+        // Any `using namespace` makes the model doubt a name behind `std::` too.
+        let is_doubted = !(what.contains(" `std::") && self.closes_std());
+        if is_doubted && (names(self.unit, at) || self.is_own_root(i) && is_unsure(self.unit, at)) {
             return;
         }
         self.note(i, what, certain, hint);
@@ -175,7 +182,9 @@ impl<'u> Unknown<'u> {
 
     pub fn findings(self) -> Vec<Finding> {
         let (unit, whole) = (self.unit, is_whole_program(self.unit));
+        let closes_std = self.closes_std();
         let told = self.told.into_items().map(|((file, what), told)| {
+            let whole = whole || closes_std && what.contains(" `std::");
             let mut lines: Vec<usize> = told.sites.iter().map(|&at| unit.line_of(at)).collect();
             lines.dedup();
             let more = match lines.len() - 1 {

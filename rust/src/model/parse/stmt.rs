@@ -2,7 +2,7 @@ use super::skim::{is_builtin, is_free_name, is_specifier};
 use super::ty::Declarator;
 use super::Parser;
 use crate::model::index;
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Init, ScopeId, ScopeKind};
+use crate::model::program::{Decl, DeclId, DeclKind, Flags, Init, ScopeId, ScopeKind, Stuck};
 use crate::model::syntax::{ExprId, ExprKind, List, Span, StmtId, StmtKind, TypeNodeId};
 use crate::model::tokens::TokenKind;
 use crate::model::words::{Op, Symbol};
@@ -128,12 +128,16 @@ impl Parser<'_> {
                 self.at += 1;
                 let value = (word == Symbol::CASE).then(|| self.expression());
                 if !self.take(Op::Colon) {
+                    self.program.stuck.push((self.at, Stuck::Colon));
                     return self.opaque_statement();
                 }
                 self.finished(StmtKind::Case(value), start)
             }
             Symbol::TRY => self.try_statement(),
             Symbol::BREAK | Symbol::CONTINUE | Symbol::GOTO => {
+                if word == Symbol::GOTO && self.kind(self.at + 1) == TokenKind::Number {
+                    self.program.stuck.push((self.at + 1, Stuck::Name));
+                }
                 while self.at < self.end && !self.take(Op::Semicolon) {
                     self.at += 1;
                 }
@@ -206,6 +210,7 @@ impl Parser<'_> {
                 if self.ends_statement() {
                     return self.finished(StmtKind::Expr(value), start);
                 }
+                self.program.stuck.push((self.at, Stuck::Statement));
                 self.opaque_statement()
             }
             None => self.opaque_statement(),
@@ -217,6 +222,7 @@ impl Parser<'_> {
         let (mark, first) = (self.pending.len(), self.program.decls.len());
         let kind = self.declaration_kind();
         if kind.is_none() || !self.ends_statement() {
+            self.program.stuck.push((self.at, Stuck::Declaration));
             if is_free_name(self.token().kind) {
                 self.program.forget(first);
             }
@@ -337,7 +343,11 @@ impl Parser<'_> {
     }
 
     fn head(&mut self) -> Option<Head> {
-        let close = self.closing().filter(|_| self.is(Op::OpenParen))?;
+        if !self.is(Op::OpenParen) {
+            self.program.stuck.push((self.at, Stuck::Paren));
+            return None;
+        }
+        let close = self.closing()?;
         let (head, complete) = self.inside(close, |parser| {
             let mut first = None;
             let split = parser.next_at_top(parser.at, Op::Semicolon);
@@ -519,7 +529,7 @@ impl Parser<'_> {
 
     /// `for (...; bool ok = i < 3; ...)`; the compiler takes one variable there.
     fn declared_condition(&mut self, last: u32) -> Option<ExprId> {
-        let (from, first) = (self.at, self.program.decls.len());
+        let (from, first, mark) = (self.at, self.program.decls.len(), self.program.stuck.len());
         if self.is_declaration() != Some(true) {
             return None;
         }
@@ -528,6 +538,7 @@ impl Parser<'_> {
             Some(Init::Value(value)) if read => Some(value),
             _ => {
                 self.at = from;
+                self.program.stuck.truncate(mark);
                 None
             }
         }
@@ -677,6 +688,9 @@ impl Parser<'_> {
             | DeclKind::Enumerator
             | DeclKind::Parameter
             | DeclKind::ValueParameter => {
+                if let Some(first) = self.program.list::<DeclId>(decl.templates).next() {
+                    self.scope = self.program.decl(first).scope;
+                }
                 self.program.decls[k].init = self.initializer();
             }
             DeclKind::Assert | DeclKind::Concept => {

@@ -1,9 +1,10 @@
 use super::operator::{is_plain, is_stored, is_stored_or_called};
 use super::{Answer, Init, Shape, Typer, Use, Value};
+use crate::base::HashSet;
 use crate::model::problem::{Kind, Parts, Problem};
-use crate::model::program::Live;
+use crate::model::program::{Flags, Live};
 use crate::model::syntax::{CastKind, ExprId, ExprKind, TypeNodeId};
-use crate::model::types::{Number, QTy, TyId, TyKind};
+use crate::model::types::{Number, Owner, QTy, TyId, TyKind};
 use crate::model::words::Op;
 
 fn sure(proven: bool) -> Answer<()> {
@@ -32,6 +33,9 @@ impl Typer {
         let to = self.resolve(ty);
         let wanted = (!self.is_open(to)).then_some(to);
         let from = self.value(value, Use { wanted, ..Use::default() });
+        if self.refuse_index_for(to, value) {
+            return Value::UNKNOWN;
+        }
         if self.cast(&from, to, kind).is_no() {
             let problem = self.cast_problem(&from, to, kind);
             self.report(self.start(expr), problem, &[from]);
@@ -56,6 +60,7 @@ impl Typer {
             return Answer::No;
         }
         match kind {
+            CastKind::Static | CastKind::Plain if self.refuses_value(to, from, Init::Direct) => Answer::No,
             CastKind::Static | CastKind::Plain => match self.convert(from, to, Init::Cast(kind)) {
                 Answer::Yes(_) => Answer::Yes(()),
                 Answer::No => Answer::No,
@@ -66,8 +71,36 @@ impl Typer {
                 TyKind::Number(_) | TyKind::Enum(_) | TyKind::Class(..) => Answer::No,
                 _ => Answer::Unknown,
             },
-            CastKind::Dynamic => Answer::Unknown,
+            CastKind::Dynamic => self.dynamic_cast(source, to),
         }
+    }
+
+    /// Going down needs a virtual function in the class that is cast.
+    fn dynamic_cast(&mut self, source: QTy, to: QTy) -> Answer<()> {
+        let behind = |typer: &Typer, ty: QTy| match typer.types.kind(typer.types.referred(ty).0.id) {
+            TyKind::Pointer(to) => to,
+            _ => typer.types.referred(ty).0,
+        };
+        let (own, wanted) = (behind(self, source), behind(self, to));
+        let TyKind::Class(Owner::Script(class), _) = self.types.kind(own.id) else { return Answer::Unknown };
+        let goes_up = self.is_script_class(wanted) && !self.relation(own, wanted).is_no();
+        if goes_up || !matches!(self.is_virtual(own), Answer::Yes(false)) {
+            return Answer::Unknown;
+        }
+        let (mut open, mut met) = (vec![(own, class)], HashSet::default());
+        while let Some((ty, class)) = open.pop() {
+            if self.program.decl(class).flags.has(Flags::INTERFACE) {
+                return Answer::Unknown;
+            }
+            let Answer::Yes(bases) = self.bases(ty) else { return Answer::Unknown };
+            for (base, ..) in bases {
+                let TyKind::Class(Owner::Script(class), _) = self.types.kind(base.id) else { return Answer::Unknown };
+                if met.insert(base.id) {
+                    open.push((base, class));
+                }
+            }
+        }
+        Answer::No
     }
 
     fn static_cast(&mut self, from: &Value, source: QTy, to: QTy, plain: bool) -> Answer<()> {
@@ -140,7 +173,7 @@ impl Typer {
         self.number_of(own).is_some() && self.number_of(wanted).is_some()
     }
 
-    fn is_function(&self, ty: QTy) -> bool {
+    pub(super) fn is_function(&self, ty: QTy) -> bool {
         matches!(self.types.kind(ty.id), TyKind::Function(_))
     }
 }

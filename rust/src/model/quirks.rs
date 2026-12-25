@@ -23,7 +23,7 @@ pub fn silent(typer: &Typer, problem: &Problem, operands: &[Value]) -> bool {
     match *problem {
         Problem::Arrow { base, arrow, called, library_argument } => {
             !matches!(shape(0), Shape::Name | Shape::Field | Shape::This)
-                || library_argument && !called
+                || library_argument && !called && !typer.is_of(base, "std::weak_ptr")
                 || arrow && is_address(base)
         }
         Problem::Comparison { .. } => !matches!(shape(1), Shape::Name | Shape::Literal),
@@ -39,7 +39,8 @@ pub fn silent(typer: &Typer, problem: &Problem, operands: &[Value]) -> bool {
         Problem::Subscript { base, index, written } => {
             let class = matches!(kind(base), TyKind::Class(..));
             let float = matches!(kind(index), TyKind::Number(number) if number.is_float());
-            let checked = class && (written || kind(index) == TyKind::Null || has_checked_index(typer, base));
+            let text = matches!(kind(index), TyKind::Array(..));
+            let checked = class && (written && text || kind(index) == TyKind::Null || has_checked_index(typer, base));
             is_address(index) && !checked || class && float
         }
         Problem::Private { access, .. } => matches!(access, AccessUse::PlainWrite | AccessUse::Address),
@@ -348,7 +349,7 @@ mod tests {
     #[test]
     fn subscripts() {
         let mut case = Bench::new();
-        let (vector, pointer, text) = (case.ty("std::vector<int32>"), case.ty("int32*"), case.ty("const char*"));
+        let (vector, pointer, text) = (case.ty("std::vector<int32>"), case.ty("int32*"), case.ty("const char[2]"));
         let float = case.ty("float64");
         let at = |base, index, written| Problem::Subscript { base, index, written };
         assert!(case.silent(at(vector, text, false), &[]) && !case.silent(at(vector, text, true), &[]));

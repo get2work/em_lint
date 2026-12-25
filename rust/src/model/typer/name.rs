@@ -1,5 +1,5 @@
-use super::overload::{LINEAR, MOST};
 use super::member::CONST_OBJECT;
+use super::overload::{LINEAR, MOST};
 use super::{Answer, Member, Place, Shape, Typer, Use, Value};
 use crate::base::HashSet;
 use crate::model::library::LibraryName;
@@ -13,7 +13,7 @@ use crate::model::words::{Op, Symbol};
 
 const REPEATED: usize = 100;
 
-static NOT_IN_SCOPE: Kind =
+pub(super) static NOT_IN_SCOPE: Kind =
     Kind { rule: "undeclared", text: "`{name}` declares no member `{name2}`", live: &[Live::Always], silent: None };
 const EVERYWHERE: &[Live] = &[Live::Always, Live::Discarded, Live::WhenInstantiated];
 static TWO_SPACES: Kind = Kind {
@@ -108,6 +108,10 @@ impl Typer {
             return match found {
                 Found::Decl(id) => self.value_in_instance(id),
                 Found::Functions(list) => self.function_in_instance(expr, path, scope, &list),
+                Found::Unknown => {
+                    self.refuse_static_name(path, scope, usage);
+                    Value::UNKNOWN
+                }
                 _ => Value::UNKNOWN,
             };
         }
@@ -159,6 +163,9 @@ impl Typer {
                 _ => Value::UNKNOWN,
             },
             Found::Unknown => {
+                if self.refuse_static_name(path, scope, usage) {
+                    return Value::UNKNOWN;
+                }
                 if let &[part] = self.program.path(path) {
                     if self.program.is_in_two_spaces(part.name, scope, part.at, &self.library) {
                         let parts = Parts { names: [part.name; 2], ..Parts::default() };
@@ -233,10 +240,12 @@ impl Typer {
             && owner == self.context.class
     }
 
-    /// The compiler was asked for these types only, not for a pointer.
     fn is_plain_field(&mut self, id: DeclId) -> bool {
         let ty = self.declared(id);
-        matches!(self.types.kind(ty.id), TyKind::Number(_) | TyKind::Array(..) | TyKind::Class(Owner::Library(_), _))
+        matches!(
+            self.types.kind(ty.id),
+            TyKind::Number(_) | TyKind::Array(..) | TyKind::Pointer(_) | TyKind::Class(Owner::Library(_), _)
+        )
     }
 
     fn is_never_defined(&self, field: &Decl) -> bool {
@@ -277,11 +286,13 @@ impl Typer {
         names
     }
 
-    /// Whether this code stands in `main` or in a function whose name `main` calls: only then the compiler looks for a definition.
+    /// The compiler looks for a definition only in code it runs through: free functions, and methods that are called.
     fn is_run_by_main(&self) -> bool {
         let Some(function) = self.context.function.filter(|_| self.context.lambda.is_none()) else { return false };
         let function = self.program.decl(function);
-        self.is_main(function)
+        let is_free = matches!(self.program.scope_of(function.scope).kind, ScopeKind::File | ScopeKind::Namespace);
+        is_free && self.context.class.is_none() && function.live == Live::Always && function.templates.is_empty()
+            || self.is_main(function)
             || self.called_by_main.get_or_init(|| self.names_called_by_main()).contains(&function.name)
     }
 
@@ -451,7 +462,7 @@ impl Typer {
         Value::object(ty.with_const(constant), Shape::Name)
     }
 
-    fn class_written_before(&mut self, path: Path, scope: ScopeId) -> Option<QTy> {
+    pub(super) fn class_written_before(&mut self, path: Path, scope: ScopeId) -> Option<QTy> {
         let Found::Decl(id) = self.program.find_path(Path { end: path.end - 1, ..path }, scope, &self.library) else {
             return None;
         };

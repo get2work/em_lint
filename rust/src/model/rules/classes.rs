@@ -14,6 +14,7 @@ kinds! {
     ABSTRACT CLASS, "{type} is abstract, because `{name}` is never implemented; use a pointer or a reference";
     BASE_TWICE CLASS, "`{name}` names {type} twice as its direct base";
     BASE_NO_CLASS CLASS, "`{name}` cannot derive from {type}, which is no class";
+    BASE_LATER CLASS, "`{name}` cannot derive from {type}, which is not defined above; move its definition up";
     BASE_FINAL CLASS, "`{name}` cannot derive from {type}, which is `final`";
     OVERRIDES_NOTHING CLASS, "`{name}` is marked `override`, but no base of {type} has a virtual function like it";
     OVERRIDES_FINAL CLASS, "`{name}` cannot be overridden in {type}: it is `final` in a base class";
@@ -48,6 +49,9 @@ kinds! {
     PLAIN_INITS CLASS, "`{name}` is no constructor and cannot initialize members before its body";
     PLAIN_DEFAULT CLASS, "`{name}` cannot be `= default`; only special members and comparisons can";
     THROWS CLASS, "`{name}` must be `noexcept`, like the function it overrides";
+    PAREN_VALUE CLASS, "the field `{name}` cannot get its value in `(...)`; write `= value` or `{{value}}`";
+    METHOD_TWICE CLASS, "the class has two methods `{name}` with the same parameters";
+    STATIC_VALUE CLASS, "the static field `{name}` cannot get its value in the class; write `inline static`, or define it outside";
     NO_DEFAULT CLASS, "`{name}` needs values in braces: its type {type} has a constant or a reference without one";
     NO_DEFAULT_NEW CLASS, "{type} needs values: it has a constant or a reference without one";
     OVERRIDES_DELETED CLASS, "`{name}` overrides a virtual function, so it cannot be deleted";
@@ -286,6 +290,71 @@ fn special_twice(typer: &mut Typer, class: DeclId) {
     }
 }
 
+fn method_twice(typer: &mut Typer, class: DeclId) {
+    let is_plain = |id: &DeclId| {
+        let decl = typer.program.decl(*id);
+        decl.kind == DeclKind::Function
+            && decl.templates.is_empty()
+            && decl.constraint.is_none()
+            && !decl.flags.has(Flags::FRIEND)
+            && !typer.is_qualified(decl)
+            && decl.name != Symbol::OPERATOR
+    };
+    let methods: Vec<DeclId> = typer.members_of(class).into_iter().filter(is_plain).collect();
+    for (k, &id) in methods.iter().enumerate() {
+        let decl = *typer.program.decl(id);
+        for &before in &methods[..k] {
+            let other = *typer.program.decl(before);
+            if other.name != decl.name || other.flags.has(Flags::STATIC) != decl.flags.has(Flags::STATIC) {
+                continue;
+            }
+            let both = decl.body.is_some()
+                && other.body.is_some()
+                && !is_volatile(typer, &decl)
+                && !is_volatile(typer, &other);
+            if both && typer.same_parameters(id, before) == Some(true) && typer.same_object(id, before) {
+                typer.refuse_name(decl.at, &METHOD_TWICE, decl.name);
+                break;
+            }
+        }
+    }
+}
+
+fn paren_value(typer: &mut Typer, decl: &Decl) {
+    let name = typer.program.tokens.at_offset(decl.at);
+    let is_field =
+        decl.tokens.is_some() && !decl.flags.has(Flags::STATIC) && typer.program.tokens.name(name) == Some(decl.name);
+    // `int64 e, f(5);` compiles: only the first name of a declaration is refused.
+    let is_first = !typer.program.tokens.is(name - 1, Op::Comma);
+    if is_field && is_first && typer.program.tokens.is(name + 1, Op::OpenParen) {
+        typer.refuse_name(decl.at, &PAREN_VALUE, decl.name);
+    }
+}
+
+/// `int64 get() volatile { ... }` stands beside `int64 get() { ... }`.
+fn is_volatile(typer: &Typer, method: &Decl) -> bool {
+    let tokens = &typer.program.tokens;
+    let head = (typer.token_of(method)..tokens.len()).take_while(|&k| !tokens.is(k, Op::OpenBrace));
+    head.into_iter().any(|k| tokens.name(k) == Some(Symbol::VOLATILE))
+}
+
+fn static_value(typer: &mut Typer, id: DeclId, decl: &Decl) {
+    let words = [Flags::INLINE, Flags::CONST, Flags::CONSTEXPR];
+    let is_set = decl.flags.has(Flags::STATIC) && !words.iter().any(|&word| decl.flags.has(word));
+    let tokens = &typer.program.tokens;
+    let name = tokens.at_offset(decl.at);
+    if !is_set || !tokens.is(name + 1, Op::Assign) || typer.declared(id).constant {
+        return;
+    }
+    let tokens = &typer.program.tokens;
+    let ends = |k: u32| [Op::Semicolon, Op::OpenBrace, Op::CloseBrace, Op::Colon].iter().any(|&op| tokens.is(k, op));
+    let first = (0..name).rev().find(|&k| ends(k)).map_or(0, |k| k + 1);
+    let is_plain = |k: u32| !matches!(tokens.name(k), Some(Symbol::CONST | Symbol::CONSTINIT | Symbol::THREAD_LOCAL));
+    if (first..name).all(is_plain) {
+        typer.refuse_name(decl.at, &STATIC_VALUE, decl.name);
+    }
+}
+
 pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
     for id in typer.all_decls() {
         let decl = *typer.program.decl(id);
@@ -296,6 +365,7 @@ pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
             DeclKind::Class if typer.is_plain_class(id) => {
                 bases(typer, id, &decl);
                 special_twice(typer, id);
+                method_twice(typer, id);
                 for member in typer.members_of(id) {
                     let member_decl = *typer.program.decl(member);
                     match member_decl.kind {
@@ -305,7 +375,11 @@ pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
                         DeclKind::Destructor if !member_decl.params.is_empty() => {
                             typer.refuse_name(member_decl.at, &DESTRUCTOR_PARAMETERS, member_decl.name);
                         }
-                        DeclKind::Field => field(typer, &decl, member, &member_decl),
+                        DeclKind::Field => {
+                            field(typer, &decl, member, &member_decl);
+                            static_value(typer, member, &member_decl);
+                            paren_value(typer, &member_decl);
+                        }
                         _ => {}
                     }
                 }
@@ -463,6 +537,8 @@ fn bases(typer: &mut Typer, class: DeclId, decl: &Decl) {
                 let specialized = |one: &Decl| one.name == name && one.flags.has(Flags::SPECIALIZED);
                 if typer.program.decl(other).flags.has(Flags::FINAL) && !typer.program.decls.iter().any(specialized) {
                     typer.refuse(at, &BASE_FINAL, parts);
+                } else if typer.is_defined_behind(ty, at) || typer.is_only_declared(other) {
+                    typer.refuse(at, &BASE_LATER, parts);
                 }
             }
             TyKind::Class(..) => {}

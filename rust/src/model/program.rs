@@ -236,6 +236,19 @@ pub(super) struct Overloads {
     pub only_functions: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stuck {
+    Value,
+    Inside,
+    Statement,
+    Declaration,
+    Parameters,
+    Outside,
+    Colon,
+    Paren,
+    Name,
+}
+
 pub struct Program {
     pub tokens: Tokens,
     pub exprs: Vec<(ExprKind, Span)>,
@@ -255,6 +268,12 @@ pub struct Program {
     pub yields: HashMap<ExprId, u32>,
     /// Tokens inside of expressions that were not understood.
     pub unread: Vec<(u32, u32)>,
+    pub stuck: Vec<(u32, Stuck)>,
+    /// The scope of every `sizeof` and `requires { ... }`, whose tokens are read only when a condition needs them.
+    pub homes: HashMap<ExprId, ScopeId>,
+    /// The type of an element of a parameter pack, by the node of the pack: `const T&` of `const T&... all`
+    pub expanded: HashMap<TypeNodeId, TypeNodeId>,
+    pub constrained: HashMap<TypeNodeId, (Path, ScopeId)>,
     pub(super) library_names: RefCell<HashMap<(ScopeId, Symbol), Option<LibraryName>>>,
     pub(super) outside: RefCell<HashMap<Symbol, Option<Found>>>,
     pub(super) overloads: RefCell<HashMap<(ScopeId, Symbol), Overloads>>,
@@ -300,6 +319,10 @@ impl Program {
             results: HashMap::default(),
             yields: HashMap::default(),
             unread: Vec::new(),
+            stuck: Vec::new(),
+            homes: HashMap::default(),
+            constrained: HashMap::default(),
+            expanded: HashMap::default(),
             library_names: RefCell::default(),
             outside: RefCell::default(),
             overloads: RefCell::default(),

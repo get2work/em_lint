@@ -115,6 +115,7 @@ impl Hits {
             DeclKind::Class | DeclKind::Enum | DeclKind::Alias | DeclKind::Delegate => {
                 self.unclear |= !merge(program, &mut self.ty, id);
             }
+            DeclKind::Variable if decl.arguments.is_some() => {}
             _ => {
                 let variable = |id: DeclId| {
                     let decl = program.decl(id);
@@ -424,6 +425,9 @@ impl<'p> Search<'p> {
             return;
         }
         for base in self.program.bases_of(owner) {
+            if self.library_base(base.ty).is_some_and(|k| self.library.lacks(k, self.program.tokens.names.text(name))) {
+                continue;
+            }
             let base = self.class_of(base.ty).filter(|&base| !self.program.is_specialised(base));
             let (Some(next), Some(inner)) = (self.deeper(), base.and_then(|base| self.program.decl(base).inner)) else {
                 hits.unclear = true;
@@ -436,6 +440,16 @@ impl<'p> Search<'p> {
             } else if !more.is_empty() {
                 hits.unclear |= !hits.equals(&more);
             }
+        }
+    }
+
+    fn library_base(self, ty: TypeNodeId) -> Option<u16> {
+        let next = self.deeper()?;
+        let TypeNode::Named { path, scope } = self.program.node(ty) else { return None };
+        let at = self.program.path(path).first()?.at;
+        match (Search { at, all: false, scopes_only: true, ..next }).path(path, scope) {
+            Found::Library(LibraryName::Type(k)) => Some(k),
+            _ => None,
         }
     }
 

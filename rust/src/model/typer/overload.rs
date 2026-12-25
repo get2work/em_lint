@@ -6,11 +6,14 @@ use super::convert::Sequence;
 use super::{Answer, Init, Typer, Value};
 use crate::base::HashMap;
 use crate::model::library::LibraryName;
-use crate::model::program::{DeclId, Flags};
+use crate::model::program::{DeclId, Flags, ScopeKind};
 use crate::model::types::{Binding, Candidate, Overloads, Owner, QTy, Signature, TyKind};
 
 pub(super) const LINEAR: usize = 8;
 pub(super) const MOST: usize = 500;
+
+/// Every other class of the host could be taken as a number, as `vec2` is by some functions.
+const NEVER_NUMBERS: &[&str] = &["color", "frame_t", "json_value", "key_state_t", "window_info_t"];
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Rank {
@@ -53,6 +56,8 @@ struct Trial {
     drops_const: bool,
     is_const: bool,
     is_compared: bool,
+    /// The argument that the constraint of the template refuses.
+    unsatisfied: Option<QTy>,
     sequences: Range<usize>,
 }
 
@@ -98,7 +103,15 @@ impl Typer {
             }
             let object = if shift == 1 { call.args.first() } else { call.object };
             let start = sequences.len();
-            let (completed, fit) = self.try_candidate(one, &signature, args, call, shift, &mut sequences);
+            let (completed, mut fit) = self.try_candidate(one, &signature, args, call, shift, &mut sequences);
+            let mut unsatisfied = None;
+            if !matches!(fit, Fit::No(_)) && self.is_constrained(one) {
+                match self.constraint_refuses(one, args, Call { object, ..call }) {
+                    Some(None) => {}
+                    Some(ty) => (fit, unsatisfied) = (Fit::No(None), ty),
+                    None => fit = Fit::Unknown,
+                }
+            }
             trials.push(Trial {
                 written: *one,
                 completed,
@@ -106,6 +119,7 @@ impl Typer {
                 drops_const: one.on_object && !signature.constant && object.is_some_and(|value| value.ty.constant),
                 is_const: signature.constant,
                 is_compared: sequences.len() - start == args.len(),
+                unsatisfied,
                 sequences: start..sequences.len(),
             });
         }
@@ -122,6 +136,7 @@ impl Typer {
     fn decide(&mut self, set: &Overloads, call: Call, trials: &[Trial], sequences: &[Sequence]) -> Choice {
         let possible: Vec<&Trial> =
             trials.iter().filter(|trial| !trial.drops_const && !matches!(trial.fit, Fit::No(_))).collect();
+        self.unsatisfied = trials.iter().find_map(|trial| trial.unsatisfied).filter(|_| possible.is_empty());
         match possible[..] {
             [] if !set.complete => return Choice::Unknown,
             [] => return refusal(trials),
@@ -129,7 +144,7 @@ impl Typer {
             [only] if self.makes_owner(only, call.explicit) => return self.chosen(only),
             _ => {}
         }
-        if possible.iter().any(|trial| self.has_follower(&trial.written)) {
+        if possible.iter().any(|trial| self.has_follower(&trial.written) || self.is_constrained(&trial.written)) {
             return Choice::Unknown;
         }
         let is_conditional = possible.iter().any(|trial| {
@@ -269,7 +284,7 @@ impl Typer {
     ) -> (Candidate, Fit) {
         let special = one.decl.is_some_and(|decl| {
             let decl = self.program.decl(decl);
-            decl.constraint.is_some() || decl.flags.has(Flags::LVALUE_ONLY) || decl.flags.has(Flags::RVALUE_ONLY)
+            decl.flags.has(Flags::LVALUE_ONLY) || decl.flags.has(Flags::RVALUE_ONLY)
         });
         if special || self.candidate_has_pack(one) {
             return (*one, Fit::Unknown);
@@ -310,6 +325,68 @@ impl Typer {
         (completed, fit)
     }
 
+    pub(super) fn refused_by_lambda(&mut self, lambda: DeclId, args: &[Value]) -> Option<QTy> {
+        let set = self.candidates(&[lambda], &[]);
+        let one = set.list.first().filter(|one| one.templates > 0 && self.is_constrained(one)).copied()?;
+        let params = self.types.signature(one.signature).params.len();
+        let call = Call { object: None, explicit: &[], args, how: Init::Argument };
+        if params != args.len() {
+            return None;
+        }
+        self.constraint_refuses(&one, args, call)?
+    }
+
+    /// Some(None): the constraint takes these arguments. None: not certain.
+    fn constraint_refuses(&mut self, one: &Candidate, args: &[Value], call: Call) -> Option<Option<QTy>> {
+        let decl = *self.program.decl(one.decl?);
+        let mut given: Vec<QTy> = Vec::new();
+        if self.candidate_has_pack(one) {
+            return self.pack_refuses(&decl, args);
+        }
+        if one.templates > 0 {
+            let before = self.first_enabling(&decl).filter(|&k| call.explicit.len() <= k);
+            let templates = before.map_or(one.templates, |k| k as u16);
+            let deducing = Candidate { templates, ..*one };
+            let Answer::Yes(own) = self.deduced_arguments(&deducing, call.explicit, args) else { return None };
+            given = own;
+        }
+        if one.templates == 0 || one.first > 0 {
+            let around = self.program.scope_of(decl.scope);
+            let class = around.owner.filter(|_| around.kind == ScopeKind::Class);
+            let generic = class.filter(|&class| !self.program.decl(class).templates.is_empty());
+            if let Some(class) = generic {
+                let TyKind::Class(Owner::Script(owner), list) = self.types.kind(call.object?.ty.id) else {
+                    return None;
+                };
+                if owner != class {
+                    return None;
+                }
+                let own = self.types.args(list).clone();
+                given.splice(..usize::from(one.first).min(given.len()), own.iter().copied());
+            }
+        }
+        if given.iter().any(|&ty| self.is_open(ty)) {
+            return None;
+        }
+        let params: Vec<DeclId> = self.program.list(decl.params).collect();
+        let mut unknown = false;
+        for (&param, arg) in params.iter().zip(args) {
+            let Some((path, scope)) = self.auto_constraint(param) else { continue };
+            let ty = self.program.decl(param).ty.map_or(QTy::UNKNOWN, |node| self.auto_behind(node, arg));
+            match self.auto_holds(path, scope, ty) {
+                Some(true) => {}
+                Some(false) => return Some(Some(ty)),
+                None => unknown = true,
+            }
+        }
+        let list = self.types.arguments(&given);
+        match self.satisfied(one, list) {
+            Some(true) if !unknown => Some(None),
+            Some(false) => Some(Some(given.get(usize::from(one.first)).or(given.first()).copied()?)),
+            _ => None,
+        }
+    }
+
     fn wants_iterators(&self, one: &Candidate, signature: &Signature) -> bool {
         matches!(one.library, Some(LibraryName::Type(_)))
             && one.templates == 1
@@ -340,6 +417,7 @@ impl Typer {
                 TyKind::Class(Owner::Library(k), _) => {
                     matches!(self.types.kind(param.id), TyKind::Number(_))
                         && !self.library.type_name(k).starts_with("std::")
+                        && !NEVER_NUMBERS.contains(&self.library.type_name(k))
                 }
                 _ => false,
             }
@@ -350,7 +428,9 @@ impl Typer {
         let kind = match self.types.kind(arg.ty.id) {
             TyKind::Enum(owner) if self.is_scoped(owner) == Some(true) => "enum",
             TyKind::Functions(_) | TyKind::Delegate(_) => "enum",
-            TyKind::Class(Owner::Library(_), _) if self.is_of(arg.ty, "vec2") => "class",
+            TyKind::Class(Owner::Library(k), _) if matches!(self.library.type_name(k), "vec2" | "vec3" | "quat") => {
+                "class"
+            }
             _ => return false,
         };
         matches!(self.types.kind(param.id), TyKind::Number(_)) && self.library.is_strict(k, kind, first)

@@ -3,12 +3,16 @@ mod bases;
 mod body;
 mod call;
 mod cast;
+mod condition;
 mod constant;
 mod constness;
 mod convert;
 mod deduce;
+mod dotted;
+mod in_place;
 mod init;
 mod instance;
+mod interpret;
 mod lambda;
 mod library_call;
 mod literal;
@@ -16,16 +20,21 @@ mod member;
 mod name;
 mod operator;
 mod overload;
+mod required;
 mod resolve;
+mod static_name;
 mod subscript;
 mod unread;
 
 pub use bases::Relation;
-pub use init::DELETE_NOTHING;
+pub use call::DELETED_OVERLOAD;
+pub use init::{DELETED, DELETE_NOTHING, MAP_OF_POINTERS, NO_COPY};
+pub use interpret::Fault;
 pub use member::Member;
 pub use overload::{Call, Choice, Rank};
 
 use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
 
 use super::library::Library;
 use super::problem::{Problem, Report};
@@ -35,7 +44,7 @@ use super::render;
 use super::syntax::{CastKind, ExprId, ExprKind};
 use super::types::{ArgsId, Binding, Candidate, Overloads, QTy, SignatureId, TyKind, Types};
 use super::words::{Op, Symbol};
-use crate::base::{HashMap, HashSet};
+use crate::base::{HashMap, HashSet, SpanIndex};
 
 pub enum Answer<T> {
     Yes(T),
@@ -185,6 +194,7 @@ pub struct Typer {
     pub bodies: HashMap<DeclId, QTy>,
     typeless: HashMap<DeclId, (Several, QTy)>,
     unseen: HashSet<DeclId>,
+    unread_indexes: HashMap<ExprId, (Problem, [Value; 2])>,
     loop_parts: HashSet<DeclId>,
     candidate_sets: KnownSets,
     function_sets: KnownSets,
@@ -200,8 +210,24 @@ pub struct Typer {
     called_by_main: OnceCell<HashSet<Symbol>>,
     pub(super) named_outside: OnceCell<HashSet<Symbol>>,
     pub(super) sorted_exprs: OnceCell<Vec<ExprId>>,
+    pub(super) constant_places: OnceCell<SpanIndex>,
+    pub(super) loop_ranges: OnceCell<HashMap<DeclId, ExprId>>,
+    /// The scopes of the classes with a field whose elements a method above it cannot hand on.
+    pub(super) early_classes: Option<Rc<HashSet<ScopeId>>>,
+    method_names: OnceCell<HashSet<Symbol>>,
     pub(super) decls_by_name: OnceCell<HashMap<Symbol, Vec<DeclId>>>,
     pub(super) run_time_constants: HashMap<DeclId, bool>,
+    computing: u32,
+    interpreted: u32,
+    asked: u32,
+    condition_steps: u32,
+    pub(super) unsatisfied: Option<QTy>,
+    has_constraints: OnceCell<bool>,
+    /// The name of a template parameter pack and how many arguments it takes.
+    pack: Option<(Symbol, u32)>,
+    /// What the pack stands for in one step of `(Number<T> && ...)`.
+    pack_type: Option<QTy>,
+    pub(super) asserts: OnceCell<Rc<HashMap<ScopeId, Vec<ExprId>>>>,
     values: Vec<Option<Value>>,
     declared: Vec<Known<QTy>>,
     signatures: Vec<Known<SignatureId>>,
@@ -215,8 +241,21 @@ impl Typer {
             called_by_main: OnceCell::new(),
             named_outside: OnceCell::new(),
             sorted_exprs: OnceCell::new(),
+            constant_places: OnceCell::new(),
+            loop_ranges: OnceCell::new(),
+            early_classes: None,
+            method_names: OnceCell::new(),
             decls_by_name: OnceCell::new(),
             run_time_constants: HashMap::default(),
+            computing: 0,
+            interpreted: 0,
+            asked: 0,
+            condition_steps: 0,
+            unsatisfied: None,
+            has_constraints: OnceCell::new(),
+            pack: None,
+            pack_type: None,
+            asserts: OnceCell::new(),
             values: vec![None; program.exprs.len()],
             declared: vec![Known::Not; program.decls.len()],
             signatures: vec![Known::Not; program.decls.len()],
@@ -230,6 +269,7 @@ impl Typer {
             bodies: HashMap::default(),
             typeless: HashMap::default(),
             unseen: HashSet::default(),
+            unread_indexes: HashMap::default(),
             loop_parts: HashSet::default(),
             candidate_sets: KnownSets::default(),
             function_sets: KnownSets::default(),
@@ -291,6 +331,7 @@ impl Typer {
             if self.program.path(path).len() > 1);
         let count = self.reports.len();
         let object = self.value(base, Use { library_argument: outermost, ..Use::default() });
+        self.refuse_index(base);
         let new = self.reports.split_off(count);
         let is_list = matches!(self.program.expr_kind(base), ExprKind::Binary { op: Op::Comma, .. });
         let names = |report: &Report| is_list || !is_qualified && render::rule_of(&report.problem) == "undeclared";
@@ -304,6 +345,7 @@ impl Typer {
         let count = self.reports.len();
         for arg in self.program.list::<ExprId>(args).collect::<Vec<_>>() {
             self.value(arg, Use::default());
+            self.refuse_index(arg);
         }
         self.reports.truncate(count);
     }
@@ -366,10 +408,11 @@ impl Typer {
             let scope = self.program.scope_of(decl.scope);
             let class = scope.owner.filter(|_| scope.kind == ScopeKind::Class);
             let method = !matches!(decl.kind, DeclKind::Constructor | DeclKind::Lambda) && class.is_some();
+            let first = class.map_or(0, |class| self.program.decl(class).templates.len());
             list.push(Candidate {
                 on_object: method && !decl.flags.has(Flags::STATIC) && !decl.flags.has(Flags::FRIEND),
                 explicit: decl.flags.has(Flags::EXPLICIT),
-                first: class.map_or(0, |class| self.program.decl(class).templates.len() as u16),
+                first: first as u16,
                 templates: decl.templates.len() as u16,
                 signature: self.types.substitute_signature(signature, args),
                 decl: Some(id),
@@ -411,7 +454,8 @@ impl Typer {
     pub fn report(&mut self, at: u32, problem: Problem, operands: &[Value]) -> bool {
         let loud = !quirks::silent(self, &problem, operands);
         if loud {
-            self.reports.push(Report { at, live: self.context.live, problem });
+            let in_instance = self.context.live == Live::Always && self.context.arguments.is_some();
+            self.reports.push(Report { at, live: self.context.live, in_instance, problem });
         }
         loud
     }

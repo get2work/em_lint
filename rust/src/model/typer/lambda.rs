@@ -26,6 +26,7 @@ impl Typer {
                     self.drop_private_reads(count, &[value], false);
                 } else {
                     self.refuse_arms(value);
+                    self.refuse_index(value);
                 }
             }
         }

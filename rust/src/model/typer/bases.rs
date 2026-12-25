@@ -60,6 +60,8 @@ pub struct Members {
     far_operators: HashMap<Symbol, Rc<[DeclId]>>,
     pub(super) functions: HashMap<(TyId, Symbol), QTy>,
     pub(super) texts: HashMap<DeclId, Rc<ClassText>>,
+    pub(super) properties: Option<HashSet<Symbol>>,
+    pub(super) unmade: HashMap<TyId, bool>,
 }
 
 impl Typer {
@@ -74,7 +76,15 @@ impl Typer {
             TyKind::Class(Owner::Library(k), _) => {
                 let name = self.library.type_name(k);
                 let derives = name.ends_with("error") || name.contains("exception") || name.starts_with("std::bad_");
-                (self.library.is_complete(LibraryName::Type(k)) && !derives).then(|| Rc::from([]))
+                let derives = derives || self.library.is_exception(k);
+                if name == "std::enable_shared_from_this" {
+                    Some(Rc::from([]))
+                } else if derives {
+                    let of = |base: u16| (self.types.class(Owner::Library(base), &[]).plain(), Access::Public, false);
+                    self.library.bases(k).map(|bases| bases.into_iter().map(of).collect())
+                } else {
+                    self.library.is_complete(LibraryName::Type(k)).then(|| Rc::from([]))
+                }
             }
             _ => None,
         };

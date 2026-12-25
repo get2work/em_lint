@@ -1529,7 +1529,9 @@ m	stop_possible	+			bool	c
 m	stop_requested	+			bool	c
 m	swap	?		std::stop_source&	void	
 C	std::stop_token	+		
-m	operator=	?		const std::stop_token&	std::stop_token&	
+m	<constructor>	+			void	
+m	<constructor>	+		int64*	void	
+m	operator=	+		const std::stop_token&	std::stop_token&	
 m	operator==	?		const std::stop_token&	bool	c
 m	stop_possible	+			bool	c
 m	stop_requested	+			bool	c
@@ -4451,6 +4453,8 @@ S	get_window_class	enum
 S	sign	enum
 S	register_routine	class
 S	sleep_ms	class
+S	is_leap	class
+S	mouse_move	class
 S	is_foreground_window	class
 S	unregister_routine	class
 S	get_window_size	class
@@ -4495,7 +4499,6 @@ S	hour12	class
 S	int_to_str	enum
 S	is_finite	enum
 S	is_inf	enum
-S	is_leap	class
 S	is_nan	enum
 S	is_pow2	enum
 S	is_window_active	class
@@ -4524,40 +4527,40 @@ S	usleep	class
 S	win_key_down	class
 S	win_key_up	class
 K	atomic_int64	call convert index	-:1 r+:i
-K	button_t	call convert index	-:1 ==:s r+:i
-K	checkbox_t	call convert index	
+K	button_t	call convert index	-:1 ==:s r+:i any
+K	checkbox_t	call convert index	any
 K	color	call convert index	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:s <:t ==:e ==:i ==:k ==:t r+:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:n ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:n r==:t ~:1 !=:f !=:n !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p <=:t ==:z >:e >:f >:k >:n >:p >:t >=:e >=:f >=:k >=:n >=:p >=:t r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
-K	colorpicker_t	call convert index	
-K	cpu_t	call convert index	
-K	dropdown_t	call convert index	
-K	file_picker_t	call convert index	
-K	frame_t	call convert index	
-K	http_response_t	call convert index	-:1 r+:i
-K	inline_button_t	call convert index	
-K	inline_text_input_t	call convert index	
+K	colorpicker_t	call convert index	any
+K	cpu_t	call convert index	any
+K	dropdown_t	call convert index	any
+K	file_picker_t	call convert index	any
+K	frame_t	call convert index	any
+K	http_response_t	call convert index	-:1 r+:i any
+K	inline_button_t	call convert index	any
+K	inline_text_input_t	call convert index	any
 K	json_value	call convert	!=:e !=:i !=:k !=:s !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:s <:t ==:e ==:i ==:k ==:s ==:t r+:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:n ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:n r==:t ~:1 !=:f !=:n !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p <=:t ==:z >:e >:f >:k >:n >:p >:t >=:e >=:f >=:k >=:n >=:p >=:t r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
-K	key_state_t	call convert index	
-K	keybind_t	call convert index	
-K	label_t	call convert index	-:1 r+:i
-K	layer_t	call convert index	
-K	list_t	call convert index	
+K	key_state_t	call convert index	any
+K	keybind_t	call convert index	any
+K	label_t	call convert index	-:1 r+:i any
+K	layer_t	call convert index	any
+K	list_t	call convert index	any
 K	mat4	call convert index	!=:k !=:t *:k *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t %:t &:t *:1 *=:i *=:k *=:n ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:n +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
-K	menu_t	call convert index	
-K	module_info_t	call convert index	
-K	multi_dropdown_t	call convert index	
-K	multi_options_t	call convert index	
-K	options_t	call convert index	
-K	proc_t	call convert index	-:1 r+:i
+K	menu_t	call convert index	any
+K	module_info_t	call convert index	any
+K	multi_dropdown_t	call convert index	any
+K	multi_options_t	call convert index	any
+K	options_t	call convert index	any
+K	proc_t	call convert index	-:1 r+:i any
 K	progress_bar_t	call convert index	
 K	quat	call convert index	!=:k !=:t *:k *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t %:t &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:n +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
-K	range_slider_t	call convert index	
+K	range_slider_t	call convert index	any
 K	regex		(:n
 K	sidebar_section_t	call convert index	
-K	slider_icon_t	call convert index	
-K	slider_t	call convert index	
-K	sound_inst_t	call convert index	
-K	sound_t	call convert index	
-K	spinner_t	call convert index	
+K	slider_icon_t	call convert index	any
+K	slider_t	call convert index	any
+K	sound_inst_t	call convert index	any
+K	sound_t	call convert index	any
+K	spinner_t	call convert index	any
 K	std::any		(:e (:ii
 K	std::array	call convert	-:1 r+:i (:t (:ii !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1
 K	std::deque	call convert	-:1 <:s ==:s r+:i !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1
@@ -4567,7 +4570,7 @@ K	std::error_condition		(:ii
 K	std::exception	convert	
 K	std::list	call convert index	-:1 <:s ==:s r+:i !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1
 K	std::list_iterator	index	!:1 !=:i !=:t *:i *:s *:t +:i +:s +:t +=:i -:1 -:i -:s -:t -=:i <:i <:s <:t ==:i ==:t -:std::deque_iterator -:std::map_iterator -:std::set_iterator -:std::vector_iterator ==:std::deque_iterator ==:std::map_iterator ==:std::set_iterator ==:std::vector_iterator ==:h -:h r==:h r-:h
-K	std::map	call convert	-:1 <:s ==:s r+:i !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1 r+:t
+K	std::map	call convert	-:1 <:s ==:s r+:i !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1 r+:t !=:s >:s
 K	std::map_const_iterator	convert	==:i !=:i ==:z !=:n ==:n
 K	std::map_iterator	index	!:1 !=:i !=:t *:i *:s *:t +:i +:s +:t +=:i -:1 -:i -:s -:t -=:i <:i <:s <:t ==:i ==:t -:std::deque_iterator -:std::list_iterator -:std::set_iterator -:std::vector_iterator ==:std::deque_iterator ==:std::list_iterator ==:std::set_iterator ==:std::vector_iterator ==:h -:h r==:h r-:h ==:n !=:n ==:z >=:z
 K	std::optional	call convert index	!=:k *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:k <=>:i <=>:s <=>:t ==:k r+:i %:i %:s %:t &:i &:s &:t *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:n <:u <<:i <<:s <<:t ==:n ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:k r<:n r==:k r==:n ~:1 !=:n &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <<:z <=:k <=:n >:k >:n >=:k >=:n r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t /:z %:z
@@ -4586,21 +4589,21 @@ K	std::unordered_map_iterator	index	!:1 !=:i !=:t *:i *:s *:t +:i +:s +:t +=:i -
 K	std::unordered_set	call convert index	-:1 r+:i
 K	std::vector	call convert	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:t <=:i <=:t <=>:i <=>:t ==:e ==:i ==:k ==:t >:i >:t >=:i >=:t r+:i r==:i r>=:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:n ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:k r==:n r==:t ~:1 !=:f !=:n !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p ==:z >:e >:f >:k >:n >:p >=:e >=:f >=:k >=:n >=:p r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
 K	std::vector_iterator	call convert	!:1 !=:i !=:t *:i *:s *:t +:s +:t -:1 -:t <:i <:t ==:i ==:t ==:std::set_iterator -:std::deque_iterator -:std::list_iterator -:std::map_iterator -:std::set_iterator ==:std::deque_iterator ==:std::list_iterator ==:std::map_iterator ==:h -:h r==:h r-:h ==:std::vector_iterator -:std::vector_iterator ==:n !=:n r+:t
-K	std::weak_ptr	call convert index	-:1 r+:i
+K	std::weak_ptr	call convert index	-:1 r+:i !:1 *:1 ==:n !=:n ==:std::shared_ptr r==:n
 K	std::wstring	call convert	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:k +:t +=:k +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:t <=:i <=:t <=>:i <=>:t ==:e ==:i ==:k ==:t >:i >:t >=:i >=:t r+:t !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:p /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:p ==:u r+:k r<:b r<:c r<:e r<:f r<:i r<:k r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:t ~:1 (:ti (:ki !=:f !=:p &:z *:b *:f *:n *:z +:z +=:p +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <<:z <=:e <=:f <=:k <=:p >:e >:f >:k >:p >=:e >=:f >=:k >=:p r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t /:z %:z
-K	table_t	call convert index	
-K	tabs_t	call convert index	
-K	text_editor_t	call convert index	
-K	text_input_t	call convert index	
+K	table_t	call convert index	any
+K	tabs_t	call convert index	any
+K	text_editor_t	call convert index	any
+K	text_input_t	call convert index	any
 K	udp_t	call convert index	
-K	vad_region_t	call convert index	
-K	value_input_t	call convert index	
+K	vad_region_t	call convert index	any
+K	value_input_t	call convert index	any
 K	vec2	call convert index	!=:k !=:t *:e *:i *:k *:s *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:proc_t ==:t %:t &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:b *:n *:z +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
 K	vec3	call convert index	!=:k !=:t *:e *:i *:k *:s *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t %:t &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:b *:n *:z +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
 K	vec4	call convert index	!=:k !=:t *:e *:i *:k *:s *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t *:1 *:n *:z ++:1 +:n +=:e +=:f +=:n +=:z <:n ==:n
-K	widget_t	call convert index	
-K	window_info_t	call convert index	
-K	ws_message_t	call convert index	
+K	widget_t	call convert index	any
+K	window_info_t	call convert index	any
+K	ws_message_t	call convert index	any
 K	ws_t	call convert index	
-K	zydis_builder_t	call convert index	
-K	zydis_req_t	call convert index	
+K	zydis_builder_t	call convert index	any
+K	zydis_req_t	call convert index	any

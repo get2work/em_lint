@@ -7,6 +7,7 @@ pub mod quirks;
 pub mod render;
 pub mod rules;
 pub mod syntax;
+pub mod syntax_errors;
 #[cfg(test)]
 pub mod testing;
 pub mod tokens;
@@ -56,6 +57,7 @@ const ONLY_IN_RENDER: &[&str] =
 struct Mistake {
     at: usize,
     certain: bool,
+    in_instance: bool,
     rule: &'static str,
     message: String,
     unknown: Option<String>,
@@ -75,6 +77,7 @@ impl Mistake {
         Mistake {
             at: report.at as usize,
             certain: !matches!(report.problem, Problem::Other { kind, .. } if kind == &typer::DELETE_NOTHING),
+            in_instance: report.in_instance,
             rule,
             message: render::message(typer, &report.problem),
             unknown,
@@ -85,7 +88,16 @@ impl Mistake {
 
 fn mistakes(tokens: Tokens, extent: Extent) -> (Vec<Mistake>, Typer) {
     let typer = analyze_tokens(tokens, extent);
-    let mistakes = typer.reports.iter().map(|report| Mistake::new(&typer, report)).collect();
+    let mut mistakes: Vec<Mistake> = typer.reports.iter().map(|report| Mistake::new(&typer, report)).collect();
+    mistakes.extend(syntax_errors::first(&typer.program).map(|(at, message)| Mistake {
+        at,
+        certain: true,
+        rule: "stmt",
+        message,
+        unknown: None,
+        in_instance: false,
+        allowable: Vec::new(),
+    }));
     (mistakes, typer)
 }
 
@@ -222,8 +234,13 @@ impl TypeCheck {
             .map(|one| {
                 let (file, line) = unit.at(unit.line_of(one.at));
                 let (unknown_value, advisory) = (one.unknown.clone(), !one.certain);
-                Finding { unknown_value, advisory, ..Finding::new(one.rule, &**file, line, one.message.clone()) }
-                    .with_offsets(vec![one.at])
+                Finding {
+                    unknown_value,
+                    advisory,
+                    in_instance: one.in_instance,
+                    ..Finding::new(one.rule, &**file, line, one.message.clone())
+                }
+                .with_offsets(vec![one.at])
             })
             .collect();
         findings.sort_by(|a, b| (&a.file, a.line, a.rule, &a.message).cmp(&(&b.file, b.line, b.rule, &b.message)));

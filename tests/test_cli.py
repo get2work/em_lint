@@ -1112,8 +1112,9 @@ void f(){
         self.undeclared(p + 'template<typename T>\nvoid f(T t){\n    if constexpr (sizeof(T) == 4) {\n        ticks();\n'
                         '    }\n}\nvoid g(){ f(1); }\n', [(6, never)])
         f = 'int32 f(int32 a) {\n    return a;\n}\n\n'
-        self.known_miss(f + 'void a(){\n    constexpr bool K = false;\n}\ntemplate<bool K>\nvoid g(){\n'
-                        '    if constexpr (K) {\n        f(1, 2);\n    }\n}\nvoid h(){\n    g<true>();\n}\n')
+        self.rejected('arity', (entry(f + 'void a(){\n    constexpr bool K = false;\n}\ntemplate<bool K>\nvoid g(){\n'
+                                      '    if constexpr (K) {\n        f(1, 2);\n    }\n}\nvoid h(){\n    g<true>();\n}\n'),
+                                11, 'call to `f` passes 2 argument(s), but it takes 1'))
         self.accepted(f + 'constexpr bool K = false;\nvoid g(){\n    if constexpr (K) {\n        f(1, 2);\n    }\n}\n')
         x = 'extern uint32 ticks();\n\n'
         for source in (x + 'void f(){\n    if constexpr (false) {\n        ticks();\n    }\n}\n',

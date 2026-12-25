@@ -1,10 +1,48 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use super::{Answer, Place, Typer, Value};
+use super::{Answer, Place, Shape, Typer, Value};
 use crate::model::program::{DeclId, Flags, Init};
 use crate::model::syntax::{ExprId, ExprKind, TypeNode, TypeNodeId};
-use crate::model::types::{Binding, Candidate, QTy, SignatureId, TyKind};
+use crate::model::types::{Binding, Candidate, Number, QTy, SignatureId, TyKind};
+
+/// Own functions of these names count as `int64` while a template parameter is deduced.
+const COUNTED: [&str; 3] = ["hour", "second", "sum"];
+/// Own functions of these names count with their own result.
+const OWN_RESULT: [&str; 32] = [
+    "abs",
+    "accumulate",
+    "advance",
+    "any_of",
+    "bit_cast",
+    "clamp",
+    "distance",
+    "draw_line",
+    "exchange",
+    "find",
+    "floor",
+    "get",
+    "hash",
+    "key_down",
+    "lerp",
+    "malloc",
+    "max",
+    "min",
+    "move",
+    "pow",
+    "print",
+    "reverse",
+    "sin",
+    "size",
+    "sleep",
+    "sqrt",
+    "stoi",
+    "strlen",
+    "swap",
+    "to_lower",
+    "today",
+    "length",
+];
 
 struct Bound {
     first: u16,
@@ -64,7 +102,15 @@ impl Typer {
             match self.deduce_from(param, arg, &mut bound) {
                 Answer::Yes(()) => {}
                 Answer::No if args.iter().any(|arg| arg.expr.is_some_and(|expr| self.calls_a_namesake(expr))) => {
-                    return Answer::Unknown;
+                    let open = |arg: &Value| arg.expr.is_some_and(|expr| self.calls_a_namesake(expr));
+                    if args.iter().any(|arg| open(arg) && !self.is_counted(arg)) {
+                        return Answer::Unknown;
+                    }
+                    let counted: Vec<Value> = args.iter().map(|arg| self.counted(arg)).collect();
+                    return match self.deduced_arguments(candidate, explicit, &counted) {
+                        Answer::No => Answer::No,
+                        _ => Answer::Unknown,
+                    };
                 }
                 Answer::No => return Answer::No,
                 Answer::Unknown if candidate.decl.is_none() && self.is_free_of(signature.result, param, &bound) => {}
@@ -86,16 +132,33 @@ impl Typer {
         Answer::Yes(self.arguments_of(&bound))
     }
 
+    fn called_name(&self, expr: ExprId) -> Option<&str> {
+        let ExprKind::Call { callee, .. } = self.program.expr_kind(expr) else { return None };
+        let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
+        match self.program.path(path) {
+            [name] => Some(self.program.tokens.names.text(name.name)),
+            _ => None,
+        }
+    }
+
+    fn is_counted(&self, arg: &Value) -> bool {
+        arg.expr.and_then(|expr| self.called_name(expr)).is_some_and(|name| COUNTED.contains(&name))
+    }
+
+    fn counted(&self, arg: &Value) -> Value {
+        if self.is_counted(arg) {
+            Value { expr: None, ..Value::temporary(QTy::number(Number::Int64), Shape::Call) }
+        } else {
+            *arg
+        }
+    }
+
     /// The compiler takes an own `sum(v)` for `int64` here, because `std::sum` returns that.
     fn calls_a_namesake(&self, expr: ExprId) -> bool {
         match self.program.expr_kind(expr) {
-            ExprKind::Call { callee, .. } => match self.program.expr_kind(callee) {
-                ExprKind::Name { path, .. } => match self.program.path(path) {
-                    [name] => self.library.has_function_somewhere(self.program.tokens.names.text(name.name)),
-                    _ => false,
-                },
-                _ => false,
-            },
+            ExprKind::Call { .. } => self
+                .called_name(expr)
+                .is_some_and(|name| !OWN_RESULT.contains(&name) && self.library.has_function_somewhere(name)),
             ExprKind::Unary { value, .. } => self.calls_a_namesake(value),
             ExprKind::Binary { left, right, .. } => self.calls_a_namesake(left) || self.calls_a_namesake(right),
             ExprKind::Conditional { yes, no, .. } => self.calls_a_namesake(yes) || self.calls_a_namesake(no),

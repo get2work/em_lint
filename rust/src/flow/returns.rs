@@ -213,7 +213,7 @@ pub fn rule_return(unit: &Unit, state: &State) -> Vec<Finding> {
                     "void" => format!("void function `{name}` must not return a value"),
                     _ => format!("non-void function `{name}` must return a value"),
                 };
-                out.push(Finding::new("return", file, line, message));
+                out.push(Finding::new("return", file, line, message).with_offsets(vec![at]));
             }
         }
         if ret == "void" || entry_point(text, body.head, body.start) || !dead.checks_types(body.start) {
@@ -227,7 +227,8 @@ pub fn rule_return(unit: &Unit, state: &State) -> Vec<Finding> {
             let message = format!("control reaches the end of `{name}` without a `return`, and it returns a value");
             let hint = format!("add a `return` with a value before the closing `}}` of `{name}`");
             let advisory = may_stop_elsewhere(unit, body.start, body.end);
-            out.push(Finding::new("return", file, line, message).with_hint(Some(hint)).with_advisory(advisory));
+            let finding = Finding::new("return", file, line, message).with_offsets(vec![body.start + 1]);
+            out.push(finding.with_hint(Some(hint)).with_advisory(advisory));
         }
     }
     for lambda in lambda_definitions(&unit.text, 0, text.len()) {
@@ -242,7 +243,8 @@ pub fn rule_return(unit: &Unit, state: &State) -> Vec<Finding> {
             let message = "control reaches the end of this lambda without a `return`, and it returns a value";
             let hint = "return a value on every path".to_string();
             let advisory = may_stop_elsewhere(unit, lambda.body, lambda.stop);
-            out.push(Finding::new("return", file, line, message).with_hint(Some(hint)).with_advisory(advisory));
+            let finding = Finding::new("return", file, line, message).with_offsets(vec![lambda.start]);
+            out.push(finding.with_hint(Some(hint)).with_advisory(advisory));
         }
     }
     out

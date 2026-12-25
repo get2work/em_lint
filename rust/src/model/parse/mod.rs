@@ -6,12 +6,13 @@ mod stmt;
 mod tests;
 mod ty;
 
+pub use skim::CONCEPTS;
 pub use ty::{Declarator, Tail};
 
 use std::cell::RefCell;
 
 use super::library::Library;
-use super::program::{Flags, Live, Program, ScopeId, ScopeKind};
+use super::program::{Flags, Live, Program, ScopeId, ScopeKind, Stuck};
 use super::syntax::List;
 use super::tokens::{Token, TokenKind};
 use super::words::{Op, Symbol};
@@ -176,6 +177,7 @@ impl<'p> Parser<'p> {
         let complete = self.at == close;
         if !complete {
             self.program.unread.push((self.at, close));
+            self.program.stuck.push((self.at, Stuck::Inside));
         }
         (self.at, self.end) = (close + 1, end);
         (result, complete)

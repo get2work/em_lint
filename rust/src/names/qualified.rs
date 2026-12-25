@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 
 use super::absent::ABSENT;
+use super::heads::{is_in_typedef, is_looked_up};
 use super::listed::{listed, TAKEN};
 use super::roles::declares;
 use super::text::last_word;
@@ -19,7 +20,9 @@ const CASTS: [Symbol; 4] = [Symbol::STATIC_CAST, Symbol::REINTERPRET_CAST, Symbo
 static UNLISTED: Words = Words::new("make_format_args terminate_handler");
 /// Accepted behind `using X =` and `new` only.
 static HIDDEN: Words = Words::new("mutex regex lock_guard less greater");
-/// Names behind `std::` that the compiler refuses; the list of its real names has gaps.
+/// Never asked, because the compiler may not survive them; every other name of the C++ library was.
+static UNASKED: Words = Words::new("index_sequence_for make_index_sequence make_integer_sequence");
+/// Real names of C++ and frequent inventions, for which no similar name is suggested.
 static REFUSED: Words = Words::new(include_str!("refused.txt"));
 
 pub(super) fn is_std_name(name: &str) -> bool {
@@ -145,6 +148,22 @@ impl Names<'_> {
             && !self.is_word(tokens.head(i), Symbol::TEMPLATE)
     }
 
+    fn is_global_std(&self, i: usize) -> bool {
+        let (tokens, before) = (self.unknown.tokens, i.wrapping_sub(2));
+        self.is_word(i, Symbol::STD)
+            && tokens.is(i.wrapping_sub(1), Op::Scope)
+            && !tokens.is_name(before)
+            && !tokens.is(before, Op::Greater)
+    }
+
+    /// A function takes `using namespace std::x;` with an unknown `x`.
+    fn is_directive_in_code(&self, i: usize) -> bool {
+        let tokens = self.unknown.tokens;
+        self.is_word(i.wrapping_sub(1), Symbol::NAMESPACE)
+            && self.is_word(i.wrapping_sub(2), Symbol::USING)
+            && !matches!(tokens.context(i), Block::File | Block::Namespace)
+    }
+
     fn is_word(&self, i: usize, word: Symbol) -> bool {
         self.unknown.tokens.is_word(i, word)
     }
@@ -159,16 +178,18 @@ impl Names<'_> {
         let (Some(root), Some(member), false) = (
             tokens.name(i).filter(|_| tokens.is(i + 1, Op::Scope)),
             tokens.word(i + 2),
-            matches!(before, Some(Op::Scope | Op::Dot | Op::Arrow)) && !self.is_result(i),
+            matches!(before, Some(Op::Scope | Op::Dot | Op::Arrow)) && !self.is_result(i) && !self.is_global_std(i),
         ) else {
             return;
         };
-        if self.is_unread(i) {
-            return;
-        }
         let (space, name) = (self.unknown.text(root), self.unknown.text(member));
         let is_space = self.own_spaces.contains(&root);
         let is_own = is_space || facts.is_type(root);
+        let is_std = space == "std" && !is_own;
+        let is_head = is_std && is_looked_up(tokens, i);
+        if !is_head && !(is_std && is_in_typedef(tokens, i)) && self.is_unread(i) || self.is_directive_in_code(i) {
+            return;
+        }
         if !is_own && !self.unknown.is_type(root) && !self.unknown.listed.has("", space) {
             self.read_unknown_root(i, space);
         } else if !is_own && is_host_function(space) && tokens.is(i + 3, Op::OpenParen) && self.is_live(i) {
@@ -176,7 +197,7 @@ impl Names<'_> {
                 self.unknown.tell(i, format!("undefined function `{space}::{name}`"), true, None);
             }
         } else if space == "std" && !is_own {
-            self.read_std(i, name);
+            self.read_std(i, name, is_head);
         } else if !is_own && self.unknown.listed.is_complete(space) {
             self.read_listed(i, space, i + 2);
         } else if let Some(names) = facts.enums.get(&root).filter(|_| !is_space) {
@@ -203,7 +224,9 @@ impl Names<'_> {
         let tokens = self.unknown.tokens;
         let head = tokens.head(i);
         let in_header = self.is_word(head, Symbol::TEMPLATE)
-            && !(tokens.is(i.wrapping_sub(1), Op::Assign) && self.is_word(i.wrapping_sub(3), Symbol::TYPENAME));
+            && !(matches!(tokens.context(i), Block::File | Block::Namespace)
+                && tokens.is(i.wrapping_sub(1), Op::Assign)
+                && self.is_word(i.wrapping_sub(3), Symbol::TYPENAME));
         let outer = tokens.parent(i).filter(|&up| tokens.is(up, Op::OpenParen));
         let is_word =
             |i: Option<usize>, words: &[Symbol]| i.is_some_and(|i| words.iter().any(|&word| self.is_word(i, word)));
@@ -536,7 +559,7 @@ impl Names<'_> {
         k > end + 1 && tokens.is(k, Op::Assign)
     }
 
-    fn read_std(&mut self, i: usize, name: &str) {
+    fn read_std(&mut self, i: usize, name: &str, is_head: bool) {
         let (tokens, listed) = (self.unknown.tokens, self.unknown.listed);
         let nested = format!("std::{name}");
         if listed.has("std", name) {
@@ -548,13 +571,22 @@ impl Names<'_> {
         if UNLISTED.contains(name)
             || self.unknown.is_added(name)
             || self.is_hidden_alias(i, name)
-            || !self.is_read(i, i + 2, false)
+            || self.is_constraint_of_auto(i)
+            || self.is_word(i.wrapping_sub(1), Symbol::USING) && !self.is_live(i) && tokens.parent(i).is_some()
+            || !is_head && !self.is_read(i, i + 2, false)
         {
             return;
         }
-        let refused = is_refused(&nested);
-        let near = listed.near("std", name).filter(|_| !refused);
-        self.tell(i, "std", i + 2, refused, near);
+        let near = listed.near("std", name).filter(|_| !is_refused(&nested));
+        let certain = !UNASKED.contains(name) && !name.starts_with('_');
+        self.tell(i, "std", i + 2, certain, near);
+    }
+
+    /// `void f(std::name auto a)` compiles with any name.
+    fn is_constraint_of_auto(&self, i: usize) -> bool {
+        let tokens = self.unknown.tokens;
+        let list = tokens.angle(i + 3).filter(|_| tokens.is(i + 3, Op::Less));
+        self.is_word(list.map_or(i + 3, |close| close + 1), Symbol::AUTO)
     }
 
     /// `using Q = std::color;` and `new std::mutex()` are accepted.
@@ -573,7 +605,7 @@ impl Names<'_> {
             && !self.is_hidden_alias(i, name)
             && self.is_read(i, member, is_enum)
         {
-            let certain = !space.starts_with("std::") || is_refused(&format!("{space}::{name}"));
+            let certain = !space.starts_with("std::") || !is_enum || is_refused(&format!("{space}::{name}"));
             self.tell(i, space, member, certain, None);
         }
     }

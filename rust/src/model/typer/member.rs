@@ -4,7 +4,7 @@ use crate::base::{HashMap, HashSet};
 use crate::model::problem::{AccessUse, Kind, Parts, Problem, Report};
 use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found as Meaning, Init, Live, ScopeKind};
 use crate::model::syntax::{ExprId, ExprKind, Part, Path, TypeNode};
-use crate::model::types::{Overloads, QTy, TyKind};
+use crate::model::types::{Overloads, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
 pub enum Member {
@@ -25,6 +25,12 @@ static NO_MEMBERS: Kind = Kind {
     rule: "member",
     text: "{type} has no members, so there is no `{name}`",
     live: &[Live::WhenInstantiated],
+    silent: None,
+};
+static TOO_EARLY: Kind = Kind {
+    rule: "order",
+    text: "`{name}` of {type} is used above the definition of the class; move the definition up",
+    live: &[Live::Always],
     silent: None,
 };
 static NO_THIS: Kind = Kind {
@@ -208,6 +214,20 @@ impl Typer {
         self.is_class(class) && self.field_behind(class, name).is_some_and(|ty| self.number_of(ty).is_some())
     }
 
+    pub(super) fn property_type(&mut self, expr: ExprId) -> Option<QTy> {
+        let ExprKind::Member { base, path, arrow } = self.program.expr_kind(expr) else { return None };
+        let name = self.program.path(path).last()?.name;
+        let object = self.value(base, Use::default());
+        let class = match self.types.kind(object.ty.id) {
+            TyKind::Pointer(to) if arrow => to,
+            _ if !arrow => object.ty,
+            _ => return None,
+        };
+        let Lookup::Found(found) = self.lookup(class, name) else { return None };
+        let (ty, decl) = self.field_of(&found)?;
+        (self.program.decl(decl?).kind == DeclKind::Property).then(|| self.types.referred(ty).0)
+    }
+
     fn field_of(&mut self, found: &Found) -> Option<(QTy, Option<DeclId>)> {
         match &found.origin {
             Origin::Field(ty) => Some((*ty, None)),
@@ -245,6 +265,7 @@ impl Typer {
             }
             TyKind::Pointer(to) if !arrow && self.is_class(to) => Target::WrongArrow,
             TyKind::Number(_) | TyKind::Enum(_) => Target::NoClass,
+            TyKind::Delegate(_) if !arrow && matches!(base.shape, Shape::Name | Shape::Field) => Target::NoClass,
             TyKind::Void if base.shape == Shape::Call => Target::NoClass,
             _ => Target::Unknown,
         }
@@ -289,8 +310,14 @@ impl Typer {
             self.report(self.start(base), Problem::Other { kind: &NO_CLASS, parts: Parts::default() }, &[]);
             return Value::UNKNOWN;
         }
+        if self.refuse_dot(base, path) {
+            return Value::UNKNOWN;
+        }
         let object = self.value(base, Use::default());
         if self.refuse_arms(base) || !arrow && self.refuse_unnamed_arms(base) {
+            return Value::UNKNOWN;
+        }
+        if arrow && matches!(self.types.kind(object.ty.id), TyKind::Pointer(_)) && self.refuse_index(base) {
             return Value::UNKNOWN;
         }
         let parts = self.program.path(path);
@@ -326,7 +353,9 @@ impl Typer {
                 };
                 match field {
                     None if arrow && !called && self.is_array_behind(behind, name) => return Value::UNKNOWN,
-                    _ if arrow && self.is_behind_class_arrow(whole) => return Value::UNKNOWN,
+                    _ if arrow && !self.is_of(object.ty, "std::weak_ptr") && self.is_behind_class_arrow(whole) => {
+                        return Value::UNKNOWN;
+                    }
                     Some(ty) if is_callable(self, ty) => (behind, Place::Object),
                     Some(ty) if arrow || !matches!(self.types.kind(ty.id), TyKind::Class(..)) => return Value::UNKNOWN,
                     _ if self.is_captured_by_reference(&object) => return Value::UNKNOWN,
@@ -351,6 +380,11 @@ impl Typer {
             }
             Target::Unknown => return Value::UNKNOWN,
         };
+        if !(arrow && self.is_class(object.ty)) && self.is_used_too_early(class, at) {
+            let parts = Parts { types: [Some(class.without_const()), None], names: [name; 2], ..Parts::default() };
+            self.report(at, Problem::Other { kind: &TOO_EARLY, parts }, &[]);
+            return Value::UNKNOWN;
+        }
         let searched = match qualifier {
             Some(qualifier) => match self.named_base(class, qualifier) {
                 Answer::Yes(base) => base,
@@ -405,6 +439,19 @@ impl Typer {
             }
         };
         Value::temporary(ty, Shape::Field)
+    }
+
+    /// `struct A; int64 f(A* a) { return a->n; } struct A { int64 n; };`: without the first line a function may use an
+    /// object that is declared below.
+    pub fn is_used_too_early(&self, class: QTy, at: u32) -> bool {
+        let TyKind::Class(Owner::Script(id), _) = self.types.kind(class.id) else { return false };
+        let decl = self.program.decl(id);
+        let nested = self.program.scope_of(decl.scope).kind == ScopeKind::Class;
+        decl.at < at
+            && !nested
+            && self.context.live == Live::Always
+            && self.context.arguments.is_none()
+            && self.is_defined_behind(class, at)
     }
 
     fn is_locked(&mut self, found: &Found, class: QTy, name: Symbol, usage: Use, at: u32) -> bool {

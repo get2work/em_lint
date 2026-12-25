@@ -27,6 +27,27 @@ static RETURN_COUNT: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
+/// Classes of the host with the type and the number of their fields
+const PLAIN_VALUES: [(&str, QTy, usize); 18] = [
+    ("vec2", QTy::number(Number::Float64), 2),
+    ("vec3", QTy::number(Number::Float64), 3),
+    ("vec4", QTy::number(Number::Float64), 4),
+    ("quat", QTy::number(Number::Float64), 4),
+    ("mat4", QTy::number(Number::Float64), 16),
+    ("color", QTy::number(Number::Uint8), 4),
+    ("http_response_t", QTy::UNKNOWN, 2),
+    ("json_value", QTy::UNKNOWN, 7),
+    ("key_state_t", QTy::UNKNOWN, 6),
+    ("window_info_t", QTy::UNKNOWN, 6),
+    ("frame_t", QTy::UNKNOWN, 1),
+    ("layer_t", QTy::UNKNOWN, 1),
+    ("colorpicker_t", QTy::UNKNOWN, 1),
+    ("dropdown_t", QTy::UNKNOWN, 1),
+    ("keybind_t", QTy::UNKNOWN, 1),
+    ("slider_t", QTy::UNKNOWN, 1),
+    ("text_input_t", QTy::UNKNOWN, 1),
+    ("proc_t", QTy::UNKNOWN, 1),
+];
 static HIDDEN_RESULTS: Kind = Kind {
     rule: "call-type",
     text:
@@ -445,6 +466,7 @@ impl Typer {
             StmtKind::Expr(expr) => {
                 self.value(expr, Use::default());
                 self.refuse_arms(expr);
+                self.refuse_index(expr);
             }
             StmtKind::Return(value) => self.returned_value(value, self.program.stmts[stmt.0 as usize].1.start),
             StmtKind::Block(list) => {
@@ -499,8 +521,7 @@ impl Typer {
                 self.value(value, Use::default());
                 let in_instance = self.context.live == Live::Always && self.context.arguments.is_some();
                 if in_instance && self.constant(value).is_some_and(|value| !is_true(value)) {
-                    let parts = Parts::default();
-                    self.report(self.start(value), Problem::Other { kind: &ASSERT_INSTANCE, parts }, &[]);
+                    self.refuse_assert(self.start(value));
                 }
             }
             StmtKind::Try { body, handlers } => {
@@ -511,6 +532,10 @@ impl Typer {
             StmtKind::Opaque => self.returned.push((0, Value::UNKNOWN)),
             StmtKind::Case(None) | StmtKind::Throw(None) | StmtKind::Quiet => {}
         }
+    }
+
+    pub(super) fn refuse_assert(&mut self, at: u32) {
+        self.report(at, Problem::Other { kind: &ASSERT_INSTANCE, parts: Parts::default() }, &[]);
     }
 
     fn each(&mut self, list: List, run: impl Fn(&mut Typer, u32)) {
@@ -585,6 +610,7 @@ impl Typer {
         if let Some(test) = test {
             let value = self.value(test, Use::default());
             self.refuse_arms(test);
+            self.refuse_index(test);
             return Some((value, self.start(test)));
         }
         let StmtKind::Local(locals) = self.program.stmt_kind(first?) else { return None };
@@ -763,6 +789,7 @@ impl Typer {
                     && written.is_none_or(|node| matches!(self.program.node(node), TypeNode::Auto))
                 {
                     self.refuse_arms(expr);
+                    self.refuse_index(expr);
                 }
             }
             Wanted::Known(_) | Wanted::Nothing => {
@@ -888,7 +915,7 @@ impl Typer {
                 other => matches!(other, TypeNode::Auto),
             };
             if let (true, Some((Value { expr: Some(expr), .. }, _))) = (is_auto, found) {
-                if self.refuse_arms(expr) {
+                if self.refuse_arms(expr) || self.refuse_index(expr) {
                     return;
                 }
             }
@@ -1441,7 +1468,9 @@ impl Typer {
     fn counts_fields(&self, ty: QTy) -> bool {
         match self.types.kind(ty.id) {
             TyKind::Class(Owner::Library(k), _) => {
-                matches!(self.library.type_name(k), "std::pair" | "std::tuple" | "std::array")
+                let name = self.library.type_name(k);
+                matches!(name, "std::pair" | "std::tuple" | "std::array")
+                    || PLAIN_VALUES.iter().any(|one| one.0 == name)
             }
             TyKind::Class(..) | TyKind::Array(..) => true,
             _ => false,
@@ -1468,7 +1497,10 @@ impl Typer {
                         }
                         _ => Answer::Unknown,
                     },
-                    _ => Answer::Unknown,
+                    name => match PLAIN_VALUES.iter().find(|one| one.0 == name) {
+                        Some(&(_, element, count)) => Answer::Yes(vec![element.with_const(ty.constant); count]),
+                        None => Answer::Unknown,
+                    },
                 }
             }
             TyKind::Class(Owner::Script(class), _) => {

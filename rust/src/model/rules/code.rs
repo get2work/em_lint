@@ -1,7 +1,7 @@
 use super::classes::Classes;
 use super::{
-    classes, constants, copies, format, forwarded, kinds, lambdas, lifetime, named, operators, storage, templates,
-    CLASS, DECLARATION,
+    ambiguous, classes, constants, copies, duplicated, format, forwarded, kinds, lambdas, lifetime, named, operators,
+    storage, templates, undecided, CLASS, DECLARATION,
 };
 use crate::model::library::LibraryName;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
@@ -93,6 +93,7 @@ impl Code<'_> {
         self.classes.variable(self.typer, id);
         constants::variable(self.typer, id);
         copies::variable(self.typer, id);
+        duplicated::variable(self.typer, id);
         let decl = *self.typer.program.decl(id);
         let local = self.typer.program.scope_of(decl.scope).kind == ScopeKind::Block;
         if let (true, Init::Value(value)) = (decl.scope == Program::FILE, decl.init) {
@@ -101,6 +102,7 @@ impl Code<'_> {
         if local {
             let ty = self.typer.declared(id);
             operators::initialized(self.typer, decl.init, ty);
+            ambiguous::initialized(self.typer, ty, decl.init);
             if let Init::Paren(args) = decl.init {
                 operators::locked(self.typer, ty, None, args);
             }
@@ -179,6 +181,7 @@ impl Code<'_> {
                     self.type_as_value(value);
                     if let Some(within) = self.within {
                         copies::returned(self.typer, within, value);
+                        duplicated::returned(self.typer, within, value);
                     }
                     self.expression(value);
                 }
@@ -232,6 +235,7 @@ impl Code<'_> {
                 if let Some(&first) = self.typer.program.lists.get(locals.start as usize).filter(|_| !bindings) {
                     copies::looped(self.typer, DeclId(first), range);
                 }
+                duplicated::looped(self.typer, locals, bindings, range);
                 self.expression(range);
                 self.statement(body);
             }
@@ -330,6 +334,7 @@ impl Code<'_> {
             ExprKind::Assign { op, target, value } => {
                 if op == Op::Assign {
                     copies::assigned(self.typer, target, value);
+                    duplicated::assigned(self.typer, target, value);
                     storage::assigned(self.typer, target, value);
                 }
                 operators::key_written(self.typer, target);
@@ -342,9 +347,13 @@ impl Code<'_> {
                 self.expression(no);
             }
             ExprKind::Call { callee, args } => {
-                self.called(callee, args);
+                self.called(expr, callee, args);
                 copies::appended(self.typer, callee, args);
+                duplicated::filled(self.typer, callee, args);
+                duplicated::handed(self.typer, callee, args);
                 forwarded::check(self.typer, callee, args);
+                ambiguous::call(self.typer, callee, args);
+                undecided::call(self.typer, callee, args);
                 if let ExprKind::Member { base, path, arrow: false } = self.typer.program.expr_kind(callee) {
                     let name = self.typer.program.path(path).last().map(|part| part.name);
                     if name.is_some_and(|name| self.typer.program.tokens.names.text(name) == "wait") {
@@ -366,19 +375,29 @@ impl Code<'_> {
             }
             ExprKind::Member { base, .. } => self.expression(base),
             ExprKind::Construct { ty, args, braces } => {
+                templates::made(self.typer, ty);
                 if args.is_empty() && !braces {
                     let made = self.typer.resolve(ty);
                     self.classes.created(self.typer, made, self.typer.start(expr));
                 }
+                let made = self.typer.resolve(ty);
+                ambiguous::constructed(self.typer, made, args);
                 self.expressions(args);
             }
             ExprKind::New { ty, args, size, braces } => {
+                templates::made(self.typer, ty);
                 if size.is_none() {
                     let (made, at) = (self.typer.resolve(ty), self.typer.start(expr));
                     self.classes.created(self.typer, made, at);
+                    if let (Some([value]), false) =
+                        (args.map(|args| self.typer.program.list(args).collect::<Vec<_>>()).as_deref(), braces)
+                    {
+                        self.typer.check_copy(*value, made);
+                    }
                     if args.is_some_and(|args| args.is_empty()) && !braces {
                         classes::lacks_value(self.typer, made, at);
                     }
+                    ambiguous::constructed(self.typer, made, args.unwrap_or_default());
                 }
                 self.expressions(args.unwrap_or_default());
                 self.optional(None, size);
@@ -391,9 +410,11 @@ impl Code<'_> {
                 self.expression(value);
             }
             ExprKind::Name { path, scope } => self.name(expr, path, scope),
-            ExprKind::Cast { value, .. } | ExprKind::Designated { value, .. } | ExprKind::Expand(value) => {
-                self.expression(value)
+            ExprKind::Cast { ty, value, .. } => {
+                templates::made(self.typer, ty);
+                self.expression(value);
             }
+            ExprKind::Designated { value, .. } | ExprKind::Expand(value) => self.expression(value),
             ExprKind::Braces { items, .. } => self.expressions(items),
             ExprKind::Lambda(id) => {
                 let decl = *self.typer.program.decl(id);
@@ -470,12 +491,12 @@ impl Code<'_> {
         false
     }
 
-    fn called(&mut self, callee: ExprId, args: List) {
+    fn called(&mut self, call: ExprId, callee: ExprId, args: List) {
         if let Some(method) = self.only_method(callee) {
             self.type_arguments(args);
             self.deleted(method, callee);
             copies::method_arguments(self.typer, method, args);
-            constants::consteval(self.typer, method, callee, args, self.within);
+            constants::consteval(self.typer, method, (call, callee, args), self.within);
             return;
         }
         if let Some(method) = self.pointed_method(callee) {
@@ -496,14 +517,16 @@ impl Code<'_> {
                 if let [only] = list[..] {
                     self.deleted(only, callee);
                     copies::arguments(self.typer, only, args);
-                    constants::consteval(self.typer, only, callee, args, self.within);
+                    constants::consteval(self.typer, only, (call, callee, args), self.within);
                     templates::called(self.typer, only, callee);
                 }
             }
             Found::Library(name) => {
                 self.type_arguments(args);
                 self.owned(callee, name);
+                templates::given(self.typer, callee);
                 copies::library_arguments(self.typer, name, args);
+                duplicated::made(self.typer, name, callee, args);
                 format::call(self.typer, name, args);
             }
             Found::Decl(id)

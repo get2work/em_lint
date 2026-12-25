@@ -1,10 +1,11 @@
 use super::call::UNKNOWN_FUNCTION;
 use super::convert::common_number;
+use super::init::FUNCTION_TARGET;
 use super::{Answer, Call, Choice, Init, Place, Shape, Typer, Use, Value};
 use crate::model::library::Chosen;
-use crate::model::problem::{Kind, Parts, Problem};
+use crate::model::problem::{Kind, Parts, Problem, Report};
 use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found, Init as Written, Live};
-use crate::model::syntax::{Arm, Constant, ExprId, ExprKind, Literal, TypeNode, TypeNodeId};
+use crate::model::syntax::{Arm, Constant, ExprId, ExprKind, Literal, StmtId, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, Number, Overloads, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -275,7 +276,19 @@ impl Typer {
         }
     }
 
+    /// `frame_t`, `key_state_t` and the like have no operators at all.
+    fn has_no_operators(&self, op: Op, left: &Value, right: Option<&Value>) -> bool {
+        let is_opaque = |value: &Value| self.library_class(value).is_some_and(|k| self.library.refuses(k, "any"));
+        !matches!(op, Op::Comma | Op::And | Op::Or | Op::Assign)
+            && !self.is_open(left.ty)
+            && !right.is_some_and(|right| self.is_open(right.ty))
+            && (is_opaque(left) || right.is_some_and(is_opaque))
+    }
+
     fn is_refused_form(&self, op: Op, left: &Value, right: Option<&Value>) -> bool {
+        if self.has_no_operators(op, left, right) {
+            return true;
+        }
         let Some((k, form)) = self.operator_form(op, left, right) else { return false };
         // Asked with an enum of the script only, `code != std::errc::invalid_argument` compiles.
         let is_library_enum = |value: &Value| matches!(self.types.kind(value.ty.id), TyKind::Enum(Owner::Library(_)));
@@ -293,21 +306,32 @@ impl Typer {
             return None;
         }
         let used = match (self.library.type_name(k), op) {
-            ("std::vector", Op::NotEqual) => Op::Equal,
-            ("std::vector" | "std::pair" | "std::optional" | "std::array", Op::Equal) => Op::Equal,
-            ("std::vector" | "std::pair" | "std::optional", Op::Less) => Op::Less,
+            ("std::vector" | "std::pair" | "std::tuple" | "std::optional" | "std::array", Op::Equal | Op::NotEqual) => {
+                Op::Equal
+            }
+            ("std::vector" | "std::pair" | "std::tuple" | "std::optional" | "std::array", Op::Less) => Op::Less,
+            ("std::vector" | "std::pair" | "std::tuple" | "std::array", Op::Greater) => Op::Less,
+            ("std::vector" | "std::pair" | "std::tuple", Op::LessEqual | Op::GreaterEqual) => Op::Less,
+            ("std::optional", Op::Greater) => Op::Greater,
             _ => return None,
         };
-        let element = self.types.args(args).first().copied()?.without_const();
-        if !self.is_script_class(element) || self.is_open(element) {
+        let is_group = self.is_of(left.ty, "std::pair") || self.is_of(left.ty, "std::tuple");
+        let mut elements = self.types.args(args).to_vec();
+        elements.truncate(if is_group { elements.len() } else { 1 });
+        if elements.iter().any(|&element| self.is_open(element)) {
             return None;
         }
         let by_script = [op, Op::Equal, Op::Spaceship]
             .iter()
             .any(|&op| self.operators(op, left.ty, Some(right.ty)).list.iter().any(|one| one.decl.is_some()));
         let by_script = by_script || self.has_far_operator(op, [Some(left.ty), None]);
-        let one = Value::object(element.with_const(true), Shape::Computed);
-        (!by_script && self.operator(used, &one, Some(&one)).is_no()).then_some((used, element))
+        elements.into_iter().filter(|_| !by_script).find_map(|element| {
+            let one = Value::object(element.with_const(true), Shape::Computed);
+            if self.is_script_class(element) {
+                return self.operator(used, &one, Some(&one)).is_no().then_some((used, element.without_const()));
+            }
+            self.uncompared_element(used, &one, &one)
+        })
     }
 
     fn compares_contents(&self, op: Op, class: QTy) -> bool {
@@ -445,6 +469,13 @@ impl Typer {
                 if equality =>
             {
                 Outcome::Yes(QTy::BOOL)
+            }
+            (TyKind::Delegate(_), TyKind::Closure(_)) if equality => sure(is_stored(left)),
+            (TyKind::Delegate(_), TyKind::Closure(_) | TyKind::Delegate(_) | TyKind::Null | TyKind::Number(_))
+            | (TyKind::Delegate(_), TyKind::Pointer(_) | TyKind::Functions(_))
+                if op == Op::Plus =>
+            {
+                sure(is_stored(left))
             }
             (TyKind::Pointer(_), TyKind::Null) if is_comparison(op) => sure(is_stored(left)),
             (TyKind::Null, TyKind::Pointer(_)) if is_comparison(op) => sure(is_plain(right)),
@@ -687,6 +718,7 @@ impl Typer {
     fn refuse_operator(&mut self, outcome: Outcome, op: Op, left: &Value, right: Option<&Value>, at: u32) -> Value {
         if [Some(left), right].into_iter().flatten().any(|value| self.library_class(value).is_some()) {
             let refused = match (outcome, self.operator_form(op, left, right)) {
+                _ if self.has_no_operators(op, left, right) => true,
                 (_, None) => false,
                 (Outcome::LeftIsConst, Some((k, form))) => self.library.refuses(k, &format!("c{form}")),
                 (_, Some((k, form))) => self.library.refuses(k, &form),
@@ -731,6 +763,10 @@ impl Typer {
         }
         if written {
             return self.stepped_value(op, &operand, postfix, at);
+        }
+        let is_array = matches!(self.types.kind(operand.ty.id), TyKind::Array(..));
+        if !is_array && self.reads_operands(op, &operand, None) && self.refuse_index(value) {
+            return Value::UNKNOWN;
         }
         // The compiler takes `*a = 1` for a number `a`, but not `*a += 1`.
         if op == Op::Star && usage.assigned && self.number_of(operand.ty).is_some() {
@@ -823,6 +859,10 @@ impl Typer {
                 };
             }
             TyKind::Number(_) | TyKind::Pointer(_) => {}
+            TyKind::Functions(_) if operand.shape == Shape::Field => {
+                self.report(at, Problem::Other { kind: &FUNCTION_TARGET, parts: Parts::default() }, &[]);
+                return Value::UNKNOWN;
+            }
             _ => return Value::UNKNOWN,
         }
         let before = self.reports.len();
@@ -854,6 +894,11 @@ impl Typer {
     }
 
     fn is_number_beside_address(&mut self, number: &Value, other: &Value) -> bool {
+        if other.ty.id == TyId::NULL || matches!(self.types.kind(other.ty.id), TyKind::Pointer(_)) {
+            if self.number_of(number.ty).is_some() && number.expr.is_some_and(|expr| self.is_known_number(expr)) {
+                return !self.is_zero_literal(number);
+            }
+        }
         let zero = number.expr.and_then(|expr| self.constant(expr)) == Some(Constant::Int(0));
         if zero && matches!(self.types.kind(other.ty.id), TyKind::Pointer(_)) {
             return false;
@@ -869,6 +914,23 @@ impl Typer {
         let text = matches!(self.types.kind(other.ty.id), TyKind::Array(..));
         let named = text && number.shape == Shape::Name && matches!(self.types.kind(number.ty.id), TyKind::Enum(_));
         address && !literal && (named || self.number_of(number.ty).is_some()) && !self.is_zero_literal(number)
+    }
+
+    fn is_known_number(&self, expr: ExprId) -> bool {
+        match self.program.expr_kind(expr) {
+            ExprKind::Literal(Literal::Number(..)) => true,
+            ExprKind::Unary { value, .. } | ExprKind::Cast { value, .. } => self.is_known_number(value),
+            ExprKind::Binary { left, right, .. } => self.is_known_number(left) && self.is_known_number(right),
+            ExprKind::Construct { args, .. } => {
+                let args: Vec<ExprId> = self.program.list(args).collect();
+                matches!(args[..], [one] if self.is_known_number(one))
+            }
+            ExprKind::Name { .. } => match self.program.found(expr, &self.library) {
+                Found::Decl(id) => matches!(self.program.decl(id).kind, DeclKind::Enumerator | DeclKind::Variable),
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     fn is_function_in_number(&self, op: Op, left: &Value, right: &Value) -> bool {
@@ -898,6 +960,10 @@ impl Typer {
             bound.retain(|&expr| self.is_hidden_object(expr, count));
             self.drop_private_reads(count, &bound, false);
         }
+        let reads = op != Op::Comma && self.reads_operands(op, &a, Some(&b));
+        if reads && (self.refuse_index(left) | self.refuse_index(right)) {
+            return Value::UNKNOWN;
+        }
         match op {
             Op::And | Op::Or => return self.logical_value(op, (&a, left), (&b, right)),
             Op::Comma => {
@@ -924,6 +990,18 @@ impl Typer {
             Outcome::Unknown => Value::UNKNOWN,
             wrong => self.refuse_operator(wrong, op, &a, Some(&b), self.start(left)),
         }
+    }
+
+    /// An own `operator==(const int32&, ..)` binds its operands.
+    fn reads_operands(&mut self, op: Op, left: &Value, right: Option<&Value>) -> bool {
+        if self.unread_indexes.is_empty() {
+            return false;
+        }
+        let operands = || [Some(left), right].into_iter().flatten();
+        if operands().any(|value| self.is_open(value.ty) || self.is_class_value(value)) {
+            return false;
+        }
+        !operands().any(|value| self.is_operator_owner(value)) || !self.may_be_declared(op, left, right)
     }
 
     fn is_hidden_object(&mut self, expr: ExprId, count: usize) -> bool {
@@ -1003,13 +1081,19 @@ impl Typer {
                 Arm::Block(body) => self.statement(body),
             }
         }
-        let Some(&first) = values.first().filter(|_| values.len() == found.arms.len()) else { return Value::UNKNOWN };
+        let gives_nothing = |value: &Value| value.ty.id == TyId::VOID;
+        let leaves = |arm: &Arm| matches!(*arm, Arm::Block(body) if self.may_leave(body));
+        let is_open = values.iter().any(|value| self.is_open(value.ty));
+        if is_open || !values.is_empty() && found.arms.iter().any(leaves) {
+            return Value::UNKNOWN;
+        }
+        if values.len() < found.arms.len() || values.iter().any(gives_nothing) {
+            return Value::temporary(QTy::VOID, Shape::Call);
+        }
+        let Some(&first) = values.first() else { return Value::UNKNOWN };
         let is_array = |typer: &Typer, value: &Value| matches!(typer.types.kind(value.ty.id), TyKind::Array(..));
         if values.iter().any(|value| self.is_open(value.ty) || is_array(self, value) && value.shape != Shape::Literal) {
             return Value::UNKNOWN;
-        }
-        if values.iter().any(|value| value.ty.id == TyId::VOID) {
-            return Value::temporary(QTy::VOID, Shape::Call);
         }
         if values.len() > 1 && values.iter().all(|value| is_array(self, value)) {
             let letter = QTy::number(Number::Char).with_const(true);
@@ -1033,6 +1117,14 @@ impl Typer {
         Value::UNKNOWN
     }
 
+    /// `1 => { return 5; }` needs no value.
+    fn may_leave(&self, body: StmtId) -> bool {
+        let (tokens, span) = (&self.program.tokens, self.program.stmts[body.0 as usize].1);
+        let words = [Symbol::RETURN, Symbol::THROW, Symbol::BREAK, Symbol::CONTINUE, Symbol::GOTO];
+        (tokens.at_offset(span.start)..tokens.at_offset(span.end))
+            .any(|k| tokens.name(k).is_some_and(|word| words.contains(&word)))
+    }
+
     pub(super) fn conditional_value(
         &mut self,
         _expr: ExprId,
@@ -1046,8 +1138,15 @@ impl Typer {
         if tested.ty.id != TyId::VOID && !closure && self.truth(&tested).is_no() {
             self.report(self.start(test), Problem::Condition { ty: tested.ty }, &[tested]);
         }
+        self.refuse_index(test);
         let wanted = Use { wanted: usage.wanted, ..Use::default() };
+        let count = self.reports.len();
         let (a, b) = (self.value(yes, wanted), self.value(no, wanted));
+        if usage.written && !usage.assigned {
+            let new = self.reports.split_off(count);
+            let kept = |report: &Report| !matches!(report.problem, Problem::Subscript { .. });
+            self.reports.extend(new.into_iter().filter(kept));
+        }
         if self.is_open(a.ty) || self.is_open(b.ty) {
             return Value::UNKNOWN;
         }
@@ -1271,6 +1370,10 @@ impl Typer {
 
     fn refuses_compound(&self, op: Op, target: &Value, value: &Value) -> bool {
         let Some(op) = op.without_assign() else { return false };
+        if let TyKind::Delegate(_) = self.types.kind(target.ty.id) {
+            let refused = matches!(self.types.kind(value.ty.id), TyKind::Functions(_) | TyKind::Null);
+            return refused && is_stored(target) && matches!(op, Op::Plus | Op::Minus);
+        }
         if !is_stored(target) || !is_stored(value) {
             return false;
         }

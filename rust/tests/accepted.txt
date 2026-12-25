@@ -8690,3 +8690,1378 @@ template<typename T, int64 N> T dot(const vec_t<T, N>& p, const vec_t<T, N>& q) 
 void given(const vec_t<float64, 3>& one) { }
 void go(const vec_t<float64, 3>& lhs, const vec_t<float64, 3>& rhs) { auto part = lhs + rhs; float64 r = dot(part, rhs); }
 int64 main() { return 0; }
+== scoped_enum_as_an_index
+enum class Phase { Idle, Warmup, Running, Cooldown, Count };
+class Machine { Phase phase = Phase::Idle; float64 spent[5]; public: void go(float64 e) { spent[phase] += e; } };
+int64 main() { return 0; }
+== index_of_an_element_that_is_not_read
+enum class K { a, b, c };
+struct P { int32 x; int32 e[3]; };
+void by_ref(int32& v) { }
+void by_const(const int32& v) { }
+int32& bound(int32* a, K i) { return a[i]; }
+void f(bool b) {
+    int32 a[5]; P o[5]; std::string t[5]; int32 g[5][3]; int32* q[5]; std::vector<int32> v;
+    K i = K::a;
+    float64 half = 1.0;
+    int32 n = 0;
+    a[i]++; a[i] -= 1; o[1].e[i] += 1; q[1][i] += 1; t[i] += "a"; (b ? a[i] : a[0]) += 1;
+    int32* p = &a[half]; P* r = &o[half]; int32& s = a[half]; const int32& c = a[half]; auto& d = a[half];
+    by_ref(a[half]); by_const(a[half]); std::swap(a[half], a[0]); v.push_back(a[half]); n = std::max(a[half], 1);
+    n = g[half][1]; g[half][1] += 1; g[1][half] += 1; n = *g[half]; for (int32 one : g[half]) { n = one; }
+}
+int64 main() { return 0; }
+== own_operators_bind_an_element
+enum class K { a, b, c };
+struct V { int32 x; int32 operator+(const int32& k) { return k; } V& operator+=(const int32& k) { return *this; } };
+K operator|(K x, const K& y) { return x; }
+void f(K* ks, int32* a, float64 i) { V z; int32 n = z + a[i]; z += a[i]; K r = K::a | ks[i]; }
+int64 main() { return 0; }
+== changed_elements_of_containers
+struct T { int32 cell; int32& operator[](const std::string& k) { return cell; } };
+void f(const std::map<int32, int32>& m, int32* i) {
+    std::vector<int32> v; std::map<int32, int32> own; T t; float64 half = 1.0; int32 a[5];
+    v[i] += 1; v["a"] += 1; v[i] = 1; t[1] = 1; t[1] += 1; m[1] -= 1; own[a[half]] += 1;
+}
+int64 main() { return 0; }
+== type_named_with_struct_before_its_use
+void given(struct late_t* one) { }
+void go() { late_t::make(); }
+struct late_t { static void make() { } };
+int64 main() { return 0; }
+== template_parameter_named_like_a_later_type
+template<typename late_t> void go(late_t n) { late_t::make(); }
+struct late_t { static void make() { } };
+int64 main() { return 0; }
+== local_type_named_like_a_later_type
+void go() { struct late_t { int64 id; static int64 make() { return 1; } }; int64 n = late_t::make(); }
+struct late_t { static void make() { } };
+int64 main() { return 0; }
+== nested_type_below_its_use
+struct user_t { void go() { late_t::make(); } struct late_t { static void make() { } }; };
+struct late_t { static void make() { } };
+int64 main() { return 0; }
+== type_of_a_base_named_like_a_later_type
+struct base_t { struct late_t { static void make() { } }; };
+struct user_t : base_t { void go() { late_t::make(); } };
+struct late_t { static void make() { } };
+int64 main() { return 0; }
+== forward_declared_type_in_a_path
+struct late_t;
+void go() { late_t::make(); }
+struct late_t { static void make() { } };
+int64 main() { return 0; }
+== constructor_without_a_body_in_a_discarded_arm
+struct gate_t { int64 id = 0; gate_t(int64 n); gate_t() { } gate_t operator+(const gate_t& other) const; int64 kept() const { return id; } };
+int64 go() { if constexpr (false) { gate_t one(3); return one.kept(); } return 1; }
+int64 main() { return 0; }
+== constructor_without_a_body_in_a_decltype
+struct gate_t { int64 id = 0; gate_t(int64 n); gate_t() { } gate_t operator+(const gate_t& other) const; int64 kept() const { return id; } };
+int64 go() { decltype(gate_t(3)) one; return one.kept(); }
+int64 main() { return 0; }
+== operator_without_a_body_in_sizeof
+struct gate_t { int64 id = 0; gate_t(int64 n); gate_t() { } gate_t operator+(const gate_t& other) const; int64 kept() const { return id; } };
+int64 go() { gate_t one; return sizeof(one + one); }
+int64 main() { return 0; }
+== operator_without_a_body_in_noexcept
+struct gate_t { int64 id = 0; gate_t(int64 n); gate_t() { } gate_t operator+(const gate_t& other) const; int64 kept() const { return id; } };
+int64 go() { gate_t one; return noexcept(one + one) ? 1 : 2; }
+int64 main() { return 0; }
+== constructor_without_a_body_beside_copies
+struct gate_t { int64 id = 0; gate_t(int64 n); gate_t() { } gate_t operator+(const gate_t& other) const; int64 kept() const { return id; } };
+int64 go() { gate_t one; gate_t two = one; gate_t three(two); return three.kept(); }
+int64 main() { return 0; }
+== constructor_with_a_body_outside
+struct gate_t { int64 id = 0; gate_t(int64 n); gate_t() { } gate_t operator+(const gate_t& other) const; int64 kept() const { return id; } };
+int64 go() { gate_t one(3); return (one + one).kept(); }
+gate_t::gate_t(int64 n) : id(n) { }
+gate_t gate_t::operator+(const gate_t& other) const { return gate_t(id + other.id); }
+int64 main() { return 0; }
+== virtual_method_without_a_body_behind_a_pointer
+struct base_t { virtual int64 run(); int64 id = 0; };
+int64 go(base_t* one) { return one->id; }
+int64 main() { return 0; }
+== function_without_a_body_hidden_by_a_local
+int64 ticks(int64 n);
+void given(int64 (*run)(int64)) { }
+int64 other(int64 n) { return n; }
+void go() { auto ticks = &other; given(ticks); }
+int64 main() { return 0; }
+== function_without_a_body_in_a_discarded_arm
+int64 ticks(int64 n);
+void given(int64 (*run)(int64)) { }
+void go() { if constexpr (false) { given(ticks); } }
+int64 main() { return 0; }
+== exception_of_the_script_calls_functions
+struct fault_t : std::runtime_error { int64 code = 0; fault_t(int64 n) : std::runtime_error("a"), code(n) { } void go() { int64 n = helper(code); } };
+int64 helper(int64 n) { return n; }
+int64 main() { return 0; }
+== shared_from_this_beside_other_names
+int64 helper(int64 n) { return n; }
+struct node_t : std::enable_shared_from_this<node_t> { int64 id = 0; std::vector<int64> all; int64 go() { all.push_back(helper(id)); return all.size(); } };
+int64 main() { return 0; }
+== own_operator_for_a_vector
+vec2& operator*=(vec2& a, float64 k) { a = a * k; return a; }
+void go(vec2 a) { a *= 2.0; }
+int64 main() { return 0; }
+== own_operator_for_a_vector_below
+void go(vec2 a) { a *= 2.0; }
+vec2& operator*=(vec2& a, float64 k) { a = a * k; return a; }
+int64 main() { return 0; }
+== zero_beside_a_pointer
+const int64 zero_k = 0; constexpr int64 zilch_k = 0; enum plain_t { first_k };
+void go(bool b, int64* p) { int64* r = b ? 0 : p; }
+int64 main() { return 0; }
+== unsigned_zero_beside_a_pointer
+const int64 zero_k = 0; constexpr int64 zilch_k = 0; enum plain_t { first_k };
+void go(bool b, int64* p) { int64* r = b ? p : 0u; }
+int64 main() { return 0; }
+== choice_of_zero_and_null_beside_a_pointer
+const int64 zero_k = 0; constexpr int64 zilch_k = 0; enum plain_t { first_k };
+void go(bool b, int64* p) { int64* r = b ? (b ? 0 : nullptr) : p; }
+int64 main() { return 0; }
+== own_sum_counts_as_int64
+template<typename T> T larger(T a, T b) { return a > b ? a : b; }
+float64 sum(const std::vector<int64>& all) { return 0.5; }
+void go(const std::vector<int64>& all, int64 n, float64 f, int32 i) { larger(n, sum(all)); }
+int64 main() { return 0; }
+== own_length_with_its_own_result
+template<typename T> T larger(T a, T b) { return a > b ? a : b; }
+float64 length(const std::vector<int64>& all) { return 0.5; }
+void go(const std::vector<int64>& all, int64 n, float64 f, int32 i) { larger(f, length(all)); }
+int64 main() { return 0; }
+== element_of_a_field_above
+struct item_t { int64 id = 1; std::string name = "a"; float64 cost = 0.5; int64 total() const { return id; } };
+struct plan_t { virtual ~plan_t() { } virtual int64 run() { return 1; } };
+template<typename T> bool same(const T& one, const T& two) { return true; }
+template<typename T> void given(T one) { }
+class user_t {
+public:
+int64 number() const { return 1; } item_t made() const { return item_t{}; } const item_t& kept_item() const { return item; } float64 operator()(int64 at, int64 to) const { return rate; } const item_t& operator[](int64 at) const { return item; } const std::vector<item_t>& all() const { return items; }
+std::vector<std::unique_ptr<plan_t>> owners; std::vector<std::shared_ptr<plan_t>> shared; std::vector<item_t> items; std::vector<std::string> words; std::vector<int64> counts;
+std::deque<std::unique_ptr<plan_t>> line; std::array<std::unique_ptr<plan_t>, 3> fixed; std::unique_ptr<plan_t> slots[3]; std::map<int64, std::unique_ptr<plan_t>> by_id; std::map<int64, item_t> known; std::map<std::string, int64> tally;
+std::stack<std::unique_ptr<plan_t>> pile; std::queue<item_t> wait; std::deque<item_t> lanes[2]; std::vector<std::vector<int64>> rows; std::unique_ptr<plan_t> owner; item_t item; std::optional<item_t> maybe; int64 count = 0; float64 rate = 0.5;
+void go() { std::unique_ptr<plan_t> got = std::move(owners.back()); }
+};
+int64 main() { return 0; }
+== indexed_element_of_a_later_field
+struct item_t { int64 id = 1; std::string name = "a"; float64 cost = 0.5; int64 total() const { return id; } };
+struct plan_t { virtual ~plan_t() { } virtual int64 run() { return 1; } };
+template<typename T> bool same(const T& one, const T& two) { return true; }
+template<typename T> void given(T one) { }
+class user_t {
+public:
+void go() { std::unique_ptr<plan_t> got = std::move(owners[0]); }
+int64 number() const { return 1; } item_t made() const { return item_t{}; } const item_t& kept_item() const { return item; } float64 operator()(int64 at, int64 to) const { return rate; } const item_t& operator[](int64 at) const { return item; } const std::vector<item_t>& all() const { return items; }
+std::vector<std::unique_ptr<plan_t>> owners; std::vector<std::shared_ptr<plan_t>> shared; std::vector<item_t> items; std::vector<std::string> words; std::vector<int64> counts;
+std::deque<std::unique_ptr<plan_t>> line; std::array<std::unique_ptr<plan_t>, 3> fixed; std::unique_ptr<plan_t> slots[3]; std::map<int64, std::unique_ptr<plan_t>> by_id; std::map<int64, item_t> known; std::map<std::string, int64> tally;
+std::stack<std::unique_ptr<plan_t>> pile; std::queue<item_t> wait; std::deque<item_t> lanes[2]; std::vector<std::vector<int64>> rows; std::unique_ptr<plan_t> owner; item_t item; std::optional<item_t> maybe; int64 count = 0; float64 rate = 0.5;
+};
+int64 main() { return 0; }
+== element_of_this_and_a_later_field
+struct item_t { int64 id = 1; std::string name = "a"; float64 cost = 0.5; int64 total() const { return id; } };
+struct plan_t { virtual ~plan_t() { } virtual int64 run() { return 1; } };
+template<typename T> bool same(const T& one, const T& two) { return true; }
+template<typename T> void given(T one) { }
+class user_t {
+public:
+void go() { std::unique_ptr<plan_t> got = std::move(this->owners.back()); }
+int64 number() const { return 1; } item_t made() const { return item_t{}; } const item_t& kept_item() const { return item; } float64 operator()(int64 at, int64 to) const { return rate; } const item_t& operator[](int64 at) const { return item; } const std::vector<item_t>& all() const { return items; }
+std::vector<std::unique_ptr<plan_t>> owners; std::vector<std::shared_ptr<plan_t>> shared; std::vector<item_t> items; std::vector<std::string> words; std::vector<int64> counts;
+std::deque<std::unique_ptr<plan_t>> line; std::array<std::unique_ptr<plan_t>, 3> fixed; std::unique_ptr<plan_t> slots[3]; std::map<int64, std::unique_ptr<plan_t>> by_id; std::map<int64, item_t> known; std::map<std::string, int64> tally;
+std::stack<std::unique_ptr<plan_t>> pile; std::queue<item_t> wait; std::deque<item_t> lanes[2]; std::vector<std::vector<int64>> rows; std::unique_ptr<plan_t> owner; item_t item; std::optional<item_t> maybe; int64 count = 0; float64 rate = 0.5;
+};
+int64 main() { return 0; }
+== element_of_a_plain_class_in_a_later_field
+struct item_t { int64 id = 1; std::string name = "a"; float64 cost = 0.5; int64 total() const { return id; } };
+struct plan_t { virtual ~plan_t() { } virtual int64 run() { return 1; } };
+template<typename T> bool same(const T& one, const T& two) { return true; }
+template<typename T> void given(T one) { }
+class user_t {
+public:
+void go() { item_t got = std::move(items.back()); }
+int64 number() const { return 1; } item_t made() const { return item_t{}; } const item_t& kept_item() const { return item; } float64 operator()(int64 at, int64 to) const { return rate; } const item_t& operator[](int64 at) const { return item; } const std::vector<item_t>& all() const { return items; }
+std::vector<std::unique_ptr<plan_t>> owners; std::vector<std::shared_ptr<plan_t>> shared; std::vector<item_t> items; std::vector<std::string> words; std::vector<int64> counts;
+std::deque<std::unique_ptr<plan_t>> line; std::array<std::unique_ptr<plan_t>, 3> fixed; std::unique_ptr<plan_t> slots[3]; std::map<int64, std::unique_ptr<plan_t>> by_id; std::map<int64, item_t> known; std::map<std::string, int64> tally;
+std::stack<std::unique_ptr<plan_t>> pile; std::queue<item_t> wait; std::deque<item_t> lanes[2]; std::vector<std::vector<int64>> rows; std::unique_ptr<plan_t> owner; item_t item; std::optional<item_t> maybe; int64 count = 0; float64 rate = 0.5;
+};
+int64 main() { return 0; }
+== typed_element_of_a_later_field
+struct item_t { int64 id = 1; std::string name = "a"; float64 cost = 0.5; int64 total() const { return id; } };
+struct plan_t { virtual ~plan_t() { } virtual int64 run() { return 1; } };
+template<typename T> bool same(const T& one, const T& two) { return true; }
+template<typename T> void given(T one) { }
+class user_t {
+public:
+void go() { std::unique_ptr<plan_t>& last = owners.back(); std::unique_ptr<plan_t> got = std::move(last); }
+int64 number() const { return 1; } item_t made() const { return item_t{}; } const item_t& kept_item() const { return item; } float64 operator()(int64 at, int64 to) const { return rate; } const item_t& operator[](int64 at) const { return item; } const std::vector<item_t>& all() const { return items; }
+std::vector<std::unique_ptr<plan_t>> owners; std::vector<std::shared_ptr<plan_t>> shared; std::vector<item_t> items; std::vector<std::string> words; std::vector<int64> counts;
+std::deque<std::unique_ptr<plan_t>> line; std::array<std::unique_ptr<plan_t>, 3> fixed; std::unique_ptr<plan_t> slots[3]; std::map<int64, std::unique_ptr<plan_t>> by_id; std::map<int64, item_t> known; std::map<std::string, int64> tally;
+std::stack<std::unique_ptr<plan_t>> pile; std::queue<item_t> wait; std::deque<item_t> lanes[2]; std::vector<std::vector<int64>> rows; std::unique_ptr<plan_t> owner; item_t item; std::optional<item_t> maybe; int64 count = 0; float64 rate = 0.5;
+};
+int64 main() { return 0; }
+== loop_over_a_later_field
+struct item_t { int64 id = 1; std::string name = "a"; float64 cost = 0.5; int64 total() const { return id; } };
+struct plan_t { virtual ~plan_t() { } virtual int64 run() { return 1; } };
+template<typename T> bool same(const T& one, const T& two) { return true; }
+template<typename T> void given(T one) { }
+class user_t {
+public:
+void go() { for (auto& one : owners) { std::unique_ptr<plan_t> got = std::move(one); } }
+int64 number() const { return 1; } item_t made() const { return item_t{}; } const item_t& kept_item() const { return item; } float64 operator()(int64 at, int64 to) const { return rate; } const item_t& operator[](int64 at) const { return item; } const std::vector<item_t>& all() const { return items; }
+std::vector<std::unique_ptr<plan_t>> owners; std::vector<std::shared_ptr<plan_t>> shared; std::vector<item_t> items; std::vector<std::string> words; std::vector<int64> counts;
+std::deque<std::unique_ptr<plan_t>> line; std::array<std::unique_ptr<plan_t>, 3> fixed; std::unique_ptr<plan_t> slots[3]; std::map<int64, std::unique_ptr<plan_t>> by_id; std::map<int64, item_t> known; std::map<std::string, int64> tally;
+std::stack<std::unique_ptr<plan_t>> pile; std::queue<item_t> wait; std::deque<item_t> lanes[2]; std::vector<std::vector<int64>> rows; std::unique_ptr<plan_t> owner; item_t item; std::optional<item_t> maybe; int64 count = 0; float64 rate = 0.5;
+};
+int64 main() { return 0; }
+== later_field_in_a_class_template
+struct item_t { int64 id = 1; std::string name = "a"; };
+struct plan_t { int64 id = 1; std::string name = "a"; virtual ~plan_t() { } virtual int64 run() { return 1; } };
+template<typename T> void kept(T&& one) { }
+template<typename T> class user_t {
+public:
+void go() { auto got = std::move(held.back()); }
+private:
+std::vector<std::unique_ptr<plan_t>> held;
+};
+void use() { user_t<int64> one; one.go(); }
+int64 main() { return 0; }
+== later_array_in_a_class_template
+struct item_t { int64 id = 1; std::string name = "a"; };
+struct plan_t { int64 id = 1; std::string name = "a"; virtual ~plan_t() { } virtual int64 run() { return 1; } };
+template<typename T> void kept(T&& one) { }
+template<typename T> class user_t {
+public:
+void go() { for (auto& lane : held) { std::string text = std::format("{}", lane.front().id); } }
+private:
+std::deque<item_t> held[2];
+};
+void use() { user_t<int64> one; one.go(); }
+int64 main() { return 0; }
+== formats_a_void_pointer
+struct item_t { int64 id = 1; std::string name = "a"; };
+struct child_t : item_t { int64 more = 2; };
+struct poly_t { virtual ~poly_t() { } virtual int64 run() { return 1; } };
+enum class mode_t : int32 { slow_k, fast_k }; enum shade_t { dark_k, light_k };
+template<typename T> struct box_t { T one = T(); };
+void go() { item_t item; child_t child; poly_t poly; mode_t mode = mode_t::slow_k; shade_t shade = dark_k; box_t<int64> box; int64 num = 1; float64 real = 0.5; float32 single = 0.5; bool flag = true; uint8 octet = 1; int32 small = 1; std::string text = "a"; vec2 spot = vec2(1.0, 2.0); const int64 fixed = 2; int64 cells[3] = {1, 2, 3}; item_t parts[2]; int64* numptr = &num;
+std::vector<int64> list; std::map<int64, int64> table; std::set<int64> bag; std::array<int64, 3> trio; std::tuple<int64, int64> both(1, 2); std::variant<int64, std::string> either = 1; std::optional<int64> maybe = 1; std::pair<int64, int64> duo(1, 2); std::shared_ptr<item_t> shared = std::make_shared<item_t>(); std::unique_ptr<item_t> owner = std::make_unique<item_t>(); std::unordered_map<int64, int64> hashed; std::deque<int64> line; std::string_view view = "a"; std::string shown = std::format("{:p}", reinterpret_cast<void*>(numptr)); }
+int64 main() { return 0; }
+== formats_letters
+struct item_t { int64 id = 1; std::string name = "a"; };
+struct child_t : item_t { int64 more = 2; };
+struct poly_t { virtual ~poly_t() { } virtual int64 run() { return 1; } };
+enum class mode_t : int32 { slow_k, fast_k }; enum shade_t { dark_k, light_k };
+template<typename T> struct box_t { T one = T(); };
+void go() { item_t item; child_t child; poly_t poly; mode_t mode = mode_t::slow_k; shade_t shade = dark_k; box_t<int64> box; int64 num = 1; float64 real = 0.5; float32 single = 0.5; bool flag = true; uint8 octet = 1; int32 small = 1; std::string text = "a"; vec2 spot = vec2(1.0, 2.0); const int64 fixed = 2; int64 cells[3] = {1, 2, 3}; item_t parts[2]; int64* numptr = &num;
+std::vector<int64> list; std::map<int64, int64> table; std::set<int64> bag; std::array<int64, 3> trio; std::tuple<int64, int64> both(1, 2); std::variant<int64, std::string> either = 1; std::optional<int64> maybe = 1; std::pair<int64, int64> duo(1, 2); std::shared_ptr<item_t> shared = std::make_shared<item_t>(); std::unique_ptr<item_t> owner = std::make_unique<item_t>(); std::unordered_map<int64, int64> hashed; std::deque<int64> line; std::string_view view = "a"; std::string shown = std::format("{}", text.c_str()); }
+int64 main() { return 0; }
+== formats_an_array
+struct item_t { int64 id = 1; std::string name = "a"; };
+struct child_t : item_t { int64 more = 2; };
+struct poly_t { virtual ~poly_t() { } virtual int64 run() { return 1; } };
+enum class mode_t : int32 { slow_k, fast_k }; enum shade_t { dark_k, light_k };
+template<typename T> struct box_t { T one = T(); };
+void go() { item_t item; child_t child; poly_t poly; mode_t mode = mode_t::slow_k; shade_t shade = dark_k; box_t<int64> box; int64 num = 1; float64 real = 0.5; float32 single = 0.5; bool flag = true; uint8 octet = 1; int32 small = 1; std::string text = "a"; vec2 spot = vec2(1.0, 2.0); const int64 fixed = 2; int64 cells[3] = {1, 2, 3}; item_t parts[2]; int64* numptr = &num;
+std::vector<int64> list; std::map<int64, int64> table; std::set<int64> bag; std::array<int64, 3> trio; std::tuple<int64, int64> both(1, 2); std::variant<int64, std::string> either = 1; std::optional<int64> maybe = 1; std::pair<int64, int64> duo(1, 2); std::shared_ptr<item_t> shared = std::make_shared<item_t>(); std::unique_ptr<item_t> owner = std::make_unique<item_t>(); std::unordered_map<int64, int64> hashed; std::deque<int64> line; std::string_view view = "a"; std::string shown = std::format("{}", cells); }
+int64 main() { return 0; }
+== formats_an_unscoped_enum
+struct item_t { int64 id = 1; std::string name = "a"; };
+struct child_t : item_t { int64 more = 2; };
+struct poly_t { virtual ~poly_t() { } virtual int64 run() { return 1; } };
+enum class mode_t : int32 { slow_k, fast_k }; enum shade_t { dark_k, light_k };
+template<typename T> struct box_t { T one = T(); };
+void go() { item_t item; child_t child; poly_t poly; mode_t mode = mode_t::slow_k; shade_t shade = dark_k; box_t<int64> box; int64 num = 1; float64 real = 0.5; float32 single = 0.5; bool flag = true; uint8 octet = 1; int32 small = 1; std::string text = "a"; vec2 spot = vec2(1.0, 2.0); const int64 fixed = 2; int64 cells[3] = {1, 2, 3}; item_t parts[2]; int64* numptr = &num;
+std::vector<int64> list; std::map<int64, int64> table; std::set<int64> bag; std::array<int64, 3> trio; std::tuple<int64, int64> both(1, 2); std::variant<int64, std::string> either = 1; std::optional<int64> maybe = 1; std::pair<int64, int64> duo(1, 2); std::shared_ptr<item_t> shared = std::make_shared<item_t>(); std::unique_ptr<item_t> owner = std::make_unique<item_t>(); std::unordered_map<int64, int64> hashed; std::deque<int64> line; std::string_view view = "a"; std::string shown = std::format("{}", shade); }
+int64 main() { return 0; }
+== formats_the_value_of_an_optional
+struct item_t { int64 id = 1; std::string name = "a"; };
+struct child_t : item_t { int64 more = 2; };
+struct poly_t { virtual ~poly_t() { } virtual int64 run() { return 1; } };
+enum class mode_t : int32 { slow_k, fast_k }; enum shade_t { dark_k, light_k };
+template<typename T> struct box_t { T one = T(); };
+void go() { item_t item; child_t child; poly_t poly; mode_t mode = mode_t::slow_k; shade_t shade = dark_k; box_t<int64> box; int64 num = 1; float64 real = 0.5; float32 single = 0.5; bool flag = true; uint8 octet = 1; int32 small = 1; std::string text = "a"; vec2 spot = vec2(1.0, 2.0); const int64 fixed = 2; int64 cells[3] = {1, 2, 3}; item_t parts[2]; int64* numptr = &num;
+std::vector<int64> list; std::map<int64, int64> table; std::set<int64> bag; std::array<int64, 3> trio; std::tuple<int64, int64> both(1, 2); std::variant<int64, std::string> either = 1; std::optional<int64> maybe = 1; std::pair<int64, int64> duo(1, 2); std::shared_ptr<item_t> shared = std::make_shared<item_t>(); std::unique_ptr<item_t> owner = std::make_unique<item_t>(); std::unordered_map<int64, int64> hashed; std::deque<int64> line; std::string_view view = "a"; std::string shown = std::format("{}", *maybe); }
+int64 main() { return 0; }
+== formats_a_vec2
+struct item_t { int64 id = 1; std::string name = "a"; };
+struct child_t : item_t { int64 more = 2; };
+struct poly_t { virtual ~poly_t() { } virtual int64 run() { return 1; } };
+enum class mode_t : int32 { slow_k, fast_k }; enum shade_t { dark_k, light_k };
+template<typename T> struct box_t { T one = T(); };
+void go() { item_t item; child_t child; poly_t poly; mode_t mode = mode_t::slow_k; shade_t shade = dark_k; box_t<int64> box; int64 num = 1; float64 real = 0.5; float32 single = 0.5; bool flag = true; uint8 octet = 1; int32 small = 1; std::string text = "a"; vec2 spot = vec2(1.0, 2.0); const int64 fixed = 2; int64 cells[3] = {1, 2, 3}; item_t parts[2]; int64* numptr = &num;
+std::vector<int64> list; std::map<int64, int64> table; std::set<int64> bag; std::array<int64, 3> trio; std::tuple<int64, int64> both(1, 2); std::variant<int64, std::string> either = 1; std::optional<int64> maybe = 1; std::pair<int64, int64> duo(1, 2); std::shared_ptr<item_t> shared = std::make_shared<item_t>(); std::unique_ptr<item_t> owner = std::make_unique<item_t>(); std::unordered_map<int64, int64> hashed; std::deque<int64> line; std::string_view view = "a"; std::string shown = std::format("{}", spot); }
+int64 main() { return 0; }
+== erases_a_number_in_braces
+struct spot_t { int64 row = 0; int64 col = 0; bool operator<(const spot_t& other) const { return row < other.row; } bool operator==(const spot_t& other) const { return row == other.row; } };
+void go(std::map<int64, float64>& held, int64 row, int64 col, const std::string& name) { held.erase({row}); }
+int64 main() { return 0; }
+== erases_from_a_set_in_braces
+struct spot_t { int64 row = 0; int64 col = 0; bool operator<(const spot_t& other) const { return row < other.row; } bool operator==(const spot_t& other) const { return row == other.row; } };
+void go(std::set<std::pair<int64, int64>>& held, int64 row, int64 col, const std::string& name) { held.erase({row, col}); }
+int64 main() { return 0; }
+== erases_a_written_pair
+struct spot_t { int64 row = 0; int64 col = 0; bool operator<(const spot_t& other) const { return row < other.row; } bool operator==(const spot_t& other) const { return row == other.row; } };
+void go(std::map<std::pair<int64, int64>, float64>& held, int64 row, int64 col, const std::string& name) { held.erase(std::pair<int64, int64>(row, col)); }
+int64 main() { return 0; }
+== finds_a_pair_in_braces
+struct spot_t { int64 row = 0; int64 col = 0; bool operator<(const spot_t& other) const { return row < other.row; } bool operator==(const spot_t& other) const { return row == other.row; } };
+void go(std::map<std::pair<int64, int64>, float64>& held, int64 row, int64 col, const std::string& name) { auto got = held.find({row, col}); }
+int64 main() { return 0; }
+== shared_from_this_through_this
+struct node_t;
+struct base_t { virtual ~base_t() { } };
+struct holder_t { std::weak_ptr<node_t> one; int64 num = 0; holder_t() { } holder_t(std::weak_ptr<node_t> w, int64 n) : one(w), num(n) { } };
+struct strong_t { std::shared_ptr<node_t> one; int64 num = 0; strong_t(std::shared_ptr<node_t> w, int64 n) : one(w), num(n) { } };
+struct single_t { std::shared_ptr<node_t> one; single_t(std::shared_ptr<node_t> w) : one(w) { } };
+void by_value(std::shared_ptr<node_t> one) { }
+void by_const(const std::shared_ptr<node_t>& one) { }
+void by_move(std::shared_ptr<node_t>&& one) { }
+void to_weak(std::weak_ptr<node_t> one) { }
+void to_weak_const(const std::weak_ptr<node_t>& one) { }
+void to_base(std::shared_ptr<base_t> one) { }
+void to_base_const(const std::shared_ptr<base_t>& one) { }
+void to_const(std::shared_ptr<const node_t> one) { }
+void two(std::shared_ptr<node_t> one, int64 num) { }
+template<typename T> void any_one(T one) { }
+struct registry_t { std::vector<std::shared_ptr<node_t>> all; std::vector<std::weak_ptr<node_t>> weak; std::vector<std::shared_ptr<base_t>> bases; void add(std::shared_ptr<node_t> one) { } void attach(const std::shared_ptr<base_t>& one) { } void watch(const std::weak_ptr<node_t>& one) { } };
+struct node_t : base_t, std::enable_shared_from_this<node_t> { void go() { to_weak(this->shared_from_this()); } };
+int64 main() { return 0; }
+== shared_from_this_with_one_base
+struct node_t;
+struct base_t { virtual ~base_t() { } };
+struct holder_t { std::weak_ptr<node_t> one; int64 num = 0; holder_t() { } holder_t(std::weak_ptr<node_t> w, int64 n) : one(w), num(n) { } };
+struct strong_t { std::shared_ptr<node_t> one; int64 num = 0; strong_t(std::shared_ptr<node_t> w, int64 n) : one(w), num(n) { } };
+struct single_t { std::shared_ptr<node_t> one; single_t(std::shared_ptr<node_t> w) : one(w) { } };
+void by_value(std::shared_ptr<node_t> one) { }
+void by_const(const std::shared_ptr<node_t>& one) { }
+void by_move(std::shared_ptr<node_t>&& one) { }
+void to_weak(std::weak_ptr<node_t> one) { }
+void to_weak_const(const std::weak_ptr<node_t>& one) { }
+void to_base(std::shared_ptr<base_t> one) { }
+void to_base_const(const std::shared_ptr<base_t>& one) { }
+void to_const(std::shared_ptr<const node_t> one) { }
+void two(std::shared_ptr<node_t> one, int64 num) { }
+template<typename T> void any_one(T one) { }
+struct registry_t { std::vector<std::shared_ptr<node_t>> all; std::vector<std::weak_ptr<node_t>> weak; std::vector<std::shared_ptr<base_t>> bases; void add(std::shared_ptr<node_t> one) { } void attach(const std::shared_ptr<base_t>& one) { } void watch(const std::weak_ptr<node_t>& one) { } };
+struct node_t : std::enable_shared_from_this<node_t> { void go() { two(shared_from_this(), 1); } };
+int64 main() { return 0; }
+== shared_from_this_in_make_shared
+struct node_t;
+struct base_t { virtual ~base_t() { } };
+struct flat_t { int64 num = 0; };
+template<typename T> struct wide_t { T num = T(); };
+struct holder_t { std::weak_ptr<node_t> one; int64 num = 0; holder_t() { } holder_t(std::weak_ptr<node_t> w, int64 n) : one(w), num(n) { } };
+struct single_t { std::shared_ptr<node_t> one; single_t(std::shared_ptr<node_t> w) : one(w) { } };
+struct plain_t { std::shared_ptr<node_t> one; int64 num = 0; };
+void by_value(std::shared_ptr<node_t> one) { }
+void take_holder(holder_t one) { }
+struct node_t : std::enable_shared_from_this<node_t> { int64 num = 1; void go() { auto got = std::make_shared<single_t>(shared_from_this()); } };
+int64 main() { return 0; }
+== shared_from_this_in_a_list
+struct node_t;
+struct base_t { virtual ~base_t() { } };
+struct flat_t { int64 num = 0; };
+template<typename T> struct wide_t { T num = T(); };
+struct holder_t { std::weak_ptr<node_t> one; int64 num = 0; holder_t() { } holder_t(std::weak_ptr<node_t> w, int64 n) : one(w), num(n) { } };
+struct single_t { std::shared_ptr<node_t> one; single_t(std::shared_ptr<node_t> w) : one(w) { } };
+struct plain_t { std::shared_ptr<node_t> one; int64 num = 0; };
+void by_value(std::shared_ptr<node_t> one) { }
+void take_holder(holder_t one) { }
+struct node_t : std::enable_shared_from_this<node_t> { int64 num = 1; void go() { std::vector<std::shared_ptr<node_t>> all = {shared_from_this()}; } };
+int64 main() { return 0; }
+== weak_from_this_in_emplace_back
+struct node_t;
+struct base_t { virtual ~base_t() { } };
+struct flat_t { int64 num = 0; };
+template<typename T> struct wide_t { T num = T(); };
+struct holder_t { std::weak_ptr<node_t> one; int64 num = 0; holder_t() { } holder_t(std::weak_ptr<node_t> w, int64 n) : one(w), num(n) { } };
+struct single_t { std::shared_ptr<node_t> one; single_t(std::shared_ptr<node_t> w) : one(w) { } };
+struct plain_t { std::shared_ptr<node_t> one; int64 num = 0; };
+void by_value(std::shared_ptr<node_t> one) { }
+void take_holder(holder_t one) { }
+struct node_t : std::enable_shared_from_this<node_t> { int64 num = 1; void go() { std::vector<holder_t> all; all.emplace_back(weak_from_this(), 1); } };
+int64 main() { return 0; }
+== shared_from_this_in_a_derived_class
+struct node_t;
+struct base_t { virtual ~base_t() { } };
+struct flat_t { int64 num = 0; };
+template<typename T> struct wide_t { T num = T(); };
+struct holder_t { std::weak_ptr<node_t> one; int64 num = 0; holder_t() { } holder_t(std::weak_ptr<node_t> w, int64 n) : one(w), num(n) { } };
+struct single_t { std::shared_ptr<node_t> one; single_t(std::shared_ptr<node_t> w) : one(w) { } };
+struct plain_t { std::shared_ptr<node_t> one; int64 num = 0; };
+void by_value(std::shared_ptr<node_t> one) { }
+void take_holder(holder_t one) { }
+struct node_t : std::enable_shared_from_this<node_t> {  };
+struct child_t : node_t, flat_t { std::shared_ptr<node_t> go() { return shared_from_this(); } };
+int64 main() { return 0; }
+== shared_from_this_of_an_object
+struct node_t;
+struct base_t { virtual ~base_t() { } };
+struct flat_t { int64 num = 0; };
+template<typename T> struct wide_t { T num = T(); };
+struct holder_t { std::weak_ptr<node_t> one; int64 num = 0; holder_t() { } holder_t(std::weak_ptr<node_t> w, int64 n) : one(w), num(n) { } };
+struct single_t { std::shared_ptr<node_t> one; single_t(std::shared_ptr<node_t> w) : one(w) { } };
+struct plain_t { std::shared_ptr<node_t> one; int64 num = 0; };
+void by_value(std::shared_ptr<node_t> one) { }
+void take_holder(holder_t one) { }
+struct node_t : base_t, std::enable_shared_from_this<node_t> {  };
+std::shared_ptr<node_t> go(node_t& one) { return one.shared_from_this(); }
+int64 main() { return 0; }
+== erases_an_enumerator_in_braces
+enum shade_t { dark_k, light_k }; struct flat_t { int64 num = 0; };
+void go(std::map<shade_t, float64>& held) { held.erase({dark_k}); }
+int64 main() { return 0; }
+== names_std_own_function
+namespace std { int64 zork(int64 a) { return a; } }
+void f() { std::zork(1); }
+int64 main() { return 0; }
+== names_std_macro
+#define zork max
+void f() { std::zork(1, 2); }
+int64 main() { return 0; }
+== names_std_inner_namespace
+namespace n { namespace std { int64 zork(int64 a) { return a; } } void f() { std::zork(1); } }
+int64 main() { return 0; }
+== names_std_two_unlisted
+void f() { std::terminate_handler h = nullptr; int32 a = 1; std::string s = std::vformat("{}", std::make_format_args(a)); }
+int64 main() { return 0; }
+== scope_before_macro_name
+#define NAME five
+namespace n { int64 five = 5; }
+void f() { int64 a = n::NAME; int64 b = INT_MAX; }
+int64 main() { return 0; }
+== literal_text_suffix_in_uncalled_lambda
+void f() { auto l = [](auto a) { auto b = "a"_km; }; }
+int64 main() { return 0; }
+== names_std_constrained_parameter
+void f(std::zorkable auto a) { }
+int64 main() { return 0; }
+== names_std_unlisted_bare
+using namespace std;
+void f() { int32 a = 1; auto b = make_format_args(a); }
+int64 main() { return 0; }
+== names_std_typedef_in_unused_template
+template<typename T> struct S { typedef std::zork_t Q; };
+template<typename T> struct R { delegate void D(std::zork_t a); };
+int64 main() { return 0; }
+== names_std_default_of_method_template
+struct S { template<typename T = std::zork_t> void f(int32 a) { } };
+int64 main() { return 0; }
+== names_std_requires_of_class_template
+template<typename T> requires std::derived_from<T, vec2> struct S { T a; };
+int64 main() { return 0; }
+== names_std_namespace_in_code
+void f() { using namespace std::chrono; }
+int64 main() { return 0; }
+== names_std_using_in_unused_template
+template<typename T> void f(T a) { using std::zork; }
+int64 main() { return 0; }
+== enumerator_behind_two_colons
+enum class A { a, b };
+void q() {
+    A r = A::a;
+}
+int64 main() {
+    return 0;
+}
+== type_before_a_dot_in_an_unused_template
+enum class A { a, b };
+template<typename T> void q(T x) {
+    A r = A.a;
+}
+int64 main() {
+    return 0;
+}
+== type_before_a_dot_in_a_discarded_arm
+enum class A { a, b };
+void q() {
+    if constexpr (false) {
+        A r = A.a;
+    }
+}
+int64 main() {
+    return 0;
+}
+== object_beside_static_methods
+struct A {
+    void go() { }
+    static void all() {
+        A a;
+        a.go();
+    }
+};
+int64 main() {
+    return 0;
+}
+== method_without_an_object_in_a_discarded_arm
+struct A {
+    void go() { }
+    static void all() {
+        if constexpr (false) {
+            go();
+        }
+    }
+};
+int64 main() {
+    return 0;
+}
+== static_field_never_used
+struct A {
+    static int64 n;
+};
+int64 main() {
+    return 0;
+}
+== inline_static_field
+struct A {
+    inline static int64 n = 1;
+};
+void r() {
+    A::n = 1;
+}
+void q() {
+    r();
+}
+int64 main() {
+    q();
+    return 0;
+}
+== dynamic_cast_with_a_virtual_function
+struct B { virtual ~B() { } }; struct A : B { }; void q(B* b) { A* a = dynamic_cast<A*>(b); }
+int64 main() { return 0; }
+== constant_list_searched
+void q(const std::vector<int64>& v) { auto n = std::accumulate(v.begin(), v.end(), 0); }
+int64 main() { return 0; }
+== match_of_blocks_as_a_statement
+void v() { } void q() { int64 n = 1; match (n) { 1 => { 5; }, _ => { 6; } }; }
+int64 main() { return 0; }
+== match_with_one_empty_arm_as_a_statement
+void v() { } void q() { int64 n = 1; match (n) { 1 => { n = 1; }, _ => 5 }; }
+int64 main() { return 0; }
+== vectors_assigned_to_a_json_value
+struct P { int64 a = 1; }; enum E { One }; enum class M { a }; void q() { json_value j; json_value k; std::vector<int64> v; std::map<std::string, int64> m; P p; int64 n = 1; uint64 u = 1; std::string s; std::optional<int64> o; std::wstring w; std::string_view sv = "a"; j["a"] = vec3(); }
+int64 main() { return 0; }
+== two_names_for_a_response
+void q(http_response_t& a) { auto [x0, x1] = a; }
+int64 main() { return 0; }
+== colors_compared
+void q(color& a, color& b, int64 n) { bool r = a == b; }
+int64 main() { return 0; }
+== vector_as_a_key
+struct Dot { float64 x = 0.0; float64 y = 0.0; }; enum class Mode { a, b }; void q() { vec3 x; get_key_name(x); }
+int64 main() { return 0; }
+== vectors_compared_with_numbers
+void q(vec3& a, vec3& b, int64 n) { bool r = a != 0; }
+int64 main() { return 0; }
+== second_field_with_a_value_in_parentheses
+struct P {
+    int64 v;
+    P(int64 a) : v(a) { }
+};
+struct A {
+    int64 k = 1;
+    int64 e, f(5);
+};
+int64 main() {
+    return 0;
+}
+== concept_refuses_a_text
+template<typename T> concept Number = std::is_arithmetic_v<T>;
+template<Number T> float64 half(T v) { return v * 0.5; }
+void f() { std::string s = "4"; half(4); }
+int64 main() { return 0; }
+== std_concept_in_a_template_head
+template<std::integral T> T gcd(T a, T b) { while (b != 0) { T r = a % b; a = b; b = r; } return a; }
+int64 f() { return gcd(12, 18); }
+int64 main() { return 0; }
+== concept_before_auto
+int64 twice(std::integral auto v) { return v * 2; }
+int64 f() { return twice(4); }
+int64 main() { return 0; }
+== concept_before_auto_of_a_lambda
+void f() { auto twice = [](std::integral auto v) { return v * 2; }; twice(4); }
+int64 main() { return 0; }
+== requires_clause_with_a_trait
+template<typename T> requires std::is_class_v<T> int64 weigh(const T& v) { return sizeof(T); }
+struct Item { int64 id = 0; };
+int64 f() { Item i; int64 n = 1; return weigh(i); }
+int64 main() { return 0; }
+== requires_clause_behind_the_parameters
+template<typename T> int64 weigh(T v) requires (sizeof(T) <= 4) { return v; }
+int64 f() { int32 a = 1; int64 b = 2; return weigh(a); }
+int64 main() { return 0; }
+== folded_constraint_of_a_pack
+template<typename... T> requires (std::is_arithmetic_v<T> && ...) int64 count(const T&... all) { return sizeof...(T); }
+int64 f() { std::string s; return count(1, 2.5); }
+int64 main() { return 0; }
+== requires_expression_with_a_method
+struct Box { int64 area() const { return 4; } };
+struct Dot { int64 size = 1; };
+template<typename T> requires requires(const T& v) { v.area(); } int64 paint(const T& v) { return v.area(); }
+int64 f() { Box b; Dot d; return paint(b); }
+int64 main() { return 0; }
+== class_template_with_a_concept
+template<typename T> concept Number = std::is_arithmetic_v<T>;
+template<Number T> struct Range { T low = T(); T high = T(); };
+void f() { Range<float32> r; }
+int64 main() { return 0; }
+== base_class_with_a_concept
+template<typename T> concept Number = std::is_arithmetic_v<T>;
+template<Number T> struct Range { T low = T(); T high = T(); };
+struct Slider : Range<int32> { int64 step = 1; };
+int64 main() { return 0; }
+== enable_if_as_the_result
+template<typename T> std::enable_if_t<std::is_integral_v<T>, T> next(T v) { return v + 1; }
+int64 f() { return next(4); }
+int64 main() { return 0; }
+== enable_if_as_a_default_argument
+template<typename T, typename = std::enable_if_t<std::is_integral_v<T>>> T next(T v) { return v + 1; }
+int64 f() { return next(4); }
+int64 main() { return 0; }
+== assert_in_a_class_template
+template<typename T, int64 N> struct Ring { static_assert(N > 0 && (N & (N - 1)) == 0, "a power of two"); T items[N]; };
+void f() { Ring<int32, 16> r; }
+int64 main() { return 0; }
+== assert_in_a_class_template_made_with_new
+template<int64 N> struct Pool { static_assert(N >= 16); uint8 bytes[N]; };
+void f() { auto p = new Pool<32>(); delete p; }
+int64 main() { return 0; }
+== assert_on_the_length_of_a_pack
+template<typename... T> int64 total(const T&... all) { static_assert(sizeof...(T) > 0, "at least one"); return 1; }
+int64 f() { return total(1); }
+int64 main() { return 0; }
+== body_of_a_chosen_arm
+template<typename T> int64 weigh(const T& v) { if constexpr (std::is_integral_v<T>) { return v; } else { return v.size(); } }
+int64 f() { return weigh(std::string("abc")); }
+int64 main() { return 0; }
+== size_of_a_struct
+struct Head { uint32 magic; uint16 kind; uint64 length; };
+static_assert(sizeof(Head) == 16);
+int64 main() { return 0; }
+== size_of_a_nested_struct
+struct Corner { float32 x, y; };
+struct Quad { Corner at[4]; uint8 layer; };
+static_assert(sizeof(Quad) == 36);
+int64 main() { return 0; }
+== constexpr_function_with_a_loop
+constexpr int32 digits(int64 n) { int32 count = 1; while (n >= 10) { n /= 10; count++; } return count; }
+static_assert(digits(1200) == 4);
+int64 main() { return 0; }
+== constexpr_function_with_a_switch
+constexpr int32 days(int32 month) { switch (month) { case 2: return 28; case 4: case 6: case 9: case 11: return 30; default: return 31; } }
+static_assert(days(9) == 30);
+int64 main() { return 0; }
+== constexpr_function_that_divides_by_zero
+constexpr int32 part(int32 all, int32 by) { return all / by; }
+constexpr int32 share = part(12, 3);
+int64 main() { return 0; }
+== constexpr_function_that_overflows
+constexpr int32 megabytes(int32 n) { return n * 1024 * 1024; }
+constexpr int32 limit = megabytes(4);
+int64 main() { return 0; }
+== constexpr_table
+constexpr int32 table[] = {4, 8, 15};
+static_assert(table[2] == 15);
+int64 main() { return 0; }
+== constexpr_table_behind_its_end
+constexpr int32 table[] = {4, 8, 15};
+static_assert(table[2] != 0);
+int64 main() { return 0; }
+== constexpr_method
+struct Size { int32 w = 1; int32 h = 1; constexpr int32 area() const { return w * h; } };
+constexpr Size window{4, 3};
+static_assert(window.area() == 12);
+int64 main() { return 0; }
+== constexpr_step_wraps
+constexpr int32 next(int32 a) { a++; return a; }
+static_assert(next(2147483647) < 0);
+int64 main() { return 0; }
+== consteval_function_that_throws
+consteval int32 port(int32 v) { if (v > 65535) throw "too large"; return v; }
+void f() { int32 p = port(8080); }
+int64 main() { return 0; }
+== labels_from_a_constexpr_function
+constexpr int32 key(int32 a, int32 b) { return a * 10 + b; }
+void f(int32 v) { switch (v) { case key(1, 2): break; case key(1, 3): break; } }
+int64 main() { return 0; }
+== variable_template
+template<typename T> constexpr int64 bits = sizeof(T) * 8;
+static_assert(bits<int32> == 32);
+int64 main() { return 0; }
+== vector_of_shared_owners_as_a_parameter
+struct Node { int64 n = 0; };
+struct Shut { int64 n = 0; Shut() { } Shut(const Shut& o) = delete; Shut(Shut&& o) : n(o.n) { } };
+struct Own { std::unique_ptr<Node> p; };
+void g(std::vector<std::shared_ptr<Node>> a) { }
+int64 main() { return 0; }
+== pair_with_an_owner_as_a_parameter
+struct Node { int64 n = 0; };
+struct Shut { int64 n = 0; Shut() { } Shut(const Shut& o) = delete; Shut(Shut&& o) : n(o.n) { } };
+struct Own { std::unique_ptr<Node> p; };
+void g(std::pair<int32, std::unique_ptr<Node>> a) { }
+int64 main() { return 0; }
+== vector_of_owners_by_rvalue_reference
+struct Node { int64 n = 0; };
+struct Shut { int64 n = 0; Shut() { } Shut(const Shut& o) = delete; Shut(Shut&& o) : n(o.n) { } };
+struct Own { std::unique_ptr<Node> p; };
+void g(std::vector<std::unique_ptr<Node>>&& a) { }
+int64 main() { return 0; }
+== vector_of_owners_in_a_prototype
+struct Node { int64 n = 0; };
+struct Shut { int64 n = 0; Shut() { } Shut(const Shut& o) = delete; Shut(Shut&& o) : n(o.n) { } };
+struct Own { std::unique_ptr<Node> p; };
+void g(std::vector<std::unique_ptr<Node>> a);
+int64 main() { return 0; }
+== owner_moved_into_a_lambda
+struct Node { int64 n = 0; };
+struct Shut { int64 n = 0; Shut() { } Shut(const Shut& o) = delete; Shut(Shut&& o) : n(o.n) { } };
+struct Own { std::unique_ptr<Node> p; };
+void f() { auto a = std::make_unique<Node>(); auto l = [b = std::move(a)]() { }; l(); }
+int64 main() { return 0; }
+== map_of_pointers_as_the_default_of_a_field
+struct Node { int64 n = 0; bool operator==(const Node& o) const { return n == o.n; } };
+struct Bare { int64 n = 0; };
+struct Moves { std::unique_ptr<Node> p; Moves() { } Moves(Moves&& o) : p(std::move(o.p)) { } };
+struct Copies { std::unique_ptr<Node> p; Copies() { } Copies(const Copies& o) { } };
+struct Scene { std::vector<std::unique_ptr<Node>> all; Scene() { } Scene(Scene&& o) : all(std::move(o.all)) { } };
+struct Deep { Scene s; };
+struct Plain { std::vector<std::unique_ptr<Node>> all; };
+struct Holds { Plain p; };
+struct Based : Plain { int64 k = 0; };
+struct Made { std::vector<std::unique_ptr<Node>> all; Made(int64 k) { } };
+struct Dies { std::vector<std::unique_ptr<Node>> all; ~Dies() { } };
+struct Map2 { std::map<int32, std::unique_ptr<Node>> all; };
+struct Pair2 { std::pair<int32, std::unique_ptr<Node>> one; };
+struct Handle { int64 h = 0; Handle() { } Handle(const Handle& o) = delete; Handle& operator=(const Handle& o) = delete; };
+enum class Kind { a, b };
+using M = std::map<int32, int32*>;
+struct Q { M m = {{1, nullptr}}; };
+int64 main() { return 0; }
+== map_of_views_filled_from_a_list
+struct Node { int64 n = 0; bool operator==(const Node& o) const { return n == o.n; } };
+struct Bare { int64 n = 0; };
+struct Moves { std::unique_ptr<Node> p; Moves() { } Moves(Moves&& o) : p(std::move(o.p)) { } };
+struct Copies { std::unique_ptr<Node> p; Copies() { } Copies(const Copies& o) { } };
+struct Scene { std::vector<std::unique_ptr<Node>> all; Scene() { } Scene(Scene&& o) : all(std::move(o.all)) { } };
+struct Deep { Scene s; };
+struct Plain { std::vector<std::unique_ptr<Node>> all; };
+struct Holds { Plain p; };
+struct Based : Plain { int64 k = 0; };
+struct Made { std::vector<std::unique_ptr<Node>> all; Made(int64 k) { } };
+struct Dies { std::vector<std::unique_ptr<Node>> all; ~Dies() { } };
+struct Map2 { std::map<int32, std::unique_ptr<Node>> all; };
+struct Pair2 { std::pair<int32, std::unique_ptr<Node>> one; };
+struct Handle { int64 h = 0; Handle() { } Handle(const Handle& o) = delete; Handle& operator=(const Handle& o) = delete; };
+enum class Kind { a, b };
+using M = std::map<int32, std::string_view>;
+void f() { M m = {{1, "a"}}; }
+int64 main() { return 0; }
+== pairs_with_pointers_compared
+struct Node { int64 n = 0; bool operator==(const Node& o) const { return n == o.n; } };
+struct Bare { int64 n = 0; };
+struct Moves { std::unique_ptr<Node> p; Moves() { } Moves(Moves&& o) : p(std::move(o.p)) { } };
+struct Copies { std::unique_ptr<Node> p; Copies() { } Copies(const Copies& o) { } };
+struct Scene { std::vector<std::unique_ptr<Node>> all; Scene() { } Scene(Scene&& o) : all(std::move(o.all)) { } };
+struct Deep { Scene s; };
+struct Plain { std::vector<std::unique_ptr<Node>> all; };
+struct Holds { Plain p; };
+struct Based : Plain { int64 k = 0; };
+struct Made { std::vector<std::unique_ptr<Node>> all; Made(int64 k) { } };
+struct Dies { std::vector<std::unique_ptr<Node>> all; ~Dies() { } };
+struct Map2 { std::map<int32, std::unique_ptr<Node>> all; };
+struct Pair2 { std::pair<int32, std::unique_ptr<Node>> one; };
+struct Handle { int64 h = 0; Handle() { } Handle(const Handle& o) = delete; Handle& operator=(const Handle& o) = delete; };
+void f() { std::pair<int32, Bare*> a, b; bool c = a == b; }
+int64 main() { return 0; }
+== binary_search_with_a_comparison
+struct Node { int64 n = 0; bool operator==(const Node& o) const { return n == o.n; } };
+struct Bare { int64 n = 0; };
+struct Moves { std::unique_ptr<Node> p; Moves() { } Moves(Moves&& o) : p(std::move(o.p)) { } };
+struct Copies { std::unique_ptr<Node> p; Copies() { } Copies(const Copies& o) { } };
+struct Scene { std::vector<std::unique_ptr<Node>> all; Scene() { } Scene(Scene&& o) : all(std::move(o.all)) { } };
+struct Deep { Scene s; };
+struct Plain { std::vector<std::unique_ptr<Node>> all; };
+struct Holds { Plain p; };
+struct Based : Plain { int64 k = 0; };
+struct Made { std::vector<std::unique_ptr<Node>> all; Made(int64 k) { } };
+struct Dies { std::vector<std::unique_ptr<Node>> all; ~Dies() { } };
+struct Map2 { std::map<int32, std::unique_ptr<Node>> all; };
+struct Pair2 { std::pair<int32, std::unique_ptr<Node>> one; };
+struct Handle { int64 h = 0; Handle() { } Handle(const Handle& o) = delete; Handle& operator=(const Handle& o) = delete; };
+void f() { std::vector<Bare> v; Bare k; bool c = std::binary_search(v.begin(), v.end(), k, [](const Bare& a, const Bare& b) { return a.n < b.n; }); }
+int64 main() { return 0; }
+== struct_whose_field_moves_itself_as_a_parameter
+struct Node { int64 n = 0; bool operator==(const Node& o) const { return n == o.n; } };
+struct Bare { int64 n = 0; };
+struct Moves { std::unique_ptr<Node> p; Moves() { } Moves(Moves&& o) : p(std::move(o.p)) { } };
+struct Copies { std::unique_ptr<Node> p; Copies() { } Copies(const Copies& o) { } };
+struct Scene { std::vector<std::unique_ptr<Node>> all; Scene() { } Scene(Scene&& o) : all(std::move(o.all)) { } };
+struct Deep { Scene s; };
+struct Plain { std::vector<std::unique_ptr<Node>> all; };
+struct Holds { Plain p; };
+struct Based : Plain { int64 k = 0; };
+struct Made { std::vector<std::unique_ptr<Node>> all; Made(int64 k) { } };
+struct Dies { std::vector<std::unique_ptr<Node>> all; ~Dies() { } };
+struct Map2 { std::map<int32, std::unique_ptr<Node>> all; };
+struct Pair2 { std::pair<int32, std::unique_ptr<Node>> one; };
+struct Handle { int64 h = 0; Handle() { } Handle(const Handle& o) = delete; Handle& operator=(const Handle& o) = delete; };
+void g(Deep a) { }
+int64 main() { return 0; }
+== struct_with_a_move_assignment_as_a_parameter
+struct Node { int64 n = 0; bool operator==(const Node& o) const { return n == o.n; } bool operator<(const Node& o) const { return n < o.n; } };
+struct Bare { int64 n = 0; };
+struct Scene { std::vector<std::unique_ptr<Node>> all; Scene() { } Scene(Scene&& o) : all(std::move(o.all)) { } };
+struct Deep { Scene s; };
+struct Plain { std::vector<std::unique_ptr<Node>> all; };
+struct Handle { int64 h = 0; Handle() { } Handle(const Handle& o) = delete; };
+struct Defaulted { std::vector<std::unique_ptr<Node>> all; Defaulted() = default; Defaulted(Defaulted&& o) = default; };
+struct NoCopy { std::vector<std::unique_ptr<Node>> all; NoCopy() { } NoCopy(const NoCopy& o) = delete; };
+struct Assigns { std::vector<std::unique_ptr<Node>> all; Assigns& operator=(Assigns&& o) { all = std::move(o.all); return *this; } };
+struct Statics { static std::vector<std::unique_ptr<Node>>* all; int64 n = 0; };
+struct Pointers { std::vector<std::unique_ptr<Node>>* all = nullptr; };
+struct Shares { std::shared_ptr<Plain> all; };
+struct Table { std::vector<std::unique_ptr<Node>> all[2]; };
+struct OverScene : Scene { int64 k = 0; };
+struct OverHandle : Handle { std::vector<int32> k; };
+struct Mixed { std::unique_ptr<Node> a; std::vector<int32> b; };
+template<typename T> struct Boxed { T value; };
+void g(Assigns a) { }
+int64 main() { return 0; }
+== tuples_compared_with_less
+struct Node { int64 n = 0; bool operator==(const Node& o) const { return n == o.n; } bool operator<(const Node& o) const { return n < o.n; } };
+struct Bare { int64 n = 0; };
+struct Scene { std::vector<std::unique_ptr<Node>> all; Scene() { } Scene(Scene&& o) : all(std::move(o.all)) { } };
+struct Deep { Scene s; };
+struct Plain { std::vector<std::unique_ptr<Node>> all; };
+struct Handle { int64 h = 0; Handle() { } Handle(const Handle& o) = delete; };
+struct Defaulted { std::vector<std::unique_ptr<Node>> all; Defaulted() = default; Defaulted(Defaulted&& o) = default; };
+struct NoCopy { std::vector<std::unique_ptr<Node>> all; NoCopy() { } NoCopy(const NoCopy& o) = delete; };
+struct Assigns { std::vector<std::unique_ptr<Node>> all; Assigns& operator=(Assigns&& o) { all = std::move(o.all); return *this; } };
+struct Statics { static std::vector<std::unique_ptr<Node>>* all; int64 n = 0; };
+struct Pointers { std::vector<std::unique_ptr<Node>>* all = nullptr; };
+struct Shares { std::shared_ptr<Plain> all; };
+struct Table { std::vector<std::unique_ptr<Node>> all[2]; };
+struct OverScene : Scene { int64 k = 0; };
+struct OverHandle : Handle { std::vector<int32> k; };
+struct Mixed { std::unique_ptr<Node> a; std::vector<int32> b; };
+template<typename T> struct Boxed { T value; };
+void f(std::tuple<int32, Node>& a, std::tuple<int32, Node>& b) { bool c = a < b; }
+int64 main() { return 0; }
+== loop_by_value_over_structs_with_a_shared_owner
+struct S { int64 n = 0; std::shared_ptr<int64> p; };
+void f(std::vector<S>& v) { for (auto a : v) { int64 n = a.n; } }
+int64 main() { return 0; }
+== names_by_value_from_a_map_of_structs_with_a_shared_owner
+struct S { int64 n = 0; std::shared_ptr<int64> p; };
+void f(std::map<int32, S>& v) { for (auto [k, a] : v) { int64 n = a.n; } }
+int64 main() { return 0; }
+== front_of_a_vector_copied_of_structs_with_a_shared_owner
+struct S { int64 n = 0; std::shared_ptr<int64> p; };
+void f(std::vector<S>& v) { auto a = v.front(); }
+int64 main() { return 0; }
+== element_returned_of_structs_with_a_shared_owner
+struct S { int64 n = 0; std::shared_ptr<int64> p; };
+S g(std::vector<S>& v) { return v[0]; }
+int64 main() { return 0; }
+== method_by_value_of_structs_with_a_shared_owner
+struct S { int64 n = 0; std::shared_ptr<int64> p; };
+struct Q { void g(S a) { } }; void f(Q& q, S& s) { q.g(s); }
+int64 main() { return 0; }
+== lambda_by_value_of_structs_with_a_shared_owner
+struct S { int64 n = 0; std::shared_ptr<int64> p; };
+void f(S& s) { auto l = [](S a) { return a.n; }; l(s); }
+int64 main() { return 0; }
+== make_shared_from_structs_with_a_shared_owner
+struct S { int64 n = 0; std::shared_ptr<int64> p; };
+void f(S& s) { auto p = std::make_shared<S>(s); }
+int64 main() { return 0; }
+== map_emplace_of_structs_with_a_shared_owner
+struct S { int64 n = 0; std::shared_ptr<int64> p; };
+void f(std::map<int32, S>& v, S& s) { v.emplace(1, s); }
+int64 main() { return 0; }
+== field_returned_of_structs_with_a_shared_owner
+struct S { int64 n = 0; std::shared_ptr<int64> p; };
+struct Q { S s; S get() { return s; } };
+int64 main() { return 0; }
+== reserve_for_moving_elements
+struct S { int64 n = 0; S() { } S(S&& o) : n(o.n) { } };
+void f(std::vector<S>& v) { v.reserve(3); }
+int64 main() { return 0; }
+== rvalue_parameter_returned
+struct Node { int64 n = 0; };
+struct S { int64 n = 0; std::unique_ptr<int64> p; };
+struct Gone { int64 n = 0; Gone() { } Gone(int64 a) : n(a) { } Gone(const Gone& o) = delete; };
+struct Moves { int64 n = 0; Moves() { } Moves(Moves&& o) : n(o.n) { } };
+struct Fine { int64 n = 0; std::shared_ptr<int64> p; };
+struct Open { int64 n = 0; Open() { } Open(const Open& o) = delete; template<typename T> Open(T& o) : n(1) { } };
+struct Q { S s; Fine k; std::vector<S> all; };
+using Owner = std::unique_ptr<Node>;
+S g(S&& s) { return s; }
+int64 main() { return 0; }
+== deleted_copy_beside_an_open_constructor
+struct Node { int64 n = 0; };
+struct S { int64 n = 0; std::unique_ptr<int64> p; };
+struct Gone { int64 n = 0; Gone() { } Gone(int64 a) : n(a) { } Gone(const Gone& o) = delete; };
+struct Moves { int64 n = 0; Moves() { } Moves(Moves&& o) : n(o.n) { } };
+struct Fine { int64 n = 0; std::shared_ptr<int64> p; };
+struct Open { int64 n = 0; Open() { } Open(const Open& o) = delete; template<typename T> Open(T& o) : n(1) { } };
+struct Q { S s; Fine k; std::vector<S> all; };
+using Owner = std::unique_ptr<Node>;
+void f(std::vector<Open>& v) { Open a = v.front(); }
+int64 main() { return 0; }
+== field_that_moves_returned
+struct Node { int64 n = 0; };
+struct S { int64 n = 0; std::unique_ptr<int64> p; };
+struct Gone { int64 n = 0; Gone() { } Gone(int64 a) : n(a) { } Gone(const Gone& o) = delete; };
+struct Moves { int64 n = 0; Moves() { } Moves(Moves&& o) : n(o.n) { } };
+struct Fine { int64 n = 0; std::shared_ptr<int64> p; };
+struct Open { int64 n = 0; Open() { } Open(const Open& o) = delete; template<typename T> Open(T& o) : n(1) { } };
+struct Q { S s; Fine k; std::vector<S> all; };
+using Owner = std::unique_ptr<Node>;
+struct W { Moves s; Moves get() { return s; } };
+int64 main() { return 0; }
+== forwarding_template_with_a_struct_that_owns
+struct Node { int64 n = 0; };
+struct S { int64 n = 0; std::unique_ptr<int64> p; };
+struct Gone { int64 n = 0; Gone() { } Gone(int64 a) : n(a) { } Gone(const Gone& o) = delete; };
+struct Moves { int64 n = 0; Moves() { } Moves(Moves&& o) : n(o.n) { } };
+struct Fine { int64 n = 0; std::shared_ptr<int64> p; };
+struct Open { int64 n = 0; Open() { } Open(const Open& o) = delete; template<typename T> Open(T& o) : n(1) { } };
+struct Q { S s; Fine k; std::vector<S> all; };
+using Owner = std::unique_ptr<Node>;
+template<typename T> int64 g(T&& a) { return a.n; } void f(S& s) { g(s); }
+int64 main() { return 0; }
+== names_by_reference_from_a_map_of_owners
+struct Node { int64 n = 0; };
+struct S { int64 n = 0; std::unique_ptr<int64> p; };
+struct Gone { int64 n = 0; Gone() { } Gone(int64 a) : n(a) { } Gone(const Gone& o) = delete; };
+struct Moves { int64 n = 0; Moves() { } Moves(Moves&& o) : n(o.n) { } };
+struct Fine { int64 n = 0; std::shared_ptr<int64> p; };
+struct Open { int64 n = 0; Open() { } Open(const Open& o) = delete; template<typename T> Open(T& o) : n(1) { } };
+struct Q { S s; Fine k; std::vector<S> all; };
+using Owner = std::unique_ptr<Node>;
+void f(std::map<int32, Owner>& v) { for (auto& [k, a] : v) { int64 n = k; } }
+int64 main() { return 0; }
+== variable_trait_of_the_program_accepts
+struct Box { int64 w = 1; }; struct Dot { int64 r = 1; };
+template<typename T> constexpr bool is_solid = false; template<> constexpr bool is_solid<Box> = true; template<typename T> requires is_solid<T> int64 weigh(const T& v) { return 1; }
+void f() { Box b; weigh(b); }
+int64 main() { return 0; }
+== trait_on_true_type_accepts
+struct Box { int64 w = 1; }; struct Dot { int64 r = 1; };
+template<typename T> struct is_solid : std::false_type { }; template<> struct is_solid<Box> : std::true_type { }; template<typename T> requires (is_solid<T>::value) int64 weigh(const T& v) { return 1; }
+void f() { Box b; weigh(b); }
+int64 main() { return 0; }
+== element_of_a_std_array_as_a_template_argument
+struct P { int32 n = 2; int32 a[3] = {1, 2, 3}; static constexpr int32 table[3] = {1, 2, 3}; static constexpr int32 four = 4; static const int32 five = 5; };
+template<int64 N> struct Q { int32 v = 0; };
+template<typename T, int64 N> struct R { T v[N]; };
+constexpr int32 c_table[3] = {1, 2, 3};
+constexpr std::array<int32, 3> c_array = {1, 2, 3};
+constexpr P c_point{};
+const int32 k_table[3] = {1, 2, 3};
+const P k_point{};
+const std::string k_text = "abc";
+constexpr std::string_view c_text = "abc";
+constexpr int32 c_number = 3;
+const int32 k_number = 3;
+int32 g_number = 3;
+constexpr int32 twice(int32 a) { return a * 2; }
+constexpr int32 pick(int32 at) { return c_table[at]; }
+enum class Tab { home, aim, count };
+void f(std::vector<int32>& v, const P& pt, int32 n) { const int32 l_const = 5; const int32 l_rt = n; int32 l_plain = 2; constexpr int32 l_table[3] = {1, 2, 3}; Q<c_array[1]> k; }
+int64 main() { return 0; }
+== struct_behind_alignas
+alignas(16) struct S { int64 a = 0; };
+int64 main() { alignas(32) int64 v[4] = {}; S s; return s.a + v[0]; }
+== deduction_guide_and_requires_behind_parameters
+template<typename T> struct Box { T a; Box(T x) : a(x) { } };
+template<typename T> Box(T) -> Box<T>;
+template<typename T> requires std::is_integral_v<T> && (sizeof(T) > 1) T same(T a) requires true { return a; }
+int64 main() { return 0; }
+== friend_functions_of_a_class_template
+template<typename T, int64 N> struct vec_t {
+    T cells[N];
+    friend vec_t operator+(const vec_t& p, const vec_t& q) { return p; }
+    friend vec_t mid(const vec_t& p, const vec_t& q) { return p; }
+    friend T operator^(const vec_t& p, const vec_t& q) { return p.cells[0]; }
+};
+template<typename T, int64 N> T dot(const vec_t<T, N>& p, const vec_t<T, N>& q) { return p.cells[0]; }
+int64 main() { vec_t<float64, 3> a; vec_t<float64, 3> b; float64 r = dot(mid(a, b), b) + std::max(a ^ b, 1.0); return 0; }
+== methods_and_functions_of_one_name
+int64 go() { return 0; }
+struct S { static int64 run() { return ::go(); } static int64 again() { auto go = []() { return 0; }; return go(); } int64 go() { return 1; } };
+struct A { static int64 help() { return 0; } };
+struct D : A { static int64 run() { return help(); } };
+int64 main() { return S::run() + S::again() + D::run(); }
+== arms_of_match_without_values
+int64 main() { int64 a = 2; match (a) { 1 => { a = 3; }, _ => { a = 4; } } return a - 4; }
+== dynamic_cast_below_an_interface
+interface I { }; interface J { int64 f(); };
+struct M : I { }; struct B : M { int64 n = 0; }; struct D : B { };
+struct N : J { int64 f() { return 0; } }; struct C : N { }; struct E : C { };
+int64 main() { D d; B* b = &d; D* p = dynamic_cast<D*>(b); E e; C* c = &e; E* q = dynamic_cast<E*>(c); return 0; }
+== deleted_overload_that_is_not_the_best
+struct P { int64 n = 0; };
+void f(const P& a) = delete; void f(P& a, int64 b = 1) { }
+void g(P& a) = delete; void g(const P& a) { }
+void h(const P& a) = delete; template<typename T> void h(T& a) { }
+struct S { void f(int64 a) = delete; void f(float64 a) const { } };
+void go(const S& s) { P p; const P q; f(p); g(q); h(p); int64 n = 1; s.f(n); }
+int64 main() { return 0; }
+== type_of_an_outer_scope_above_a_later_one
+struct Unit { enum class Kind { a, b }; struct Part { int64 p = 1; }; };
+namespace inner {
+    struct Holder { Unit::Part part; Unit::Kind kind = Unit::Kind::b; };
+    struct Unit { int64 own = 0; };
+}
+int64 main() { inner::Holder h; return h.part.p + (int64)h.kind; }
+== type_of_an_outer_scope_in_a_method
+struct Unit { static int64 size() { return 1; } };
+namespace inner {
+    struct User { int64 run() const { return Unit::size(); } };
+    struct Unit { static int64 size() { return 5; } };
+}
+int64 main() { inner::User u; return u.run(); }
+== type_of_an_outer_scope_in_a_default_argument
+struct Unit { static int64 size() { return 1; } static const int64 k = 2; };
+namespace inner {
+    int64 scaled(int64 a = Unit::k) { return a; }
+    const int64 start = Unit::size();
+    struct Unit { static const int64 k = 9; };
+}
+int64 main() { return inner::scaled() + inner::start; }
+== type_of_an_opened_namespace_above_a_later_one
+namespace lib { struct Unit { static int64 size() { return 1; } }; }
+using namespace lib;
+namespace app {
+    int64 before() { return Unit::size(); }
+    struct Unit { static int64 other() { return 5; } };
+}
+int64 main() { return app::before(); }
+== type_of_an_outer_scope_above_a_later_alias
+enum class Level { low, high };
+enum class Hard { easy, brutal };
+namespace game {
+    int64 start() { return (int64)Level::high; }
+    using Level = Hard;
+    int64 top() { return (int64)Level::brutal; }
+}
+int64 main() { return game::start() + game::top(); }
+== type_of_the_namespace_around_a_reopened_one
+namespace a { struct Unit { static int64 size() { return 1; } }; }
+namespace a { namespace b { int64 before() { return Unit::size(); } struct Unit { static int64 other() { return 5; } }; } }
+int64 main() { return a::b::before(); }
+== type_opened_in_the_namespace_of_a_later_one
+namespace lib { struct Unit { static int64 size() { return 1; } }; }
+namespace app { using namespace lib; int64 before() { return Unit::size(); } struct Unit { static int64 other() { return 5; } }; }
+int64 main() { return app::before(); }
+== namespace_above_a_later_type_of_its_name
+namespace Unit { int64 size() { return 1; } }
+namespace app { int64 before() { return Unit::size(); } struct Unit { static int64 other() { return 5; } }; }
+int64 main() { return app::before(); }
+== type_of_an_outer_scope_in_a_template
+struct Unit { static int64 size() { return 1; } };
+namespace app { template<typename T> int64 before(T a) { return Unit::size() + a; } struct Unit { static int64 other() { return 5; } }; }
+int64 main() { return app::before(2); }
+== type_of_an_outer_scope_two_levels_up
+struct Unit { static int64 size() { return 1; } };
+namespace a { int64 k = 1; namespace b { namespace c { int64 before() { return Unit::size() + k; } struct Unit { static int64 other() { return 5; } }; } struct Unit { static int64 more() { return 6; } }; } }
+int64 main() { return a::b::c::before(); }
+== shared_from_this_beside_a_plain_base
+struct Counter { int64 hits = 0; };
+struct Node : std::enable_shared_from_this<Node>, Counter {
+    std::shared_ptr<Node> self() { return shared_from_this(); }
+    std::weak_ptr<Node> weak() { return weak_from_this(); }
+};
+int64 main() { auto n = std::make_shared<Node>(); return n->self()->hits + n->weak().expired(); }
+== shared_from_this_beside_two_plain_bases
+struct Counter { int64 hits = 0; };
+struct Tagged { int64 tag = 1; };
+struct Node : public std::enable_shared_from_this<Node>, public Counter, public Tagged {
+    std::shared_ptr<Node> self() { return shared_from_this(); }
+};
+int64 main() { auto n = std::make_shared<Node>(); return n->self()->tag; }
+== shared_from_this_beside_a_base_with_a_plain_base
+struct Root { int64 kind() { return 1; } };
+struct Counter : Root { int64 hits = 0; };
+struct Node : std::enable_shared_from_this<Node>, Counter { std::shared_ptr<Node> self() { return shared_from_this(); } };
+int64 main() { auto n = std::make_shared<Node>(); return n->self()->hits; }
+== shared_from_this_in_a_virtual_class_beside_a_plain_base
+struct Counter { int64 hits = 0; };
+struct Node : std::enable_shared_from_this<Node>, Counter { virtual ~Node() { } std::shared_ptr<Node> self() { return shared_from_this(); } };
+int64 main() { auto n = std::make_shared<Node>(); return n->self()->hits; }
+== shared_from_this_beside_a_base_of_a_template
+template<typename T> struct Listed { T* next = nullptr; };
+struct Node : std::enable_shared_from_this<Node>, Listed<Node> {
+    std::shared_ptr<Node> self() { return shared_from_this(); }
+};
+int64 main() { auto n = std::make_shared<Node>(); return n->self()->next == nullptr; }
+== requires_without_parameters_behind_a_function
+template<typename T>
+int64 pick(T a)
+    requires requires {
+        a.size();
+        a.begin();
+        typename T::item;
+    }
+{
+    int64 n = 0;
+    for (int64 k = 0; k < 3; k++) { n += k; }
+    if (n > 2) { return n; }
+    return 1;
+}
+int64 main() { return 0; }
+== requires_without_parameters_behind_a_method
+struct Hold2 {
+    template<typename T> int64 get(const T& a) const noexcept requires requires { a.size(); } { return a.size(); }
+    template<typename T> static int64 make(T a) requires requires { a.size(); a.empty(); } { return 1; }
+};
+int64 main() { Hold2 h; return 0; }
+== requires_without_parameters_in_a_class_template
+template<typename T> struct Hold {
+    T v;
+    int64 len() const requires requires { v.size(); } { return v.size(); }
+    int64 plain() const { return 1; }
+};
+int64 main() { Hold<int64> h; h.v = 1; return h.plain(); }
+== requires_without_parameters_behind_and
+template<typename T> int64 pick(T a) requires (!std::integral<T>) && requires { a.size(); } { return 2; }
+int64 main() { return 0; }
+== requires_without_parameters_before_initializers
+struct Hold { int64 n = 0; Hold() { } template<typename T> Hold(T a, int64 b) requires requires { a.size(); } : n(b) { } };
+int64 main() { Hold h; return h.n; }
+== requires_without_parameters_beside_a_fitting_overload
+struct Box { int64 n = 1; int64 size() { return n; } };
+template<typename T> int64 pick(T a) requires requires { a.size(); } { return 1; }
+int64 pick(Box a) { return 2; }
+int64 main() { Box b; return pick(b); }
+== requires_without_parameters_that_reads_no_member
+template<typename T> int64 pick(T a) requires requires { a + a; } { return 1; }
+int64 main() { int64 b = 1; return pick(b); }
+== new_array_of_rows
+int64 main() {
+    auto a = new int64[2][3];
+    a[1][2] = 4;
+    int64 r = a[1][2];
+    delete[] a;
+    return r;
+}
+== new_array_of_rows_of_objects
+struct P { int64 k = 3; };
+int64 main() { auto a = new P[2][3]; a[1][2].k = 4; int64 r = a[1][2].k; delete[] a; return r; }
+== new_array_of_a_row_type
+using Row = int64[3];
+int64 main() { auto a = new Row[2]; a[1][2] = 4; int64 r = a[1][2]; delete[] a; return r; }
+== new_array_of_rows_with_a_row_taken
+int64 main() { auto a = new int64[2][3]; int64* row = a[1]; row[2] = 4; int64 r = a[1][2]; delete[] a; return r; }
+== fixed_object_made_in_a_capture
+struct Pinned { int32 n = 1; Pinned() { } Pinned(int32 a) : n(a) { } Pinned(const Pinned&) = delete; };
+int64 main() {
+    auto f = [p = Pinned(3)]() { return p.n; };
+    return f();
+}
+== fixed_object_from_a_call_in_a_capture
+struct Pinned { int32 n = 1; Pinned() { } Pinned(int32 a) : n(a) { } Pinned(const Pinned&) = delete; };
+Pinned make() { return Pinned(2); }
+int64 main() {
+    auto f = [p = make()]() { return p.n; };
+    return f();
+}
+== fixed_object_made_in_a_capture_beside_this
+struct Pinned { int32 n = 1; Pinned() { } Pinned(int32 a) : n(a) { } Pinned(const Pinned&) = delete; };
+struct Host { int32 k = 1; int32 run() { auto f = [this, p = Pinned(2)]() { return p.n + k; }; return f(); } };
+int64 main() {
+    Host h;
+    return h.run();
+}
+== fixed_object_of_two_arms_in_a_capture
+struct Pinned { int32 n = 1; Pinned() { } Pinned(int32 a) : n(a) { } Pinned(const Pinned&) = delete; };
+int64 main() { bool b = true; auto f = [p = b ? Pinned(1) : Pinned(2)]() { return p.n; }; return f(); }
+== deleted_overload_in_a_default_nobody_uses
+int64 put(int64 v) = delete;
+int64 put(float64 v) { return 1; }
+const int64 seed = 3;
+struct Never { int64 extra = put(seed); int64 n = 0; };
+int64 size_of(Never* at) { return at == nullptr ? 0 : 1; }
+int64 main() { return size_of(nullptr); }
+== host_comparison_in_a_default_nobody_uses
+struct Never { bool extra = frame_t() == frame_t(); int64 n = 0; };
+int64 size_of(Never* at) { return at == nullptr ? 0 : 1; }
+int64 main() { return size_of(nullptr); }
+== class_that_cannot_be_made_in_a_default_nobody_uses
+struct Base { int64 a; Base(int64 a) : a(a) { } };
+struct Child : Base { };
+struct Never { Child extra = Child{}; int64 n = 0; };
+int64 size_of(Never* at) { return at == nullptr ? 0 : 1; }
+int64 main() { return size_of(nullptr); }
+== deleted_method_in_a_default_nobody_uses
+struct Box { int64 n = 1; int64 size() const = delete; };
+struct Never { int64 extra = Box().size(); int64 n = 0; };
+int64 main() { return 0; }
+== deleted_constructor_in_a_default_nobody_uses
+struct Gone { int64 n = 1; Gone(int64 a) = delete; Gone() { } };
+struct Never { Gone extra = Gone(3); int64 n = 0; };
+int64 main() { return 0; }
+== comparison_of_classes_in_a_default_nobody_uses
+struct P { int64 n = 1; };
+struct Never { bool extra = P() == P(); int64 n = 0; };
+int64 main() { return 0; }
+== fixed_object_copied_in_a_default_nobody_uses
+struct Pinned { int64 n = 1; Pinned() { } Pinned(const Pinned&) = delete; };
+struct Never { Pinned a; Pinned b = a; int64 n = 0; };
+int64 main() { return 0; }
+== owner_copied_in_a_default_nobody_uses
+struct Never { std::unique_ptr<int64> a; std::unique_ptr<int64> b = a; int64 n = 0; };
+int64 main() { return 0; }
+== object_made_in_place_in_a_default_nobody_uses
+struct P { int64 a = 1; P(int64 b) : a(b) { } };
+struct Never { std::unique_ptr<P> extra = std::make_unique<P>("a", "b"); int64 n = 0; };
+int64 main() { return 0; }
+== default_beside_a_method_and_a_destructor
+int64 put(int64 v) = delete;
+struct Never { int64 extra = put(3); int64 n = 0; int64 get() { return extra; } ~Never() { } };
+int64 main() { return 0; }
+== requires_asks_the_operators_of_a_library_type
+struct Pt { float64 x = 0; };
+template<typename T> concept Same = requires(T a, T b) { a == b; };
+template<typename T> concept Ordered = requires(T a, T b) { a < b; };
+template<typename T> concept Added = requires(T a, T b) { a + b; };
+template<typename T> concept Lowered = requires(T a) { a - 1; };
+template<typename T> concept First = requires(T a) { a[0]; };
+template<typename T> concept At = requires(T a) { a.at(0); };
+template<typename T> concept Written = requires(T a) { std::to_string(a); };
+static_assert(!Same<std::vector<int32>> && !Same<std::map<int32, int32>> && !Same<std::set<std::string>> && !Same<std::tuple<int32, int8>>);
+static_assert(Same<std::string> && Same<std::string_view> && Same<vec3> && Same<color>);
+static_assert(!Ordered<std::vector<int32>> && !Ordered<std::pair<int32, int32>> && !Ordered<std::queue<int32>> && Ordered<std::string>);
+static_assert(Added<std::optional<int32>> && Added<std::unique_ptr<Pt>> && Added<std::shared_ptr<Pt>> && Added<std::string> && Added<vec2>);
+static_assert(!Added<std::vector<int32>> && !Added<std::string_view> && !Added<std::weak_ptr<Pt>> && !Added<color>);
+static_assert(Lowered<std::string> && Lowered<std::unique_ptr<int32>> && !Lowered<std::deque<int32>>);
+static_assert(!First<std::map<std::string, int32>> && First<std::map<int32, int32>> && First<std::vector<Pt>> && !At<std::map<std::string, int32>>);
+static_assert(!Written<std::tuple<int32, int8>> && Written<std::string> && Written<int32>);
+template<typename T> requires (!Same<T>) int64 slow(const T& a) { return 0; }
+template<typename T> requires (!First<T>) int64 keyed(const T& a) { return 0; }
+int64 main() { std::vector<int32> v; std::map<std::string, int32> m; return slow(v) + slow(m) + keyed(m); }
+== requires_asks_the_members_of_a_class
+template<typename T> concept HasSize = requires(T a) { a.size(); };
+template<typename T> concept HasX = requires(T a) { a.x; };
+template<typename T> concept Same = requires(T a, T b) { a == b; };
+template<typename T> concept Added = requires(T a, T b) { a + b; };
+template<typename T> concept Raised = requires(T a) { a + 1; };
+template<typename T> concept Zero = requires(T a) { a == 0; };
+struct Bag { int32 x = 0; int64 size() const { return 1; } bool operator==(const Bag& o) const { return true; } Bag operator+(const Bag& o) const { return Bag{}; } };
+struct Shut { private: int64 size() const { return 1; } int32 x = 0; public: static constexpr bool outside = HasSize<Shut>; static constexpr bool inside = requires(Shut a) { a.size(); }; };
+struct Guard { protected: int64 size() const { return 1; } int32 x = 0; };
+struct Kid : Shut { int8 e = 0; };
+struct Gone { int64 size() const = delete; bool operator==(const Gone& o) const = delete; Gone operator+(const Gone& o) const = delete; };
+struct Loose { bool operator==(const Loose& o) { return true; } Loose operator+(const Loose& o) { return Loose{}; } };
+static_assert(HasSize<Bag> && !HasSize<Shut> && !HasSize<Guard> && !HasSize<Kid> && !HasSize<Gone>);
+static_assert(HasX<Bag> && !HasX<Shut> && !HasX<Guard> && !HasX<Kid>);
+static_assert(!Shut::outside && Shut::inside);
+static_assert(Same<Bag> && !Same<Gone> && !Same<Loose>);
+static_assert(Added<Bag> && Added<Gone> && Added<Loose> && Raised<Bag>);
+static_assert(!Zero<int32*> && Zero<int32>);
+int64 main() { return 0; }
+== reference_keeps_the_number_it_is_given
+constexpr int64 plus(const int16& v) { return v + 1; }
+constexpr int64 less2(const uint32& v) { return v - 2; }
+constexpr int64 halved(const float64& v = 5) { return v / 2 * 10; }
+constexpr int64 moved(int32&& v) { return v; }
+constexpr int64 pass(const int16& v) { return plus(v); }
+constexpr int64 local() { int32 n = 300; return pass(n); }
+constexpr int64 each() { int64 s = 0; int32 all[2] = {5, 3}; for (const float64& v : all) { s += v / 2; } return s; }
+constexpr int32 back(const int32& v) { return v; }
+template<typename T> constexpr T larger(const T& a, const T& b) { return a < b ? b : a; }
+struct Box { int32 w; constexpr Box(const int32& a) : w(a) { } constexpr int64 add(const int16& k) const { return w + k; } };
+static_assert(plus(70000) == 70001);
+static_assert(less2(1) == -1);
+static_assert(halved(5) == 20 && halved(5.0) == 25 && halved() == 20);
+static_assert(moved(5000000000) == 5000000000);
+static_assert(pass(70000) == 70001 && local() == 301);
+static_assert(each() == 3);
+static_assert(back(5000000000) == 705032704);
+static_assert(larger<int16>(1, 70000) == 4464);
+static_assert(Box(5).add(70000) == 70005 && Box(5000000000).w == 705032704);
+int64 main() { return 0; }
+== arguments_belong_to_their_own_class
+template<int32 N> struct Box { static constexpr int32 k = N * 2; enum { twice = N * 2 }; static constexpr int32 own() { return N; } };
+using Four = Box<4>;
+template<int32 W, int32 H = W * 2> struct Grid { static constexpr int32 cells = W * H; };
+template<int32 N> struct Mid { static constexpr int32 a = Four::k; static constexpr int32 b = Grid<3>::cells; static constexpr int32 c = Four::twice; };
+template<int32 N> struct Kid : Box<N + 1> { static constexpr int32 a = Kid::k; };
+static_assert(Mid<10>::a == 8);
+static_assert(Mid<10>::b == 18);
+static_assert(Mid<10>::c == 8);
+static_assert(Kid<2>::a == 6);
+struct Late { const int32 a = 1; int32 b; int32 c; constexpr Late(int32 v) : b(v), a(b + 1), c(a * 10) { } };
+struct Room { const int32 w = 0; const int32 h = 0; int32 area; constexpr Room(int32 a, int32 b) : w(a), h(b), area(w * h) { } };
+struct Call { const int32 a = 1; int32 b; constexpr int32 twice() const { return a * 2; } constexpr Call(int32 v) : a(v), b(twice()) { } };
+static_assert(Late(5).a == 6 && Late(5).c == 60);
+static_assert(Room(2, 3).area == 6);
+static_assert(Call(6).b == 12);
+int32 tiles[Room(2, 3).area];
+int64 main() { return sizeof(tiles); }
+== short_fractions_and_short_rows
+constexpr float64 kStep = 0.1f;
+struct Tick { float32 rate = 0.1f; float64 wide = 0.1f; };
+constexpr Tick kTick{};
+static_assert(kStep == 0.1f && kStep != 0.1);
+static_assert((float64)0.1f != 0.1);
+static_assert(kTick.wide == 0.1f && kTick.wide != 0.1);
+static_assert((int64)(kStep * 1e9) == 100000001);
+static_assert((int32)(0.29f * 100) == 29);
+constexpr int32 kRows = 2;
+constexpr int32 kColumns = 3;
+constexpr int32 kFirst[kRows][kColumns] = {{1}, {2}};
+constexpr int32 kEmpty[kRows][kColumns] = {{}, {}};
+enum class Day : int32 { mon, tue, wed, thu, fri, sat, sun };
+constexpr Day operator+(Day d, int32 n) { return (Day)(((int32)d + n) % 7); }
+static_assert((int32)(Day::sat + 3) == 8);
+int64 main() { return kFirst[0][0] + kEmpty[1][1]; }
+== constraint_refuses_a_private_member
+struct Pt { float64 x = 0; float64 y = 0; };
+class Vault { int64 size() const { return 1; } int32 x = 0; public: int32 open = 0; };
+struct Guard { protected: int64 size() const { return 1; } int32 x = 0; };
+struct Shut { private: int64 size() const { return 1; } int32 x = 0; };
+struct Bag { std::vector<int32> items; int64 size() const { return items.size(); } int32 x = 0; };
+struct Gone { int64 size() const = delete; };
+struct Field { int32 size = 0; };
+struct Method { int32 x() const { return 1; } };
+struct Mut { int64 size() { return 1; } };
+template<typename T> concept HasSize = requires(T a) { a.size(); };
+template<typename T> concept HasX = requires(T a) { a.x; };
+template<typename T> concept ConstSize = requires(const T a) { a.size(); };
+template<typename T> concept Equal = requires(T a, T b) { a == b; };
+template<typename T> concept Ordered = requires(T a, T b) { a < b; };
+template<typename T> concept Indexed = requires(T a) { a[0]; };
+template<typename T> struct Report { static constexpr bool sized = HasSize<T>; static constexpr bool open = !HasSize<T> && !HasX<T>; };
+template<typename T> requires (!HasSize<T>) struct Opaque { T inner; };
+int64 main() { Opaque<Vault> a; Opaque<Shut> b; Opaque<Pt> c; Opaque<Guard> d; return Report<Vault>::open + Report<Bag>::sized + sizeof(a) + sizeof(b) + sizeof(c) + sizeof(d); }
+== arms_for_a_private_member
+struct Pt { float64 x = 0; float64 y = 0; };
+class Vault { int64 size() const { return 1; } int32 x = 0; public: int32 open = 0; };
+struct Guard { protected: int64 size() const { return 1; } int32 x = 0; };
+struct Shut { private: int64 size() const { return 1; } int32 x = 0; };
+struct Bag { std::vector<int32> items; int64 size() const { return items.size(); } int32 x = 0; };
+struct Gone { int64 size() const = delete; };
+struct Field { int32 size = 0; };
+struct Method { int32 x() const { return 1; } };
+struct Mut { int64 size() { return 1; } };
+template<typename T> concept HasSize = requires(T a) { a.size(); };
+template<typename T> concept HasX = requires(T a) { a.x; };
+template<typename T> concept ConstSize = requires(const T a) { a.size(); };
+template<typename T> concept Equal = requires(T a, T b) { a == b; };
+template<typename T> concept Ordered = requires(T a, T b) { a < b; };
+template<typename T> concept Indexed = requires(T a) { a[0]; };
+template<typename T> int64 measure(const T& v) { if constexpr (HasSize<T>) { return v.size(); } else { return -1; } }
+template<typename T> int64 probe(const T& v) { if constexpr (HasX<T>) { return v.x; } else { return -1; } }
+int64 main() { Vault a; Guard b; Shut c; Bag d; Pt e; return measure(a) + measure(b) + measure(c) + measure(d) + measure(e) + probe(a) + probe(b) + probe(c) + probe(d) + probe(e); }
+== requires_with_a_third_value
+template<typename T> concept Greatest = requires(T a, T b) { std::max(a, b, a); };
+static_assert(Greatest<int32>);
+int64 main() { return 0; }
+== requires_with_a_value_for_a_text
+template<typename T> concept Replaced = requires(T a) { a.value_or(1); };
+static_assert(Replaced<std::optional<std::string>>);
+int64 main() { return 0; }

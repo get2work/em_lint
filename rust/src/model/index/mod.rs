@@ -7,7 +7,7 @@ mod using;
 
 use super::library::Library;
 use super::parse::Parser;
-use super::program::{Access, Decl, DeclId, DeclKind, Flags, Live, Program, ScopeId, ScopeKind};
+use super::program::{Access, Decl, DeclId, DeclKind, Flags, Live, Program, ScopeId, ScopeKind, Stuck};
 use super::syntax::{ExprId, List, TypeNode, TypeNodeId};
 use super::tokens::TokenKind;
 use super::words::{Op, Symbol};
@@ -141,10 +141,29 @@ impl<'r, 'p> Reader<'r, 'p> {
         self.header = Header::default();
         let start = self.parser.at;
         if !self.read() {
+            if self.is_plain(start) {
+                self.parser.program.stuck.push((self.parser.at, Stuck::Outside));
+            }
             self.parser.at = start;
             self.give_up(start);
         }
         self.parser.scope = self.home;
+    }
+
+    /// `using a::operator+;`, `int32 typedef T;` and `delegate d;` with a type `delegate` compile, but are not read here.
+    fn is_plain(&self, start: u32) -> bool {
+        const UNREAD: [Symbol; 8] = [
+            Symbol::USING,
+            Symbol::TYPEDEF,
+            Symbol::OPERATOR,
+            Symbol::PROPERTY,
+            Symbol::DELEGATE,
+            Symbol::INTERFACE,
+            Symbol::REQUIRES,
+            Symbol::ALIGNAS,
+        ];
+        let tokens = &self.parser.program.tokens;
+        !(start..=self.parser.at).any(|k| tokens.name(k).is_some_and(|name| UNREAD.contains(&name)))
     }
 
     fn give_up(&mut self, start: u32) {

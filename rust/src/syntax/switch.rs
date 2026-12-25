@@ -166,7 +166,8 @@ fn duplicate_labels(unit: &Unit, open: usize) -> Vec<Finding> {
             }
             let label = if value.is_some() { format!("case {source}") } else { "default".to_string() };
             let (file, line) = unit.at(unit.line_of(start));
-            out.push(Finding::new("switch", file, line, format!("duplicate `{label}` label")));
+            let message = format!("duplicate `{label}` label");
+            out.push(Finding::new("switch", file, line, message).with_offsets(vec![start]));
         }
     }
     Vec::new()

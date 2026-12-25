@@ -28,6 +28,18 @@ impl Names {
     }
 }
 
+pub const CONCEPTS: [&str; 9] = [
+    "convertible_to",
+    "destructible",
+    "equality_comparable",
+    "floating_point",
+    "integral",
+    "same_as",
+    "signed_integral",
+    "totally_ordered",
+    "unsigned_integral",
+];
+
 #[derive(Clone, Copy)]
 pub(super) struct Skimmed {
     pub end: u32,
@@ -287,6 +299,13 @@ impl Parser<'_> {
             return Some(true);
         }
         self.is_type_name(skimmed.names.slice(), skimmed.names.global)
+    }
+
+    /// The library lists the concepts of `std` as types.
+    pub(super) fn names_a_concept(&self, skimmed: &Skimmed) -> bool {
+        matches!(skimmed.names.slice(), &[Symbol::STD, name] if CONCEPTS.contains(&self.program.tokens.names.text(name)))
+            && !skimmed.auto
+            && self.kind(skimmed.end) != TokenKind::Op(Op::Ellipsis)
     }
 
     pub(in crate::model) fn is_visible(&self, name: Symbol) -> bool {

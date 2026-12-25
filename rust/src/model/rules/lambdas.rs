@@ -15,6 +15,7 @@ kinds! {
     REPEATS_REFERENCE "scope", "`{name}` is already captured by the `&` before it";
     ALL_LATER "scope", "`=` or `&` for all names must be the first capture";
     STATIC_CAPTURED "scope", "`{name}` is static and needs no capture; the compiler refuses it here";
+    NO_OBJECT "scope", "`{name}` cannot be captured here: the function around has no object";
     PARAMETER "scope", "`{name}` is captured, so no parameter can have this name";
     LOST "scope", "`{name}` is not found: a lambda with an `auto` parameter loses what it captures in a template method of another class; write the type of the parameter";
     WRITTEN_TUPLE "convert", "a lambda handed to a template cannot have a `std::tuple<...>` written in its head; name the type with `using` first";
@@ -333,6 +334,27 @@ fn lost_name(typer: &mut Typer, lambda: &Decl) -> Option<Symbol> {
     None
 }
 
+fn has_no_object(typer: &Typer, from: ScopeId) -> bool {
+    let mut next = Some(from);
+    while let Some(scope) = next {
+        let here = typer.program.scope_of(scope);
+        next = here.parent;
+        let owner = here.owner.map(|id| typer.program.decl(id));
+        match (here.kind, owner) {
+            (ScopeKind::Class, _) => return false,
+            (ScopeKind::Function, Some(function)) if function.kind == DeclKind::Lambda => {}
+            (ScopeKind::Function, Some(function)) => {
+                let free =
+                    matches!(typer.program.scope_of(function.scope).kind, ScopeKind::File | ScopeKind::Namespace);
+                let is_plain = function.kind == DeclKind::Function && !typer.is_qualified(function);
+                return is_plain && (free || function.flags.has(Flags::STATIC));
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn functions_between(typer: &Typer, from: ScopeId, to: ScopeId) -> usize {
     let mut count = 0;
     let mut next = Some(from);
@@ -365,6 +387,10 @@ pub(super) fn check(typer: &mut Typer) {
                 continue;
             };
             if name == Symbol::THIS {
+                if value.is_none() && has_no_object(typer, decl.scope) {
+                    typer.refuse_name(at, &NO_OBJECT, name);
+                    break;
+                }
                 continue;
             }
             if own.contains(&name) && value.is_none() {

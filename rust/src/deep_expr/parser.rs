@@ -378,9 +378,8 @@ impl<'t, 'e> Parser<'t, 'e> {
             let right = self.expr(depth + 1, 0)?;
             let left = self.pointer_zero(left, &right, arm, colon);
             let right = self.pointer_zero(right, &left, colon + 1, self.i);
-            let is_written = |from: usize, to: usize| {
-                to == from + 1 && self.t.at(from).starts_with(|c: char| c.is_ascii_digit())
-            };
+            let is_written =
+                |from: usize, to: usize| to == from + 1 && self.t.at(from).starts_with(|c: char| c.is_ascii_digit());
             // `a == 1 ? 1 : a` is an `int32` for an `int64 a`, and so is `b ? 0 : p` for a pointer `p`.
             value = if left.kind != right.kind && (is_written(arm, colon) || is_written(colon + 1, self.i)) {
                 DValue::unknown()

@@ -1,5 +1,5 @@
 use super::{kinds, named, operators, typed};
-use crate::base::HashSet;
+use crate::base::{in_span, merge_spans, span_index, HashSet, SpanIndex};
 use crate::model::problem::Parts;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, ScopeKind};
 use crate::model::syntax::{ExprId, ExprKind, List, StmtId, StmtKind, TypeNode};
@@ -309,12 +309,10 @@ fn closure(typer: &mut Typer, value: ExprId) {
 fn used_local(typer: &mut Typer, lambda: ExprId) -> Option<Symbol> {
     let ExprKind::Lambda(id) = typer.program.expr_kind(lambda) else { return None };
     let (span, around) = (typer.program.expr_span(lambda), typer.program.decl(id).scope);
-    let inside = |k: &u32| {
-        let (kind, own) = typer.program.exprs[*k as usize];
-        matches!(kind, ExprKind::Name { .. }) && own.start >= span.start && own.end <= span.end
-    };
-    let names: Vec<u32> = (0..typer.program.exprs.len() as u32).filter(inside).collect();
-    let (mut values, mut copied) = (constant_places(typer), Vec::new());
+    let is_name = |id: &ExprId| matches!(typer.program.expr_kind(*id), ExprKind::Name { .. });
+    let mut names: Vec<ExprId> = typer.expr_ids_within(span).filter(is_name).collect();
+    names.sort_unstable();
+    let (mut values, mut copied) = (Vec::new(), Vec::new());
     for capture in typer.program.list::<ExprId>(typer.program.decl(id).inits) {
         match typer.program.expr_kind(capture) {
             ExprKind::Capture { value: Some(value), .. } => values.push(value),
@@ -323,12 +321,13 @@ fn used_local(typer: &mut Typer, lambda: ExprId) -> Option<Symbol> {
         }
     }
     let values: Vec<_> = values.into_iter().map(|value| typer.program.expr_span(value)).collect();
-    names.into_iter().find_map(|k| {
-        let at = typer.program.exprs[k as usize].1.start;
-        if values.iter().any(|value| (value.start..value.end).contains(&at)) {
+    names.into_iter().find_map(|name| {
+        let at = typer.start(name);
+        let is_constant = in_span(typer.constant_places.get_or_init(|| constant_places(typer)), at as usize);
+        if is_constant || values.iter().any(|value| (value.start..value.end).contains(&at)) {
             return None;
         }
-        let Found::Decl(id) = typer.program.found(ExprId(k), &typer.library) else { return None };
+        let Found::Decl(id) = typer.program.found(name, &typer.library) else { return None };
         let (local, _) = local_object(typer, id).filter(|(local, _)| local.at < span.start)?;
         if copied.contains(&local.name) || is_unevaluated(typer, span.start, at) {
             return None;
@@ -339,7 +338,7 @@ fn used_local(typer: &mut Typer, lambda: ExprId) -> Option<Symbol> {
 }
 
 /// `int32 a[k];` with a constant `k` needs no capture.
-fn constant_places(typer: &Typer) -> Vec<ExprId> {
+fn constant_places(typer: &Typer) -> SpanIndex {
     let sizes = typer.program.type_nodes.iter().filter_map(|node| match *node {
         TypeNode::Array(_, size) => size,
         TypeNode::Value(value) => Some(value),
@@ -350,7 +349,8 @@ fn constant_places(typer: &Typer) -> Vec<ExprId> {
         StmtKind::Assert(test) | StmtKind::If { test: Some(test), constant: true, .. } => Some(test),
         _ => None,
     });
-    sizes.chain(labels).collect()
+    let spans = sizes.chain(labels).map(|value| typer.program.expr_span(value));
+    span_index(merge_spans(spans.map(|span| (span.start as usize, span.end as usize))))
 }
 
 pub(super) fn is_unevaluated(typer: &Typer, start: u32, at: u32) -> bool {

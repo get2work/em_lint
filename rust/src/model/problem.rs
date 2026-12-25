@@ -94,5 +94,6 @@ pub enum AccessUse {
 pub struct Report {
     pub at: u32,
     pub live: Live,
+    pub in_instance: bool,
     pub problem: Problem,
 }

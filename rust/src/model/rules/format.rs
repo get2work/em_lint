@@ -6,7 +6,7 @@ use crate::model::program::{Decl, DeclKind, Flags, Found, ScopeKind};
 use crate::model::syntax::{ExprId, ExprKind, List, Literal};
 use crate::model::tokens::TokenKind;
 use crate::model::typer::Typer;
-use crate::model::types::{Number, Owner, QTy, TyKind};
+use crate::model::types::{Number, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
 kinds! {
@@ -20,6 +20,20 @@ kinds! {
 }
 
 const TYPES: &str = "aAbBcdeEfFgGopsxX?";
+const WITHOUT_TEXT: [&str; 12] = [
+    "std::array",
+    "std::deque",
+    "std::map",
+    "std::optional",
+    "std::pair",
+    "std::set",
+    "std::shared_ptr",
+    "std::tuple",
+    "std::unique_ptr",
+    "std::unordered_map",
+    "std::variant",
+    "std::vector",
+];
 
 #[derive(Debug, Default, PartialEq)]
 struct Field {
@@ -83,7 +97,7 @@ pub(super) fn call(typer: &mut Typer, name: LibraryName, args: List) {
         if typer.is_open(ty) {
             continue;
         }
-        if !field.size && !has_text(typer, ty, field.spec) {
+        if !field.size && !has_text(typer, ty) {
             return typer.refuse(at, &NO_TEXT, typed(ty.without_const(), Symbol::NONE));
         }
         if !fits(typer, ty, &field) {
@@ -113,22 +127,24 @@ fn is_no_format(typer: &Typer, ty: QTy) -> bool {
 }
 
 /// The library prints an object through any `to_string` that takes it.
-fn has_text(typer: &Typer, ty: QTy, spec: bool) -> bool {
+fn has_text(typer: &Typer, ty: QTy) -> bool {
     let own = |decl: &Decl| {
         let is_method = typer.program.scope_of(decl.scope).kind == ScopeKind::Class && !decl.flags.has(Flags::FRIEND);
         let name = typer.program.tokens.names.text(decl.name);
         name == "to_string" && !is_method || name == "formatter"
     };
     let needs_own = match typer.types.kind(ty.id) {
-        TyKind::Pointer(to) => {
-            matches!(typer.types.kind(to.id), TyKind::Number(number) if !matches!(number, Number::Char | Number::Wchar))
-        }
+        TyKind::Pointer(to) => match typer.types.kind(to.id) {
+            TyKind::Number(number) => !matches!(number, Number::Char | Number::Wchar),
+            TyKind::Class(..) | TyKind::Enum(_) | TyKind::Pointer(_) => true,
+            _ => false,
+        },
         TyKind::Enum(owner) => typer.is_scoped(owner) == Some(true),
-        TyKind::Class(Owner::Library(k), _) => typer.library.type_name(k) == "std::vector",
+        TyKind::Class(Owner::Library(k), _) => WITHOUT_TEXT.contains(&typer.library.type_name(k)),
         _ => false,
     };
     if needs_own {
-        return spec || !typer.is_whole() || typer.program.decls.iter().any(own);
+        return !typer.is_whole() || typer.program.decls.iter().any(own);
     }
     let Some(class) = typer.plain_class(ty).filter(|&class| typer.is_plain_class(class)) else { return true };
     let converts = |kind| matches!(kind, DeclKind::Conversion | DeclKind::Unsure | DeclKind::Using);
@@ -255,7 +271,10 @@ fn fits(typer: &Typer, ty: QTy, field: &Field) -> bool {
         TyKind::Class(Owner::Library(k), _) if typer.library.type_name(k) == "std::string" => {
             !is("dxfce?") && !field.plus && !field.zero && !field.mark && !field.size
         }
-        TyKind::Class(Owner::Library(k), _) if typer.library.type_name(k) == "std::string_view" => !is("dx"),
+        TyKind::Class(Owner::Library(k), _) if typer.library.type_name(k) == "std::string_view" => !is("dxf"),
+        TyKind::Pointer(to) if to.id == QTy::number(Number::Char).id => !is("xfp"),
+        TyKind::Pointer(to) if to.id == TyId::VOID => !is("xf"),
+        TyKind::Null => !is("xf"),
         TyKind::Array(element, _) if element.id == QTy::number(Number::Char).id => {
             !is("dfx") && !field.size && !field.zero
         }

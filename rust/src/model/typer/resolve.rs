@@ -16,7 +16,10 @@ const STEPS: u32 = 20_000;
 impl Program {
     fn template_index(&self, param: DeclId, from: ScopeId) -> Option<u16> {
         let home = self.decl(param).scope;
-        let owner = self.scope_of(home).owner?;
+        let Some(owner) = self.scope_of(home).owner else {
+            let is_reached = self.reaches(from, |scope| scope == home);
+            return self.scope_of(home).decls().position(|one| one == param).filter(|_| is_reached).map(|k| k as u16);
+        };
         let own = self.decl(owner);
         let class = own.inner.filter(|_| own.kind == DeclKind::Class);
         if !self.reaches(from, |scope| scope == home || Some(scope) == class) {
@@ -40,7 +43,7 @@ impl Program {
         Some((first + place) as u16)
     }
 
-    fn reaches(&self, from: ScopeId, wanted: impl Fn(ScopeId) -> bool) -> bool {
+    pub(super) fn reaches(&self, from: ScopeId, wanted: impl Fn(ScopeId) -> bool) -> bool {
         let mut next = Some(from);
         while let Some(scope) = next {
             if wanted(scope) {
@@ -218,6 +221,9 @@ impl Typer {
 
     pub(super) fn template_parameter_type(&mut self, param: DeclId, from: ScopeId) -> QTy {
         let decl = self.program.decl(param);
+        if let Some(ty) = self.pack_type.filter(|_| decl.flags.has(Flags::PACK)) {
+            return ty;
+        }
         if decl.flags.has(Flags::PACK) || !decl.templates.is_empty() {
             return QTy::UNKNOWN;
         }
@@ -333,13 +339,16 @@ impl Typer {
                     let default = self.written(default, depth + 1);
                     self.types.substitute(default, &out)
                 }
-                (None, DeclKind::ValueParameter, Init::Value(default), _) => match self.constant(default) {
-                    Some(Constant::Int(value)) => {
-                        let value = i64::try_from(value).ok()?;
-                        self.types.id(TyKind::Constant(value)).plain()
+                (None, DeclKind::ValueParameter, Init::Value(default), _) => {
+                    let context = Context { arguments: Some(self.types.arguments(&out)), ..self.context };
+                    match self.within(context, |typer| typer.constant(default)) {
+                        Some(Constant::Int(value)) => {
+                            let value = i64::try_from(value).ok()?;
+                            self.types.id(TyKind::Constant(value)).plain()
+                        }
+                        _ => return None,
                     }
-                    _ => return None,
-                },
+                }
                 _ => return None,
             };
             out.push(ty);
@@ -370,7 +379,7 @@ impl Typer {
         self.types.class(owner, &args).plain()
     }
 
-    fn specialised_class(&mut self, id: DeclId, args: &[QTy], depth: u32) -> QTy {
+    pub(super) fn specialised_class(&mut self, id: DeclId, args: &[QTy], depth: u32) -> QTy {
         let mut specials = self.specials.remove(&id).unwrap_or_else(|| {
             let decl = self.program.decl(id);
             let same = self.program.scope_of(decl.scope).named(decl.name).map(|one| (one, self.program.decl(one)));
@@ -706,7 +715,6 @@ impl Typer {
     }
 
     pub(super) fn is_same_function(&self, a: &Candidate, b: &Candidate) -> bool {
-        let constrained = |one: &Candidate| one.decl.is_some_and(|decl| self.program.decl(decl).constraint.is_some());
         let space = |one: &Candidate| {
             let scope = self.program.decl(one.decl?).scope;
             let around = self.program.scope_of(scope);
@@ -721,8 +729,8 @@ impl Typer {
             && x.params == y.params
             && (x.variadic, x.constant) == (y.variadic, y.constant)
             && !x.params.iter().any(|&param| self.types.is_open(param))
-            && !constrained(a)
-            && !constrained(b)
+            && !self.is_constrained(a)
+            && !self.is_constrained(b)
             && self.has_follower(a) == self.has_follower(b)
     }
 

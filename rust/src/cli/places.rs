@@ -31,6 +31,7 @@ const COMBINED: u64 = SPECIAL | IN_DEFER | MATCH_ARM | NESTED;
 const EVERYWHERE: [&str; 3] = ["balance", "cycle", "literal"];
 const PARSED: [&str; 2] = ["stmt", "separator"];
 const KEY_LENGTH: usize = 90;
+const SUGGESTION: &str = "; did you mean _?";
 const DEPTH: u32 = 6;
 const TEMPLATES: u64 = TEMPLATE_UNUSED | TEMPLATE_USED | CLASS_METHOD_UNUSED | CLASS_METHOD_USED;
 const PRIMARY: u64 = TEMPLATES | CLASS_UNUSED | CLASS_USED | PARTIAL;
@@ -50,11 +51,16 @@ const PROVEN: &str = include_str!("proven.txt");
 struct Answers {
     accepted: u64,
     refused: Vec<u64>,
+    /// For a message of the parser, which skips nothing: every combination of these places.
+    parsed: u64,
 }
 
 impl Answers {
     fn prove(&self, places: u64) -> bool {
-        places & self.accepted == 0 && (places & SPECIAL == 0 || self.refused.contains(&(places & COMBINED)))
+        places & self.accepted == 0
+            && (places & SPECIAL == 0
+                || self.refused.contains(&(places & COMBINED))
+                || self.parsed != 0 && places & COMBINED & !self.parsed == 0)
     }
 }
 
@@ -64,8 +70,9 @@ fn proven() -> &'static HashMap<&'static str, Answers> {
         let mask = |text: &str| u64::from_str_radix(text, 16).unwrap_or_default();
         let read = |line: &'static str| {
             let (masks, key) = line.split_once(' ')?;
+            let (masks, parsed) = masks.split_once('~').unwrap_or((masks, ""));
             let mut masks = masks.split(',').map(mask);
-            Some((key, Answers { accepted: masks.next()?, refused: masks.collect() }))
+            Some((key, Answers { accepted: masks.next()?, refused: masks.collect(), parsed: mask(parsed) }))
         };
         PROVEN.lines().filter_map(read).collect()
     })
@@ -99,6 +106,10 @@ pub fn is_proven(unit: &Unit, finding: &Finding) -> bool {
     let unknown = Answers::default();
     let answers = proven().get(key.as_str()).unwrap_or(&unknown);
     let mut places = Places::new(unit).of_finding(finding);
+    if finding.in_instance {
+        let chosen = |mask: u64| if mask == OPEN_ARM { FILE } else { mask & !OPEN_ARM };
+        places = places.into_iter().map(chosen).collect();
+    }
     if PARSED.contains(&finding.rule) {
         let parsed = |mask: u64| if mask & UNREAD_OPERAND == 0 { mask } else { mask & !UNREAD_OPERAND | UNEVALUATED };
         places = places.into_iter().map(parsed).collect();
@@ -191,6 +202,7 @@ fn key(message: &str) -> String {
             short.push('#');
         }
     }
+    let short = short.strip_suffix(SUGGESTION).unwrap_or(&short);
     short.chars().take(KEY_LENGTH).collect()
 }
 
@@ -255,7 +267,12 @@ impl<'u> Places<'u> {
             }
             (row.after..row.end).find(|&i| self.tokens.name(i) == Some(name)).map(|i| vec![i])
         };
-        let chosen = names.iter().find_map(sites).unwrap_or_else(|| row.tokens.clone());
+        let asserts = || {
+            let is_assert = |&&i: &&usize| self.tokens.is_word(i, Symbol::STATIC_ASSERT);
+            let sites: Vec<usize> = row.tokens.iter().filter(is_assert).copied().collect();
+            (finding.message == "static assertion failed" && !sites.is_empty()).then_some(sites)
+        };
+        let chosen = names.iter().find_map(sites).or_else(asserts).unwrap_or_else(|| row.tokens.clone());
         chosen.into_iter().map(|i| self.of(i, DEPTH)).collect()
     }
 
@@ -1085,7 +1102,7 @@ mod tests {
     fn keys_leave_out_what_differs() {
         for (message, expected) in [
             ("`a` takes 2 argument(s), got 13", "_ takes # argument(s), got #"),
-            ("undefined function 'f'; did you mean 'g'?", "undefined function _; did you mean _?"),
+            ("undefined function 'f'; did you mean 'g'?", "undefined function _"),
             ("std.f() expects 1 argument(s)", "_() expects # argument(s)"),
             ("`a` is already declared in this block at x.em:1", "_ is already declared in this block at _"),
             ("redefinition of `a` (first declared at x.em:1)", "redefinition of _"),
@@ -1098,7 +1115,7 @@ mod tests {
 
     #[test]
     fn a_combination_needs_its_own_answer() {
-        let answers = Answers { accepted: LAMBDA, refused: vec![GETTER | LOCAL_METHOD, SETTER] };
+        let answers = Answers { accepted: LAMBDA, refused: vec![GETTER | LOCAL_METHOD, SETTER], parsed: 0 };
         for (places, expected) in [
             (FREE, true),
             (SETTER | FREE, true),
@@ -1111,6 +1128,9 @@ mod tests {
         ] {
             assert_eq!(answers.prove(places), expected, "{places:x}");
         }
+        let parsed = Answers { accepted: LAMBDA, refused: Vec::new(), parsed: DEAD_ARM | GETTER | NESTED };
+        assert!(parsed.prove(DEAD_ARM | FREE) && parsed.prove(DEAD_ARM | GETTER | NESTED));
+        assert!(!parsed.prove(DEAD_ARM | LAMBDA) && !parsed.prove(DEAD_ARM | SETTER));
     }
 
     #[test]

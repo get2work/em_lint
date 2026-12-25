@@ -237,6 +237,25 @@ impl Library {
         }
     }
 
+    pub fn is_exception(&self, k: u16) -> bool {
+        let class = &self.types[k as usize];
+        class.name == "std::exception"
+            || matches!(self.names.get(class.base), Some(&LibraryName::Type(base)) if self.is_exception(base))
+    }
+
+    /// Only for the bases scripts derive from, of which every member is known.
+    pub fn lacks(&self, k: u16, name: &str) -> bool {
+        let class = &self.types[k as usize];
+        let is_weak = class.name == "std::enable_shared_from_this";
+        if !is_weak && !self.is_exception(k) || name.starts_with("__") || class.name.rsplit("::").next() == Some(name) {
+            return false;
+        }
+        let is_member =
+            class.fields.iter().any(|&(own, _)| own == name) || class.rows.iter().any(|row| row.name == name);
+        let of_base = |bases: Vec<u16>| bases.into_iter().all(|base| self.lacks(base, name));
+        !is_member && (is_weak || self.bases(k).is_some_and(of_base))
+    }
+
     /// Whether the compiler refuses such a use of the class: only then may "it has none" be reported.
     pub fn is_answered(&self, k: u16, usage: &str) -> bool {
         self.types[k as usize].answered.split(' ').any(|one| one == usage)
@@ -367,6 +386,7 @@ impl Library {
             return match self.bases(k).as_deref() {
                 Some([base]) if name != "<constructor>" => self.member(*base, &[], name, types),
                 Some([]) => Answer::No,
+                _ if self.lacks(k, name) => Answer::No,
                 _ => Answer::Unknown,
             };
         }

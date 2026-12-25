@@ -764,6 +764,9 @@ impl Reader {
             declared = end + 1;
         }
         let assigns = since(self.last_assign, declared);
+        if out.is_word(last, Symbol::REQUIRES) {
+            return Block::Init;
+        }
         if words & NAMESPACE_WORD != 0 {
             return Block::Namespace;
         }
@@ -835,7 +838,9 @@ impl Reader {
                 out.is_any(behind, &[Op::CloseParen, Op::Amp, Op::And]) || out.is_any_word(behind, &BEFORE_REQUIRES);
             return either(trailing, Block::Function);
         }
+        let is_constrained = words & REQUIRES_WORD != 0 && out.is_any(q, &[Op::And, Op::Or]);
         let function = named
+            || is_constrained
             || out.is_word(behind, Symbol::OPERATOR)
             || out.is_word(q, Symbol::NOEXCEPT)
             || out.is(q, Op::Greater)
@@ -916,6 +921,7 @@ pub struct Facts {
     pub opened: Vec<Symbol>,
     pub has_main: bool,
     pub is_open: bool,
+    pub has_import: bool,
     dead: SpanIndex,
     generic: SpanIndex,
     loose: SpanIndex,
@@ -1204,7 +1210,10 @@ impl Facts {
                         opened.push(name);
                     }
                 }
-                Some(Symbol::IMPORT) => self.is_open |= tokens.head(i) == i,
+                Some(Symbol::IMPORT) if tokens.head(i) == i => {
+                    self.is_open = true;
+                    self.has_import = true;
+                }
                 _ => {}
             }
         }
@@ -1412,6 +1421,16 @@ mod tests {
             blocks("template<class T> int32 f(T a) requires requires(T b) { b.x; } { } template<class T> T v{1}; void g() { }"),
             [Block::Init, Block::Function, Block::Init, Block::Function]
         );
+        for test in ["requires { a.x; }", "(1 < 2) && requires { a.x; }", "requires { a.x; } || (1 < 2)"] {
+            assert_eq!(
+                blocks(&format!(
+                    "struct S {{ template<class T> int32 f(T a) const requires {test} {{ }} int32 b; }}; \
+                     template<class T> requires {test} struct R {{ }};"
+                )),
+                [Block::Type, Block::Init, Block::Function, Block::Init, Block::Type],
+                "{test}"
+            );
+        }
     }
 
     #[test]

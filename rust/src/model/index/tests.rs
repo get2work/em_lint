@@ -133,10 +133,7 @@ fn members_come_from_the_class_and_its_bases() {
          struct D : std::exception { void d() { far; } };\nstruct E;\nint64 main() { return 0; }",
     );
     assert_eq!((&*case.find("a", "f"), &*case.find("a", "m"), &*case.find("b", "f")), ("1", "1", "3"));
-    assert_eq!(
-        (&*case.find("far", "c"), &*case.find("far", "d"), &*case.find("far", "f")),
-        ("unknown", "unknown", "0")
-    );
+    assert_eq!((&*case.find("far", "c"), &*case.find("far", "d"), &*case.find("far", "f")), ("unknown", "0", "0"));
     assert_eq!((&*case.find("B::a", "main"), &*case.find("B::far", "main")), ("1", "nothing"));
     assert_eq!(case.find("E::far", "main"), "unknown");
     let case = Case::new("int64 far;\nstruct C { using enum what; void c() { far; } };");

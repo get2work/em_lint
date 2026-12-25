@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use super::code::is_true;
 use super::{kinds, typed, CONSTANT, DECLARATION};
 use crate::base::HashMap;
@@ -11,6 +13,7 @@ use crate::model::words::{Op, Symbol};
 
 kinds! {
     DEFAULT_MISSING DECLARATION, "the template parameter `{name}` needs a default, because the one before it has one";
+    PARAMETER_TWICE DECLARATION, "the template has two parameters `{name}`";
     PACK_FIRST DECLARATION, "the parameter pack `{name}` must be the last template parameter";
     CONCEPT_IN_CLASS DECLARATION, "the concept `{name}` cannot be declared inside a class";
     CONSTRAINT_ALONE DECLARATION, "`{name}` is no template, so `requires` has nothing to apply to";
@@ -27,11 +30,23 @@ kinds! {
     BARE DECLARATION, "class template `{name}` needs its template arguments";
     NO_TEMPLATE DECLARATION, "`{name}` is no template, so `<...>` cannot stand behind it";
     ASSERT_FOR CONSTANT, "this `static_assert` is false for {type}";
+    UNFULFILLED DECLARATION, "the constraint of the class template `{name}` does not take the arguments of {type}";
     ONLY_DECLARED DECLARATION, "the class template `{name}` is only declared, and no specialization fits these arguments";
     DELEGATE_ELEMENT DECLARATION, "the delegate `{name}` of a class cannot be an element here; declare it outside of the class";
 }
 
-type Asserts = HashMap<ScopeId, Vec<ExprId>>;
+impl Typer {
+    fn asserts_in(&self, scope: ScopeId) -> Vec<ExprId> {
+        let all = self.asserts.get_or_init(|| {
+            let mut all: HashMap<ScopeId, Vec<ExprId>> = HashMap::default();
+            for decl in self.program.decls.iter().filter(|decl| decl.kind == DeclKind::Assert) {
+                all.entry(decl.scope).or_default().extend(decl.constraint);
+            }
+            Rc::new(all)
+        });
+        all.get(&scope).cloned().unwrap_or_default()
+    }
+}
 
 pub(super) fn check(typer: &mut Typer) {
     for k in 0..typer.program.tokens.len() {
@@ -46,10 +61,6 @@ pub(super) fn check(typer: &mut Typer) {
             typer.refuse_name(at, &REQUIRES_NOT, Symbol::NONE);
         }
     }
-    let mut asserts = Asserts::default();
-    for decl in typer.program.decls.iter().filter(|decl| decl.kind == DeclKind::Assert) {
-        asserts.entry(decl.scope).or_default().extend(decl.constraint);
-    }
     let is_template = |decl: &&Decl| decl.kind == DeclKind::Class && !decl.templates.is_empty();
     let templates: Vec<Symbol> = typer.program.decls.iter().filter(is_template).map(|decl| decl.name).collect();
     let mut bare: Vec<(DeclId, Symbol)> = Vec::new();
@@ -58,7 +69,13 @@ pub(super) fn check(typer: &mut Typer) {
         if decl.flags.has(Flags::SPECIALIZED) {
             primary(typer, id, &decl);
         }
+        same_names(typer, &decl);
         match decl.kind {
+            DeclKind::Class if decl.templates.is_empty() && decl.live == Live::Always => {
+                for base in typer.program.bases_of(id).to_vec() {
+                    made(typer, base.ty);
+                }
+            }
             DeclKind::Class if !decl.templates.is_empty() && !decl.flags.has(Flags::SPECIALIZED) => {
                 parameters(typer, &decl);
             }
@@ -78,13 +95,13 @@ pub(super) fn check(typer: &mut Typer) {
                 if decl.live == Live::Always && decl.templates.is_empty() =>
             {
                 if let Some(ty) = decl.ty {
-                    arguments(typer, &asserts, ty);
+                    arguments(typer, ty);
                     delegates(typer, ty, false);
                 }
             }
             DeclKind::Alias if decl.live == Live::Always && decl.templates.is_empty() => {
                 if let Some(ty) = decl.ty {
-                    arguments(typer, &asserts, ty);
+                    arguments(typer, ty);
                     delegates(typer, ty, false);
                 }
             }
@@ -314,6 +331,18 @@ fn is_declared_before(typer: &Typer, class: &Decl) -> bool {
     })
 }
 
+fn same_names(typer: &mut Typer, template: &Decl) {
+    let program = &typer.program;
+    let params = program.list::<DeclId>(template.templates).map(|id| program.decl(id));
+    let params: Vec<(u32, Symbol)> = params.map(|param| (param.at, param.name)).collect();
+    let is_met = |&(k, &(_, name)): &(usize, &(u32, Symbol))| {
+        name != Symbol::NONE && params[..k].iter().any(|&(_, before)| before == name)
+    };
+    if let Some((_, &(at, name))) = params.iter().enumerate().find(is_met) {
+        typer.refuse_name(at, &PARAMETER_TWICE, name);
+    }
+}
+
 fn parameters(typer: &mut Typer, class: &Decl) {
     let params: Vec<Decl> = typer.program.list::<DeclId>(class.templates).map(|id| *typer.program.decl(id)).collect();
     let is_given = |param: &Decl| match param.kind {
@@ -336,11 +365,11 @@ fn parameters(typer: &mut Typer, class: &Decl) {
     }
 }
 
-fn arguments(typer: &mut Typer, asserts: &Asserts, node: TypeNodeId) {
+fn arguments(typer: &mut Typer, node: TypeNodeId) {
     if let TypeNode::Named { path, .. } = typer.program.node(node) {
         let given = typer.program.path(path).last().and_then(|part| part.args);
         for inner in given.map_or(Vec::new(), |args| typer.program.list::<TypeNodeId>(args).collect()) {
-            arguments(typer, asserts, inner);
+            arguments(typer, inner);
         }
     }
     let path = match typer.program.node(node) {
@@ -348,7 +377,7 @@ fn arguments(typer: &mut Typer, asserts: &Asserts, node: TypeNodeId) {
         TypeNode::Const(inner)
         | TypeNode::Pointer(inner)
         | TypeNode::Reference(inner, _)
-        | TypeNode::Array(inner, _) => return arguments(typer, asserts, inner),
+        | TypeNode::Array(inner, _) => return arguments(typer, inner),
         _ => return,
     };
     let Some(args) = typer.program.path(path).last().and_then(|part| part.args) else { return };
@@ -391,7 +420,8 @@ fn arguments(typer: &mut Typer, asserts: &Asserts, node: TypeNodeId) {
         }
         _ => return,
     };
-    asserted(typer, asserts, class, (ty, node));
+    asserted(typer, class, (ty, node));
+    constrained(typer, class, (ty, node));
     let params: Vec<DeclId> = typer.program.list(typer.program.decl(class).templates).collect();
     let args: Vec<TypeNodeId> = typer.program.list(args).collect();
     for (param, arg) in params.into_iter().zip(args) {
@@ -454,10 +484,10 @@ fn is_field_of_pointers(typer: &Typer, node: TypeNodeId) -> bool {
     typer.program.decls.iter().any(|decl| decl.kind == DeclKind::Field && points(decl))
 }
 
-fn asserted(typer: &mut Typer, asserts: &Asserts, class: DeclId, (ty, node): (QTy, TypeNodeId)) {
+fn asserted(typer: &mut Typer, class: DeclId, (ty, node): (QTy, TypeNodeId)) {
     let decl = *typer.program.decl(class);
     let Some(scope) = decl.inner.filter(|_| !decl.flags.has(Flags::SPECIALIZED) && !typer.is_open(ty)) else { return };
-    for &test in asserts.get(&scope).map_or(&[][..], |own| own) {
+    for test in typer.asserts_in(scope) {
         let is_false = typer.constant_for(ty, test).is_some_and(|value| !is_true(value));
         if is_false && !is_field_of_pointers(typer, node) {
             typer.refuse(typer.start(test), &ASSERT_FOR, typed(ty.without_const(), Symbol::NONE));
@@ -465,6 +495,48 @@ fn asserted(typer: &mut Typer, asserts: &Asserts, class: DeclId, (ty, node): (QT
     }
 }
 
+pub(super) fn given(typer: &mut Typer, callee: ExprId) {
+    let ExprKind::Name { path, .. } = typer.program.expr_kind(callee) else { return };
+    let Some(args) = typer.program.path(path).last().and_then(|part| part.args) else { return };
+    for node in typer.program.list::<TypeNodeId>(args).collect::<Vec<_>>() {
+        made(typer, node);
+    }
+}
+
+pub(super) fn made(typer: &mut Typer, node: TypeNodeId) {
+    let mut of = node;
+    while let TypeNode::Const(inner)
+    | TypeNode::Pointer(inner)
+    | TypeNode::Reference(inner, _)
+    | TypeNode::Array(inner, _) = typer.program.node(of)
+    {
+        of = inner;
+    }
+    if !matches!(typer.program.node(of), TypeNode::Named { path, .. }
+        if typer.program.path(path).last().is_some_and(|part| part.args.is_some()))
+    {
+        return;
+    }
+    let ty = typer.resolve(of);
+    if let TyKind::Class(Owner::Script(class), _) = typer.types.kind(ty.id) {
+        asserted(typer, class, (ty, of));
+        constrained(typer, class, (ty, of));
+    }
+}
+
+/// `Box<std::string>` with `template<Number T> struct Box`
+fn constrained(typer: &mut Typer, class: DeclId, (ty, node): (QTy, TypeNodeId)) {
+    let decl = *typer.program.decl(class);
+    if decl.flags.has(Flags::SPECIALIZED) || typer.is_open(ty) || typer.program.is_specialised(class) {
+        return;
+    }
+    if typer.fulfills(ty, &decl) == Some(false) && !is_field_of_pointers(typer, node) {
+        let at = typer.first_part(node).unwrap_or(decl.at);
+        typer.refuse(at, &UNFULFILLED, typed(ty.without_const(), decl.name));
+    }
+}
+
+/// `Codec<bool>::encode(true)` with `template<typename T> struct Codec;` and a specialization for `int64`
 pub(super) fn only_declared(typer: &mut Typer, path: Path, scope: ScopeId) {
     let whole = typer.program.extent == Extent::Whole && typer.program.unread.is_empty();
     let &[class, _] = typer.program.path(path) else { return };

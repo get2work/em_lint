@@ -21,7 +21,7 @@ fn number(text: &str) -> Option<Literal> {
     let size = body.find(|c: char| !c.is_digit(radix)).unwrap_or(body.len());
     let (body, suffix) = body.split_at(size);
     if suffix == "f" && radix == 10 {
-        return Some(Literal::Number(Number::Float32, body.parse().ok().map(Constant::Float)));
+        return Some(Literal::Number(Number::Float32, body.parse().ok().map(narrow)));
     }
     let (unsigned, long) = match suffix {
         "" | "l" => (false, false),
@@ -53,7 +53,12 @@ fn float(body: &str, hex: bool) -> Option<Literal> {
         None => (body, Number::Float64),
     };
     let value = if hex { hex_float(body)? } else { body.parse().ok()? };
-    Some(Literal::Number(number, Some(Constant::Float(value))))
+    Some(Literal::Number(number, Some(if number == Number::Float32 { narrow(value) } else { Constant::Float(value) })))
+}
+
+/// `0.1f` keeps the value of a `float32` where a `float64` is wanted.
+fn narrow(value: f64) -> Constant {
+    Constant::Float(f64::from(value as f32))
 }
 
 fn hex_float(body: &str) -> Option<f64> {

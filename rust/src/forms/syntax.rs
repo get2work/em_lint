@@ -29,6 +29,12 @@ fn at_operator(forms: &Forms, i: usize, op: Op) -> Found {
         Op::Dot if tokens.is(i + 1, Op::OpenParen) && forms.is_checked(i) => {
             Some((i + 1, "expected a name after `.`".to_string()))
         }
+        // `std::INT_MAX` is `std::2147483647`, `std::INT_MIN` is `std::(-2147483647 - 1)`.
+        Op::Scope
+            if tokens.is_number(i + 1) || tokens.is(i + 1, Op::OpenParen) && tokens.is_name(i.wrapping_sub(1)) =>
+        {
+            Some((i + 1, format!("expected a name after `::`, not `{}`", forms.text(i + 1))))
+        }
         Op::CloseBrace
             if tokens.is(i + 1, Op::Comma) && tokens.partner(i).is_some_and(|open| is_named_type(forms, open)) =>
         {

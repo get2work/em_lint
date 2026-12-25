@@ -1,4 +1,4 @@
-use super::{kinds, operators, typed, CLASS};
+use super::{handed, kinds, operators, typed, CLASS};
 use crate::base::HashSet;
 use crate::model::library::LibraryName;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, ScopeKind};
@@ -56,14 +56,14 @@ const UNASKED_HOLDERS: &[&str] = &["std::stack", "std::tuple", "std::variant"];
 const DEPTH: u32 = 8;
 
 #[derive(Clone, Copy, PartialEq)]
-enum How {
+pub(super) enum How {
     Copy,
     Assign,
 }
 
 impl Typer {
     /// `Yes(name)`: refused, because of the member `name` or, without a name, because of the type itself.
-    fn no_copy(&mut self, ty: QTy, how: How) -> Answer<Symbol> {
+    pub(super) fn no_copy(&mut self, ty: QTy, how: How) -> Answer<Symbol> {
         self.no_copy_below(ty, how, &mut HashSet::default())
     }
 
@@ -90,7 +90,7 @@ impl Typer {
             return Answer::Unknown;
         }
         if how == How::Assign && met.len() == 1 && self.assigns_by_value(class) {
-            let lacks_copy = moves_itself(self, class) && !self.has_copy_constructor(class);
+            let lacks_copy = self.moves_itself(class) && !self.has_copy_constructor(class);
             return if lacks_copy { Answer::Yes(Symbol::NONE) } else { Answer::No };
         }
         let (mut special, mut moves, mut assigns, mut builds) = (false, false, false, false);
@@ -128,7 +128,7 @@ impl Typer {
             return Answer::Unknown;
         }
         for base in self.plain_bases(class).unwrap_or_default() {
-            if how == How::Assign && self.assigns_by_value(base) && !moves_itself(self, base) {
+            if how == How::Assign && self.assigns_by_value(base) && !self.moves_itself(base) {
                 return Answer::Unknown;
             }
             let base = self.type_of_class(base);
@@ -202,7 +202,7 @@ impl Typer {
     fn copied_object(&mut self, expr: ExprId, to: QTy) -> bool {
         let named = match self.program.expr_kind(expr) {
             ExprKind::Name { .. } | ExprKind::Member { .. } | ExprKind::Index { .. } => true,
-            ExprKind::Unary { op: Op::Star, .. } => true,
+            ExprKind::Unary { op: Op::Star, .. } | ExprKind::Call { .. } => true,
             ExprKind::Conditional { yes, no, .. } => {
                 let is_name = |expr| matches!(self.program.expr_kind(expr), ExprKind::Name { .. });
                 is_name(yes) && is_name(no)
@@ -217,7 +217,7 @@ impl Typer {
     }
 
     /// The copy constructor is deleted and nothing moves the object instead.
-    fn is_immovable(&mut self, ty: QTy) -> bool {
+    pub(super) fn is_immovable(&mut self, ty: QTy) -> bool {
         let Some(class) = self.plain_class(ty).filter(|&class| self.is_plain_class(class)) else { return false };
         let mut deleted = false;
         if self.has_open_constructor(class) {
@@ -241,6 +241,15 @@ impl Typer {
         deleted
     }
 
+    pub(super) fn moves_itself(&mut self, class: DeclId) -> bool {
+        self.members_of(class).into_iter().any(|id| {
+            let decl = *self.program.decl(id);
+            decl.kind == DeclKind::Constructor
+                && !decl.flags.has(Flags::DELETED)
+                && self.first_parameter(id, class) == Some(Some(Binding::Rvalue))
+        })
+    }
+
     pub(super) fn moved(&self, expr: ExprId) -> Option<ExprId> {
         let ExprKind::Call { callee, args } = self.program.expr_kind(expr) else { return None };
         let Found::Library(LibraryName::Function(k)) = self.program.found(callee, &self.library) else { return None };
@@ -248,10 +257,13 @@ impl Typer {
         of_move.then(|| ExprId(self.program.lists[args.start as usize]))
     }
 
-    fn check_copy(&mut self, expr: ExprId, to: QTy) {
+    pub(super) fn check_copy(&mut self, expr: ExprId, to: QTy) {
         if let Some(source) = self.moved(expr) {
             let at = self.start(expr);
-            if self.copied_object(source, to) && self.is_immovable(to) && !self.reported_in(at, at) {
+            if self.copied_object(source, to)
+                && (self.is_immovable(to) || self.is_library(to, &["mutex"]))
+                && !self.reported_in(at, at)
+            {
                 self.refuse(at, &IMMOVABLE, typed(to.without_const(), Symbol::NONE));
             }
             return;
@@ -260,7 +272,10 @@ impl Typer {
             return;
         }
         let span = self.program.expr_span(expr);
-        if matches!(self.no_copy(to, How::Copy), Answer::Yes(_)) && !self.reported_in(span.start, span.end) {
+        let is_thread = self.is_library(to, &["std::thread"]);
+        if (is_thread || matches!(self.no_copy(to, How::Copy), Answer::Yes(_)))
+            && !self.reported_in(span.start, span.end)
+        {
             self.refuse(span.start, &COPIED, typed(to.without_const(), Symbol::NONE));
         }
     }
@@ -309,7 +324,7 @@ pub(super) fn variable(typer: &mut Typer, id: DeclId) {
     let ty = typer.declared(id);
     if let (Init::Paren(_), Some(param)) = (decl.init, only_constructor(typer, ty)) {
         let wanted = typer.declared(param);
-        if typer.is_library(wanted, &[OWNER]) {
+        if typer.is_library(wanted, &[OWNER]) || typer.plain_class(wanted).is_some() {
             typer.check_copy(value, wanted);
         }
     }
@@ -324,6 +339,15 @@ pub(super) fn variable(typer: &mut Typer, id: DeclId) {
     }
     if typer.reported_in(decl.at, decl.at) {
         return;
+    }
+    if let (TyKind::Class(_, args), Init::Value(_)) = (typer.types.kind(ty.id), decl.init) {
+        let element = typer.types.args(args).first().copied().filter(|_| typer.is_library(ty, &["std::optional"]));
+        if let Some(element) = element.filter(|&element| !typer.is_open(element)) {
+            typer.check_copy(value, element);
+            if typer.reported_in(decl.at, typer.program.expr_span(value).end) {
+                return;
+            }
+        }
     }
     if typer.is_library(ty, &["std::thread"]) && typer.copied_object(value, ty) {
         typer.refuse(typer.start(value), &COPIED, typed(ty.without_const(), Symbol::NONE));
@@ -353,7 +377,10 @@ pub(super) fn arguments(typer: &mut Typer, function: DeclId, args: List) {
     for (param, arg) in params.into_iter().zip(args) {
         let ty = typer.declared(param);
         operators::bound(typer, arg, ty);
-        typer.check_copy(arg, ty);
+        let at = typer.program.decl(param).at;
+        if !typer.reported_in(at, at) {
+            typer.check_copy(arg, ty);
+        }
     }
 }
 
@@ -366,7 +393,7 @@ pub(super) fn method_arguments(typer: &mut Typer, method: DeclId, args: List) {
     for (param, arg) in params.into_iter().zip(typer.program.list::<ExprId>(args).collect::<Vec<_>>()) {
         let ty = typer.declared(param);
         operators::bound(typer, arg, ty);
-        if typer.is_library(ty, &[OWNER]) {
+        if typer.is_library(ty, &[OWNER]) || typer.plain_class(ty).is_some() {
             typer.check_copy(arg, ty);
         }
     }
@@ -377,6 +404,12 @@ pub(super) fn library_arguments(typer: &mut Typer, name: LibraryName, args: List
     if typer.library.function_name(k) == "std::swap" {
         for arg in typer.program.list::<ExprId>(args).collect::<Vec<_>>() {
             operators::key_bound(typer, arg);
+        }
+    }
+    if typer.library.function_name(k) == "std::make_pair" {
+        for arg in typer.program.list::<ExprId>(args).collect::<Vec<_>>() {
+            let ty = typer.quiet(arg).ty.without_const();
+            typer.check_copy(arg, ty);
         }
     }
 }
@@ -411,7 +444,11 @@ pub(super) fn looped(typer: &mut Typer, id: DeclId, range: ExprId) {
             let owners = typer.types.args(args).get(1).is_some_and(|&value| typer.is_library(value, &[OWNER]));
             owners && typer.is_library(ty, &["std::pair"])
         }
-        _ => typer.is_library(list, &["std::vector"]) && typer.is_library(ty, &[OWNER]),
+        TyKind::Class(_, args) if typer.is_library(list, &["std::vector"]) => {
+            let same = typer.types.args(args).first().is_some_and(|element| element.id == ty.id);
+            same && matches!(typer.no_copy(ty, How::Copy), Answer::Yes(_))
+        }
+        _ => false,
     };
     if refused && !typer.is_open(ty) && !typer.reported_in(at, at) {
         typer.refuse(at, &COPIED, typed(ty.without_const(), Symbol::NONE));
@@ -476,17 +513,8 @@ fn is_fixed(typer: &mut Typer, element: QTy) -> bool {
         let decl = *typer.program.decl(id);
         let ty = typer.declared(id);
         decl.kind == DeclKind::Field && !decl.flags.has(Flags::STATIC) && typer.is_library(ty, &["mutex"])
-    }) && !moves_itself(typer, class)
+    }) && !typer.moves_itself(class)
         && matches!(typer.no_copy(element, How::Copy), Answer::Yes(_))
-}
-
-fn moves_itself(typer: &mut Typer, class: DeclId) -> bool {
-    typer.members_of(class).into_iter().any(|id| {
-        let decl = *typer.program.decl(id);
-        decl.kind == DeclKind::Constructor
-            && !decl.flags.has(Flags::DELETED)
-            && typer.first_parameter(id, class) == Some(Some(Binding::Rvalue))
-    })
 }
 
 pub(super) fn appended(typer: &mut Typer, callee: ExprId, args: List) {
@@ -496,7 +524,7 @@ pub(super) fn appended(typer: &mut Typer, callee: ExprId, args: List) {
     let name = names.into_iter().find(|&one| one == name).unwrap_or("");
     let adds = match name {
         "push_back" | "resize" | "reserve" | "insert" => args.len() == 1,
-        "emplace_back" => args.is_empty(),
+        "emplace_back" => args.len() <= 1,
         _ => false,
     };
     if !adds {
@@ -515,15 +543,23 @@ pub(super) fn appended(typer: &mut Typer, callee: ExprId, args: List) {
     }
     let element = typer.types.args(given).first().copied();
     if let Some(element) = element.filter(|_| typer.library.type_name(k) == "std::vector") {
-        let of_mutexes = name == "emplace_back" && typer.is_library(element, &["mutex"]);
-        if of_mutexes || is_fixed(typer, element) {
-            typer.refuse(typer.start(callee), &FIXED, typed(element, Symbol::NONE));
+        let of_mutexes = name == "emplace_back" && args.is_empty() && typer.is_library(element, &["mutex"]);
+        let is_plain = name != "emplace_back" || args.is_empty();
+        let at = typer.start(callee);
+        if of_mutexes || is_plain && is_fixed(typer, element) {
+            typer.refuse(at, &FIXED, typed(element, Symbol::NONE));
             return;
         }
-        if name != "push_back" {
-            return;
+        if name == "push_back" || args.len() == 1 {
+            let value = ExprId(typer.program.lists[args.start as usize]);
+            typer.check_copy(value, element);
         }
-        typer.check_copy(ExprId(typer.program.lists[args.start as usize]), element);
+        if is_plain && typer.is_immovable(element) {
+            let end = typer.program.list::<ExprId>(args).last().map_or(at, |last| typer.program.expr_span(last).end);
+            if !typer.reported_in(at, end) {
+                typer.refuse(at, &FIXED, typed(element, Symbol::NONE));
+            }
+        }
     }
 }
 
@@ -577,6 +613,7 @@ pub(super) fn captures(typer: &mut Typer, lambda: &Decl) {
             operators::key_bound(typer, value);
             continue;
         }
+        handed::kept(typer, capture);
         let ExprKind::Capture { name: Some(name), by_reference: false, value: None } = typer.program.expr_kind(capture)
         else {
             continue;

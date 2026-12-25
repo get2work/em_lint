@@ -494,7 +494,7 @@ impl Check<'_> {
 
     fn tell(&mut self, i: usize, message: String) {
         let (file, line) = self.unit.at(self.tokens.line(self.unit, i));
-        self.out.push(Finding::new("separator", file, line, message));
+        self.out.push(Finding::new("separator", file, line, message).with_offsets(vec![self.tokens.at(i)]));
     }
 }
 

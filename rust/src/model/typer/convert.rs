@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use super::{Answer, Init, Place, Rank, Relation, Shape, Typer, Value};
 use crate::model::problem::Problem;
-use crate::model::program::{Access, DeclId, DeclKind, Flags};
+use crate::model::program::{Access, DeclId, DeclKind, Flags, Found};
 use crate::model::syntax::{CastKind, Constant, ExprKind, Literal, TypeNode};
 use crate::model::types::{Binding, Number, Overloads, Owner, QTy, SetId, SignatureId, TyKind};
 use crate::model::words::Op;
@@ -164,12 +164,44 @@ impl Typer {
         by_user.then(|| Sequence::new(Rank::User, 0).unsure())
     }
 
-    fn is_known_refusal(&mut self, from: &Value, to: QTy, binding: Option<Binding>, how: Init) -> bool {
+    /// `std::optional<P>` for a class without constructors
+    fn holds_plain_class(&mut self, optional: QTy) -> bool {
+        let TyKind::Class(_, args) = self.types.kind(optional.id) else { return false };
+        let Some(&held) = self.types.args(args).first() else { return false };
+        if !self.is_script_class(held) || self.is_open(held) || self.lacks_arguments(held) {
+            return false;
+        }
+        let set = self.constructors(held);
+        set.complete && set.list.is_empty()
+    }
+
+    fn held_number(&self, optional: QTy) -> Option<Number> {
+        let TyKind::Class(_, args) = self.types.kind(optional.id) else { return None };
+        self.types.args(args).first().and_then(|&of| self.number_of(of))
+    }
+
+    pub(super) fn is_known_refusal(&mut self, from: &Value, to: QTy, binding: Option<Binding>, how: Init) -> bool {
         let copied = how == Init::Copy && binding.is_none();
         let is_function = |typer: &Typer, ty: QTy| matches!(typer.types.kind(ty.id), TyKind::Function(_));
         match (self.types.kind(from.ty.id), self.types.kind(to.id)) {
             (TyKind::Array(..), TyKind::Pointer(of)) if from.shape == Shape::Literal => {
                 is_function(self, of) && matches!(how, Init::Copy | Init::Argument)
+            }
+            (TyKind::Pointer(_), TyKind::Class(..)) if self.is_of(to, "std::optional") => {
+                self.held_number(to).is_some_and(|number| number != Number::Bool)
+            }
+            (TyKind::Array(..), TyKind::Class(..))
+                if from.shape == Shape::Literal && self.is_of(to, "std::optional") =>
+            {
+                self.held_number(to).is_some_and(|number| number != Number::Bool)
+            }
+            (TyKind::Null, TyKind::Class(..)) if self.is_of(to, "std::weak_ptr") => how == Init::Assign,
+            (TyKind::Class(..), TyKind::Class(..)) if self.is_of(to, "json_value") => {
+                how == Init::Assign && (self.is_of(from.ty, "std::vector") || self.is_of(from.ty, "std::map"))
+            }
+            (TyKind::Null, TyKind::Class(..)) if self.is_of(to, "std::optional") => {
+                matches!(how, Init::Copy | Init::Argument | Init::Return) && self.held_number(to).is_some()
+                    || how == Init::Return && self.holds_plain_class(to)
             }
             (TyKind::Pointer(_), TyKind::Class(Owner::Library(k), _)) if binding.is_none() => {
                 let holds = [
@@ -187,6 +219,7 @@ impl Typer {
                 let bound = how == Init::Argument && binding == Some(Binding::Lvalue) && to.constant;
                 (copied || bound) && self.is_of(to, "std::string") || copied && self.takes_plain_values(to)
             }
+            (TyKind::Number(_), TyKind::Delegate(_)) => how == Init::Assign && !self.is_zero_literal(from),
             (TyKind::Closure(lambda), TyKind::Number(number)) if how == Init::Direct => {
                 binding.is_none() && self.has_captures(lambda) && matches!(number, Number::Bool | Number::Int32)
             }
@@ -231,7 +264,22 @@ impl Typer {
                 let taken = binding.is_none()
                     && from.place != Place::Object
                     && matches!(how, Init::Copy | Init::Assign | Init::Return | Init::Argument);
+                let given =
+                    matches!(how, Init::Copy | Init::Assign | Init::Return | Init::Argument) && binding.is_none();
                 match (own, wanted) {
+                    ("std::shared_ptr" | "std::weak_ptr", "std::unique_ptr") | ("std::unique_ptr", "std::weak_ptr") => {
+                        given
+                    }
+                    ("std::unique_ptr", "std::shared_ptr") if from.place == Place::Object && how == Init::Assign => {
+                        given
+                    }
+                    (
+                        "std::shared_ptr" | "std::unique_ptr" | "std::weak_ptr",
+                        "std::shared_ptr" | "std::unique_ptr" | "std::weak_ptr",
+                    ) if given && own != wanted || given && how != Init::Copy => {
+                        let (x, y) = (Rc::clone(self.types.args(x)), Rc::clone(self.types.args(y)));
+                        matches!((x.first(), y.first()), (Some(&own), Some(&wanted)) if self.are_other_objects(own, wanted))
+                    }
                     ("std::string" | "std::pair" | "std::vector", "std::array") => {
                         binding.is_none() && matches!(how, Init::Copy | Init::Argument | Init::Return)
                     }
@@ -239,6 +287,7 @@ impl Typer {
                         let taken = matches!(how, Init::Copy | Init::Argument | Init::Return);
                         binding.is_none() && taken && from.ty.id != to.id
                     }
+                    ("std::string", "std::optional") if how == Init::Argument => self.held_number(to).is_some(),
                     ("std::pair" | "std::vector" | "std::shared_ptr", "std::optional") => {
                         let of = self.types.args(y).first().copied();
                         let number = of.is_some_and(|of| self.number_of(of).is_some());
@@ -272,7 +321,6 @@ impl Typer {
                         matches!((x.first(), y.first()), (Some(&own), Some(&wanted)) if self.are_other_objects(own, wanted))
                     }
                     _ if !taken => false,
-                    ("std::shared_ptr", "std::unique_ptr") => how == Init::Copy,
                     ("std::unique_ptr", "std::shared_ptr") if how != Init::Copy => false,
                     ("std::shared_ptr" | "std::unique_ptr", "std::shared_ptr" | "std::unique_ptr") => {
                         let (x, y) = (Rc::clone(self.types.args(x)), Rc::clone(self.types.args(y)));
@@ -358,6 +406,7 @@ impl Typer {
             (TyKind::Braces(_) | TyKind::Functions(_) | TyKind::Closure(_) | TyKind::Function(_), _) => {
                 return Answer::Unknown;
             }
+            (TyKind::Array(..), TyKind::Array(..)) if self.is_another_array(from, target) => return Answer::No,
             (TyKind::Array(..), TyKind::Array(..)) if from.ty.id != target.id => return Answer::Unknown,
             (_, TyKind::Function(_)) => return Answer::Unknown,
             _ => {}
@@ -383,6 +432,22 @@ impl Typer {
         }
     }
 
+    /// `int64 a[4]` for `int64 (&m)[3]`
+    fn is_another_array(&self, from: &Value, target: QTy) -> bool {
+        from.shape != Shape::Literal && self.differs(from.ty, target)
+    }
+
+    fn differs(&self, own: QTy, wanted: QTy) -> bool {
+        match (self.types.kind(own.id), self.types.kind(wanted.id)) {
+            _ if self.is_open(own) || self.is_open(wanted) => false,
+            (TyKind::Array(own, Some(count)), TyKind::Array(wanted, Some(size))) => {
+                count != size || self.differs(own, wanted)
+            }
+            (TyKind::Array(..), _) | (_, TyKind::Array(..)) => false,
+            _ => own.id != wanted.id,
+        }
+    }
+
     fn bind_readable(
         &mut self,
         from: &Value,
@@ -393,6 +458,7 @@ impl Typer {
     ) -> Answer<Sequence> {
         match (self.types.kind(from.ty.id), self.types.kind(target.id)) {
             (_, TyKind::Function(_)) => return Answer::Unknown,
+            (TyKind::Array(..), TyKind::Array(..)) if self.is_another_array(from, target) => return Answer::No,
             (_, TyKind::Array(..)) if from.ty.id != target.id => return Answer::Unknown,
             _ => {}
         }
@@ -505,7 +571,9 @@ impl Typer {
             },
             (TyKind::Number(_), TyKind::Null) if self.is_zero_literal(from) => Answer::Unknown,
             (TyKind::Number(_) | TyKind::Enum(_) | TyKind::Array(..) | TyKind::Pointer(_), TyKind::Null) => Answer::No,
-            (TyKind::Number(_), TyKind::Pointer(_)) if how == Init::Assign && !self.is_checked_number(from) => Answer::Unknown,
+            (TyKind::Number(_), TyKind::Pointer(_)) if how == Init::Assign && !self.is_checked_number(from) => {
+                Answer::Unknown
+            }
             (_, TyKind::Pointer(pointee)) => self.pointer_from(from, pointee),
             (_, TyKind::Delegate(delegate)) => match source {
                 TyKind::Null => yes(Rank::Standard, 0),
@@ -654,7 +722,7 @@ impl Typer {
             TyKind::Number(_) if self.is_written_out(from) => Answer::No,
             TyKind::Number(_) => match from.expr.and_then(|expr| self.constant(expr)) {
                 Some(Constant::Int(0)) => Answer::Unknown,
-                None if from.ty.constant && from.expr.is_some() => Answer::Unknown,
+                None if from.ty.constant && from.expr.is_some() && !self.is_changing_field(from) => Answer::Unknown,
                 _ => Answer::No,
             },
             TyKind::Enum(_) => Answer::No,
@@ -664,6 +732,13 @@ impl Typer {
             },
             _ => Answer::Unknown,
         }
+    }
+
+    /// A field is constant in a constant method, but its value is not known.
+    fn is_changing_field(&mut self, value: &Value) -> bool {
+        let Some(expr) = value.expr else { return false };
+        let Found::Decl(id) = self.program.found(expr, &self.library) else { return false };
+        self.program.decl(id).kind == DeclKind::Field && !self.declared(id).constant
     }
 
     fn pointee_to(&mut self, own: QTy, wanted: QTy) -> Answer<Sequence> {

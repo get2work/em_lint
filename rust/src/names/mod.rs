@@ -2,6 +2,8 @@ mod absent;
 mod defaults;
 mod dependence;
 #[cfg(all(feature = "model", feature = "decl"))]
+mod heads;
+#[cfg(all(feature = "model", feature = "decl"))]
 mod homes;
 #[cfg(all(feature = "model", feature = "decl"))]
 mod inherited;

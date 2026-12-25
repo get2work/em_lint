@@ -8,6 +8,8 @@ pub struct Finding {
     pub message: String,
     pub offsets: Vec<usize>,
     pub advisory: bool,
+    /// Found in the body of a template for known arguments, so in an arm of `if constexpr` that the compiler reads.
+    pub in_instance: bool,
     pub hint: Option<String>,
     pub unknown_value: Option<String>,
 }

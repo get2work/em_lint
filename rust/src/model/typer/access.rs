@@ -4,7 +4,7 @@ use std::rc::Rc;
 use super::bases::Lookup;
 use super::{Answer, Context, Typer};
 use crate::base::HashSet;
-use crate::model::program::{Access, Decl, DeclId, DeclKind, ScopeKind};
+use crate::model::program::{Access, Decl, DeclId, DeclKind, Flags, ScopeKind};
 use crate::model::types::{Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -28,7 +28,7 @@ fn friend_name(decl: &Decl) -> Symbol {
 }
 
 impl Typer {
-    fn class_type(&mut self, class: DeclId) -> QTy {
+    pub(super) fn class_type(&mut self, class: DeclId) -> QTy {
         let count = self.program.decl(class).templates.len() as u16;
         let args: Vec<QTy> = (0..count).map(|k| self.types.id(TyKind::Parameter(k)).plain()).collect();
         self.types.class(Owner::Script(class), &args).plain()
@@ -62,7 +62,9 @@ impl Typer {
                 continue;
             }
             let text = self.class_text(guard);
-            if text.friends.iter().any(|&friend| self.is_friend(guard, friend, &names))
+            let other = context.function.filter(|&function| self.is_unlike_friends(guard, function));
+            let other = other.map(|function| self.program.decl(function).name);
+            if text.friends.iter().any(|&friend| Some(friend) != other && self.is_friend(guard, friend, &names))
                 || access == Access::Protected
                     && (self.is_friend_below(context, &names, through, guard)
                         || classes.iter().any(|&class| self.may_derive(class, guard)))
@@ -103,6 +105,41 @@ impl Typer {
             }
         }
         false
+    }
+
+    /// `friend int64 f(const A& a);` is another function than `int64 f(const A& a, int64 n) { ... }`.
+    fn is_unlike_friends(&mut self, class: DeclId, function: DeclId) -> bool {
+        let own = *self.program.decl(function);
+        let free = matches!(self.program.scope_of(own.scope).kind, ScopeKind::File | ScopeKind::Namespace);
+        if own.kind != DeclKind::Function || !free || !own.templates.is_empty() || own.flags.has(Flags::FRIEND) {
+            return false;
+        }
+        let start = self.head_with_body(class);
+        let Some(body) = self.body_behind(start) else { return false };
+        let (from, to) = (self.program.tokens.get(body.start).at, self.program.tokens.get(body.end).at);
+        let is_mark = |decl: &Decl| self.program.scope_of(decl.scope).kind == ScopeKind::Class;
+        let friends: Vec<Decl> = (self.program.decls.iter())
+            .filter(|decl| decl.flags.has(Flags::FRIEND) && decl.name == own.name && (from..to).contains(&decl.at))
+            .filter(|decl| !is_mark(decl))
+            .copied()
+            .collect();
+        let named = self.class_text(class).friends.iter().filter(|&&name| name == own.name).count();
+        named == friends.len()
+            && friends.iter().all(|one| {
+                one.kind == DeclKind::Function && one.templates.is_empty() && self.takes_other_values(one, &own)
+            })
+    }
+
+    fn takes_other_values(&mut self, one: &Decl, other: &Decl) -> bool {
+        let types = |typer: &mut Typer, decl: &Decl| -> Vec<QTy> {
+            let params: Vec<DeclId> = typer.program.list(decl.params).collect();
+            params.into_iter().map(|param| typer.declared(param)).collect()
+        };
+        let (one, other) = (types(self, one), types(self, other));
+        if one.iter().chain(&other).any(|&ty| self.is_open(ty)) {
+            return false;
+        }
+        one.len() != other.len() || one.iter().zip(&other).any(|(a, b)| a.id != b.id)
     }
 
     fn is_friend(&self, class: DeclId, friend: Symbol, names: &[Symbol]) -> bool {
@@ -157,6 +194,10 @@ impl Typer {
         false
     }
 
+    pub fn has_friends(&mut self, class: DeclId) -> bool {
+        !self.class_text(class).friends.is_empty()
+    }
+
     fn body_behind(&self, start: u32) -> Option<Range<u32>> {
         let tokens = &self.program.tokens;
         let open = (start..tokens.len()).find(|&k| tokens.is(k, Op::OpenBrace) || tokens.is(k, Op::Semicolon))?;
@@ -171,7 +212,7 @@ impl Typer {
         }
         let is_head = |&k: &u32| {
             let word = tokens.name(k - 1);
-            let class = matches!(word, Some(Symbol::STRUCT | Symbol::CLASS | Symbol::UNION));
+            let class = matches!(word, Some(Symbol::STRUCT | Symbol::CLASS | Symbol::UNION | Symbol::INTERFACE));
             tokens.name(k) == tokens.name(first) && (class || tokens.is(k - 1, Op::CloseBracket))
         };
         let mut heads = (first + 1..tokens.len()).filter(is_head);

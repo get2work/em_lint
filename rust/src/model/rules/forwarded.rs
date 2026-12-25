@@ -1,14 +1,18 @@
+use std::rc::Rc;
+
 use super::{kinds, operators};
+use crate::base::HashSet;
 use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts};
-use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Live, ScopeId, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, List, TypeNode};
+use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, ScopeId, ScopeKind};
+use crate::model::syntax::{ExprId, ExprKind, List, StmtKind, TypeNode};
 use crate::model::typer::Typer;
 use crate::model::types::{Binding, Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
 kinds! {
     BELOW "convert", "`{name}` is declared below this method, so a `T&&` parameter cannot take it here; declare it above or write `this->{name}`";
+    EARLY_ELEMENT "convert", "`{name}` is declared below this method, so the compiler does not know this element yet; declare `{name}` above or write `this->{name}`";
     OF_BASE "convert", "`{name}` belongs to a base class, so a `T&&` parameter cannot take it here; write `this->{name}`";
     OUTSIDE "convert", "a method defined outside of its class cannot pass its field `{name}` to a `T&&` parameter; write `this->{name}`";
     WITH_CLASS "convert", "a `T&&` parameter cannot take a field written with its class; write `this->{name}`";
@@ -29,6 +33,17 @@ const METHODS: &[(&str, &str)] = &[
     ("std::set", "emplace"),
     ("std::vector", "emplace_back"),
 ];
+const READERS: &[(&str, &str)] = &[
+    ("std::array", "back"),
+    ("std::array", "front"),
+    ("std::deque", "back"),
+    ("std::deque", "front"),
+    ("std::map", "at"),
+    ("std::stack", "top"),
+    ("std::vector", "at"),
+    ("std::vector", "back"),
+    ("std::vector", "front"),
+];
 
 /// The type of `T&&` depends on what a bare name means, and the compiler asks before it has read all declarations.
 pub(super) fn check(typer: &mut Typer, callee: ExprId, args: List) {
@@ -42,6 +57,7 @@ pub(super) fn check(typer: &mut Typer, callee: ExprId, args: List) {
             written_with_class(typer, arg).filter(|(kind, _)| is_format || !std::ptr::eq(*kind, &WITH_CLASS));
         let found = of_class
             .or_else(|| unknown_name(typer, arg))
+            .or_else(|| early_argument(typer, callee, arg).map(|name| (&EARLY_ELEMENT, super::named(name))))
             .or_else(|| is_const_inside(typer, arg, is_format).then(|| (&CONST_INSIDE, Parts::default())));
         let Some((kind, parts)) = found.filter(|_| forwards(typer, callee, k)) else { continue };
         let span = typer.program.expr_span(arg);
@@ -81,6 +97,141 @@ fn unknown_name(typer: &mut Typer, arg: ExprId) -> Option<(&'static Kind, Parts)
             Some((&OTHER_SPACE, Parts { names, ..Parts::default() }))
         }
         _ => None,
+    }
+}
+
+fn early_argument(typer: &mut Typer, callee: ExprId, arg: ExprId) -> Option<Symbol> {
+    let mut first = arg;
+    while let ExprKind::Member { base, .. } | ExprKind::Call { callee: base, .. } = typer.program.expr_kind(first) {
+        first = base;
+    }
+    if !is_below_early_field(typer, first) {
+        return None;
+    }
+    let library = match typer.program.found(callee, &typer.library) {
+        Found::Library(LibraryName::Function(k)) => typer.library.function_name(k),
+        _ => "",
+    };
+    let is_local = matches!(typer.program.found(first, &typer.library), Found::Decl(id)
+        if typer.program.decl(id).kind == DeclKind::Variable);
+    let is_moved = matches!(library, "std::move" | "std::make_pair");
+    (is_local || is_moved).then(|| early_element(typer, arg)).flatten()
+}
+
+/// `owners.back()` and `lanes[0]` above `std::vector<std::unique_ptr<T>> owners;`: the class of the element is not made yet.
+fn early_element(typer: &mut Typer, expr: ExprId) -> Option<Symbol> {
+    match typer.program.expr_kind(expr) {
+        ExprKind::Member { base, .. } => early_element(typer, base),
+        ExprKind::Unary { op: Op::Star, value, .. } => early_element(typer, value),
+        ExprKind::Call { callee, .. } => {
+            let ExprKind::Member { base, path, arrow } = typer.program.expr_kind(callee) else { return None };
+            let &[method] = typer.program.path(path) else { return None };
+            let name = typer.program.tokens.names.text(method.name).to_string();
+            let own = (!arrow).then(|| early_field(typer, base)).flatten().filter(|&(_, ty)| {
+                let ty = typer.types.kind(ty.id);
+                matches!(ty, TyKind::Class(Owner::Library(k), _) if READERS.contains(&(typer.library.type_name(k), &name)))
+            });
+            match own {
+                Some((field, _)) => Some(field),
+                None => early_element(typer, base),
+            }
+        }
+        ExprKind::Name { .. } => early_local(typer, expr),
+        _ => None,
+    }
+}
+
+fn early_local(typer: &mut Typer, name: ExprId) -> Option<Symbol> {
+    let Found::Decl(id) = typer.program.found(name, &typer.library) else { return None };
+    let decl = *typer.program.decl(id);
+    let node = decl.ty.filter(|_| decl.kind == DeclKind::Variable).map(|ty| typer.program.node(ty))?;
+    let TypeNode::Reference(inner, Binding::Lvalue) = node else {
+        let Init::Value(value) = decl.init else { return None };
+        let is_read = matches!(typer.program.expr_kind(value), ExprKind::Call { callee, .. }
+            if matches!(typer.program.expr_kind(callee), ExprKind::Member { base, .. }
+                if matches!(typer.program.expr_kind(base), ExprKind::Name { .. })));
+        return (matches!(node, TypeNode::Auto) && !is_read).then(|| early_element(typer, value)).flatten();
+    };
+    if !matches!(typer.program.node(inner), TypeNode::Auto) {
+        return None;
+    }
+    let of_array = match decl.init {
+        Init::Value(value) => match typer.program.expr_kind(value) {
+            ExprKind::Index { base, .. } => base,
+            _ => return early_element(typer, value),
+        },
+        _ => {
+            let ranges = typer.loop_ranges.get_or_init(|| {
+                let loops = typer.program.stmts.iter().filter_map(|&(stmt, _)| match stmt {
+                    StmtKind::Each { locals, range, .. } => Some((locals, range)),
+                    _ => None,
+                });
+                loops.flat_map(|(locals, range)| typer.program.list(locals).map(move |local| (local, range))).collect()
+            });
+            *ranges.get(&id)?
+        }
+    };
+    let (field, ty) = early_field(typer, of_array)?;
+    matches!(typer.types.kind(ty.id), TyKind::Array(..)).then_some(field)
+}
+
+/// A field declared below the method, whose elements are of a template the library cannot have used itself.
+fn early_field(typer: &mut Typer, expr: ExprId) -> Option<(Symbol, QTy)> {
+    let ExprKind::Name { path, scope } = typer.program.expr_kind(expr) else { return None };
+    let &[part] = typer.program.path(path) else { return None };
+    let Found::Decl(id) = typer.program.found(expr, &typer.library) else { return None };
+    let field = *typer.program.decl(id);
+    if path.global || field.kind != DeclKind::Field || typer.is_enumerator_or_outside(field.name) {
+        return None;
+    }
+    let is_plain = typer.program.scope_of(field.scope).owner.is_some_and(|class| typer.is_plain_class(class));
+    if !is_plain || !std::ptr::eq(field_problem(typer, &field, scope, part.at)?, &BELOW) {
+        return None;
+    }
+    let ty = typer.declared(id);
+    has_new_elements(typer, ty).then_some((field.name, ty))
+}
+
+fn has_new_elements(typer: &Typer, ty: QTy) -> bool {
+    let elements = match typer.types.kind(ty.id) {
+        TyKind::Array(of, _) => vec![of],
+        TyKind::Class(Owner::Library(_), args) => typer.types.args(args).to_vec(),
+        _ => return false,
+    };
+    let is_new =
+        |&of: &QTy| matches!(typer.types.kind(of.id), TyKind::Class(_, args) if !typer.types.args(args).is_empty());
+    elements.iter().any(|of| is_new(of) && names_own_class(typer, *of))
+}
+
+fn is_below_early_field(typer: &mut Typer, name: ExprId) -> bool {
+    let ExprKind::Name { scope, .. } = typer.program.expr_kind(name) else { return false };
+    let classes = match &typer.early_classes {
+        Some(known) => Rc::clone(known),
+        None => {
+            let mut classes = HashSet::default();
+            for id in typer.all_decls() {
+                let decl = *typer.program.decl(id);
+                if decl.kind == DeclKind::Field && !classes.contains(&decl.scope) {
+                    let ty = typer.declared(id);
+                    if has_new_elements(typer, ty) {
+                        classes.insert(decl.scope);
+                    }
+                }
+            }
+            Rc::clone(typer.early_classes.insert(Rc::new(classes)))
+        }
+    };
+    !classes.is_empty()
+        && std::iter::successors(Some(scope), |&scope| typer.program.scope_of(scope).parent)
+            .any(|scope| classes.contains(&scope))
+}
+
+fn names_own_class(typer: &Typer, ty: QTy) -> bool {
+    match typer.types.kind(ty.id) {
+        TyKind::Class(Owner::Script(_), _) => true,
+        TyKind::Class(_, args) => typer.types.args(args).iter().any(|&of| names_own_class(typer, of)),
+        TyKind::Pointer(to) => names_own_class(typer, to),
+        _ => false,
     }
 }
 
@@ -295,9 +446,13 @@ pub(super) fn is_own_in_const(typer: &Typer, expr: ExprId) -> bool {
 
 fn is_const_index(typer: &mut Typer, expr: ExprId) -> bool {
     let ExprKind::Index { base, .. } = typer.program.expr_kind(expr) else { return false };
-    let ExprKind::Name { .. } = typer.program.expr_kind(base) else { return false };
-    let Found::Decl(id) = typer.program.found(base, &typer.library) else { return false };
-    if !matches!(typer.program.decl(id).kind, DeclKind::Parameter | DeclKind::Variable) {
+    let is_plain = match typer.program.expr_kind(base) {
+        ExprKind::Name { .. } => matches!(typer.program.found(base, &typer.library), Found::Decl(id)
+            if matches!(typer.program.decl(id).kind, DeclKind::Parameter | DeclKind::Variable)),
+        ExprKind::Unary { op: Op::Star, value, .. } => matches!(typer.program.expr_kind(value), ExprKind::This { .. }),
+        _ => false,
+    };
+    if !is_plain {
         return false;
     }
     let ty = typer.quiet(base).ty;
