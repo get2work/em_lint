@@ -1,5 +1,5 @@
 use super::Parser;
-use crate::model::program::{DeclKind, Found, ScopeKind};
+use crate::model::program::{DeclKind, Extent, Found, ScopeKind};
 use crate::model::tokens::TokenKind;
 use crate::model::words::{Op, Symbol};
 
@@ -294,18 +294,29 @@ impl Parser<'_> {
         matches!(self.program.find(&[name], false, self.scope, at, self.library), Found::Decl(_) | Found::Functions(_))
     }
 
-    pub(super) fn opens_arguments(&self, parts: &[Symbol], global: bool, member: bool) -> bool {
-        let Some(end) = self.skip_angles(self.at, false) else { return false };
+    /// None: `m.Ring<4>::put(3)` and `both(p.x < 3, 4 > ::low)` look the same if some class is called `x`.
+    pub(super) fn opens_arguments(&self, parts: &[Symbol], global: bool, member: bool) -> Option<bool> {
+        let Some(end) = self.skip_angles(self.at, false) else { return Some(false) };
         let next = self.kind(end);
         let glued = self.program.tokens.operator(end - 1).is_some_and(|(op, _)| op == Op::GreaterEqual);
         if glued || matches!(next, TokenKind::Name(_) | TokenKind::Number | TokenKind::Text | TokenKind::Char) {
-            return false;
+            return Some(false);
+        }
+        if member && next == TokenKind::Op(Op::Scope) {
+            let name = parts.last().copied().unwrap_or(Symbol::NONE);
+            let is_known = self.program.type_names.contains(&name)
+                || self.library.type_named(&format!("std::{}", self.program.tokens.names.text(name))).is_some();
+            let is_plain = !is_known && self.program.extent == Extent::Whole;
+            return match self.lists_a_type(end - 1) {
+                true => is_known.then_some(true),
+                false => is_plain.then_some(false),
+            };
         }
         if member {
-            return next == TokenKind::Op(Op::OpenParen) && self.looks_like_types(end - 1);
+            return Some(next == TokenKind::Op(Op::OpenParen) && self.looks_like_types(end - 1));
         }
         let at = self.program.tokens.get(self.at).at;
-        match self.program.find(parts, global, self.scope, at, self.library) {
+        Some(match self.program.find(parts, global, self.scope, at, self.library) {
             Found::Decl(decl) => {
                 let decl = self.program.decl(decl);
                 match decl.kind {
@@ -317,7 +328,26 @@ impl Parser<'_> {
             }
             Found::Functions(_) => true,
             Found::Library(_) | Found::Nothing | Found::Unknown => self.looks_like_types(end - 1),
+        })
+    }
+
+    fn lists_a_type(&self, close: u32) -> bool {
+        let mut k = self.at + 1;
+        while k < close {
+            if let Some(skimmed) = self.skim_type(k) {
+                let (after, pointers, _) = self.skim_pointers(skimmed.end);
+                let ends = after == close || self.kind(after) == TokenKind::Op(Op::Comma);
+                if ends && (pointers > 0 || self.names_a_type(&skimmed) == Some(true)) {
+                    return true;
+                }
+            }
+            while k < close && self.kind(k) != TokenKind::Op(Op::Comma) {
+                let list = if self.kind(k) == TokenKind::Op(Op::Less) { self.skip_angles(k, false) } else { None };
+                k = list.unwrap_or_else(|| self.partner(k).unwrap_or(k) + 1);
+            }
+            k += 1;
         }
+        false
     }
 
     fn looks_like_types(&self, close: u32) -> bool {

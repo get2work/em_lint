@@ -12,6 +12,13 @@ const SYNTAX_RULES: &[&str] = &["stmt", "separator", "balance"];
 /// Their messages do not always name the class whose size or members they are about.
 const WHOLE_TYPE_RULES: &[&str] = &["class", "constant"];
 const ENUM_RULES: &[&str] = &["constant", "switch"];
+const OF_A_FRAGMENT: &[&str] = &[
+    " can stand only inside a function",
+    " cannot stand here",
+    "expected a declaration before ",
+    " is no member function and cannot be ",
+    " must be a member function",
+];
 const CONTROL: [Symbol; 5] = [Symbol::IF, Symbol::FOR, Symbol::WHILE, Symbol::SWITCH, Symbol::DO];
 
 /// In a file without `main` every name that nothing explains may be a macro of the file that includes it.
@@ -30,6 +37,7 @@ struct Part<'u> {
     enums: HashSet<&'u str>,
     steps: Vec<usize>,
     unsure: HashSet<&'u str>,
+    has_members: bool,
 }
 
 struct Statement<'u> {
@@ -78,12 +86,27 @@ impl<'u> Part<'u> {
         let (open, holders, enums) = (HashSet::default(), HashSet::default(), HashSet::default());
         let (macros, calls, blocks, steps) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (declared, unsure) = (HashSet::default(), HashSet::default());
-        let mut part =
-            Part { unit, state, places, tokens, macros, calls, blocks, declared, open, holders, enums, steps, unsure };
+        let mut part = Part {
+            unit,
+            state,
+            places,
+            tokens,
+            macros,
+            calls,
+            blocks,
+            declared,
+            open,
+            holders,
+            enums,
+            steps,
+            unsure,
+            has_members: false,
+        };
         part.read_declared();
         part.read_macros();
         part.read_enums();
         part.read_unsure(branches);
+        part.has_members = part.holds_members();
         part
     }
 
@@ -550,6 +573,37 @@ impl<'u> Part<'u> {
         }
     }
 
+    fn outermost_block(&self, i: usize) -> Option<Block> {
+        let tokens = self.tokens;
+        let around = std::iter::successors(tokens.parent(i), |&open| tokens.parent(open));
+        let blocks = around.map(|open| tokens.block(open).unwrap_or(Block::File));
+        blocks.filter(|&block| block != Block::Namespace).last()
+    }
+
+    fn holds_members(&self) -> bool {
+        const AFTER: [Symbol; 3] = [Symbol::CONST, Symbol::OVERRIDE, Symbol::FINAL];
+        let tokens = self.tokens;
+        (1..tokens.len()).any(|k| {
+            let is_mark = tokens.is_any_word(k, &AFTER) || matches!(tokens.op(k), Some(Op::Amp | Op::And));
+            is_mark && tokens.is(k - 1, Op::CloseParen) && self.outermost_block(k).is_none()
+        })
+    }
+
+    fn is_of_a_fragment(&self, finding: &Finding, places: &[usize]) -> bool {
+        let message = finding.message.as_str();
+        let stands_free = || places.iter().any(|&i| self.outermost_block(i).is_none());
+        let is_loose = |&i: &usize| matches!(self.outermost_block(i), None | Some(Block::Block | Block::Control));
+        message.starts_with("there is no `this` outside ")
+            || OF_A_FRAGMENT.iter().any(|text| message.contains(text)) && stands_free()
+            || finding.rule == "redeclared" && self.has_members && stands_free()
+            || message.contains(" outside of a ") && places.iter().any(is_loose)
+    }
+
+    fn may_follow_a_foreign_if(&self, i: usize) -> bool {
+        let first = self.tokens.parent(i).map_or(0, |open| open + 1);
+        (first..i).any(|k| self.is_foreign(k))
+    }
+
     fn depends_on_a_macro(&self, finding: &Finding, branches: &OpenBranches) -> bool {
         let line = self.places.on_line(&finding.file, finding.line);
         if finding.rule == "balance" {
@@ -559,6 +613,12 @@ impl<'u> Part<'u> {
             [] => line.clone(),
             offsets => offsets.iter().map(|&at| self.tokens.count_before(at)).collect(),
         };
+        if self.is_of_a_fragment(finding, &places)
+            || finding.message.starts_with("`else` without `if`")
+                && places.iter().any(|&i| self.may_follow_a_foreign_if(i))
+        {
+            return true;
+        }
         let named = |names: &HashSet<&str>| words(&finding.message).any(|word| names.contains(word));
         if SYNTAX_RULES.contains(&finding.rule) {
             let needs_a_block = [" outside of a ", " only inside a "].iter().any(|text| finding.message.contains(text));

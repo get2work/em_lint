@@ -1,6 +1,7 @@
 use std::sync::{Mutex, OnceLock};
 
 use super::rules::ADVISORY_RULES;
+use crate::api::is_global_name;
 use crate::base::tokens::{Block, TokenIndex};
 use crate::base::{constexpr_arms, Finding, HashMap, Unit};
 use crate::model::words::{Op, Symbol};
@@ -19,7 +20,7 @@ places! {
     FULL_UNUSED FULL_USED FULL_METHOD_UNUSED FULL_METHOD_USED
     PARTIAL_UNUSED PARTIAL_USED PARTIAL_METHOD_UNUSED PARTIAL_METHOD_USED
     GENERIC_LAMBDA_UNUSED LOCAL_MEMBER LOCAL_METHOD SETTER GETTER FIELD_LAMBDA
-    DEFAULT_UNUSED DEFAULT_USED UNEVALUATED DEAD_ARM DEAD_ARM_IN_TEMPLATE CONSTEVAL_ARM OPEN_ARM BEHIND_RETURN DEFER_BEHIND_RETURN WRITTEN_INSIDE
+    DEFAULT_UNUSED DEFAULT_USED UNEVALUATED DEAD_ARM DEAD_ARM_IN_TEMPLATE CONSTEVAL_ARM OPEN_ARM BEHIND_RETURN DEFER_BEHIND_RETURN WRITTEN_INSIDE UNREAD_OPERAND
     SPECIAL_END
     CLASS_METHOD_USED TEMPLATE_USED GENERIC_LAMBDA_USED IN_DEFER MATCH_ARM FREE METHOD METHOD_UNUSED STATIC_METHOD
     CONSTRUCTOR DESTRUCTOR LAMBDA CLASS_BODY NESTED FILE
@@ -28,6 +29,7 @@ places! {
 const SPECIAL: u64 = SPECIAL_END - 1;
 const COMBINED: u64 = SPECIAL | IN_DEFER | MATCH_ARM | NESTED;
 const EVERYWHERE: [&str; 3] = ["balance", "cycle", "literal"];
+const PARSED: [&str; 2] = ["stmt", "separator"];
 const KEY_LENGTH: usize = 90;
 const DEPTH: u32 = 6;
 const TEMPLATES: u64 = TEMPLATE_UNUSED | TEMPLATE_USED | CLASS_METHOD_UNUSED | CLASS_METHOD_USED;
@@ -86,8 +88,15 @@ pub fn is_proven(unit: &Unit, finding: &Finding) -> bool {
     let key = key(&finding.message);
     let unknown = Answers::default();
     let answers = proven().get(key.as_str()).unwrap_or(&unknown);
-    let places = Places::new(unit).of_finding(finding);
-    let mut proofs = places.iter().map(|&places| answers.prove(places));
+    let mut places = Places::new(unit).of_finding(finding);
+    if PARSED.contains(&finding.rule) {
+        let parsed = |mask: u64| if mask & UNREAD_OPERAND == 0 { mask } else { mask & !UNREAD_OPERAND | UNEVALUATED };
+        places = places.into_iter().map(parsed).collect();
+    }
+    // In a discarded arm the compiler knows the members of `std::string` and own classes, but not of `std::vector<T>`.
+    let is_instance = finding.rule == "member" && finding.message.contains("`std::") && finding.message.contains('<');
+    const DEAD: u64 = DEAD_ARM | DEAD_ARM_IN_TEMPLATE | DEAD_ARM_IN_FIELD;
+    let mut proofs = places.iter().map(|&places| answers.prove(places) && !(is_instance && places & DEAD != 0));
     let is_kept = if finding.offsets.is_empty() { proofs.all(|proof| proof) } else { proofs.any(|proof| proof) };
     #[cfg(feature = "trace")]
     {
@@ -273,7 +282,11 @@ impl<'u> Places<'u> {
         let tokens = self.tokens;
         let Layer { token: mut k, mut method, mut inner, depth } = layer;
         let mut mask = 0;
-        while let Some(up) = tokens.parent(k).filter(|&up| !tokens.is(up, Op::OpenBrace)) {
+        loop {
+            if self.is_behind_sizeof(k) {
+                mask |= UNREAD_OPERAND;
+            }
+            let Some(up) = tokens.parent(k).filter(|&up| !tokens.is(up, Op::OpenBrace)) else { break };
             mask |= self.in_paren(up, k);
             k = up;
         }
@@ -411,7 +424,7 @@ impl<'u> Places<'u> {
             return 0;
         }
         if tokens.is_any_word(before, &OPERANDS) {
-            return UNEVALUATED;
+            return if self.is_read(open, k) { UNEVALUATED } else { UNREAD_OPERAND };
         }
         let Some(close) = tokens.partner(open) else { return 0 };
         let is_list =
@@ -442,6 +455,86 @@ impl<'u> Places<'u> {
         } else {
             DEFAULT_UNUSED
         }
+    }
+
+    /// Of `sizeof(1 + nope(2))` the compiler looks up nothing, of `sizeof(nope(2))` the function.
+    fn is_read(&self, open: usize, k: usize) -> bool {
+        let tokens = self.tokens;
+        let word = open.wrapping_sub(1);
+        let is_type = tokens.is_word(word, Symbol::DECLTYPE);
+        if tokens.is_any_word(word, &[Symbol::ALIGNOF, Symbol::REQUIRES])
+            || tokens.is_word(k.wrapping_sub(1), Symbol::NEW) && !is_type && !self.in_bound(open)
+        {
+            return true;
+        }
+        let behind = |at: usize| {
+            let end = tokens.path_end(at) + 1;
+            tokens.angle(end).filter(|_| tokens.is(end, Op::Less)).map_or(end, |close| close + 1)
+        };
+        let behind_call =
+            |at: usize| tokens.partner(at).filter(|_| tokens.is(at, Op::OpenParen)).map(|close| close + 1);
+        if tokens.is_word(word, Symbol::NOEXCEPT) {
+            let next = behind_call(behind(k));
+            let goes_on = next.is_some_and(|next| {
+                matches!(tokens.op(next), Some(Op::Dot | Op::Arrow | Op::OpenParen | Op::OpenBracket))
+            });
+            return tokens.is_name(k)
+                && !tokens.is(k + 1, Op::Scope)
+                && !matches!(tokens.op(k.wrapping_sub(1)), Some(Op::Dot | Op::Arrow | Op::Scope))
+                && !is_global_name(tokens.text(self.unit, k))
+                && !goes_on;
+        }
+        let mut first = open + 1;
+        while tokens.is_any_word(first, &[Symbol::CONST, Symbol::TYPENAME])
+            || !is_type && matches!(tokens.op(first), Some(Op::Star | Op::Minus))
+        {
+            first += 1;
+        }
+        let mut end = behind(first);
+        if !tokens.is_name(first) || !(first..end).contains(&k) {
+            return false;
+        }
+        while let Some(next) = match tokens.op(end) {
+            Some(Op::OpenParen) => behind_call(end),
+            Some(Op::Dot | Op::Arrow) => Some(end + 2),
+            Some(Op::OpenBracket) if !is_type => tokens.partner(end).map(|close| close + 1),
+            Some(Op::Star | Op::Amp | Op::And) => Some(end + 1),
+            _ => tokens.is_word(end, Symbol::CONST).then_some(end + 1),
+        } {
+            let is_pointer = !matches!(tokens.op(end), Some(Op::OpenParen | Op::Dot | Op::Arrow | Op::OpenBracket));
+            if is_pointer && tokens.is_name(next) {
+                return false;
+            }
+            end = next;
+        }
+        tokens.partner(open) == Some(end)
+    }
+
+    fn in_bound(&self, open: usize) -> bool {
+        let mut around = std::iter::successors(self.tokens.parent(open), |&up| self.tokens.parent(up));
+        around.find(|&up| !self.tokens.is(up, Op::OpenParen)).is_some_and(|up| self.tokens.is(up, Op::OpenBracket))
+    }
+
+    fn is_behind_sizeof(&self, k: usize) -> bool {
+        let tokens = self.tokens;
+        if self.sites(Some(Symbol::SIZEOF)).next().is_none() {
+            return false;
+        }
+        let mut at = k;
+        while let Some(before) = at.checked_sub(1) {
+            if tokens.is_word(before, Symbol::SIZEOF) {
+                return !tokens.is(at, Op::OpenParen);
+            }
+            let is_word = tokens.is_word(before, Symbol::NEW) || tokens.is_name(before) && !tokens.is_name(at);
+            at = match tokens.op(before) {
+                Some(Op::CloseParen | Op::CloseBracket) => tokens.partner(before).unwrap_or(0),
+                Some(Op::Greater) => tokens.angle(before).unwrap_or(before),
+                Some(Op::Dot | Op::Arrow | Op::Scope | Op::Star | Op::Amp | Op::Minus | Op::Not | Op::Tilde) => before,
+                _ if is_word => before,
+                _ => return false,
+            };
+        }
+        false
     }
 
     /// Of `a[k] = 1;` the compiler does not read `k` if `a` is an array of the file.
@@ -1061,6 +1154,28 @@ mod tests {
             ("void f(int64 a = @b) { } void g() { f(); }", DEFAULT_USED),
             ("void f(int64 a = @b) { } void g() { f(1); }", DEFAULT_UNUSED),
             ("void f() { sizeof(@a); }", UNEVALUATED | FREE),
+            ("void f() { sizeof(@a(1)); }", UNEVALUATED | FREE),
+            ("void f() { sizeof(-@a(1).b); }", UNEVALUATED | FREE),
+            ("void f() { sizeof(n::@a<b>*); }", UNEVALUATED | FREE),
+            ("void f() { sizeof(std::vector<@a>); }", UNEVALUATED | FREE),
+            ("void f() { sizeof(1 + new @a()); }", UNEVALUATED | FREE),
+            ("void f() { sizeof(b(@a)); }", UNREAD_OPERAND | FREE),
+            ("void f() { sizeof(1 + @a(1)); }", UNREAD_OPERAND | FREE),
+            ("void f() { sizeof(@a(1) < 2); }", UNREAD_OPERAND | FREE),
+            ("void f() { sizeof(@a * b); }", UNREAD_OPERAND | FREE),
+            ("void f() { sizeof([]() { @a; }); }", UNREAD_OPERAND | LAMBDA | FREE),
+            ("void f() { sizeof b(@a); }", UNREAD_OPERAND | FREE),
+            ("void f() { sizeof b.@a(); }", UNREAD_OPERAND | FREE),
+            ("void f() { sizeof(b) * @a(); }", FREE),
+            ("void f() { sizeof b + @a(); }", FREE),
+            ("void f() { decltype(-@a(1)) b; }", UNREAD_OPERAND | FREE),
+            ("void f() { noexcept(1 + @a(1)); }", UNEVALUATED | FREE),
+            ("void f() { noexcept(b(@a(1))); }", UNREAD_OPERAND | FREE),
+            ("void f() { noexcept(@a(1).b()); }", UNREAD_OPERAND | FREE),
+            ("void f() { noexcept(b.@a()); }", UNREAD_OPERAND | FREE),
+            ("void f() { noexcept(b::@a()); }", UNREAD_OPERAND | FREE),
+            ("void f() { noexcept(@sin()); }", UNREAD_OPERAND | FREE),
+            ("void f() { int64 b[sizeof(new @a())]; }", UNREAD_OPERAND | FREE),
             ("void f() { if constexpr (false) { @a; } }", DEAD_ARM | FREE),
             ("void f() { return; @a; }", BEHIND_RETURN | FREE),
             ("void f() { return; g([]() { @a; }); }", BEHIND_RETURN | LAMBDA | FREE),

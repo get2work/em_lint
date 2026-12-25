@@ -6573,3 +6573,521 @@ int64 same(int64 v) { return v; }
 template<typename T> int64 use(T& t) { return t.send(0); }
 struct Table { int64 (*send)(int64) = nullptr; };
 int64 main() { Table t; t.send = same; return use(t); }
+== owner_moved_elsewhere
+struct A { int32 k_ = 0; virtual ~A() { } };
+struct B : A { };
+void f() { auto run = [](std::unique_ptr<A> p) { }; run(std::make_unique<B>()); }
+void u() { auto b = std::make_unique<B>(); std::unique_ptr<A> x = std::move(b); }
+int64 main() { return 0; }
+== owner_added_elsewhere
+struct A { int32 k_ = 0; virtual ~A() { } };
+struct B : A { };
+struct M { void operator()(std::unique_ptr<A> p) { } };
+void f() { M run; run(std::make_unique<B>()); }
+void u() { std::vector<std::unique_ptr<A>> v; v.emplace_back(std::make_unique<B>()); }
+int64 main() { return 0; }
+== owner_for_a_delegate_elsewhere
+struct A { int32 k_ = 0; virtual ~A() { } };
+struct B : A { };
+delegate void take_t(std::unique_ptr<A> p);
+void sink(std::unique_ptr<A> p) { }
+void f() { take_t run = sink; run(std::make_unique<B>()); }
+void keep(std::unique_ptr<A> x) { }
+void u() { auto b = std::make_unique<B>(); keep(std::move(b)); }
+int64 main() { return 0; }
+== owners_in_a_list_compared_elsewhere
+struct A { int32 k_ = 0; virtual ~A() { } };
+struct B : A { };
+void f() { std::vector<std::shared_ptr<A>> l = {std::make_shared<B>(), std::make_shared<B>()}; }
+bool u(std::shared_ptr<A> a, std::shared_ptr<B> b) { return a == b; }
+int64 main() { return 0; }
+== owners_in_a_list_locked_elsewhere
+struct A { int32 k_ = 0; virtual ~A() { } };
+struct B : A { };
+void f() { std::vector<std::shared_ptr<A>> l = {std::make_shared<B>(), std::make_shared<B>()}; }
+void u(std::weak_ptr<B> w) { std::shared_ptr<A> x = w.lock(); }
+int64 main() { return 0; }
+== owner_in_a_used_template
+struct A { int32 k_ = 0; virtual ~A() { } };
+struct B : A { };
+void f() { auto run = [](std::unique_ptr<A> p) { }; run(std::make_unique<B>()); }
+template<typename X> void keep(X x) { std::unique_ptr<A> y = std::move(x); }
+void u() { keep(std::make_unique<B>()); }
+int64 main() { return 0; }
+== variant_added_elsewhere
+struct A { int32 v; };
+struct B { int32 v; };
+using V = std::variant<A, B>;
+void f() { std::vector<V> l = {A{1}, B{2}}; }
+void u() { std::map<int32, V> m; m.emplace(1, A{1}); m.emplace(2, B{2}); }
+int64 main() { return 0; }
+== friend_class_of_a_private_heir
+class A { protected: int64 x = 1; };
+class B : A { friend class F; };
+class F { public: int64 get(B& b) { return b.x; } };
+int64 main() { B b; return F().get(b) - 1; }
+== friend_class_of_a_private_heir_of_two
+class A { protected: int64 x = 1; };
+class C { public: int64 z = 5; };
+class B : public C, private A { friend class F; };
+class F { public: int64 get(B& b) { return b.x + b.z; } };
+int64 main() { B b; return F().get(b) - 6; }
+== friend_class_behind_two_bases
+class A { protected: int64 x = 1; };
+class M : protected A { protected: int64 y = 2; };
+class B : private M { friend class F; };
+class F { public: int64 get(B& b) { return b.x + b.y; } };
+int64 main() { B b; return F().get(b) - 3; }
+== friend_class_nested_and_static
+class Store {
+protected:
+    std::vector<int64> items;
+    static int64 opened;
+    int64 count() const { return items.size(); }
+};
+int64 Store::opened = 0;
+
+class Shelf : Store {
+    friend class Keeper;
+    int64 row = 2;
+};
+
+class Keeper {
+public:
+    class Helper {
+    public:
+        static int64 count_of(const Shelf& shelf) { return shelf.count(); }
+    };
+    static void put(Shelf& shelf, int64 item) {
+        shelf.items.push_back(item);
+        ++Shelf::opened;
+    }
+    static int64 sum(const Shelf* shelf) {
+        int64 total = 0;
+        for (int64 item : shelf->items) total += item;
+        return total * shelf->row;
+    }
+    static int64 openings() { return Shelf::opened; }
+};
+
+int64 main() {
+    Shelf shelf;
+    Keeper::put(shelf, 4);
+    Keeper::put(shelf, 5);
+    println(std::to_string(Keeper::sum(&shelf)));
+    return Keeper::sum(&shelf) == 18 && Keeper::openings() == 2 && Keeper::Helper::count_of(shelf) == 2 ? 0 : 1;
+}
+== friend_by_template_parameter
+template<typename D> class Shape {
+    friend D;
+    int64 sides() const { return 4; }
+    static int64 unit() { return 2; }
+};
+class Square : public Shape<Square> {
+public:
+    int64 area() const { return sides() * unit(); }
+};
+int64 main() { Square s; return s.area() - 8; }
+== friend_by_template_parameter_in_a_base
+template<typename D> class Counted {
+    friend D;
+    int64 count_ = 0;
+    Counted() {}
+};
+class Widget : public Counted<Widget> {
+public:
+    Widget() {}
+    int64 bump() { count_ += 1; return count_; }
+};
+int64 main() { Widget w; return w.bump() - 1; }
+== members_of_a_named_base_template
+template<typename T> struct Base { T value = T(); using type = T; void set(T v) { value = v; } static int64 kind() { return 1; } };
+template<typename T> struct Derived : Base<T> {
+    using Base<T>::value;
+    void a(T v) { this->Base<T>::value = v; }
+    void b(T v) { Base<T>::set(v); }
+    void c(T v) { this->set(v); this->value = v; value = v; }
+    typename Base<T>::type d() const { return Base<T>::value; }
+    int64 e() const { return Base<T>::kind() + this->Base<T>::kind(); }
+};
+int64 main() { Derived<int64> d; d.a(1); d.b(2); d.c(3); return d.d() + d.e() + d.Base<int64>::kind() - 6; }
+== named_base_in_a_template_nobody_uses
+template<typename T> struct Base { T value = T(); };
+template<typename T> struct Derived : Base<T> {
+    void put(T v) { this->Base<T>::value = v; }
+};
+int64 main() { return 0; }
+== named_base_behind_a_pointer
+template<typename T> struct Stack { std::vector<T> items; void push(T v) { items.push_back(v); } int64 size() const { return items.size(); } };
+struct Undo : Stack<std::string> {
+    void push(const std::string& v) { if (!v.empty()) this->Stack<std::string>::push(v); }
+};
+int64 main() { Undo u; u.push("a"); u.push(""); Undo* p = &u; return p->Stack<std::string>::size() - 1; }
+== write_to_a_named_base_of_a_constant
+template<typename T> struct Sink { T last = T(); void put(T v) { last = v; } T get() const { return last; } static int64 kind() { return 1; } virtual ~Sink() { } };
+struct Meter : Sink<int64> { };
+int64 main() { const Meter m; m.Sink<int64>::last = 2; return 0; }
+== comparisons_that_look_like_a_named_base
+struct Pt { int64 x = 0; };
+constexpr int64 LOW = 1;
+constexpr int64 HIGH = 9;
+void both(bool a, bool b) { }
+int64 main() { Pt p; both(p.x < LOW, LOW > ::HIGH); return 0; }
+== named_base_from_a_namespace
+namespace io { template<int64 N> struct Ring { int64 v = 0; void put(int64 n) { v = n; } }; }
+struct Meter : io::Ring<4> { };
+int64 main() { Meter m; m.Ring<4>::put(3); return 0; }
+== parameter_with_the_type_of_another
+template<typename T> T limit(T v, decltype(v) low, decltype(v) high) { return v < low ? low : v > high ? high : v; }
+int64 main() { float64 r = limit(2.5, 0, 2); int64 two = 2; int32 one = 1; int64 k = limit(two, one, one); return k - 1 + (r > 1.9 ? 0 : 1); }
+== auto_parameter_with_the_type_of_another
+auto nudge(auto a, decltype(a) b) { return a + b; }
+int64 main() { int64 two = 2; auto r = nudge(0.5, two); return 0; }
+== overloads_with_the_type_of_another_parameter
+template<typename T> int64 put(T a, T b) { return 1; }
+template<typename T> int64 put(T a, decltype(a) b) { return 2; }
+int64 main() { int64 two = 2; int64 r = put(0.5, two); return 0; }
+== plain_overload_beside_the_type_of_another_parameter
+void put(int64 a, int64 b) { }
+template<typename T> void put(T a, decltype(a) b) { }
+int64 main() { int64 two = 2; put(0.5, two); return 0; }
+== delegate_for_a_number_of_the_host
+delegate int64 Getter();
+void probe(Getter getter) {
+    hour(getter);
+}
+int64 main() { return 0; }
+== owner_of_a_template_parameter_by_another_name
+struct A { int64 k = 0; virtual ~A() { } };
+struct B : A { };
+void take(std::unique_ptr<A> p) { }
+template<typename T> void adopt(T* raw) { using Made = T; take(std::unique_ptr<Made>(raw)); }
+int64 main() {
+    adopt(new B());
+    auto run = [](std::unique_ptr<A> p) { };
+    run(std::make_unique<B>());
+    return 0;
+}
+== owner_of_a_member_alias_elsewhere
+struct A { int64 k = 0; virtual ~A() { } };
+struct B : A { };
+void take(std::unique_ptr<A> p) { }
+template<typename T> struct Kit {
+    using Made = T;
+    std::unique_ptr<A> build() { return std::unique_ptr<Made>(new Made()); }
+};
+template<typename T> Kit<T> kit_for(const T& sample) { return Kit<T>(); }
+int64 main() {
+    B sample;
+    auto made = kit_for(sample).build();
+    auto run = [](std::unique_ptr<A> p) { };
+    run(std::make_unique<B>());
+    return made->k;
+}
+== owner_moved_in_another_branch
+struct A { int64 k = 0; virtual ~A() { } };
+struct B : A { };
+void take(std::unique_ptr<A> p) { }
+int64 main() {
+    auto run = [](std::unique_ptr<A> p) { };
+    auto b = std::make_unique<B>();
+    if (b->k > 0) { run(std::move(b)); return 0; }
+    take(std::move(b));
+    run(std::make_unique<B>());
+    return 0;
+}
+== owner_kept_after_a_branch
+struct A { int64 k = 0; virtual ~A() { } };
+struct B : A { };
+void take(std::unique_ptr<A> p) { }
+int64 work(int64 n) {
+    auto run = [](std::unique_ptr<A> p) { };
+    auto b = std::make_unique<B>();
+    b->k = n;
+    if (n > 3) { run(std::move(b)); return 1; }
+    std::unique_ptr<A> kept = std::move(b);
+    return kept->k;
+}
+int64 main() {
+    auto run = [](std::unique_ptr<A> p) { };
+    run(std::make_unique<B>());
+    return work(0);
+}
+== shared_owners_in_a_list_in_another_branch
+struct A { int64 k = 0; virtual ~A() { } };
+struct B : A { };
+int64 count(std::shared_ptr<A> p) { return p->k; }
+int64 main() {
+    auto b = std::make_shared<B>();
+    std::vector<std::shared_ptr<A>> all;
+    if (b->k > 0) { std::vector<std::shared_ptr<A>> l = {b, b}; return 1; }
+    int64 n = count(b);
+    std::vector<std::shared_ptr<A>> two = {std::make_shared<B>(), std::make_shared<B>()};
+    return n;
+}
+== owner_moved_in_a_lambda
+struct A { int64 k = 0; virtual ~A() { } };
+struct B : A { };
+void take(std::unique_ptr<A> p) { }
+int64 main() {
+    auto run = [](std::unique_ptr<A> p) { };
+    auto b = std::make_unique<B>();
+    auto keep = [&]() { std::unique_ptr<A> a = std::move(b); return a->k; };
+    if (keep() > 0) return 1;
+    run(std::make_unique<B>());
+    return 0;
+}
+== text_for_make_shared_with_a_wrapper
+struct T { std::string n; T(const std::string& s) : n(s) { } };
+template<typename X> std::shared_ptr<X> named(const std::string& s) { return std::make_shared<X>(s); }
+int64 main() {
+    std::string s = "x";
+    auto a = named<T>(s);
+    auto p = std::make_shared<T>("a");
+    return 0;
+}
+== comparison_with_a_field_named_like_a_class
+struct item { int64 v = 0; };
+struct Slot { int64 item = 3; };
+const int64 LOW = 1;
+const int64 HIGH = 9;
+bool both(bool a, bool b) { return a && b; }
+int64 main() {
+    Slot s;
+    return both(s.item < HIGH, LOW > ::HIGH) ? 1 : 0;
+}
+== comparisons_of_fields_with_numbers_and_casts
+struct Pt { int64 x = 0; int64 y = 0; };
+int64 g_low = 1;
+const int64 MAX = 9;
+struct Limits { static const int64 low = 1; static const int64 high = 5; };
+bool both(bool a, bool b) { return a && b; }
+int64 main() {
+    Pt p;
+    Pt q;
+    bool a = both(p.x < 3, 4 > ::g_low);
+    bool b = both(p.x < q.y, q.x > ::g_low);
+    bool c = both(p.x < MAX, int64(2) > ::g_low);
+    bool d = both(p.x < Limits::low, Limits::high > ::g_low);
+    return a && b && c && d ? 0 : 1;
+}
+== other_parameter_deduced_beside_decltype
+template<typename T, typename U> U second_of(T key, std::pair<decltype(key), U> entry) { return entry.second; }
+int64 main() {
+    int64 k = 1;
+    std::pair<int64, std::string> e(k, "a");
+    std::string s = second_of(k, e);
+    return s.size() - 1;
+}
+== decltype_before_the_deduced_parameter
+template<typename T> T mix(decltype(T()) a, T b) { return a + b; }
+template<typename T> T grow(T a, decltype(a) by = 1) { return a + by; }
+int64 main() {
+    float64 r = mix(1, 2.5) + grow(2.5) + grow(2.5, 2);
+    int64 k = 3;
+    int64 n = grow(k) + grow(k, 'a');
+    return r > 0.0 ? 0 : 1;
+}
+== owner_moved_after_a_return
+struct A { int64 k = 0; virtual ~A() { } };
+struct B : A { };
+void take(std::unique_ptr<A> p) { }
+void keep(int64 n) {
+    auto b = std::make_unique<B>();
+    b->k = n;
+    auto log = [](std::unique_ptr<A> p) { };
+    if (n < 0) { log(std::move(b)); return; }
+    take(std::move(b));
+}
+int64 main() {
+    keep(1);
+    std::vector<std::unique_ptr<A>> all;
+    auto add = [&](std::unique_ptr<A> p) { all.push_back(std::move(p)); };
+    add(std::make_unique<B>());
+    return 0;
+}
+== owner_of_a_deduced_holder
+struct A { int64 k = 0; virtual ~A() { } };
+struct B : A { };
+void take(std::unique_ptr<A> p) { }
+template<typename T> struct Holder {
+    typedef T item;
+    std::unique_ptr<item> held;
+    Holder(T* raw) : held(raw) { }
+    void give() { take(std::move(held)); }
+};
+template<typename T> Holder<T> hold(T* raw) { return Holder<T>(raw); }
+int64 main() {
+    hold(new B()).give();
+    auto run = [](std::unique_ptr<A> p) { };
+    run(std::make_unique<B>());
+    return 0;
+}
+== shared_owner_of_a_deduced_alias
+struct A { int64 k = 0; virtual ~A() { } };
+struct B : A { };
+int64 count(std::shared_ptr<A> p) { return p->k; }
+template<typename T> int64 count_new(const T& like) { using Made = T; return count(std::shared_ptr<Made>(new Made(like))); }
+int64 main() {
+    B like;
+    int64 n = count_new(like);
+    std::vector<std::shared_ptr<A>> two = {std::make_shared<B>(), std::make_shared<B>()};
+    return n;
+}
+== owner_given_to_a_function_and_a_lambda
+struct A { int64 k = 0; virtual ~A() { } };
+struct B : A { };
+void take(std::unique_ptr<A> p) { }
+int64 main() {
+    auto run = [](std::unique_ptr<A> p) { };
+    take(std::make_unique<B>());
+    run(std::make_unique<B>());
+    return 0;
+}
+== comparisons_behind_an_arrow
+struct Pt { int64 x = 0; int64 y = 0; };
+int64 g_low = 1;
+bool both(bool a, bool b) { return a && b; }
+int64 main() {
+    Pt p;
+    Pt* q = &p;
+    bool ok = both(q->y < 10, 2 > ::g_low);
+    return ok ? 0 : 1;
+}
+== comparisons_with_letters_and_flags
+struct Pt { float64 x = 0.0; };
+float64 g_low = 1.0;
+bool both(bool a, bool b) { return a && b; }
+int64 main() {
+    Pt p;
+    bool a = both(p.x < -1.5, 2.5 > ::g_low);
+    bool b = both(p.x < 'a', true > ::g_low);
+    return a || b ? 1 : 0;
+}
+== comparisons_in_a_list
+struct Pt { int64 x = 0; int64 y = 0; };
+int64 g_low = 1;
+bool both(bool a, bool b) { return a && b; }
+int64 main() {
+    Pt p;
+    std::vector<bool> flags = {p.x < 3, 4 > ::g_low};
+    bool pair[2] = {p.y < 1, 0 > ::g_low};
+    return flags.size() - 2;
+}
+== comparisons_with_sizeof
+struct Pt { int64 x = 0; int64 get() const { return x; } };
+int64 g_low = 1;
+int64 floor_of(int64 v) { return v; }
+bool both(bool a, bool b) { return a && b; }
+int64 main() {
+    Pt p;
+    bool a = both(p.get() < 3, 4 > ::floor_of(2));
+    bool b = both(p.x < sizeof(int64), 4 > ::floor_of(2));
+    return a && b ? 0 : 1;
+}
+== other_parameter_in_a_map_beside_decltype
+template<typename T, typename U> U lookup(T key, const std::map<decltype(key), U>& table, U other) {
+    auto it = table.find(key);
+    return it == table.end() ? other : it->second;
+}
+int64 main() {
+    std::map<std::string, int64> ages;
+    int64 none = 0;
+    return lookup(std::string("a"), ages, none);
+}
+== other_parameter_in_a_list_of_pairs_beside_decltype
+template<typename T, typename U> int64 count_for(T key, const std::vector<std::pair<decltype(key), U>>& rows) {
+    int64 n = 0;
+    for (auto& row : rows) if (row.first == key) ++n;
+    return n;
+}
+int64 main() {
+    std::vector<std::pair<int64, std::string>> rows;
+    int64 k = 1;
+    return count_for(k, rows);
+}
+== decltype_parameters_of_methods
+struct S {
+    template<typename T> T scale(T a, decltype(a) b, T c) { return a * b + c; }
+    template<typename T> T mix(decltype(T()) a, T b) { return a + b; }
+    template<typename T, typename U> U cast(T a, decltype(a) b, U c) { return U(a + b) + c; }
+};
+int64 main() {
+    S s;
+    int64 two = 2;
+    float64 r = s.scale(0.5, two, 1.5) + s.mix(two, 2.5) + s.cast(0.5, two, 1.5f);
+    return r > 0.0 ? 0 : 1;
+}
+== own_function_named_like_one_of_the_host
+template<typename T> T larger(T a, T b) { return a > b ? a : b; }
+template<typename T> T sum(const std::vector<T>& values) { T total = T(); for (const T& v : values) total += v; return total; }
+int64 main() {
+    std::vector<int64> whole = {4, 8, 15};
+    std::vector<float64> parts = {0.5, 0.25};
+    println(float_to_str(larger(sum(whole), sum(parts))));
+    println(std::to_string(larger(sum(whole), (int64)30)));
+    return 0;
+}
+== delete_of_a_field
+struct Buffer {
+    int64* data;
+    int64 size;
+    Buffer(int64 n) { data = new int64[n]; size = n; }
+    ~Buffer() { delete[] data; delete size; }
+};
+int64 total = 0;
+int64 main() { Buffer b(4); static int64 kept = 0; delete total; delete kept; return 0; }
+== operands_nobody_reads
+int32 one(int32 a) { return a; }
+struct B { int32 own = 0; int32 get(int32 k) { return k; } static int32 make(int32 k) { return k; } };
+void f(B b) {
+    int64 k = sizeof(1 + nope(1)) + sizeof(one(nope(1))) + sizeof(true ? 1 : nope(1)) + sizeof((int32)nope(1)) + sizeof(!nope(1));
+    k += sizeof(1 + sizeof(nope)) + sizeof(1 + nope::x) + sizeof one(nope(1)) + sizeof b.get();
+    decltype(nope(1) + 1)* p = nullptr;
+    auto& t = typeid(nope(1) == 1);
+    bool q = noexcept(one(nope(1))) && noexcept(one(one())) && noexcept(b.get()) && noexcept(B::make()) && noexcept(sin());
+}
+int64 main() { int64 raw[sizeof(new nope())]; return 0; }
+== fields_named_like_an_enumerator
+enum class E { rate, other };
+struct Part {
+    std::string s() { return std::format("{}", size); }
+    std::string t() { return std::format("{}", rate); }
+    int32 size = 1;
+    int32 rate = 1;
+};
+int64 main() { return 0; }
+== pointers_as_an_index
+struct S { int64 a = 1; int64 operator[](int64 i) { return a; } };
+struct K { int64 a = 1; int64 operator[](int64 i) const { return a; } };
+template<class T> struct W { T a = T(); T operator[](int64 i) { return a; } };
+struct U { void run() { S s; s["a"]; } };
+int64 main() {
+    S s;
+    K k;
+    W<int64> w;
+    const char* text = "a";
+    int64* p = nullptr;
+    auto f = []() { S own; own["a"]; };
+    return s["a"] + k["a"] + w["a"] + s[text] + s[p];
+}
+== members_of_library_templates_in_a_discarded_arm
+constexpr bool flag = false;
+struct U { void run() { if constexpr (false) { std::vector<int64> v; v.length(); } } };
+int64 main() {
+    if constexpr (false) { std::vector<int64> v; v.push(1); v.zz = 1; }
+    if constexpr (flag) { std::map<int64, int64> m; m.push_back(1); }
+    if constexpr (true) { } else { std::pair<int64, std::string> p; int64 n = p.third; }
+    if constexpr (false) { if constexpr (true) { std::optional<int64> o; o.nothing(); } }
+    auto f = []() { if constexpr (false) { std::vector<int64> v; v.length(); } };
+    return 0;
+}
+== enumerators_and_host_names_as_types_in_unused_code
+enum class kind_t { rate_one };
+template<typename T> void f(T a) { size x1; string x2; rate_one* x3 = nullptr; auto x4 = static_cast<left>(a); }
+template<typename T> void g(T a, rate_one b, size c) { }
+template<typename T> struct S { T v; rate_one x1; void go() { size x2; } };
+void h() { S<int32>* s = nullptr; if constexpr (false) { rate_one x1; x x2; } }
+template<typename T> void k() { if constexpr (false) { nope_t local(); } }
+void u() { k<int64>(); }
+int64 main() { return 0; }

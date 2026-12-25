@@ -4,8 +4,8 @@
 
 ### Breaking changes
 
-- The linter is now a Rust program. `em_lint.py` only starts it and does not work on its own: build or install the program first (see the README). The earlier Python version is `reference/em_lint.py`.
-- Python code that imports `em_lint` for more than `main` has to load `reference/em_lint.py`.
+- The linter is now a Rust program. `em_lint.py` only starts it and does not work on its own: build or install the program first (see the README). The earlier Python version was removed.
+- Python code that imports `em_lint` for more than `main` has to run the program and read its `--json` output.
 - A normal run reports more errors: wrong types, unknown names in a file with `main`, and the findings of the new rules. A script that passed 0.3.0 can now exit with 1.
 - `--rules inference` and `--rules overload` alone report less: `convert` and `call-type` now report wrong types in assignments and calls. Leave `--rules` out, or name these rules too.
 - In a file with `main`, a function or method that is called but has no body is an error, not a warning.
@@ -14,7 +14,7 @@
 ### Added
 
 - A type model and eight rules: `convert`, `operand`, `const`, `access`, `class`, `constant`, `declaration` and `literal`. The linter now reports many more of the mistakes the Enma compiler refuses.
-- Checks run on several threads. A script of 142 files and 116,000 lines takes about 0.6 seconds; the Python version needs about 15.
+- Checks run on several threads. A script of 142 files and 116,000 lines takes about 0.6 seconds; the Python version needed about 15.
 - `stmt` reports syntax of other languages: `name: std::string;` in a class, `std::vector<(int64, bool)>`, `goto case 1;` in methods and lambdas, `= [1.0, 2.0]` and `t[::-1]`, and `defer { … }` outside a function.
 - `call-type` checks more calls of the host and of `std`: `true` or a number for a host enum (`keybind_t.bind`, `cpu_t.reg_write64`), text for the font of `get_text_size`, `std::get<T>` of a type the variant does not hold, `std::get<3>` of three parts, and an own function called `get`, whose results the compiler counts as those of `std::get`.
 - `operand` and `convert` know the iterators of `std::find` and of constant maps (`it == -1`, `"found " + it`), that `v[1, 2]` is `v[2]`, and that `vec3 + vec2` is no vector.
@@ -38,7 +38,17 @@ These errors of the first Rust version were wrong, because the compiler accepts 
 - `convert`: functions that differ only by an enum and its number, lambdas that return only `nullptr`, and default arguments that no call uses.
 - `separator` and `declaration`: the plain name of a class template inside a class derived from it (`struct Slot : Cell<int64> { Cell copy(); };`).
 - `type-literal` read own literals (`7_s`) as numbers, and lines inside raw strings as code. `member` judged the methods of a nested class as those of the outer one. `undeclared` took a call through a function pointer field for a method without a body.
-- In files without `main`, more findings that depend on a macro of the including file are warnings.
+- `call-type`: `std::unique_ptr<B>` or `std::shared_ptr<B>` for an owner of a base class, a parameter `decltype(a) b` of a template, and delegates given to host functions such as `hour(getter)`.
+- `access`: `friend T;` in a class template, and friend classes of a class with a private base.
+- `member`: a base named with its arguments, such as `m.Sink<int64>::put(3)`.
+- `call-type`: two number types for one template parameter, when one comes from an own function with the name of a function of the host or of `std`, such as `larger(sum(whole), sum(parts))`.
+- `operand`: `delete size;` for a field, a global variable or an element that is no pointer compiles and is now a warning. For a local variable or a parameter it is still an error.
+- `undeclared`, `arity` and `call-type` inside `sizeof`, `decltype`, `typeid` and `noexcept`, such as `sizeof(1 + nope(1))`: the compiler looks up only a part of these operands.
+- `convert`: a `T&&` parameter takes a field that is declared below the method, if any enumerator has its name.
+- `operand`: a string literal or a pointer as the index of an own `operator[](int64)`.
+- `member`: unknown members of `std::vector<T>` and other templates of `std` in a discarded `if constexpr` arm.
+- `undeclared`: in templates nothing uses and in discarded `if constexpr` arms, a name that an enumerator or a class of `std` also has (`size x;`), and `nope_t f();` inside a function.
+- In files without `main`, more findings that depend on the including file are warnings, also those in files that hold only a part of a function, a class or a list.
 
 ### Changes to existing rules
 

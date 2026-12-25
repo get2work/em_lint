@@ -472,7 +472,7 @@ mod tests {
             ("void f() { int32 x = 1; x = \"a\"; }", (1, 0)),
             ("constexpr int64 K = min(2, 3); int64 t[max(2, 3)]; void f() { static_assert(abs(-1) == 1); }", (0, 3)),
             ("struct Q { std::string s() { return std::format(\"{}\", n_); } int32 n_ = 0; };", (0, 1)),
-            ("namespace a { int64 v = 1; } using namespace a; void f() { auto s = std::format(\"{}\", v); }", (0, 1)),
+            ("namespace a { int64 n_ = 1; } using namespace a; void f() { auto s = std::format(\"{}\", n_); }", (0, 1)),
             ("template<typename T> struct R { T a; int64 u; }; int64 f(const R& r) { return r.u; }", (0, 1)),
             ("struct H { delegate int64 cb(int64 a); std::vector<cb> v; };", (0, 1)),
             ("struct R { int64 left = 0; int64 b = 0; int64& f(bool c) { return c ? left : b; } };", (0, 1)),
@@ -587,6 +587,20 @@ mod tests {
             "int64 total(std::vector<int64>& items) {\n    int64 sum = 0;\n    for_each(int64 x, items) sum += x;\n    for_each(auto& y, items) { sum += y; }\n    times(k, 2) sum += k;\n    return sum - 1;\n}\n",
             "int64 check(int64 a, int64 b) {\n    if (a == 0 and_also b == 0) return 0;\n    if (a is_not b or_else a > 5) return 1;\n    return 2;\n}\n",
             "int64 work() {\n    int64 x = 1;\n    trace(\"work\")\n    x -= 1;\n    trace(\"done\")\n    return x;\n}\n",
+            "int64 f(int64 a) { unless (a > 1) ++a; else --a; return a; }\n",
+            "int64 f(int64 a) {\n    unless (a > 1) return -1;\n    else return 2;\n}\n",
+            "int64 f(int64 a) {\n    if (a > 90) return 1;\n    elif (a > 50) return -2;\n    else return 3;\n}\n",
+            "STRUCT(T) int64 a = 1; int64 get() const { return a; } int64 get() { return a; } ENDS\n",
+            "namespace n {\nBEGIN_CLASS(S)\n    int64 size();\n    int64 size() const;\nEND_CLASS\n}\n",
+            "DEFINE_TYPE(One)\n    int64 kind() override { return 1; }\n    int64 more() final { return 2; }\nEND_TYPE\n",
+            "{\"tea\", 3},\n{\"mug\", 1},\n",
+            "{\n    int64 a = 1;\n    total += a;\n}\n",
+            "if (value < 0) return -1;\nfor (int64 i = 0; i < 2; ++i) value += i;\n",
+            "defer { ++g_cleaned; }\n",
+            "switch (code) {\n    case 1: result = 10; break;\n    default: result = 20;\n}\n",
+            "if (a) { break; }\n{ continue; }\n",
+            "int64 get() const { return this->amount; }\nint64& operator[](int64 index) { return values[index]; }\n",
+            ": first(1), second(first + 1)\n",
         ] {
             let (blocking, warnings) = checked(part, &cli_rules(), false);
             assert_eq!(blocking, [""; 0], "{part}");
@@ -606,10 +620,28 @@ mod tests {
             "int64 f() { other(1); int64 n = 1 return n; }",
             "int64 f() { other(1); std::string s = 1; return 0; }",
             "int64 f() { if (true) { return 1; ",
+            "int64 f(int64 a) { a = 1; ++a; else --a; return a; }",
+            "int64 f(int64 a) { return a; }\nint64 f(int64 b) { return b; }",
             "template<typename T, int64 N> struct Row { T cells[N]; };\nint64 f() { Row<int64> r; return 0; }",
             "void f(out int64 a) { std::map<std::string, int64> m; for (auto& [key, count] : m) { count.nope(); } }",
         ] {
             assert!(!checked(part, &cli_rules(), false).0.is_empty(), "{part}");
+        }
+    }
+
+    #[test]
+    fn a_whole_program_is_no_fragment() {
+        for text in [
+            "int64 f(int64 a) { unless (a > 1) ++a; else --a; return a; }",
+            "int64 get() const { return 1; }",
+            "int64 size();\nint64 size() const;",
+            "{\"tea\", 3},",
+            "defer { }",
+            "if (true) { }",
+            ": first(1)",
+        ] {
+            let whole = format!("{text}\nint64 main() {{ return 0; }}\n");
+            assert!(!checked(&whole, &cli_rules(), false).0.is_empty(), "{text}");
         }
     }
 

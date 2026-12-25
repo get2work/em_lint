@@ -295,16 +295,6 @@ impl Typer {
         if self.refuses_library_call(&set, call) {
             return self.only_result(&set).map_or(Value::UNKNOWN, |ty| self.value_of(ty, Shape::Call));
         }
-        if let Some((index, from, to)) = self.wrong_by_value(callee, &set, &values) {
-            let mut args = values.clone();
-            args[index] = from;
-            let wrong = Choice::Argument { candidate: set.list[0], index: index as u16, to };
-            let (callee, member) = self.callee_of(&set, name);
-            if let Some(problem) = self.choice_problem(&wrong, callee, member, Call { args: &args, ..call }) {
-                self.report(from.expr.map_or(at, |expr| self.start(expr)), problem, &[from, called]);
-            }
-            return self.only_result(&set).map_or(Value::UNKNOWN, |ty| self.value_of(ty, Shape::Call));
-        }
         if let Some((at, typeless)) = self.typeless_argument(&set, call) {
             let parts = Parts { names: [typeless, name], ..Parts::default() };
             self.report(at, Problem::Other { kind: &TYPELESS, parts }, &[]);
@@ -2075,9 +2065,27 @@ pub(in crate::model::typer) mod tests {
             ("struct M : B { }; struct D : M { friend int32 peek(D& d); }; int32 peek(D& d) { return d.v; }", 0),
             ("struct D : B { friend int32 peek(D& d); }; int32 peek(D& d) { return d.p; }", 1),
             ("struct D : B { friend struct F; }; struct F { int32 peek(D& d) { return d.v; } };", 1),
+            ("class D : protected B { friend class F; }; struct F { int32 peek(D& d) { return d.v; } };", 1),
+            ("class D : B { friend class F; }; struct F { int32 peek(D& d) { return d.v; } };", 0),
+            ("class D : B { friend struct F; }; struct F { struct G { int32 peek(D& d) { return d.g(); } }; };", 0),
+            ("class D : B { friend class F; }; struct E : D { }; struct F { int32 peek(E& e) { return e.v; } };", 0),
+            ("struct M : B { }; class D : M { friend class F; }; struct F { int32 peek(D& d) { return d.v; } };", 0),
+            ("class D : B { friend class F; }; struct G { int32 peek(D& d) { return d.v; } };", 1),
             ("struct D : B { }; int32 peek(D& d) { return d.v; }", 1),
         ] {
             assert_eq!(messages(&format!("{base} {text}")).len(), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn friends_named_by_a_template_parameter() {
+        for (text, count) in [
+            ("template<typename T> class S { friend T; int32 v = 1; }; struct A { S<A> s; int32 f() { return s.v; } };", 0),
+            ("template<typename T> class S { friend T; int32 v = 1; }; struct D : S<D> { int32 f() { return v; } };", 0),
+            ("template<typename T, typename U> class S { friend U; void go() { } }; struct A { S<int32, A> s; void f() { s.go(); } };", 0),
+            ("template<typename T> class S { int32 v = 1; }; struct A { S<A> s; int32 f() { return s.v; } };", 1),
+        ] {
+            assert_eq!(messages(text).len(), count, "{text}");
         }
     }
 
@@ -2871,7 +2879,7 @@ pub(in crate::model::typer) mod tests {
     #[test]
     fn values_of_library_classes() {
         let own = "struct A { int32 x; }; struct D : A { }; std::string str; int32 fn(int32 a) { return a; }";
-        accepted(own, "delete str; auto r = clamp(str, str, str); std::optional<std::string> o(A{1});");
+        accepted(own, "auto r = clamp(str, str, str); std::optional<std::string> o(A{1});");
         accepted(own, "std::shared_ptr<D> d; std::shared_ptr<A> a = d; a = nullptr; label_t t(5); step(true, 1);");
         accepted(own, "std::array<int32, 2> a = {1, 2}; std::any x(5); mutex m; std::queue<int32> q;");
         refused(own, "std::string text; delete text;", "`std::string` is not a pointer, so it cannot be deleted");

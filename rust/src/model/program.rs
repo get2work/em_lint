@@ -5,7 +5,7 @@ use super::syntax::{ids, ExprId, ExprKind, List, Match, Part, Path, Span, StmtId
 use super::tokens::Tokens;
 use super::types::{Names, Owner};
 use super::words::{Op, Symbol};
-use crate::base::{HashMap, State, Unit};
+use crate::base::{HashMap, HashSet, State, Unit};
 
 ids! { DeclId ScopeId }
 
@@ -248,6 +248,7 @@ pub struct Program {
     pub(super) holders: HashMap<Symbol, Vec<ScopeId>>,
     /// Some namespace is not known completely or belongs to the library as well.
     pub(super) has_open_space: bool,
+    pub(super) type_names: HashSet<Symbol>,
 }
 
 impl Program {
@@ -288,6 +289,7 @@ impl Program {
             search_steps: Cell::default(),
             holders: HashMap::default(),
             has_open_space: false,
+            type_names: HashSet::default(),
         };
         program.scope(ScopeKind::File, None, None);
         program
@@ -358,6 +360,9 @@ impl Program {
     pub fn declare(&mut self, decl: Decl) -> DeclId {
         let id = DeclId(self.decls.len() as u32);
         if decl.name != Symbol::NONE {
+            if decl.is_type() || decl.kind == DeclKind::Unsure {
+                self.type_names.insert(decl.name);
+            }
             self.scopes[decl.scope.0 as usize].add(decl.name, id);
             let around = &self.scopes[decl.scope.0 as usize];
             if around.kind == ScopeKind::Namespace && around.parent.is_some() {

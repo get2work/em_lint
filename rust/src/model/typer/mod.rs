@@ -21,6 +21,7 @@ mod subscript;
 mod unread;
 
 pub use bases::Relation;
+pub use init::DELETE_NOTHING;
 pub use member::Member;
 pub use overload::{Call, Choice, Rank};
 
@@ -160,7 +161,6 @@ pub struct Typer {
     members: bases::Members,
     instances: instance::Instances,
     written_steps: Option<u32>,
-    conversions: library_call::Conversions,
     static_members: OnceCell<HashSet<Symbol>>,
     called_by_main: OnceCell<HashSet<Symbol>>,
     pub(super) named_outside: OnceCell<HashSet<Symbol>>,
@@ -175,7 +175,6 @@ impl Typer {
     pub fn new(program: Program, library: Library) -> Typer {
         Typer {
             written_steps: None,
-            conversions: library_call::Conversions::default(),
             static_members: OnceCell::new(),
             called_by_main: OnceCell::new(),
             named_outside: OnceCell::new(),

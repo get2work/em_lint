@@ -129,6 +129,9 @@ impl Typer {
             [only] if self.makes_owner(only, call.explicit) => return self.chosen(only),
             _ => {}
         }
+        if possible.iter().any(|trial| self.has_follower(&trial.written)) {
+            return Choice::Unknown;
+        }
         if set.complete {
             if let Some(exact) = self.exact_beside_hidden(&possible, sequences) {
                 return exact;
@@ -301,7 +304,7 @@ impl Typer {
         matches!(self.types.kind(arg.ty.id), TyKind::Number(_) | TyKind::Enum(_) | TyKind::Null)
     }
 
-    // Some host functions take scoped enums, functions and `vec2` as numbers, others refuse them.
+    // Some host functions take scoped enums, functions, delegates and `vec2` as numbers, others refuse them.
     fn is_loose(&self, one: &Candidate, arg: &Value, param: QTy) -> bool {
         let is_element = match self.types.kind(self.types.referred(param).0.id) {
             TyKind::Enum(Owner::Library(k)) => self.library.type_name(k) != "std::errc",
@@ -315,6 +318,7 @@ impl Typer {
             && match self.types.kind(arg.ty.id) {
                 TyKind::Enum(_) => matches!(self.types.kind(param.id), TyKind::Number(_)),
                 TyKind::Functions(_) | TyKind::Closure(_) => true,
+                TyKind::Delegate(_) => matches!(self.types.kind(param.id), TyKind::Number(_)),
                 TyKind::Pointer(to) => matches!(self.types.kind(to.id), TyKind::Function(_)),
                 TyKind::Class(Owner::Library(k), _) => {
                     matches!(self.types.kind(param.id), TyKind::Number(_))
@@ -328,7 +332,7 @@ impl Typer {
         let Some(LibraryName::Function(k)) = one.library else { return false };
         let kind = match self.types.kind(arg.ty.id) {
             TyKind::Enum(owner) if self.is_scoped(owner) == Some(true) => "enum",
-            TyKind::Functions(_) => "enum",
+            TyKind::Functions(_) | TyKind::Delegate(_) => "enum",
             TyKind::Class(Owner::Library(_), _) if self.is_of(arg.ty, "vec2") => "class",
             _ => return false,
         };
@@ -450,6 +454,7 @@ mod tests {
     use crate::model::program::{DeclKind, Program};
     use crate::model::syntax::{Constant, Literal};
     use crate::model::testing::Bench;
+    use crate::model::typer::call::tests::messages_of_instances;
     use crate::model::typer::Shape;
     use crate::model::types::Number;
 
@@ -671,6 +676,25 @@ mod tests {
             let args = [bench.call_value_of(arg)];
             let call = Call { object: None, explicit: &[], args: &args, how: Init::Argument };
             assert_eq!(matches!(bench.typer.choose(&set, call), Choice::Argument { .. }), wanted, "{name} {arg}");
+        }
+    }
+
+    #[test]
+    fn some_host_functions_take_delegates() {
+        let head = "delegate int64 Getter(); void taken(int64 n) { }";
+        for (call, count) in [
+            ("hour(given)", 0),
+            ("random_gaussian(1.0, given)", 0),
+            ("max(given, 2)", 0),
+            ("register_routine(given, given)", 0),
+            ("key_down(given)", 1),
+            ("is_hovered(given, vec2(1.0, 1.0))", 1),
+            ("mat4_scale(given)", 1),
+            ("std::isalpha(given)", 1),
+            ("taken(given)", 1),
+        ] {
+            let text = format!("{head} void q(Getter given) {{ {call}; }}");
+            assert_eq!(messages_of_instances(&text).len(), count, "{call}");
         }
     }
 

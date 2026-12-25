@@ -1,8 +1,9 @@
 use super::bases::{Found, Lookup, Origin};
 use super::{Answer, Place, Shape, Typer, Use, Value};
+use crate::base::{HashMap, HashSet};
 use crate::model::problem::{AccessUse, Kind, Parts, Problem, Report};
 use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found as Meaning, Init, Live, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, Path, TypeNode};
+use crate::model::syntax::{ExprId, ExprKind, Part, Path, TypeNode};
 use crate::model::types::{Overloads, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -35,6 +36,8 @@ static NO_THIS: Kind = Kind {
 
 static NO_CLASS: Kind =
     Kind { rule: "member", text: "there is no `this` outside of a class", live: &[Live::Always], silent: None };
+static NO_BASE: Kind =
+    Kind { rule: "member", text: "{type} is not a base of {type2}", live: &[Live::Always], silent: None };
 static NO_SETTER: Kind = Kind {
     rule: "const",
     text: "the property `{name}` has no `set`, so nothing can be assigned to it",
@@ -283,7 +286,7 @@ impl Typer {
         }
         let parts = self.program.path(path);
         let Some(&last) = parts.last() else { return Value::UNKNOWN };
-        let qualifier = parts.iter().rev().nth(1).map(|part| part.name);
+        let qualifier = parts.iter().rev().nth(1).copied();
         let (name, at) = (last.name, last.at);
         let is_plain = match self.types.kind(object.ty.id) {
             TyKind::Array(..) if object.shape == Shape::Literal => true,
@@ -341,8 +344,8 @@ impl Typer {
         };
         let searched = match qualifier {
             Some(qualifier) => match self.named_base(class, qualifier) {
-                Some(base) => base,
-                None => return Value::UNKNOWN,
+                Answer::Yes(base) => base,
+                _ => return Value::UNKNOWN,
             },
             None => class,
         };
@@ -366,7 +369,9 @@ impl Typer {
             return Value::UNKNOWN;
         }
         if let Some((declared, decl)) = self.field_of(&found) {
-            return self.field_value(Value { ty: class, place, ..object }, name, declared, decl, usage, at);
+            // `m.Base::last = 2;` compiles for a constant `m`.
+            let ty = if qualifier.is_some() { base } else { class };
+            return self.field_value(Value { ty, place, ..object }, name, declared, decl, usage, at);
         }
         self.objects.insert(expr, Value { ty: class, place, ..object });
         let wants_function = usage.wanted.is_some_and(|ty| {
@@ -474,21 +479,61 @@ impl Typer {
         }
     }
 
-    fn named_base(&mut self, class: QTy, name: Symbol) -> Option<QTy> {
-        let (mut open, mut met) = (vec![class.without_const()], Vec::new());
+    fn named_base(&mut self, object: QTy, written: Part) -> Answer<QTy> {
+        let (mut open, mut met) = (vec![object.without_const()], HashSet::default());
+        let (mut named, mut complete): (Vec<(QTy, DeclId)>, bool) = (Vec::new(), true);
         while let Some(class) = open.pop() {
-            if met.contains(&class.id) {
+            if !met.insert(class.id) {
                 continue;
             }
-            met.push(class.id);
-            if self.class_of(class).is_some_and(|(decl, _)| self.program.decl(decl).name == name) {
-                return Some(class);
-            }
-            if let Answer::Yes(bases) = self.bases(class) {
-                open.extend(bases.into_iter().map(|(base, ..)| base));
+            let decl = self.class_of(class).map(|(decl, _)| decl);
+            named.extend(decl.filter(|&decl| self.program.decl(decl).name == written.name).map(|decl| (class, decl)));
+            match self.bases(class) {
+                Answer::Yes(bases) => open.extend(bases.into_iter().map(|(base, ..)| base)),
+                _ => complete = false,
             }
         }
-        None
+        if written.args.is_none() {
+            return if let [(only, _)] = named[..] { Answer::Yes(only) } else { Answer::Unknown };
+        }
+        let (mut found, mut other, mut made) = (None, None, HashMap::default());
+        for (class, decl) in named {
+            let Some(general) = self.general_template(decl) else { return Answer::Unknown };
+            let ty = match made.get(&general) {
+                Some(&ty) => ty,
+                None => {
+                    let scope = self.program.decl(general).scope;
+                    let ty = self.script_class(general, written.args, scope, 0);
+                    *made.entry(general).or_insert(self.for_instance(ty))
+                }
+            };
+            if ty == class {
+                if found.replace(class).is_some() {
+                    return Answer::Unknown;
+                }
+                continue;
+            }
+            complete &= !self.is_open(ty) && !self.is_open(class);
+            other = Some(ty);
+        }
+        if let Some(found) = found {
+            return Answer::Yes(found);
+        }
+        let Some(ty) = other.filter(|_| complete) else { return Answer::Unknown };
+        let parts = Parts { types: [Some(ty), Some(object.without_const())], ..Parts::default() };
+        self.report(written.at, Problem::Other { kind: &NO_BASE, parts }, &[]);
+        Answer::No
+    }
+
+    fn general_template(&self, class: DeclId) -> Option<DeclId> {
+        let decl = self.program.decl(class);
+        if !decl.flags.has(Flags::SPECIALIZED) {
+            return Some(class);
+        }
+        self.program.scope_of(decl.scope).named(decl.name).find(|&one| {
+            let one = self.program.decl(one);
+            one.kind == DeclKind::Class && !one.templates.is_empty() && !one.flags.has(Flags::SPECIALIZED)
+        })
     }
 
     pub(super) fn this_value(&mut self, expr: ExprId) -> Value {
@@ -514,6 +559,7 @@ mod tests {
     use crate::model::render::rule_of;
     use crate::model::syntax::{ExprKind, Part};
     use crate::model::testing::Bench;
+    use crate::model::typer::call::tests::messages_of_instances;
 
     impl Bench {
         fn derive(&mut self, class: &str, bases: &[(&str, Access, bool)]) {
@@ -622,6 +668,42 @@ mod tests {
         assert_eq!(bench.says(), "no method `clamp` on type `S`");
         bench.read(value, "step", false, CALL);
         assert_eq!(bench.says(), "");
+    }
+
+    #[test]
+    fn members_of_a_named_base() {
+        let head = "template<typename T> struct Sink { T last = T(); void put(T v) { last = v; } int64 kind() const { return 1; } };
+            struct Plain { int64 last = 0; }; struct Meter : Sink<int64>, Plain { }; struct Late : Meter { };
+            struct Both : Sink<int64>, Sink<std::string> { };
+            template<typename T> struct Log : Sink<T> { void go(T v) { this->Sink<T>::put(v); this->Sink<T>::last = v; } };
+            template<typename T> struct Odd : Sink<T> { void go() { this->Sink<int64>::put(1); } };
+            namespace a { template<typename T> struct Slot { T one = T(); }; } namespace b { template<typename T> struct Slot { T two = T(); }; }
+            struct Slots : a::Slot<int64>, b::Slot<int64> { };";
+        for body in [
+            "Meter m; m.Sink<int64>::put(3); int64 k = m.Sink<int64>::last + m.Sink<int64>::kind();",
+            "Meter m; Meter* p = &m; p->Sink<int64>::put(3); int64& r = p->Sink<int64>::last;",
+            "Late m; m.Sink<int64>::put(3); m.Meter::kind();",
+            "Both m; m.Sink<int64>::put(3); m.Sink<std::string>::put(\"a\");",
+            "Sink<int64> m; m.Sink<int64>::put(3);",
+            "Log<int64> m; m.go(1); Odd<int64> n; n.go();",
+            "const Meter m; m.Sink<int64>::last = 2; m.Plain::last++; m.Sink<int64>::kind();",
+            "Slots m; m.Slot<int64>::one = 1;",
+        ] {
+            assert_eq!(messages_of_instances(&format!("{head} void q() {{ {body} }}")), [""; 0], "{body}");
+        }
+        for (body, message) in [
+            ("Meter m; m.Sink<bool>::put(3);", "`Sink<bool>` is not a base of `Meter`"),
+            ("Late m; int64 k = m.Sink<int32>::last;", "`Sink<int32>` is not a base of `Late`"),
+            ("Odd<bool> n; n.go();", "`Sink<int64>` is not a base of `Odd<bool>`"),
+            ("Meter m; m.Sink<int64>::nope(3);", "no method `nope` on type `Meter`"),
+            ("const Meter m; m.Plain::last = 2; m.Plain::nope = 2;", "no field `nope` on type `Meter`"),
+            (
+                "Both m; m.Sink<std::string>::put(3);",
+                "argument 1 (`v`) of `Sink::put` is `int32`, but `std::string` is wanted",
+            ),
+        ] {
+            assert_eq!(messages_of_instances(&format!("{head} void q() {{ {body} }}")), [message], "{body}");
+        }
     }
 
     #[test]

@@ -373,6 +373,7 @@ pub(super) struct Report<'u> {
     whole: bool,
     std_is_open: bool,
     spaces: HashSet<&'u str>,
+    enumerators: HashSet<&'u str>,
     dependence: Dependence<'u>,
     bound_by_host: HashSet<&'u str>,
     externs: HashMap<&'u str, Vec<usize>>,
@@ -396,6 +397,7 @@ impl<'u> Report<'u> {
                 .filter(|m| byte_at(text, skip_space(text, m.end(), text.len())) != b'=')
                 .filter_map(|m| m.get(1))
                 .collect(),
+            enumerators: any_enum_names(text).collect(),
             dependence: Dependence::new(unit),
             bound_by_host: HashSet::default(),
             externs: HashMap::default(),
@@ -457,8 +459,12 @@ impl<'u> Report<'u> {
         if in_generic && self.dependence.is_in_dependent_argument(start) {
             return true;
         }
+        let is_open = || is_key_name(name) || is_open_anywhere(name) || self.enumerators.contains(name);
+        if !dead.checks_types(start) && is_open() {
+            return true;
+        }
         if !is_call {
-            return !dead.checks_types(start) && (is_key_name(name) || is_listed_enumerator(name));
+            return false;
         }
         !in_span(&self.operands, start) && self.names_a_namespace(name)
             || in_generic && self.has_dependent_argument(end)
@@ -744,12 +750,12 @@ fn is_number_type(kind: &str) -> bool {
 }
 
 #[cfg(all(feature = "model", feature = "decl"))]
-fn is_listed_enumerator(name: &str) -> bool {
-    super::listed::listed().is_enumerator(name)
+fn is_open_anywhere(name: &str) -> bool {
+    super::listed::listed().is_open_anywhere(name)
 }
 
 #[cfg(not(all(feature = "model", feature = "decl")))]
-fn is_listed_enumerator(_: &str) -> bool {
+fn is_open_anywhere(_: &str) -> bool {
     false
 }
 

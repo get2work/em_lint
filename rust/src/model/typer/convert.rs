@@ -304,7 +304,6 @@ impl Typer {
             return Answer::Unknown;
         }
         let (target, binding) = self.types.referred(to);
-        self.note_conversion(from, target);
         if self.is_known_refusal(from, target, binding, how) {
             return Answer::No;
         }

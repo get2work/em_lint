@@ -687,6 +687,7 @@ impl Typer {
             && !x.params.iter().any(|&param| self.types.is_open(param))
             && !constrained(a)
             && !constrained(b)
+            && self.has_follower(a) == self.has_follower(b)
     }
 
     pub fn is_scoped(&self, owner: Owner) -> Option<bool> {

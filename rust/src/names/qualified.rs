@@ -445,6 +445,7 @@ impl Names<'_> {
             && !in_generic_lambda(self.unknown.unit, tokens.at(i))
             && !self.unknown.is_skipped(i)
             && self.is_only_used(name, |_, after| after.starts_with('<'))
+            && !self.unknown.listed.is_open_anywhere(self.unknown.text(name))
             && !waits()
         {
             let what = format!("undefined function `{}`", self.unknown.text(name));

@@ -39,13 +39,16 @@ fn unknown_name(typer: &mut Typer, arg: ExprId) -> Option<(&'static Kind, Parts)
     }
     let around = typer.program.scope_of(decl.scope);
     match decl.kind {
-        DeclKind::Field if is_below(typer, &decl, scope, part.at) && !typer.is_named_outside(decl.name) => {
+        DeclKind::Field if is_below(typer, &decl, scope, part.at) && !typer.is_enumerator_or_outside(decl.name) => {
             Some((&BELOW, super::named(decl.name)))
         }
         DeclKind::Variable if around.kind == ScopeKind::Namespace => {
             let is_named = around.owner.is_some_and(|owner| typer.program.decl(owner).name != Symbol::NONE);
             let is_part = typer.program.extent == Extent::Part;
             if is_part || !is_named || is_near(typer, decl.scope, scope) || !is_read_once(typer, scope) {
+                return None;
+            }
+            if typer.library.has_enumerator(typer.program.tokens.names.text(decl.name)) {
                 return None;
             }
             let full = typer.program.full_name(id);

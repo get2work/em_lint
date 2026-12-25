@@ -153,6 +153,7 @@ impl Typer {
             // `v[1, 2]` is `v[2]`.
             let first = if self.is_of(object.ty, "std::vector") { indexes.len() - 1 } else { 0 };
             let call = Call { object: Some(object), explicit: &[], args: &indexes[first..], how: Init::Argument };
+            let passed = self.decayed_type(index.ty);
             match self.choose(&set, call) {
                 Choice::One { result, candidate } => {
                     self.need_instance(&set, &candidate, call);
@@ -167,6 +168,12 @@ impl Typer {
                 }
                 Choice::Const if set.complete => {
                     Problem::ConstCall { base: object.ty, name: Symbol::operator(Op::Index) }
+                }
+                // `s["a"]` compiles for an own `operator[](int64)`.
+                Choice::Argument { .. } | Choice::Nothing
+                    if self.is_script_class(object.ty) && matches!(self.types.kind(passed.id), TyKind::Pointer(_)) =>
+                {
+                    return Value::UNKNOWN;
                 }
                 Choice::Argument { .. } | Choice::Nothing if set.complete => {
                     Problem::Subscript { base: object.ty, index: index.ty, written: usage.written }
@@ -246,6 +253,8 @@ mod tests {
     fn wrong_subscripts() {
         let mut bench = bench();
         bench.index_type(("int32*", Shape::Name), "const char*");
+        bench.index_type(("G", Shape::Name), "const char*");
+        bench.index_type(("G", Shape::Name), "int32*");
         assert!(bench.messages().is_empty());
         bench.index_type(("int32*", Shape::Name), "float64");
         bench.index_type(("int32*", Shape::Name), "S");

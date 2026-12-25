@@ -963,7 +963,7 @@ impl Typer {
         self.moved_value(expr)
     }
 
-    pub(super) fn moved_value(&mut self, expr: ExprId) -> Option<QTy> {
+    fn moved_value(&mut self, expr: ExprId) -> Option<QTy> {
         let ExprKind::Call { callee, args } = self.program.expr_kind(expr) else { return None };
         let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
         let named = matches!(self.program.path(path), [space, name]
@@ -1604,6 +1604,7 @@ mod tests {
     fn answers_about_switch_and_delete() {
         let switch = |ty: &str| format!("`switch` needs an integer or enum, not {ty}");
         let no_pointer = |ty: &str| format!("`{ty}` is not a pointer, so it cannot be deleted");
+        let nothing = |ty: &str| format!("`{ty}` is not a pointer, so this `delete` has nothing to free");
         check(&[
             ("void f() { int32 x = 1; int32* p = &x; switch (p) { default: break; } }", &switch("`int32*`")),
             ("void f() { switch (nullptr) { default: break; } }", &switch("`nullptr`")),
@@ -1620,6 +1621,15 @@ mod tests {
             ("void f() { std::unique_ptr<S> u; delete u; }", &no_pointer("std::unique_ptr<S>")),
             ("void f() { int32 r[2]; delete r; }", &no_pointer("int32[2]")),
             ("void f() { std::string s; delete s; }", &no_pointer("std::string")),
+            ("struct Q { P2 p; }; void f() { P2 p; Q q; p.a = 1; delete q.p; }", &no_pointer("P2")),
+            ("int32 one() { return 1; } void f() { delete one(); }", &no_pointer("int32")),
+            ("void f() { int32 n = 1; int32* p = &n; delete p + 1; }", ""),
+            ("struct Q { int32 n; ~Q() { delete n; } }; void f() { Q q; }", &nothing("int32")),
+            ("struct Q { int32 n; }; void f() { Q q; delete q.n; }", &nothing("int32")),
+            ("int32 n; void f() { delete n; }", &nothing("int32")),
+            ("void f() { static int32 n = 1; delete n; }", &nothing("int32")),
+            ("void f() { int32 n = 1; int32* p = &n; delete *p; }", &nothing("int32")),
+            ("void f() { std::vector<S> v; delete v[0]; }", &nothing("S")),
         ]);
     }
 

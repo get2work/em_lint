@@ -496,7 +496,7 @@ impl Parser<'_> {
     fn opens_arguments_behind(&self, at: u32) -> bool {
         self.program.tokens.name(at - 1).is_some_and(|name| {
             let member = matches!(self.kind(at.wrapping_sub(2)), TokenKind::Op(Op::Dot | Op::Arrow | Op::Scope));
-            self.opens_arguments(&[name], false, member && self.kind(at - 2) != TokenKind::Op(Op::Scope))
+            self.opens_arguments(&[name], false, member && self.kind(at - 2) != TokenKind::Op(Op::Scope)) != Some(false)
         })
     }
 
@@ -611,7 +611,14 @@ impl Parser<'_> {
                         for (name, part) in names.iter_mut().zip(&parts[..count]) {
                             *name = part.name;
                         }
-                        self.opens_arguments(&names[..count], global, place == PathIn::Member)
+                        let opens = self.opens_arguments(&names[..count], global, place == PathIn::Member);
+                        if opens.is_none() {
+                            let end = self.skip_angles(self.at, false)?;
+                            self.program.unread.push((self.at, end));
+                            (self.at, self.doubtful) = (end, true);
+                            return None;
+                        }
+                        opens == Some(true)
                     }
                 };
                 if opens {

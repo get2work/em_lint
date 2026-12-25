@@ -116,7 +116,8 @@ fn is_no_format(typer: &Typer, ty: QTy) -> bool {
 fn has_text(typer: &Typer, ty: QTy, spec: bool) -> bool {
     let own = |decl: &Decl| {
         let is_method = typer.program.scope_of(decl.scope).kind == ScopeKind::Class && !decl.flags.has(Flags::FRIEND);
-        typer.program.tokens.names.text(decl.name) == "to_string" && !is_method
+        let name = typer.program.tokens.names.text(decl.name);
+        name == "to_string" && !is_method || name == "formatter"
     };
     let needs_own = match typer.types.kind(ty.id) {
         TyKind::Pointer(to) => {
@@ -136,9 +137,7 @@ fn has_text(typer: &Typer, ty: QTy, spec: bool) -> bool {
         || typer.members_of(class).iter().any(|&id| converts(typer.program.decl(id).kind))
         || !typer.is_whole()
         || typer.program.decls.iter().any(|decl| {
-            own(decl)
-                || matches!(names.text(decl.name), "formatter" | "format")
-                || matches!(decl.kind, DeclKind::Operator(Op::ShiftLeft))
+            own(decl) || names.text(decl.name) == "format" || matches!(decl.kind, DeclKind::Operator(Op::ShiftLeft))
         })
 }
 
@@ -267,6 +266,20 @@ fn fits(typer: &Typer, ty: QTy, field: &Field) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base::{State, Unit};
+    use crate::model::analyze;
+
+    #[test]
+    fn a_formatter_may_write_any_type() {
+        let text = |rest: &str| {
+            let text = format!("enum class E {{ a }}; {rest} void f() {{ auto s = std::format(\"{{}}\", E::a); }}");
+            let unit = Unit::new(&text, "f.em").expect("a readable unit");
+            analyze(&unit, &State::default()).reports.len()
+        };
+        assert_eq!(text("struct G { };"), 1);
+        assert_eq!(text("template<typename T> struct formatter { };"), 0);
+        assert_eq!(text("std::string to_string(E e) { return \"\"; }"), 0);
+    }
 
     #[test]
     fn formats_are_read_like_the_library_does() {

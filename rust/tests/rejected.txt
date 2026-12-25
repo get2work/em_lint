@@ -2030,30 +2030,6 @@ int64 main() { return 0; }
 int64 main() { println(std::join({"x", "y"}, "/")); return 0; }
 == list_with_one_string_for_join 1: call-type: `std::join` takes no list in braces
 int64 main() { std::string s = "a"; println(std::join({s}, "/")); return 0; }
-== text_for_make_shared 2: call-type: `std::make_shared` cannot pass on an array of characters
-struct T { std::string n; T(const std::string& s) : n(s) {} };
-int64 main() { auto p = std::make_shared<T>("a"); return 0; }
-== constant_text_array_for_make_shared 2: call-type: `std::make_shared` cannot pass on an array of characters
-struct T { const char* n; T(const char* s, int32 k) : n(s) {} };
-int64 main() { const char s[] = "a"; auto p = std::make_shared<T>(s, 1); return 0; }
-== list_of_alternatives 3: call-type: no overload of `std::vector<std::variant<A, B>>`
-struct A { int32 v; };
-struct B { int32 v; };
-int64 main() { std::vector<std::variant<A, B>> l = {A{1}, B{2}}; return 0; }
-== list_of_owners_of_derived_classes 3: call-type: no overload of `std::vector<std::shared_ptr<P>>`
-struct P { int32 k = 0; virtual ~P() {} };
-struct D : P { };
-int64 main() { std::vector<std::shared_ptr<P>> l = {std::make_shared<D>(), std::make_shared<P>()}; return 0; }
-== owner_of_a_derived_class_for_a_lambda 3: call-type: argument 1 (`p`) of `l` is `std::unique_ptr<B>`
-struct A { int32 k = 0; virtual ~A() {} };
-struct B : A { };
-int64 main() { auto l = [](std::unique_ptr<A> p) { }; auto b = std::make_unique<B>(); l(std::move(b)); return 0; }
-== owner_of_a_derived_class_for_a_delegate 5: call-type: argument 1 (`p`) of `d` is `std::unique_ptr<B>`
-struct A { int32 k = 0; virtual ~A() {} };
-struct B : A { };
-delegate void take_t(std::unique_ptr<A> p);
-void take(std::unique_ptr<A> p) { }
-int64 main() { take_t d = take; d(std::make_unique<B>()); return 0; }
 == space_alias_type 3: undeclared: `gu` is an alias inside `app`
 namespace game { namespace units { struct unit_t { int32 v; }; int32 count() { return 1; } } }
 namespace app { namespace gu = game::units; }
@@ -3301,12 +3277,6 @@ int64 main() { return 0; }
 struct A { int64 v; A(int64 a, int64 k = nope()) : v(a) { } };
 int64 go() { A h(1); return h.v; }
 int64 main() { return 0; }
-== shared_objects_converted_nowhere_else 3: call-type: no overload of `std::vector<std::shared_ptr<A>>` takes arguments of these types
-struct A { int32 k = 0; virtual ~A() { } };
-struct B : A { }; struct C : A { };
-void f() { std::vector<std::shared_ptr<A>> l = {std::make_shared<B>()}; }
-void u() { std::shared_ptr<A> x = std::make_shared<C>(); auto y = std::make_shared<B>(); }
-int64 main() { return 0; }
 == lambda_with_a_written_enum_result 4: convert: a function `Color ()` does not fit `int32 ()`: parameters and result must be the same
 enum Color { Red, Green };
 delegate int32 Give();
@@ -3628,3 +3598,130 @@ int64 main() { Api t; return t.send(0); }
 == method_without_a_body_on_elements 2: undeclared: method 'Api::send' is declared
 struct Api { int64 send(int64 v); };
 int64 main() { std::vector<Api> all(1); int64 n = 0; for (Api& a : all) n += a.send(0); return n + all[0].send(0); }
+== friend_class_of_a_public_heir 23: access
+class Widget {
+protected:
+    int64 width = 10, height = 5;
+    virtual int64 margin() const { return 1; }
+    static int64 created;
+public:
+    Widget() { ++created; }
+    virtual ~Widget() = default;
+};
+int64 Widget::created = 0;
+
+class Panel : public Widget {
+    friend class LayoutEngine;
+    friend int64 full_width(const Panel& p);
+protected:
+    int64 margin() const override { return 4; }
+    std::string title = "panel";
+};
+
+class LayoutEngine {
+public:
+    int64 place(Panel& p, int64 columns) const {
+        p.width = columns * 20;
+        p.height *= 2;
+        return p.width * p.height + p.margin();
+    }
+    std::string name(const Panel* p) const { return p->title + std::to_string(p->width); }
+};
+
+int64 full_width(const Panel& p) { return p.width + 2 * p.margin(); }
+
+class Dialog : public Panel {
+public:
+    int64 grow() { return width += 1; }
+};
+
+int64 main() {
+    Panel p;
+    LayoutEngine e;
+    int64 placed = e.place(p, 3);
+    Dialog d;
+    d.grow();
+    println(e.name(&p) + " " + e.name(&d));
+    return placed == 604 && full_width(p) == 68 && full_width(d) == 19 ? 0 : 1;
+}
+== friend_alias 10: access
+class Builder;
+class Vault {
+    using Helper = Builder;
+    friend Helper;
+    int64 secret_ = 7;
+    int64 doubled() const { return secret_ * 2; }
+};
+class Builder {
+public:
+    int64 open(const Vault& v) { return v.doubled(); }
+};
+int64 main() { Vault v; Builder b; return b.open(v) - 14; }
+== named_base_with_other_arguments 3: member: `Sink<float64>` is not a base of `Meter`
+template<typename T> struct Sink { T last = T(); void put(T v) { last = v; } T get() const { return last; } static int64 kind() { return 1; } virtual ~Sink() { } };
+struct Meter : Sink<int64> { };
+int64 main() { Meter m; m.Sink<float64>::put(3); return 0; }
+== delegate_the_host_refuses 7: call-type: argument 1 of `key_down` is `Getter`
+delegate int64 Getter();
+delegate void Action(int64 amount);
+int64 plain() { return 3; }
+struct Counter { int64 total = 0; int64 operator()() const { return total; } };
+void taken(int64 n) { }
+void real(float64 n) { }
+void probe(Getter given) { key_down(given); }
+int64 main() { return 0; }
+== operand_of_sizeof 1: undeclared: undefined function 'nope'
+void f() { int64 k = sizeof(nope(1)); }
+int64 main() { return 0; }
+== chain_in_sizeof 1: undeclared: undefined function 'nope'
+void f() { int64 k = sizeof(-nope(1).v); }
+int64 main() { return 0; }
+== new_in_sizeof 1: undeclared: unknown type `nope`
+void f() { int64 k = sizeof(1 + new nope()); }
+int64 main() { return 0; }
+== sum_in_noexcept 1: undeclared: undefined function 'nope'
+void f() { bool k = noexcept(1 + nope(1)); }
+int64 main() { return 0; }
+== two_types_for_one_parameter 2: call-type: no overload of `larger`
+template<typename T> T larger(T a, T b) { return a > b ? a : b; }
+int64 main() { int64 n = 4; float64 f = 0.5; larger(n, f); return 0; }
+== delete_of_a_parameter 1: operand: `int64` is not a pointer, so it cannot be deleted
+void drop(int64& n) { delete n; }
+int64 main() { int64 n = 0; drop(n); return 0; }
+== arguments_of_a_template_in_sizeof 2: separator: template `Box` takes 1 template argument(s), got 2
+template<typename T> struct Box { T own; };
+void f() { int64 k = sizeof(1 + Box<int32, int32>{1}); }
+int64 main() { return 0; }
+== object_as_an_index 2: operand: `S` cannot be an index into `S`
+struct S { int64 a; int64 operator[](int64 i) { return a; } };
+void g() { S s; S t; s[t]; }
+int64 main() { return 0; }
+== text_in_a_discarded_arm 2: member: no method `nothing` on type `std::string`
+int64 main() {
+    if constexpr (false) { std::string s; s.nothing(); }
+    return 0;
+}
+== vector_behind_return 1: member: no method `length` on type `std::vector<int64>`
+int64 main() { return 0; std::vector<int64> v; v.length(); }
+== misspelled_type_beside_an_enumerator 2: undeclared: unknown type `rate_on`
+enum class kind_t { rate_one };
+template<typename T> void f(T a) { rate_on x1; }
+int64 main() { return 0; }
+== misspelled_type_of_a_parameter_in_an_unused_template 1: undeclared: unknown type `sizes`
+template<typename T> void f(T a, sizes b) { }
+int64 main() { return 0; }
+== object_of_an_unknown_type_in_an_unused_template 1: undeclared: unknown type `nope_t`
+template<typename T> void f(T a) { nope_t x1(a); }
+int64 main() { return 0; }
+== field_as_a_type_in_an_unused_template 2: undeclared: unknown type `rate_two`
+struct Holder { int32 rate_two = 1; };
+template<typename T> void f(T a) { rate_two x1; }
+int64 main() { return 0; }
+== function_of_a_namespace_as_a_type_in_an_unused_template 1: undeclared: unknown type `draw_line`
+template<typename T> void f(T a) { draw_line x1; }
+int64 main() { return 0; }
+== enumerator_as_a_type_in_a_called_template 2: undeclared: unknown type `rate_one`
+enum class kind_t { rate_one };
+template<typename T> void f(T a) { rate_one x1; }
+void g() { f(1); }
+int64 main() { return 0; }

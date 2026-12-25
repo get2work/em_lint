@@ -1,3 +1,5 @@
+use std::cell::OnceCell;
+
 use super::homes::Homes;
 use super::undeclared::{in_generic_lambda, in_plain_default};
 use super::unknown::Unknown;
@@ -75,18 +77,49 @@ fn type_parameters(tokens: &TokenIndex) -> HashMap<Symbol, Vec<bool>> {
     out
 }
 
+fn outer_values(tokens: &TokenIndex) -> HashSet<Symbol> {
+    const TYPES: [Symbol; 8] = [
+        Symbol::STRUCT,
+        Symbol::CLASS,
+        Symbol::UNION,
+        Symbol::ENUM,
+        Symbol::INTERFACE,
+        Symbol::USING,
+        Symbol::TYPEDEF,
+        Symbol::DELEGATE,
+    ];
+    const BEHIND: [Op; 6] = [Op::OpenParen, Op::Assign, Op::Semicolon, Op::OpenBracket, Op::OpenBrace, Op::Comma];
+    let names_a_type = |i: usize| {
+        let head = tokens.head(i);
+        let list = tokens.template_end(head).filter(|_| tokens.is_word(head, Symbol::TEMPLATE));
+        tokens.is_any_word(list.map_or(head, |end| end + 1), &TYPES)
+    };
+    let is_value = |&i: &usize| match tokens.context(i) {
+        Block::Enum => true,
+        Block::File | Block::Namespace => {
+            tokens.op(i + 1).is_some_and(|op| BEHIND.contains(&op))
+                && !tokens.is(i.wrapping_sub(1), Op::Scope)
+                && !names_a_type(i)
+                && !tokens.parent(i).is_some_and(|open| tokens.is(open, Op::OpenParen))
+        }
+        _ => false,
+    };
+    (0..tokens.len()).filter(is_value).filter_map(|i| tokens.name(i)).collect()
+}
+
 struct Types<'u> {
     unknown: Unknown<'u>,
     homes: Homes,
     type_parameters: HashMap<Symbol, Vec<bool>>,
     concepts: HashSet<Symbol>,
+    outer_values: OnceCell<HashSet<Symbol>>,
 }
 
 impl<'u> Types<'u> {
     fn new(unknown: Unknown<'u>) -> Types<'u> {
         let tokens = unknown.tokens;
         let (homes, type_parameters) = (Homes::of(tokens), type_parameters(tokens));
-        Types { unknown, homes, type_parameters, concepts: concepts(tokens) }
+        Types { unknown, homes, type_parameters, concepts: concepts(tokens), outer_values: OnceCell::new() }
     }
 
     fn read_all(&mut self) {
@@ -453,6 +486,36 @@ impl<'u> Types<'u> {
             && self.has_body(close)
     }
 
+    /// `size x;` compiles in unused code because some enum has a `size`: there any visible name will do.
+    fn is_named_somewhere(&self, name: Symbol) -> bool {
+        self.unknown.listed.is_open_anywhere(self.unknown.text(name))
+            || self.unknown.facts.is_space(name)
+            || self.outer_values.get_or_init(|| outer_values(self.unknown.tokens)).contains(&name)
+    }
+
+    /// `nope_t f();` in a function
+    fn is_local_prototype(&self, name: usize) -> bool {
+        let (tokens, open) = (self.unknown.tokens, name + 1);
+        let Some(close) = tokens.partner(open).filter(|_| self.is(open, Op::OpenParen)) else { return false };
+        let is_code = !matches!(tokens.context(name), Block::File | Block::Namespace | Block::Type);
+        let is_list = close == open + 1 || tokens.name(open + 1).is_some_and(|first| !self.is_value(first));
+        is_code && is_list && tokens.is_name(name) && self.is(close + 1, Op::Semicolon)
+    }
+
+    fn may_stay_unread(&self, i: usize) -> bool {
+        let (unit, tokens) = (self.unknown.unit, self.unknown.tokens);
+        let (at, dead) = (tokens.at(i), dead_code(unit, self.unknown.state));
+        let in_list =
+            |open: usize| self.is(open, Op::OpenParen) && self.heads_a_function(open) && self.takes_auto(open);
+        !dead.checks_types(at)
+            || dead.in_class_template(at) && tokens.context(i) == Block::Type
+            || self.unknown.is_unused(i)
+            || in_generic_lambda(unit, at)
+            || tokens.parent(i).is_some_and(in_list)
+            || std::iter::successors(Some(i), |&k| tokens.parent(k).filter(|&open| self.is(open, Op::OpenParen)))
+                .any(|k| (tokens.head(k)..k).any(|k| self.is_word(k, &[Symbol::TEMPLATE])))
+    }
+
     /// Operands, casts and template arguments are looked up in the default arguments of plain functions too.
     fn judge_operand(&mut self, i: usize) {
         let at = self.unknown.tokens.at(i.min(self.unknown.tokens.len() - 1));
@@ -492,6 +555,9 @@ impl<'u> Types<'u> {
             return;
         }
         if hidden.is_none() && self.is_generic(i) && self.may_be_a_parameter(name) {
+            return;
+        }
+        if self.may_stay_unread(i) && (self.is_named_somewhere(name) || self.is_local_prototype(i + 1)) {
             return;
         }
         let hint = hidden.filter(|space| !space.is_empty()).map(|space| format!("it is declared as `{space}{text}`"));

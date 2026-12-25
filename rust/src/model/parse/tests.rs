@@ -252,6 +252,19 @@ fn angles_or_comparison() {
     assert_eq!(expr("x.get<const S&>()"), "x.get<Lvalue(const(S))>()");
     assert_eq!(expr("a.x < b.y || c > (d)"), "((a.x < b.y) || (c > d))");
     assert_eq!(expr("i < n"), "(i < n)");
+    for (text, wanted) in [
+        ("p->S<int32>::f(1) + a.S<int32*, 4>::x", "(p->S<int32>::f(int32) + a.S<ptr(int32), =int32>::x)"),
+        ("f(a.x < b, c > ::d)", "f((a.x < b), (c > ::d))"),
+        ("f(a.x < n, n > ::d)", "f((a.x < n), (n > ::d))"),
+        ("f(a->x < 3, 'a' > ::d)", "f((a->x < int32), (char > ::d))"),
+        ("f(a.x < sizeof(int32), true > ::d)", "f((a.x < sizeof), (bool > ::d))"),
+        ("f(!a.S < 3, 4 > ::d, b)", "f((!?)..., b)"),
+        ("f(b, g(a.S<4>::d(1)), c)", "f(b, g(?...), c)"),
+        ("f(a.x<int32>::d, b)", "f(?..., b)"),
+    ] {
+        let text = stmt(&format!("struct S {{ }}; int32 a, b, c; const int32 n = 1; {text};"));
+        assert!(text.ends_with(&format!(" {wanted};")), "{text}");
+    }
     assert_eq!(expr("same<decltype(&S::a), bool(S::*)() const>"), "same<decltype((&S::a)), ?>");
     let text = stmt("int32 a, b, c, d; if (a < b && c > d && !a) c = d - 1;");
     assert!(text.ends_with("if((((a < b) && (c > d)) && (!a))) (c = (d - int32)); else "), "{text}");

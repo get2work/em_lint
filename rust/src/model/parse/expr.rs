@@ -433,7 +433,7 @@ impl Parser<'_> {
 
     fn items(&mut self) {
         while self.at < self.end {
-            let start = self.offset();
+            let (start, outer) = (self.offset(), std::mem::take(&mut self.doubtful));
             let named = if self.is(Op::Dot) { self.designated() } else { None };
             let mut value = named.unwrap_or_else(|| self.assignment());
             if self.take(Op::Ellipsis) {
@@ -441,6 +441,9 @@ impl Parser<'_> {
             }
             if self.at < self.end && !self.is(Op::Comma) {
                 value = self.give_up();
+            }
+            if std::mem::replace(&mut self.doubtful, outer) {
+                value = self.made(ExprKind::Expand(value), start);
             }
             self.pending.push(value.0);
             if !self.take(Op::Comma) {

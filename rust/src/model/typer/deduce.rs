@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use super::{Answer, Place, Typer, Value};
 use crate::model::program::{DeclId, Flags, Init};
+use crate::model::syntax::{ExprId, ExprKind, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, Candidate, QTy, SignatureId, TyKind};
 
 struct Bound {
@@ -49,19 +50,29 @@ impl Typer {
         }
         let stated = self.arguments_of(&bound);
         let signature = Rc::clone(self.types.signature(candidate.signature));
-        let mut unknown = false;
-        for (&param, arg) in signature.params.iter().zip(args) {
+        let (mut unknown, mut followers) = (false, Vec::new());
+        for (k, (&param, arg)) in signature.params.iter().zip(args).enumerate() {
             let param = self.types.substitute(param, &stated);
             if !self.types.is_generic(param) {
                 unknown |= self.types.is_open(param);
                 continue;
             }
+            if self.follows_another(candidate, k) {
+                followers.extend(self.has_own_parameter(candidate, k).then_some((param, arg)));
+                continue;
+            }
             match self.deduce_from(param, arg, &mut bound) {
                 Answer::Yes(()) => {}
+                Answer::No if args.iter().any(|arg| arg.expr.is_some_and(|expr| self.calls_a_namesake(expr))) => {
+                    return Answer::Unknown;
+                }
                 Answer::No => return Answer::No,
                 Answer::Unknown if candidate.decl.is_none() && self.is_free_of(signature.result, param, &bound) => {}
                 Answer::Unknown => unknown = true,
             }
+        }
+        for (param, arg) in followers {
+            unknown |= !matches!(self.deduce_from(param, arg, &mut bound), Answer::Yes(()));
         }
         if unknown {
             return Answer::Unknown;
@@ -73,6 +84,72 @@ impl Typer {
             return if has_default { Answer::Unknown } else { Answer::No };
         }
         Answer::Yes(self.arguments_of(&bound))
+    }
+
+    /// The compiler takes an own `sum(v)` for `int64` here, because `std::sum` returns that.
+    fn calls_a_namesake(&self, expr: ExprId) -> bool {
+        match self.program.expr_kind(expr) {
+            ExprKind::Call { callee, .. } => match self.program.expr_kind(callee) {
+                ExprKind::Name { path, .. } => match self.program.path(path) {
+                    [name] => self.library.has_function_somewhere(self.program.tokens.names.text(name.name)),
+                    _ => false,
+                },
+                _ => false,
+            },
+            ExprKind::Unary { value, .. } => self.calls_a_namesake(value),
+            ExprKind::Binary { left, right, .. } => self.calls_a_namesake(left) || self.calls_a_namesake(right),
+            ExprKind::Conditional { yes, no, .. } => self.calls_a_namesake(yes) || self.calls_a_namesake(no),
+            _ => false,
+        }
+    }
+
+    /// `b` in `T f(T a, decltype(a) b)`: the compiler takes `T` from `a` alone and converts `b`.
+    fn follows_another(&self, candidate: &Candidate, k: usize) -> bool {
+        self.written_type(candidate, k)
+            .is_some_and(|ty| self.has_node(ty, &|node| matches!(node, TypeNode::Decltype(_))))
+    }
+
+    fn has_own_parameter(&self, candidate: &Candidate, k: usize) -> bool {
+        let Some(templates) = candidate.decl.map(|decl| self.program.decl(decl).templates) else { return false };
+        let is_own = |node: TypeNode| match node {
+            TypeNode::Auto | TypeNode::Value(_) => true,
+            TypeNode::Named { path, .. } => {
+                let first = self.program.path(path)[0].name;
+                self.program.list::<DeclId>(templates).any(|id| self.program.decl(id).name == first)
+            }
+            _ => false,
+        };
+        self.written_type(candidate, k).is_some_and(|ty| self.has_node(ty, &is_own))
+    }
+
+    fn written_type(&self, candidate: &Candidate, k: usize) -> Option<TypeNodeId> {
+        let params = self.program.decl(candidate.decl?).params;
+        let param = (k < params.len()).then(|| DeclId(self.program.lists[params.start as usize + k]))?;
+        self.program.decl(param).ty
+    }
+
+    pub(super) fn has_follower(&self, candidate: &Candidate) -> bool {
+        let count = self.types.signature(candidate.signature).params.len();
+        candidate.templates > 0 && (0..count).any(|k| self.follows_another(candidate, k))
+    }
+
+    fn has_node(&self, ty: TypeNodeId, wanted: &dyn Fn(TypeNode) -> bool) -> bool {
+        let node = self.program.node(ty);
+        wanted(node)
+            || match node {
+                TypeNode::Const(inner)
+                | TypeNode::Pointer(inner)
+                | TypeNode::Reference(inner, _)
+                | TypeNode::Array(inner, _) => self.has_node(inner, wanted),
+                TypeNode::Named { path, .. } => {
+                    let lists = self.program.path(path).iter().filter_map(|part| part.args);
+                    lists.flat_map(|args| self.program.list(args)).any(|arg| self.has_node(arg, wanted))
+                }
+                TypeNode::Function { result, params, .. } => {
+                    self.has_node(result, wanted) || self.program.list(params).any(|param| self.has_node(param, wanted))
+                }
+                _ => false,
+            }
     }
 
     fn is_free_of(&mut self, result: QTy, param: QTy, bound: &Bound) -> bool {
@@ -251,6 +328,7 @@ mod tests {
     use super::*;
     use crate::model::program::{Decl, DeclKind, Program};
     use crate::model::testing::Bench;
+    use crate::model::typer::call::tests::messages_of_instances;
     use crate::model::typer::Shape;
     use crate::model::types::{Named, Owner};
     use crate::model::words::Symbol;
@@ -333,6 +411,66 @@ mod tests {
         let open = bench.temporary("what");
         assert_eq!(bench.deduced_type("T (const T&, const T&)", &[int, open]), "?");
         assert_eq!(bench.deduced_type("T (what*)", &[int]), "?");
+    }
+
+    #[test]
+    fn functions_named_like_one_of_the_host() {
+        let head = "template<typename T> T larger(T a, T b) { return a > b ? a : b; }
+            template<typename T> T sum(const std::vector<T>& all) { return all[0]; }
+            template<typename T, typename U> U second(T a, U b) { return b; }
+            template<typename T> T total_of(const std::vector<T>& all) { return all[0]; }
+            namespace tools { template<typename T, typename U> U second(T a, U b) { return b; } }";
+        let locals =
+            "int64 n = 4; float64 f = 0.5; std::vector<int64> whole = {4}; std::vector<float64> parts = {0.5};";
+        let found = |body: &str| messages_of_instances(&format!("{head} void q() {{ {locals} {body} }}"));
+        for body in [
+            "larger(sum(whole), sum(parts));",
+            "larger(n, sum(parts)); larger(sum(parts), n);",
+            "larger(n, ::second(n, f)); larger(n, -second(n, f)); larger(n, second(n, f) * n);",
+            "larger(n, n > 1 ? second(n, f) : f);",
+            "std::max(n, second(n, f)); std::clamp(second(n, f), n, n);",
+        ] {
+            assert_eq!(found(body), [""; 0], "{body}");
+        }
+        for body in ["larger(n, f);", "larger(n, total_of(parts));", "larger(n, tools::second(n, f));"] {
+            assert_eq!(found(body), ["no overload of `larger` takes arguments of these types"], "{body}");
+        }
+    }
+
+    #[test]
+    fn parameters_that_follow_another() {
+        let head = "struct Pt { int64 x = 0; };
+            template<typename T> T nudge(T a, decltype(a) b) { return a; } void soft(auto a, decltype(a) b) { }
+            template<typename T> void held(const T& a, decltype(a) b, const decltype(a) c) { }
+            template<typename T> void at(T a, decltype(a)* b) { }
+            template<typename T> void both(T a, T b) { } template<typename T> void both(T a, decltype(a) b) { }
+            void near(int64 a, int64 b) { } template<typename T> void near(T a, decltype(a) b) { }
+            struct Box { template<typename T> Box(T a, decltype(a) b) { } };
+            template<typename T, typename U> U second_of(T key, std::pair<decltype(key), U> entry) { return entry.second; }
+            template<typename T, typename U> U found(T key, const std::map<decltype(key), U>& all, U other) { return other; }
+            template<typename T, typename U> int64 rows(T key, const std::vector<std::pair<decltype(key), U>>& all) { return 0; }";
+        for body in [
+            "int64 two = 2; float64 r = nudge(0.5, two); nudge(1, 2.5);",
+            "int64 two = 2; soft(0.5, two); held(0.5, two, two);",
+            "int64 n = 1; at(n, &n);",
+            "int64 two = 2; both(0.5, two); near(0.5, two); Box b(0.5, two);",
+            "int64 two = 2; float64 r = nudge<float64>(1, two);",
+            "std::pair<int32, std::string> e(1, \"a\"); std::string s = second_of(1, e); s = second_of<int32, std::string>(1, e);",
+            "std::map<std::string, int64> m; int64 none = 0; int64 k = found(std::string(\"a\"), m, none); found(std::string(\"a\"), m, 1);",
+            "std::vector<std::pair<int64, std::string>> all; int64 k = 1; k = rows(k, all); rows(1, all);",
+        ] {
+            assert_eq!(messages_of_instances(&format!("{head} void q() {{ {body} }}")), [""; 0], "{body}");
+        }
+        for (body, message) in [
+            ("Pt p; nudge(1, p);", "argument 2 (`b`) of `nudge` is `Pt`, but `int32` is wanted"),
+            (
+                "std::pair<int32, std::string> e(1, \"a\"); int32 k = second_of(1, e);",
+                "cannot convert `std::string` to `int32`",
+            ),
+            ("int64 n = 1; int32 k = 2; at(n, &k);", "argument 2 (`b`) of `at` is `int32*`, but `int64*` is wanted"),
+        ] {
+            assert_eq!(messages_of_instances(&format!("{head} void q() {{ {body} }}")), [message], "{body}");
+        }
     }
 
     #[test]

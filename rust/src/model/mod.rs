@@ -46,7 +46,6 @@ fn analyze_tokens(tokens: Tokens, extent: Extent) -> Typer {
     typer.walk_templates();
     // Last, because it remembers the values it asks for, and a remembered value reports nothing.
     rules::check_instances(&mut typer);
-    typer.drop_conversions_made_elsewhere();
     typer
 }
 
@@ -75,7 +74,7 @@ impl Mistake {
         };
         Mistake {
             at: report.at as usize,
-            certain: true,
+            certain: !matches!(report.problem, Problem::Other { kind, .. } if kind == &typer::DELETE_NOTHING),
             rule,
             message: render::message(typer, &report.problem),
             unknown,
@@ -95,7 +94,7 @@ fn mistakes_of_part(tokens: Tokens) -> (Vec<Mistake>, Typer) {
     let (mut out, _) = mistakes(tokens.clone(), Extent::Part);
     let known: HashSet<(usize, String)> = out.iter().map(|one| (one.at, one.message.clone())).collect();
     for one in &mut out {
-        one.certain = one.rule != "undeclared";
+        one.certain &= one.rule != "undeclared";
     }
     let (more, typer) = mistakes(tokens, Extent::Whole);
     let mut named = HashSet::default();

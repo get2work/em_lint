@@ -38,7 +38,6 @@ impl Typer {
             return Answer::Unknown;
         }
         let (classes, names) = self.surroundings(context);
-        let by_friend = self.is_friend_below(context, through);
         let guards = (decl.access != Access::Public).then_some((owner, decl.access));
         let guards = guards.into_iter().chain(narrowed.into_iter().map(|class| (class, Access::Protected)));
         let mut unsure = false;
@@ -46,9 +45,11 @@ impl Typer {
             if classes.contains(&guard) {
                 continue;
             }
-            if self.class_text(guard).friends.iter().any(|friend| names.contains(friend))
+            let text = self.class_text(guard);
+            if text.friends.iter().any(|&friend| self.is_friend(guard, friend, &names))
                 || access == Access::Protected
-                    && (by_friend || classes.iter().any(|&class| self.may_derive(class, guard)))
+                    && (self.is_friend_below(context, &names, through, guard)
+                        || classes.iter().any(|&class| self.may_derive(class, guard)))
             {
                 unsure = true;
             } else {
@@ -62,25 +63,45 @@ impl Typer {
         }
     }
 
-    /// A friend function of a derived class reaches what its bases protect. A friend class does not.
-    fn is_friend_below(&mut self, context: Context, through: QTy) -> bool {
-        let Some(function) = context.function.map(|id| *self.program.decl(id)) else { return false };
-        let is_operator = matches!(function.kind, DeclKind::Operator(_) | DeclKind::Conversion);
-        let name = if is_operator { Symbol::OPERATOR } else { function.name };
-        let (mut open, mut met) = (vec![through], HashSet::default());
-        while let Some(class) = open.pop() {
-            if !met.insert(class.id) {
+    /// A friend function of a derived class reaches what its bases protect, a friend class only behind a private base.
+    fn is_friend_below(&mut self, context: Context, names: &[Symbol], through: QTy, guard: DeclId) -> bool {
+        let function = context.function.map(|id| *self.program.decl(id));
+        let function = function.map(|function| match function.kind {
+            DeclKind::Operator(_) | DeclKind::Conversion => Symbol::OPERATOR,
+            _ => function.name,
+        });
+        let (mut open, mut met) = (vec![(through, false, false)], HashSet::default());
+        while let Some((class, is_friend, is_private)) = open.pop() {
+            if !met.insert((class.id, is_friend, is_private)) {
                 continue;
             }
             let Some((decl, _)) = self.class_of(class) else { continue };
-            if self.class_text(decl).friends.contains(&name) {
+            if decl == guard && is_private {
                 return true;
             }
+            let text = self.class_text(decl);
+            if function.is_some_and(|name| text.friends.contains(&name)) {
+                return true;
+            }
+            let is_friend = is_friend || text.friends.iter().any(|&friend| self.is_friend(decl, friend, names));
             if let Answer::Yes(bases) = self.bases(class) {
-                open.extend(bases.into_iter().map(|(base, ..)| base));
+                let next = |(base, access, _)| (base, is_friend, is_private || is_friend && access == Access::Private);
+                open.extend(bases.into_iter().map(next));
             }
         }
         false
+    }
+
+    fn is_friend(&self, class: DeclId, friend: Symbol, names: &[Symbol]) -> bool {
+        let scope = Some(self.program.decl(class).scope);
+        let around = std::iter::successors(scope, |&scope| self.program.scope_of(scope).parent);
+        let owners = around.filter_map(|scope| self.program.scope_of(scope).owner);
+        let mut classes = std::iter::once(class).chain(owners);
+        names.contains(&friend)
+            || classes.any(|class| {
+                let templates = self.program.decl(class).templates;
+                self.program.list::<DeclId>(templates).any(|id| self.program.decl(id).name == friend)
+            })
     }
 
     fn surroundings(&self, context: Context) -> (Vec<DeclId>, Vec<Symbol>) {

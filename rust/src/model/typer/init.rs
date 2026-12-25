@@ -44,6 +44,12 @@ static DELETE: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
+pub static DELETE_NOTHING: Kind = Kind {
+    rule: "operand",
+    text: "{type} is not a pointer, so this `delete` has nothing to free",
+    live: &[Live::Always],
+    silent: None,
+};
 static ARRAYS: Kind = Kind {
     rule: "convert",
     text: "an array cannot be assigned; copy its elements",
@@ -589,7 +595,6 @@ impl Typer {
         if how == Init::Braces && to_scoped && wide {
             return Fit::bad(at, Problem::Narrowing { from: value.ty, to }, *value);
         }
-        self.note_conversion(value, to);
         if matches!(how, Init::Copy | Init::Assign) && self.refuses_value(to, value, how) {
             return Fit::bad(at, Problem::Convert { how, from: value.ty, to }, *value);
         }
@@ -699,7 +704,6 @@ impl Typer {
                 let values: Vec<Value> = args.iter().map(|&arg| self.value(arg, Use::default())).collect();
                 if let &[one] = args {
                     let braces = matches!(self.program.expr_kind(one), ExprKind::Braces { .. });
-                    self.note_conversion(&values[0], to);
                     if !braces && self.refuses_value(to, &values[0], Init::Direct) {
                         return self.no_constructor(to, 1, at);
                     }
@@ -915,9 +919,6 @@ impl Typer {
         if let Some((at, name)) = self.typeless_item(to, items, how) {
             let parts = Parts { names: [name; 2], ..Parts::default() };
             return Fit::bad(at, Problem::Other { kind: &TYPELESS, parts }, Value::UNKNOWN);
-        }
-        if self.lists_misfit(to, items, at) {
-            return self.no_constructor(to, items.len(), at);
         }
         let of_number = |typer: &Typer, ty: QTy| typer.number_of(typer.types.referred(ty).0).is_some();
         // `std::wstring{text, 1}` is no list of characters.
@@ -1701,7 +1702,6 @@ impl Typer {
     pub(super) fn delete_value(&mut self, expr: ExprId, value: ExprId) -> Value {
         let operand = self.value(value, Use::default());
         let wrong = match self.types.kind(operand.ty.id) {
-            TyKind::Class(..) if !self.is_local(value) => false,
             TyKind::Number(_) | TyKind::Array(..) | TyKind::Functions(_) => true,
             TyKind::Enum(owner) => self.is_scoped(owner).is_some(),
             TyKind::Class(Owner::Library(k), _)
@@ -1716,13 +1716,39 @@ impl Typer {
             _ => false,
         };
         if wrong {
-            let fit = Fit::other(self.start(expr), &DELETE, operand.ty);
+            let kind = if self.checks_delete(value, &operand) { &DELETE } else { &DELETE_NOTHING };
+            let fit = Fit::other(self.start(expr), kind, operand.ty);
             self.settle(fit);
         }
-        Value::temporary(QTy::VOID, Shape::Computed)
+        Value::UNKNOWN
     }
 
-    /// `delete str;` compiles for a global object.
+    /// `delete size;` compiles for a field, a global variable and an element, whatever their type.
+    fn checks_delete(&self, expr: ExprId, operand: &Value) -> bool {
+        let local = |expr: ExprId| {
+            self.is_local(expr)
+                && matches!(self.program.found(expr, &self.library), Found::Decl(id)
+                    if !self.program.decl(id).flags.has(Flags::STATIC))
+        };
+        match self.program.expr_kind(expr) {
+            ExprKind::Name { .. } => operand.place != Place::Object || local(expr),
+            ExprKind::Member { base, arrow: false, .. } => {
+                matches!(self.types.kind(operand.ty.id), TyKind::Class(..))
+                    && matches!(self.program.expr_kind(base), ExprKind::Name { .. })
+                    && local(base)
+            }
+            ExprKind::Literal(literal) => !matches!(literal, Literal::Text { .. }),
+            ExprKind::Unary { op, .. } => matches!(op, Op::Minus | Op::Not),
+            ExprKind::Call { .. }
+            | ExprKind::Construct { .. }
+            | ExprKind::Cast { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::SizeOf => true,
+            ExprKind::Conditional { .. } => operand.place != Place::Object,
+            _ => false,
+        }
+    }
+
     fn is_local(&self, expr: ExprId) -> bool {
         let ExprKind::Name { .. } = self.program.expr_kind(expr) else { return true };
         let Found::Decl(id) = self.program.found(expr, &self.library) else { return false };

@@ -384,11 +384,18 @@ impl Typer {
 
     fn is_named_outside(&self, name: Symbol) -> bool {
         let names = || {
-            let is_outside =
-                |decl: &&Decl| matches!(self.program.scope_of(decl.scope).kind, ScopeKind::File | ScopeKind::Namespace);
+            let is_outside = |decl: &&Decl| {
+                decl.kind == DeclKind::Enumerator
+                    || matches!(self.program.scope_of(decl.scope).kind, ScopeKind::File | ScopeKind::Namespace)
+            };
             self.program.decls.iter().filter(is_outside).map(|decl| decl.name).collect()
         };
         self.program.extent == Extent::Part || self.named_outside.get_or_init(names).contains(&name)
+    }
+
+    /// Beside `vk::x` or an own `enum class E { x };` a `T&&` parameter takes every field `x`.
+    fn is_enumerator_or_outside(&self, name: Symbol) -> bool {
+        self.is_named_outside(name) || self.library.has_enumerator(self.program.tokens.names.text(name))
     }
 
     fn exprs_within(&self, span: Span) -> impl Iterator<Item = (ExprKind, Span)> + '_ {

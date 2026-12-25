@@ -109,8 +109,9 @@ impl Typer {
             let owner = self.program.scope_of(decl.scope).owner.filter(|_| decl.flags.has(Flags::STATIC));
             let data = matches!(decl.kind, DeclKind::Variable | DeclKind::Field) && decl.access != Access::Public;
             if let Some(class) = owner.filter(|_| data && !(usage.called || usage.address || usage.written)) {
-                let through = self.types.class(Owner::Script(class), &[]).plain();
-                if self.program.decl(class).templates.is_empty() && self.accessible(*id, through).is_no() {
+                let through = self.class_written_before(path, scope).filter(|&through| !self.is_open(through));
+                let generic = !self.program.decl(class).templates.is_empty();
+                if through.is_some_and(|through| !generic && self.accessible(*id, through).is_no()) {
                     let problem = Problem::Private { class, name: decl.name, access: AccessUse::Read };
                     self.report(self.start(expr), problem, &[]);
                     return Value::UNKNOWN;
@@ -138,8 +139,12 @@ impl Typer {
                 }
                 &[part] => {
                     let name = self.program.tokens.names.text(part.name);
-                    let hidden = self.context.live != Live::Always && self.library.is_known_somewhere(name);
-                    if !usage.called && !hidden && self.is_undeclared(expr) {
+                    let is_enumerator = |decl: &Decl| decl.kind == DeclKind::Enumerator && decl.name == part.name;
+                    let is_hidden = || {
+                        self.context.live != Live::Always
+                            && (self.library.is_known_somewhere(name) || self.program.decls.iter().any(is_enumerator))
+                    };
+                    if !usage.called && self.is_undeclared(expr) && !is_hidden() {
                         self.report_undeclared(part);
                     }
                     Value::UNKNOWN
@@ -419,6 +424,18 @@ impl Typer {
         let (ty, reference) = self.types.referred(declared);
         let constant = reference.is_none() && !decl.flags.has(Flags::MUTABLE) && this.is_some_and(|this| this.constant);
         Value::object(ty.with_const(constant), Shape::Name)
+    }
+
+    fn class_written_before(&mut self, path: Path, scope: ScopeId) -> Option<QTy> {
+        let Found::Decl(id) = self.program.find_path(Path { end: path.end - 1, ..path }, scope, &self.library) else {
+            return None;
+        };
+        let decl = *self.program.decl(id);
+        match decl.kind {
+            DeclKind::Class if decl.templates.is_empty() => Some(self.types.class(Owner::Script(id), &[]).plain()),
+            DeclKind::Alias if decl.templates.is_empty() => decl.ty.map(|node| self.resolve(node)),
+            _ => None,
+        }
     }
 
     fn may_use_name(&mut self, expr: ExprId, id: DeclId, usage: Use) -> bool {

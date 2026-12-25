@@ -12,6 +12,7 @@ pub(super) struct Listed {
     types: HashSet<&'static str>,
     refused: HashSet<&'static str>,
     last: HashSet<&'static str>,
+    open: HashSet<&'static str>,
     members: HashSet<&'static str>,
 }
 
@@ -27,13 +28,19 @@ impl Listed {
             let mut parts = line.split('\t');
             let (kind, name) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
             match kind {
-                "e" => drop(out.spaces.entry(owner).or_default().insert(name)),
+                "e" => {
+                    out.spaces.entry(owner).or_default().insert(name);
+                    out.open.insert(name);
+                }
                 "m" | "f" => drop(out.members.insert(name)),
                 "X" => drop(out.refused.insert(name)),
                 "N" | "V" | "A" | "F" | "C" | "E" | "T" => {
                     let (space, last) = name.rsplit_once("::").unwrap_or(("", name));
                     out.spaces.entry(space).or_default().insert(last);
                     out.last.insert(last);
+                    if space.is_empty() || !matches!(kind, "F" | "T" | "N") {
+                        out.open.insert(last);
+                    }
                     owner = if name == "vk::codes" { "vk" } else { name };
                     if kind == "E" || kind == "N" && parts.next() == Some("+") {
                         out.complete.insert(name);
@@ -52,10 +59,6 @@ impl Listed {
         self.spaces.get(space).is_some_and(|names| names.contains(name))
     }
 
-    pub fn is_enumerator(&self, name: &str) -> bool {
-        self.spaces.iter().any(|(space, names)| names.contains(name) && (self.types.contains(space) || *space == "vk"))
-    }
-
     pub fn is_in_std(&self, name: &str) -> bool {
         self.spaces.iter().any(|(space, names)| space.starts_with("std::") && names.contains(name))
     }
@@ -66,6 +69,11 @@ impl Listed {
 
     pub fn is_anywhere(&self, name: &str) -> bool {
         self.last.contains(name)
+    }
+
+    /// In unused code the compiler takes a bare `size` and `string`, but not `accumulate`, `false_type` or `numbers`.
+    pub fn is_open_anywhere(&self, name: &str) -> bool {
+        self.open.contains(name)
     }
 
     pub fn only_space(&self, name: &str) -> Option<&'static str> {

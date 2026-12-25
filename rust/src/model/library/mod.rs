@@ -210,8 +210,11 @@ impl Library {
 
     /// In a template the compiler takes `z` for known, because of `vk::z`.
     pub fn is_known_somewhere(&self, name: &str) -> bool {
-        self.names.keys().any(|known| known.rsplit("::").next() == Some(name))
-            || self.types.iter().any(|one| one.enumerators.contains(&name))
+        self.names.keys().any(|known| known.rsplit("::").next() == Some(name)) || self.has_enumerator(name)
+    }
+
+    pub fn has_enumerator(&self, name: &str) -> bool {
+        self.types.iter().any(|one| one.enumerators.contains(&name))
     }
 
     pub fn is_complete(&self, name: LibraryName) -> bool {
@@ -273,6 +276,11 @@ impl Library {
 
     pub fn has_function(&self, name: &str) -> bool {
         matches!(self.names.get(name), Some(LibraryName::Function(_)))
+    }
+
+    pub fn has_function_somewhere(&self, name: &str) -> bool {
+        let is_function = |found: &LibraryName| matches!(found, LibraryName::Function(_));
+        self.names.iter().any(|(known, found)| is_function(found) && known.rsplit("::").next() == Some(name))
     }
 
     pub fn read(&self, text: &str, types: &mut Types) -> QTy {

@@ -30,6 +30,7 @@ pub struct Parser<'p> {
     depth: u32,
     spelled: Vec<(Symbol, Op)>,
     known: Option<Known>,
+    doubtful: bool,
     /// The specifiers behind the last type: `int32 static n;`
     pub trailing: Flags,
 }
@@ -65,6 +66,7 @@ impl<'p> Parser<'p> {
             depth: 0,
             spelled,
             known: None,
+            doubtful: false,
             trailing: Flags::default(),
         }
     }
