@@ -1,7 +1,7 @@
 use super::classes::Classes;
 use super::{
-    classes, constants, copies, format, forwarded, kinds, lambdas, lifetime, named, operators, templates, CLASS,
-    DECLARATION,
+    classes, constants, copies, format, forwarded, kinds, lambdas, lifetime, named, operators, storage, templates,
+    CLASS, DECLARATION,
 };
 use crate::model::library::LibraryName;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
@@ -82,6 +82,7 @@ impl Code<'_> {
         }
         if let Some(body) = decl.body {
             lifetime::function(self.typer, id, body);
+            storage::returned(self.typer, id, body);
             constants::always_calls(self.typer, id, body);
             self.statement(body);
         }
@@ -100,6 +101,9 @@ impl Code<'_> {
         if local {
             let ty = self.typer.declared(id);
             operators::initialized(self.typer, decl.init, ty);
+            if let Init::Paren(args) = decl.init {
+                operators::locked(self.typer, ty, None, args);
+            }
             templates::bound_result(self.typer, &decl);
         }
         if let (true, Init::Value(value)) = (local, decl.init) {
@@ -326,6 +330,7 @@ impl Code<'_> {
             ExprKind::Assign { op, target, value } => {
                 if op == Op::Assign {
                     copies::assigned(self.typer, target, value);
+                    storage::assigned(self.typer, target, value);
                 }
                 operators::key_written(self.typer, target);
                 self.expression(target);
@@ -340,7 +345,15 @@ impl Code<'_> {
                 self.called(callee, args);
                 copies::appended(self.typer, callee, args);
                 forwarded::check(self.typer, callee, args);
+                if let ExprKind::Member { base, path, arrow: false } = self.typer.program.expr_kind(callee) {
+                    let name = self.typer.program.path(path).last().map(|part| part.name);
+                    if name.is_some_and(|name| self.typer.program.tokens.names.text(name) == "wait") {
+                        let of = self.typer.quiet(base).ty;
+                        operators::locked(self.typer, of, Some("wait"), args);
+                    }
+                }
                 lambdas::handed_over(self.typer, callee, args);
+                lambdas::handed_to_template(self.typer, callee, args);
                 if !matches!(self.typer.program.expr_kind(callee), ExprKind::Name { .. }) {
                     self.expression(callee);
                 }
@@ -468,7 +481,8 @@ impl Code<'_> {
         if let Some(method) = self.pointed_method(callee) {
             return self.deleted(method, callee);
         }
-        let ExprKind::Name { .. } = self.typer.program.expr_kind(callee) else { return };
+        let ExprKind::Name { path, scope } = self.typer.program.expr_kind(callee) else { return };
+        templates::only_declared(self.typer, path, scope);
         match self.typer.program.found(callee, &self.typer.library) {
             Found::Functions(list) => {
                 let is_main = |&id: &DeclId| {

@@ -51,6 +51,10 @@ impl Typer {
         if source.id == to.id && kind != CastKind::Const {
             return Answer::Yes(());
         }
+        let to_handle = matches!(self.types.kind(to.id), TyKind::Number(Number::Int64));
+        if matches!(self.types.kind(source.id), TyKind::Closure(_)) && to_handle {
+            return Answer::No;
+        }
         match kind {
             CastKind::Static | CastKind::Plain => match self.convert(from, to, Init::Cast(kind)) {
                 Answer::Yes(_) => Answer::Yes(()),

@@ -89,3 +89,18 @@ fn bare_returns_belong_to_their_function() {
         [false, false, true, true]
     );
 }
+
+#[test]
+fn calls_of_functions_with_several_results() {
+    for (text, takes) in [
+        ("(int32, bool) f(int32 a); void g() { f(1, 2); }", true),
+        ("(int32, bool) f(int32 a); (int32, bool) f(int32 b) { } void g() { f(1, 2); }", true),
+        ("(int32, bool) f(int32 a); int32 f(bool a, bool b, bool c); void g() { f(1, 2); }", false),
+        ("std::pair<int32, bool> f(int32 a); void g() { f(1, 2); }", false),
+        ("struct S { (int32, bool) f(int32 a); }; void g(const S& s) { s.f(1, 2); }", true),
+        ("struct S { (int32, bool) f(int32 a); int32 f(bool a, bool b, bool c); }; void g(S s) { s.f(1, 2); }", false),
+        ("(int32, bool) f(auto a) { } void g() { f(1, 2); }", false),
+    ] {
+        assert_eq!(of(text).takes_anything(text.rfind("f(").unwrap()), takes, "{text}");
+    }
+}

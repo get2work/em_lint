@@ -4,10 +4,10 @@ use super::scopes::{directive_lines, Reader, Scopes};
 use super::text::{calls_literal_float, calls_namespace_functions, is_name, split_args, strip_parens, Aliases};
 use crate::base::opinion::mixes_floats;
 use crate::base::{
-    byte_at, char_before, in_span, is_word_char, py_lstrip, py_rstrip, py_strip, span_index, HashSet, Shared,
-    SpanIndex, State, Unit, TYPE_BODY,
+    byte_at, char_before, closing_paren, in_span, is_word_char, py_lstrip, py_rstrip, py_strip, span_index, HashSet,
+    Shared, SpanIndex, State, Unit, TYPE_BODY,
 };
-use crate::flow::{call_at, dead_code, matching_bracket, paren_end, tables, Body};
+use crate::flow::{call_at, dead_code, matching_bracket, tables, Body};
 
 const BUILTINS: [&str; 5] = ["int32", "int64", "uint64", "float32", "float64"];
 const MESSAGE: &str = "no matching function template for call to `std::max` - template argument deduction failed for \
@@ -110,7 +110,7 @@ pub fn check_intrinsics<'u>(unit: &'u Unit, state: &State) -> Vec<(&'u Shared<st
         }
         let calls = sites[inside].iter().filter_map(|&(at, _, behind)| {
             let open = call_at(text, behind)?;
-            let close = paren_end(text, open);
+            let close = closing_paren(&unit.text, open - 1);
             let line = unit.line_of(at);
             if close >= body.end
                 || dead_code(unit, state).is_uninstantiated(at)
@@ -120,7 +120,7 @@ pub fn check_intrinsics<'u>(unit: &'u Unit, state: &State) -> Vec<(&'u Shared<st
             {
                 return None;
             }
-            let arguments = split_args(text, open, close)?.try_into().ok()?;
+            let arguments = split_args(&unit.text, open, close)?.try_into().ok()?;
             Some(Call { at, arguments, line })
         });
         let calls: Vec<Call> = calls.collect();

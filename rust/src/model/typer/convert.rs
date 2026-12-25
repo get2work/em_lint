@@ -505,6 +505,7 @@ impl Typer {
             },
             (TyKind::Number(_), TyKind::Null) if self.is_zero_literal(from) => Answer::Unknown,
             (TyKind::Number(_) | TyKind::Enum(_) | TyKind::Array(..) | TyKind::Pointer(_), TyKind::Null) => Answer::No,
+            (TyKind::Number(_), TyKind::Pointer(_)) if how == Init::Assign && !self.is_checked_number(from) => Answer::Unknown,
             (_, TyKind::Pointer(pointee)) => self.pointer_from(from, pointee),
             (_, TyKind::Delegate(delegate)) => match source {
                 TyKind::Null => yes(Rank::Standard, 0),
@@ -623,6 +624,19 @@ impl Typer {
             ExprKind::Binary { left, right, .. } => literal(left) && literal(right),
             _ => literal(expr),
         })
+    }
+
+    /// `pointer = numbers[1];` compiles, and so do many calculations; `pointer = number;` does not.
+    fn is_checked_number(&self, value: &Value) -> bool {
+        self.is_written_out(value)
+            || value.expr.is_some_and(|expr| {
+                let returned = value.place == Place::Temporary;
+                match self.program.expr_kind(expr) {
+                    ExprKind::Name { .. } | ExprKind::Cast { .. } => true,
+                    ExprKind::Call { .. } => returned,
+                    _ => false,
+                }
+            })
     }
 
     fn pointer_from(&mut self, from: &Value, pointee: QTy) -> Answer<Sequence> {

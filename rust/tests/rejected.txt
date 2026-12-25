@@ -1967,9 +1967,6 @@ struct M { int32 n = 0; }; template<typename T> bool check(T& m, uint64 a) { ret
 == later_field_in_a_format 1: convert: `value_` is declared below this method, so a `T&&` parameter cannot take it here; declare it above or write `this->value_`
 class Q { public: std::string str() const { return std::format("{}", value_); } private: int32 value_ = 0; };
 int64 main() { return 0; }
-== later_field_in_a_body_outside 1: convert: `value_` is declared below this method, so a `T&&` parameter cannot take it here; declare it above or write `this->value_`
-class Q { public: std::string str() const; private: int32 value_ = 0; }; std::string Q::str() const { return std::format("{}", value_); }
-int64 main() { return 0; }
 == later_field_to_emplace_back 1: convert: `value_` is declared below this method, so a `T&&` parameter cannot take it here; declare it above or write `this->value_`
 class Q { public: void go() { std::vector<int32> v; v.emplace_back(value_); } private: int32 value_ = 0; };
 int64 main() { return 0; }
@@ -2362,7 +2359,7 @@ int64 main() {
     p->in = 1;
     return 0;
 }
-== index_into_a_method 5: a function has no `[]`
+== index_into_a_method 5: member: `px` is a method and no value; call it with `()` or write a lambda with `[this]`
 struct Canvas {
     int64 cells[16];
     std::vector<std::vector<float64>> m;
@@ -3670,6 +3667,330 @@ void taken(int64 n) { }
 void real(float64 n) { }
 void probe(Getter given) { key_down(given); }
 int64 main() { return 0; }
+== later_field_in_a_body_outside 1: convert: a method defined outside of its class cannot pass its field `value_` to a `T&&` parameter; write `this->value_`
+class Q { public: std::string str() const; private: int32 value_ = 0; }; std::string Q::str() const { return std::format("{}", value_); }
+int64 main() { return 0; }
+== const_square_number 2: convert: a `T&&` parameter cannot take this value, because it belongs to a const object here; copy it to a variable first
+struct L { int32 v[4]; const int32& operator[](int64 i) const { return v[i]; } };
+void f(L& l) { std::string t = std::format("{}", l[0]); }
+int64 main() { return 0; }
+== own_at 2: convert: a `T&&` parameter cannot take this value, because it belongs to a const object here; copy it to a variable first
+struct R { int32 n = 1; std::string s; const char* c = "a"; float64 f = 0; bool b = false; int32 a[3]; };
+class Q { public: std::vector<R> v_; std::map<int32, R> m_; std::unique_ptr<R> p_; std::optional<R> o_; R r_; R a_[2]; std::vector<int32> i_; void go() const { std::string t = std::format("{}", v_.at(0).n); } };
+int64 main() { return 0; }
+== base_unique 3: convert: `n_` belongs to a base class, so a `T&&` parameter cannot take it here; write `this->n_`
+struct A { int32 n_ = 0; std::string s_; static constexpr int32 k_ = 1; static int32 g_; };
+int32 A::g_ = 0;
+struct Q : A { void go() { auto y = std::make_unique<int32>(n_); } };
+int64 main() { return 0; }
+== base_shared 3: convert: `n_` belongs to a base class, so a `T&&` parameter cannot take it here; write `this->n_`
+struct A { int32 n_ = 0; std::string s_; static constexpr int32 k_ = 1; static int32 g_; };
+int32 A::g_ = 0;
+struct Q : A { void go() { auto y = std::make_shared<int32>(n_); } };
+int64 main() { return 0; }
+== static_float 2: convert: a `T&&` parameter cannot take the constant `v2` of a class; copy it to a variable first or write `v2 + 0`
+struct S { static constexpr float64 v2 = 1.5; };
+void f() { std::string t = std::format("{}", S::v2); }
+int64 main() { return 0; }
+== static_bool 2: convert: a `T&&` parameter cannot take the constant `v2` of a class; copy it to a variable first or write `v2 + 0`
+struct S { static constexpr bool v2 = true; };
+void f() { std::string t = std::format("{}", S::v2); }
+int64 main() { return 0; }
+== ref_loop_array 3: return: the compiler cannot return `s` as a reference, because the loop runs over a fixed array; loop with an index
+struct S { int32 k = 0; int32 v[3]; std::string name; };
+S g[2];
+S& f(int32 k) { for (S& s : g) if (s.k == 1) return s; throw std::runtime_error("no"); }
+int64 main() { return 0; }
+== ref_loop_array_const 3: return: the compiler cannot return `s` as a reference, because the loop runs over a fixed array; loop with an index
+struct S { int32 k = 0; int32 v[3]; std::string name; };
+const S g[2] = {{1}, {2}};
+const S& f(int32 k) { for (const S& s : g) { if (s.k == 1) return s; } throw std::runtime_error("no"); }
+int64 main() { return 0; }
+== ref_loop_static 2: return: the compiler cannot return `s` as a reference, because the loop runs over a `static` local; move it out of the function
+struct S { int32 k = 0; int32 v[3]; std::string name; };
+const S& f(int32 k) { static const std::vector<S> g; for (const S& s : g) { if (s.k == 1) return s; } throw std::runtime_error("no"); }
+int64 main() { return 0; }
+== own_array_two 2: return: the compiler cannot return an element of an inner list as a reference; bind the inner list to a reference first
+struct S { int32 k = 0; int32 v[3]; std::string name; };
+struct Q { std::vector<S> t; S a[2]; S b[2][3]; std::map<int32, S> m; std::vector<std::vector<S>> w; int32 n[2][3]; std::unique_ptr<S> p; std::optional<S> o; S s; S* raw = nullptr; S& f(int32 y, int32 x) { return b[y][x]; } };
+int64 main() { return 0; }
+== own_array_two_const 2: return: the compiler cannot return an element of an inner list as a reference; bind the inner list to a reference first
+struct S { int32 k = 0; int32 v[3]; std::string name; };
+struct Q { std::vector<S> t; S a[2]; S b[2][3]; std::map<int32, S> m; std::vector<std::vector<S>> w; int32 n[2][3]; std::unique_ptr<S> p; std::optional<S> o; S s; S* raw = nullptr; const S& f(int32 y, int32 x) const { return b[y][x]; } };
+int64 main() { return 0; }
+== ref_param_rawarray 3: return: the compiler cannot return an element of the array `t` as a reference; pass a `std::vector` or a pointer
+struct S { int32 k = 0; int32 v[3]; std::string name; };
+struct H { std::vector<S> t; S a[2]; S r; };
+S& f(S (&t)[2]) { return t[1]; }
+int64 main() { return 0; }
+== ref_static_array 2: return: the compiler cannot return a part of the `static` local `g` as a reference; move it out of the function
+struct S { int32 k = 0; int32 v[3]; std::string name; };
+const S& f(int32 k) { static const S g[2] = {{1}, {2}}; return g[k]; }
+int64 main() { return 0; }
+== ref_static_vector 2: return: the compiler cannot return a part of the `static` local `g` as a reference; move it out of the function
+struct S { int32 k = 0; int32 v[3]; std::string name; };
+const S& f(int32 k) { static const std::vector<S> g; return g[k]; }
+int64 main() { return 0; }
+== chain_number 1: return: the compiler takes the result of `add` for a reference to this text, which ends with this function; call it first and write `return *this;`
+struct B { std::string t; B& add(const std::string& s) { t += s; return *this; } B& num(int32 a) { return add(std::to_string(a)); } };
+int64 main() { return 0; }
+== chain_local 1: return: the compiler takes the result of `add` for a reference to this text, which ends with this function; call it first and write `return *this;`
+struct B { std::string t; B& add(const std::string& s) { t += s; return *this; } B& num(int32 a) { std::string x = std::to_string(a); return add(x); } };
+int64 main() { return 0; }
+== head_for_map_iter 4: stmt: a `for` with `;` cannot begin with `std::map<...>` and a comma in it; use `auto` or `using`
+using M = std::map<int32, int32>;
+template<typename A, typename B> struct Own { A a{}; B b{}; struct it { int32 a = 0; }; };
+template<typename A, int32 N> struct Fix { A a{}; };
+void f() { std::map<int32, int32> m; std::vector<int32> v; std::vector<std::pair<int32, int32>> vp; std::vector<std::vector<int32>> vv; std::map<std::string, std::vector<int32>> mv; for (std::map<int32, int32>::iterator it = m.begin(); it != m.end(); ++it) { break; } }
+int64 main() { return 0; }
+== head_for_map_citer 4: stmt: a `for` with `;` cannot begin with `std::map<...>` and a comma in it; use `auto` or `using`
+using M = std::map<int32, int32>;
+template<typename A, typename B> struct Own { A a{}; B b{}; struct it { int32 a = 0; }; };
+template<typename A, int32 N> struct Fix { A a{}; };
+void f() { std::map<int32, int32> m; std::vector<int32> v; std::vector<std::pair<int32, int32>> vp; std::vector<std::vector<int32>> vv; std::map<std::string, std::vector<int32>> mv; for (std::map<int32, int32>::const_iterator it = m.begin(); it != m.end(); ++it) { break; } }
+int64 main() { return 0; }
+== each_string 7: convert: a loop over text literals gives `const char*`, not `std::string`; write `const char* t` or `auto`
+enum class E { a, b, c };
+enum K { k_a, k_b };
+struct N { int32 n = 0; };
+struct Bar { float64 open = 0, close = 0; };
+int32 one() { return 1; }
+std::string text() { return "a"; }
+void f(Bar& c, N x, N y, int32 i, float64 d, std::string s) { for (std::string t : {"a", "b"}) { } }
+int64 main() { return 0; }
+== each_string_ref 7: convert: a loop over text literals gives `const char*`, not `std::string`; write `const char* t` or `auto`
+enum class E { a, b, c };
+enum K { k_a, k_b };
+struct N { int32 n = 0; };
+struct Bar { float64 open = 0, close = 0; };
+int32 one() { return 1; }
+std::string text() { return "a"; }
+void f(Bar& c, N x, N y, int32 i, float64 d, std::string s) { for (const std::string& t : {"a", "b"}) { } }
+int64 main() { return 0; }
+== each_string_mixed 7: convert: a loop needs values of one type, but this list holds `std::string` and a string literal
+enum class E { a, b, c };
+enum K { k_a, k_b };
+struct N { int32 n = 0; };
+struct Bar { float64 open = 0, close = 0; };
+int32 one() { return 1; }
+std::string text() { return "a"; }
+void f(Bar& c, N x, N y, int32 i, float64 d, std::string s) { for (const std::string& t : {std::string("a"), "b"}) { } }
+int64 main() { return 0; }
+== each_string_mixed_last 7: convert: a loop needs values of one type, but this list holds a string literal and `std::string`
+enum class E { a, b, c };
+enum K { k_a, k_b };
+struct N { int32 n = 0; };
+struct Bar { float64 open = 0, close = 0; };
+int32 one() { return 1; }
+std::string text() { return "a"; }
+void f(Bar& c, N x, N y, int32 i, float64 d, std::string s) { for (std::string t : {"a", std::string("b")}) { } }
+int64 main() { return 0; }
+== each_float_mixed 7: convert: a loop needs values of one type, but this list holds `int32` and `float64`
+enum class E { a, b, c };
+enum K { k_a, k_b };
+struct N { int32 n = 0; };
+struct Bar { float64 open = 0, close = 0; };
+int32 one() { return 1; }
+std::string text() { return "a"; }
+void f(Bar& c, N x, N y, int32 i, float64 d, std::string s) { for (float64 t : {1, 2.5}) { } }
+int64 main() { return 0; }
+== each_float_mixed_first 7: convert: a loop needs values of one type, but this list holds `float64` and `int32`
+enum class E { a, b, c };
+enum K { k_a, k_b };
+struct N { int32 n = 0; };
+struct Bar { float64 open = 0, close = 0; };
+int32 one() { return 1; }
+std::string text() { return "a"; }
+void f(Bar& c, N x, N y, int32 i, float64 d, std::string s) { for (float64 t : {1.5, 2}) { } }
+int64 main() { return 0; }
+== each_int_empty 7: convert: a loop cannot run over an empty list or over lists without a type; write `std::vector<...>{{...}}`
+enum class E { a, b, c };
+enum K { k_a, k_b };
+struct N { int32 n = 0; };
+struct Bar { float64 open = 0, close = 0; };
+int32 one() { return 1; }
+std::string text() { return "a"; }
+void f(Bar& c, N x, N y, int32 i, float64 d, std::string s) { for (int32 t : {}) { } }
+int64 main() { return 0; }
+== each_object_inner 7: convert: a loop cannot run over an empty list or over lists without a type; write `std::vector<...>{{...}}`
+enum class E { a, b, c };
+enum K { k_a, k_b };
+struct N { int32 n = 0; };
+struct Bar { float64 open = 0, close = 0; };
+int32 one() { return 1; }
+std::string text() { return "a"; }
+void f(Bar& c, N x, N y, int32 i, float64 d, std::string s) { for (N t : {{1}, {2}}) { } }
+int64 main() { return 0; }
+== pointer_lambda_null 6: convert: `p` keeps the type of its lambda, so nothing else can be assigned to it; start it with `+[]` or `nullptr`
+int32 add(int32 a, int32 b) { return a + b; }
+int32 sub(int32 a, int32 b) { return a - b; }
+delegate int32 op_t(int32 a, int32 b);
+struct S { int32 (*p)(int32, int32) = nullptr; };
+int32 (*g_p)(int32, int32) = nullptr;
+void f() { int32 (*p)(int32, int32) = [](int32 a, int32 b) { return a * b; }; p = nullptr; }
+int64 main() { return 0; }
+== pointer_lambda_function 6: convert: `p` keeps the type of its lambda, so nothing else can be assigned to it; start it with `+[]` or `nullptr`
+int32 add(int32 a, int32 b) { return a + b; }
+int32 sub(int32 a, int32 b) { return a - b; }
+delegate int32 op_t(int32 a, int32 b);
+struct S { int32 (*p)(int32, int32) = nullptr; };
+int32 (*g_p)(int32, int32) = nullptr;
+void f() { int32 (*p)(int32, int32) = [](int32 a, int32 b) { return a * b; }; p = add; }
+int64 main() { return 0; }
+== twice_plain_virtual 1: class: `A` has two destructors; a class can declare only one
+struct A { int32 n = 0; ~A() { } virtual ~A() { } };
+int64 main() { return 0; }
+== twice_virtual_plain 1: class: `A` has two destructors; a class can declare only one
+struct A { int32 n = 0; virtual ~A() { } ~A() { } };
+int64 main() { return 0; }
+== twice_constructor_twice 1: class: `A` has two constructors without parameters; a class can declare only one
+struct A { int32 n = 0; A() { } A() { } };
+int64 main() { return 0; }
+== twice_constructor_default 1: class: `A` has two constructors without parameters; a class can declare only one
+struct A { int32 n = 0; A() = default; A() { } };
+int64 main() { return 0; }
+== head_and 1: stmt: the compiler reads `j & bit` here as a declaration; write `(j & bit)`
+void f(int32 j, int32 bit, int32 n) { for (; j & bit; bit >>= 1) j ^= bit; }
+int64 main() { return 0; }
+== head_and_first 1: stmt: the compiler reads `i & bit` here as a declaration; write `(i & bit)`
+void f(int32 j, int32 bit, int32 n) { for (int32 i = 0; i & bit; ++i) { } }
+int64 main() { return 0; }
+== json_assign_uint64 1: convert: a `json_value` cannot be set to `uint64`; write `(int64)` before the value
+void f(uint64 n) { json_value j; j = n; }
+int64 main() { return 0; }
+== json_index_uint64 1: convert: a `json_value` cannot be set to `uint64`; write `(int64)` before the value
+void f(uint64 n) { json_value j; j["w"] = n; }
+int64 main() { return 0; }
+== cycle_copy 1: class: the compiler takes this for a cycle of constructors of `Buffer`; set the fields in the copy constructor itself
+class Buffer { public: explicit Buffer(int32 n) : size_(n) { } Buffer(const Buffer& o) : Buffer(o.size_) { } private: int32 size_ = 0; int32* data_ = nullptr; };
+int64 main() { return 0; }
+== cycle_copy_implicit 1: class: the compiler takes this for a cycle of constructors of `Buffer`; set the fields in the copy constructor itself
+class Buffer { public: Buffer(int32 n) : size_(n) { } Buffer(const Buffer& o) : Buffer(o.size_) { } private: int32 size_ = 0; int32* data_ = nullptr; };
+int64 main() { return 0; }
+== call_template_swap 1: call-type: a template finds no type for `g(...)`, because its class declares `operator()` twice; copy it to a variable first
+template<typename T> struct Grid { T cell_[16]; T& operator()(int32 r, int32 c) { return cell_[r * 4 + c]; } const T& operator()(int32 r, int32 c) const { return cell_[r * 4 + c]; } T at(int32 r) const { return cell_[r]; } }; void f(Grid<float64>& g) { std::swap(g(0, 1), g(1, 1)); }
+int64 main() { return 0; }
+== call_template_format 1: call-type: a template finds no type for `g(...)`, because its class declares `operator()` twice; copy it to a variable first
+template<typename T> struct Grid { T cell_[16]; T& operator()(int32 r, int32 c) { return cell_[r * 4 + c]; } const T& operator()(int32 r, int32 c) const { return cell_[r * 4 + c]; } T at(int32 r) const { return cell_[r]; } }; void f(Grid<float64>& g) { std::string a = std::format("{}", g(0, 1)); }
+int64 main() { return 0; }
+== lock_guard_m 1: convert: the compiler takes `m` here for a constant of the host; write `this->m`
+class Log { mutex m; int32 n_ = 0; public: void add() { lock_guard g(m); ++n_; } };
+int64 main() { return 0; }
+== lock_wait_m 1: convert: the compiler takes `m` here for a constant of the host; write `this->m`
+class Log { mutex m; cond_var ready_; public: void add() { ready_.wait(m); } };
+int64 main() { return 0; }
+== lock_const 1: const: `mutex&` would lose the const of `const mutex`
+class Log { mutex gate_; int32 n_ = 0; public: int32 get() const { lock_guard g(gate_); return n_; } };
+int64 main() { return 0; }
+== item_global_json 1: call-type: this method cannot take the text `key` of an element; copy it to a variable first
+struct Item { const char* key; const char* name; bool on; }; void own(const char* t) { } void text(const std::string& t) { } Item g_items[2] = {{"a", "b", true}, {"c", "d", false}}; void f(int32 i) { json_value j; bool b = j.has_key(g_items[i].key); }
+int64 main() { return 0; }
+== item_const_json 1: call-type: this method cannot take the text `key` of an element; copy it to a variable first
+struct Item { const char* key; const char* name; bool on; }; void own(const char* t) { } void text(const std::string& t) { } const Item g_items[2] = {{"a", "b", true}, {"c", "d", false}}; void f(int32 i) { json_value j; bool b = j.has_key(g_items[i].key); }
+int64 main() { return 0; }
+== flat_global_names 1: constant: the compiler reads no `constexpr` array `g_t` with named sizes in both places; write the numbers or `const`
+constexpr int32 N = 2; constexpr int32 g_t[N][N] = {{1, 2}, {3, 4}};
+int64 main() { return 0; }
+== out_const_char 1: stmt: an `out` parameter cannot be `const`
+struct Item { int32 n_ = 0; }; void f(out const char* a) { }
+int64 main() { return 0; }
+== out_const_char_two 1: stmt: an `out` parameter cannot be `const`
+struct Item { int32 n_ = 0; }; void f(int32 b, out const char* a) { }
+int64 main() { return 0; }
+== out_inout 1: stmt: there is no `inout` for parameters; write `out` or a reference
+struct Item { int32 n_ = 0; }; void f(inout int32 a) { }
+int64 main() { return 0; }
+== optional_minus 1: call-type: the compiler finds two `value_or` for the result of a method of a class template; copy the result to a variable first
+template<typename K, typename V> class Cache { std::map<K, V> all_; public: std::optional<V> get(const K& k) { if (all_.contains(k)) return all_[k]; return std::nullopt; }  }; void f() { Cache<std::string, int32> c; int32 a = c.get("a").value_or(-1); }
+int64 main() { return 0; }
+== optional_zero 1: call-type: the compiler finds two `value_or` for the result of a method of a class template; copy the result to a variable first
+template<typename K, typename V> class Cache { std::map<K, V> all_; public: std::optional<V> get(const K& k) { if (all_.contains(k)) return all_[k]; return std::nullopt; }  }; void f() { Cache<std::string, int32> c; int32 a = c.get("a").value_or(0); }
+int64 main() { return 0; }
+== string_atan2 1: member: no method `atan2` on type `std::string`
+void f(std::string a) { a.atan2(); }
+int64 main() { return 0; }
+== plain_vec2 1: declaration: `vec2` is no template, so `<...>` cannot stand behind it
+void f() { vec2<int32>* v = nullptr; }
+int64 main() { return 0; }
+== plain_lock_guard 1: declaration: `lock_guard` is no template, so `<...>` cannot stand behind it
+void f() { lock_guard<int32>* v = nullptr; }
+int64 main() { return 0; }
+== plain_use_field 1: declaration: `json_value` is no template, so `<...>` cannot stand behind it
+struct S { json_value<int32> v; };
+int64 main() { return 0; }
+== format_init 3: convert: cannot convert `std::string` to `int64`
+void one(int64 q) { }
+void name(const char* q) { }
+void f() { int64 k = std::format("a {}", 1); }
+int64 main() { return 0; }
+== format_auto 3: convert: cannot convert `std::string` to `int64`
+void one(int64 q) { }
+void name(const char* q) { }
+void f() { auto s = std::format("a {}", 1); int64 k = s; }
+int64 main() { return 0; }
+== value_if 2: member: `ready` is a method and no value; call it with `()` or write a lambda with `[this]`
+struct Job { int64 n = 0; bool ready() { return n > 0; } int64 count() const { return n; } void run() { }
+void f() { if (ready) { } } };
+int64 main() { return 0; }
+== value_print 2: member: `count` is a method and no value; call it with `()` or write a lambda with `[this]`
+struct Job { int64 n = 0; bool ready() { return n > 0; } int64 count() const { return n; } void run() { }
+void f() { println(std::to_string(count)); } };
+int64 main() { return 0; }
+== value_delegate 2: member: `run` is a method and no value; call it with `()` or write a lambda with `[this]`
+struct Job { int64 n = 0; bool ready() { return n > 0; } int64 count() const { return n; } void run() { }
+delegate void act(); void f() { act a = run; } };
+int64 main() { return 0; }
+== codec_double 4: declaration: the class template `Codec` is only declared, and no specialization fits these arguments
+template<typename T> struct Codec;
+template<> struct Codec<int64> { static int64 e(int64 v) { return 1; } };
+template<> struct Codec<float64> { static int64 e(float64 v) { return 1; } };
+void f() { int64 a = Codec<float32>::e(1.0f); }
+int64 main() { return 0; }
+== codec_pointer 4: declaration: the class template `Codec` is only declared, and no specialization fits these arguments
+template<typename T> struct Codec;
+template<> struct Codec<int64> { static int64 e(int64 v) { return 1; } };
+template<typename T> struct Codec<T*> { static int64 e(T* v) { return 1; } };
+void f() { int64 a = Codec<bool>::e(true); }
+int64 main() { return 0; }
+== codec_text 3: declaration: the class template `Codec` is only declared, and no specialization fits these arguments
+template<typename T> struct Codec;
+template<> struct Codec<int64> { static int64 e(int64 v) { return 1; } };
+void f() { int64 a = Codec<std::string>::e("a"); }
+int64 main() { return 0; }
+== same_title 1: member: no method `title` on type `std::vector<int64>`
+void f(std::vector<int64> a) { a.title(a); }
+int64 main() { return 0; }
+== handle_tan 1: member: no method `tan` on type `frame_t`
+void f(frame_t a, std::string b) { a.tan(b); }
+int64 main() { return 0; }
+== prop_arrow 1: stmt: expected `{` before `=>`
+struct C { int64 r = 1; property int64 k { get => r; } };
+int64 main() { return 0; }
+== read_plain 2: const: the property `v` cannot be read from a constant object, because its `get` is not constant
+struct C { int64 r = 1; std::string s; property int64 v { get { return r; } } property int64 w { get { return r; } set { r = value; } }
+int64 f() const { return v; } };
+int64 main() { return 0; }
+== read_set 2: const: cannot change `w`: it is const here
+struct C { int64 r = 1; std::string s; property int64 v { get { return r; } } property int64 w { get { return r; } set { r = value; } }
+void f() const { w = 1; } };
+int64 main() { return 0; }
+== assert_named 2: constant: this `static_assert` is false for the template arguments of a call
+constexpr int64 Z = 0;
+template<int64 N> int64 j() { static_assert(N > 0, "positive"); return N; }
+void f() { j<Z>(); }
+int64 main() { return 0; }
+== assert_class 1: constant: this `static_assert` is false for `B<0>`
+template<int64 N> struct B { static_assert(N > 0, "positive"); int64 a; };
+void f() { B<0> b; }
+int64 main() { return 0; }
+== assert_class_field 1: constant: this `static_assert` is false for `B<0>`
+template<int64 N> struct B { static_assert(N > 0, "positive"); int64 a; };
+struct M { B<0> b; };
+int64 main() { return 0; }
+== assert_power 1: constant: this `static_assert` is false for `B<6>`
+template<int64 N> struct B { static_assert((N & (N - 1)) == 0, "power"); int64 a; };
+void f() { B<6> b; }
+int64 main() { return 0; }
 == operand_of_sizeof 1: undeclared: undefined function 'nope'
 void f() { int64 k = sizeof(nope(1)); }
 int64 main() { return 0; }
@@ -3725,3 +4046,46 @@ enum class kind_t { rate_one };
 template<typename T> void f(T a) { rate_one x1; }
 void g() { f(1); }
 int64 main() { return 0; }
+== overloads_with_several_results_are_counted 3: arity: 
+(int64, int64) two(int64 a) { return (a, a + 1); }
+(int64, int64) two(std::string a) { return (1, 2); }
+int64 main() { int64 lo = 0; int64 hi = 0; int64 mid = 0; int64 end = 0;  two(1, lo); return 0; }
+== overloaded_method_with_several_results_is_counted 2: arity: 
+struct Q { (int64, int64) two(int64 a) { return (1, 2); } int64 two(std::string s) { return 1; } };
+int64 main() { Q q; q.two(1, 2, 3); return 0; }
+== pointer_to_a_function_with_several_results_is_counted 2: arity: 
+(int64, int64) own(int64 a) { return (a, a + 1); }
+int64 main() { int64 lo = 0; int64 hi = 0; int64 mid = 0; int64 end = 0; auto two = &own; two(1, lo, hi); return 0; }
+== function_that_returns_a_tuple_of_std_is_counted 2: arity: 
+std::tuple<int64, int64> two(int64 a) { return std::make_tuple(a, a); }
+int64 main() { int64 lo = 0; int64 hi = 0; int64 mid = 0; int64 end = 0;  two(1, lo, hi); return 0; }
+== function_that_returns_a_pair_is_counted 2: arity: 
+std::pair<int64, int64> two(int64 a) { return std::make_pair(a, a); }
+int64 main() { int64 lo = 0; int64 hi = 0; int64 mid = 0; int64 end = 0;  two(1, lo); return 0; }
+== private_overload_with_several_results 2: access: 
+class Q { (int64, int64) two(int64 a) { return (1, 2); } (int64, int64) two(int64 a, int64 b) { return (1, 2); } };
+int64 main() { Q q; q.two(1); return 0; }
+== abbreviated_template_with_several_results_is_counted 2: arity: 
+(int64, int64) two(auto a) { return (1, 2); }
+int64 main() { two(1, 2, 3); return 0; }
+== match_without_a_result_in_a_variable 2: convert
+void v() { }
+int64 main() { int64 n = 1; auto r = match (n) { 1 => v(), _ => 6 }; return 0; }
+== match_without_a_result_as_an_argument 3: convert
+void v() { }
+int64 same(int64 n) { return n; }
+int64 main() { int64 n = 1; same(match (n) { 1 => 5, _ => v() }); return 0; }
+== match_without_a_result_returned 2: return
+void v() { }
+int64 pick(int64 n) { return match (n) { 1 => 5, _ => v() }; }
+int64 main() { pick(1); return 0; }
+== match_of_two_calls_without_a_result 2: convert
+void v() { }
+int64 main() { int64 n = 1; int64 r = match (n) { 1 => v(), _ => v() }; return 0; }
+== match_of_a_value_and_no_result 2: convert
+void v() { }
+int64 main() { int64 n = 1; int64 r = match (n) { 1 => 5, _ => v() }; return 0; }
+== number_changed_through_a_star 1: operand
+int64 main() { int64 a = 1; *a += 1; return 0; }
+== number_counted_through_a_star 1: operand
+int64 main() { int64 a = 1; (*a)++; return 0; }

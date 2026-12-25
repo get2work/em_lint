@@ -50,7 +50,7 @@ static NO_GETTER: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
-static CONST_OBJECT: Kind = Kind {
+pub(super) static CONST_OBJECT: Kind = Kind {
     rule: "const",
     text: "the property `{name}` cannot be read from a constant object, because its `get` is not constant",
     live: &[Live::Always],
@@ -224,6 +224,14 @@ impl Typer {
         }
     }
 
+    fn has_only_own_methods(&self, found: &Found) -> bool {
+        let Origin::Script(decls) = &found.origin else { return false };
+        decls.iter().all(|&id| {
+            let decl = self.program.decl(id);
+            decl.kind == DeclKind::Function && !decl.flags.has(Flags::STATIC)
+        })
+    }
+
     fn is_class(&self, ty: QTy) -> bool {
         matches!(self.types.kind(ty.id), TyKind::Class(..))
     }
@@ -237,6 +245,7 @@ impl Typer {
             }
             TyKind::Pointer(to) if !arrow && self.is_class(to) => Target::WrongArrow,
             TyKind::Number(_) | TyKind::Enum(_) => Target::NoClass,
+            TyKind::Void if base.shape == Shape::Call => Target::NoClass,
             _ => Target::Unknown,
         }
     }
@@ -377,7 +386,8 @@ impl Typer {
         let wants_function = usage.wanted.is_some_and(|ty| {
             matches!(self.types.kind(ty.id), TyKind::Pointer(_) | TyKind::Delegate(_) | TyKind::Function(_))
         });
-        if !(usage.called || usage.address || usage.written || wants_function) {
+        let is_bound = wants_function && !self.has_only_own_methods(&found);
+        if !(usage.called || usage.address || usage.written || is_bound) {
             self.report(at, Problem::MethodRead { base, name }, &[object]);
             return Value::UNKNOWN;
         }
@@ -589,7 +599,8 @@ mod tests {
         }
     }
 
-    const CALL: Use = Use { wanted: None, written: false, called: true, address: false, library_argument: false };
+    const CALL: Use =
+        Use { wanted: None, written: false, assigned: false, called: true, address: false, library_argument: false };
     const PUBLIC: Access = Access::Public;
 
     fn shop() -> Bench {

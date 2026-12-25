@@ -1,13 +1,21 @@
+use std::cell::OnceCell;
 use std::rc::Rc;
 
-use super::{Answer, Call, Context, Known, Typer};
+use super::{Answer, Call, Context, Known, Shape, Typer, Value};
 use crate::base::{HashMap, HashSet};
-use crate::model::problem::Problem;
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind};
+use crate::model::problem::{Kind, Parts as Named, Problem};
+use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, ScopeId, ScopeKind};
+use crate::model::syntax::{ExprId, ExprKind, TypeNode, TypeNodeId};
 use crate::model::tokens::Tokens;
-use crate::model::types::{ArgsId, Binding, Candidate, Overloads, Owner, QTy, TyKind};
+use crate::model::types::{ArgsId, Binding, Candidate, Number, Overloads, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
+
+static SIZED_LATER: Kind = Kind {
+    rule: "order",
+    text: "`sizeof({name})` needs the size of {type}, which is defined below this class; define it above",
+    live: &[Live::Always],
+    silent: None,
+};
 
 const MOST: usize = 5000;
 
@@ -19,8 +27,16 @@ pub(super) struct Instances {
     waiting_defaults: Vec<(DeclId, DeclId, ArgsId)>,
     parts: HashMap<DeclId, Rc<Parts>>,
     special: Option<HashSet<Symbol>>,
+    certain: HashMap<DeclId, bool>,
+    condition_names: OnceCell<ConditionNames>,
     places: Parts,
     pub(super) range: (u32, u32),
+}
+
+#[derive(Default)]
+struct ConditionNames {
+    concepts: HashSet<Symbol>,
+    alias_templates: HashSet<Symbol>,
 }
 
 #[derive(Default)]
@@ -82,6 +98,9 @@ impl Typer {
             return;
         }
         let decl = *self.program.decl(id);
+        if in_class {
+            self.sizes_explicit(&decl, call.explicit);
+        }
         let scope = self.program.scope_of(decl.scope);
         let scope_kind = scope.kind;
         let class = scope.owner.filter(|_| scope.kind == ScopeKind::Class);
@@ -294,8 +313,110 @@ impl Typer {
         }
     }
 
+    pub(super) fn size_value(&mut self, expr: ExprId) -> Value {
+        if let Some((name, ty)) = self.sized_later(expr) {
+            let parts = Named { names: [name, Symbol::NONE], types: [Some(ty), None], ..Named::default() };
+            self.report(self.start(expr), Problem::Other { kind: &SIZED_LATER, parts }, &[]);
+        }
+        Value::temporary(QTy::number(Number::Uint64), Shape::Computed)
+    }
+
+    fn sizes_explicit(&mut self, method: &Decl, explicit: &[QTy]) {
+        let Some(body) = method.body else { return };
+        let Some(class) = self.program.scope_of(method.scope).owner.map(|class| self.program.decl(class)) else {
+            return;
+        };
+        let is_plain = class.templates.is_empty() && class.arguments.is_none() && !method.flags.has(Flags::FRIEND);
+        let span = self.program.stmts[body.0 as usize].1;
+        let params: Vec<Symbol> =
+            self.program.list::<DeclId>(method.templates).map(|param| self.program.decl(param).name).collect();
+        for (&name, &ty) in params.iter().zip(explicit).filter(|_| is_plain) {
+            if !self.is_defined_behind(ty, method.at) {
+                continue;
+            }
+            let tokens = &self.program.tokens;
+            let (first, last) = (tokens.at_offset(span.start), tokens.at_offset(span.end));
+            let sized = (first..last).find(|&k| {
+                tokens.name(k) == Some(Symbol::SIZEOF)
+                    && tokens.is(k + 1, Op::OpenParen)
+                    && tokens.name(k + 2) == Some(name)
+                    && tokens.is(k + 3, Op::CloseParen)
+            });
+            let is_chosen = (first..last).any(|k| tokens.name(k) == Some(Symbol::CONSTEXPR));
+            let Some(at) = sized.filter(|_| !is_chosen).map(|k| tokens.get(k).at) else { continue };
+            if !self.reports.iter().any(|report| report.at == at) {
+                let parts = Named { names: [name, Symbol::NONE], types: [Some(ty), None], ..Named::default() };
+                self.report(at, Problem::Other { kind: &SIZED_LATER, parts }, &[]);
+            }
+        }
+    }
+
+    pub fn held_later(&mut self, object: DeclId, inside: Option<ScopeId>) -> Option<QTy> {
+        let (mut ty, at) = (self.declared(object), self.program.decl(object).at);
+        while let TyKind::Array(of, _) = self.types.kind(ty.id) {
+            ty = of;
+        }
+        let TyKind::Class(owner, args) = self.types.kind(ty.id) else { return None };
+        if let Owner::Library(k) = owner {
+            ty = *self.types.args(args).first().filter(|_| self.library.type_name(k) == "std::optional")?;
+        }
+        let TyKind::Class(Owner::Script(held), _) = self.types.kind(ty.id) else { return None };
+        let class = self.program.decl(held);
+        let is_whole = self.program.extent == Extent::Whole && self.program.unread.is_empty();
+        let is_never =
+            is_whole && class.templates.is_empty() && class.arguments.is_none() && self.definition(held).is_none();
+        let is_inside = match inside {
+            Some(inside) => class.scope == inside,
+            None => self.program.scope_of(class.scope).kind == ScopeKind::Class,
+        };
+        (!is_inside && (is_never || self.is_defined_behind(ty, at))).then(|| ty.without_const())
+    }
+
+    fn is_defined_behind(&self, ty: QTy, at: u32) -> bool {
+        let TyKind::Class(Owner::Script(class), _) = self.types.kind(ty.id) else { return false };
+        let Some(class) = self.definition(class) else { return false };
+        let head = self.program.tokens.get(self.head_with_body(class)).at;
+        let class = self.program.decl(class);
+        class.templates.is_empty() && class.arguments.is_none() && head > at
+    }
+
+    /// Only a method template of a plain class reads the size where it stands; a function template waits for the call.
+    fn sized_later(&self, expr: ExprId) -> Option<(Symbol, QTy)> {
+        let (function, args) = (self.context.function?, self.context.arguments?);
+        let tokens = &self.program.tokens;
+        let at = tokens.at_offset(self.start(expr));
+        let name = tokens.name(at + 2)?;
+        let is_written = tokens.name(at) == Some(Symbol::SIZEOF) && tokens.is(at + 1, Op::OpenParen);
+        let decl = self.program.decl(function);
+        let around = self.program.scope_of(decl.scope);
+        let owner = around.owner.filter(|_| around.kind == ScopeKind::Class).map(|class| self.program.decl(class))?;
+        let is_method = matches!(decl.kind, DeclKind::Function | DeclKind::Constructor | DeclKind::Operator(_));
+        if !is_written
+            || !tokens.is(at + 3, Op::CloseParen)
+            || !is_method
+            || decl.flags.has(Flags::FRIEND)
+            || !owner.templates.is_empty()
+        {
+            return None;
+        }
+        let mut templates = self.program.list::<DeclId>(decl.templates);
+        let place = templates.position(|param| self.program.decl(param).name == name)?;
+        let list = self.types.args(args);
+        let ty = *list.get((list.len() + place).checked_sub(decl.templates.len())?)?;
+        self.is_defined_behind(ty, decl.at).then_some((name, ty))
+    }
+
     /// A template can be left out of the choice if its head cannot be formed for a type. Its body is then never read.
-    fn is_head_certain(&self, id: DeclId) -> bool {
+    pub(super) fn is_head_certain(&mut self, id: DeclId) -> bool {
+        if let Some(&known) = self.instances.certain.get(&id) {
+            return known;
+        }
+        let is_certain = !self.has_condition(id);
+        self.instances.certain.insert(id, is_certain);
+        is_certain
+    }
+
+    fn has_condition(&self, id: DeclId) -> bool {
         let tokens = &self.program.tokens;
         let decl = self.program.decl(id);
         let at = tokens.at_offset(decl.at);
@@ -304,32 +425,58 @@ impl Typer {
         let last = (at..tokens.len()).find(|&k| ends(k)).unwrap_or(at);
         let own: Vec<Symbol> =
             self.program.list::<DeclId>(decl.templates).map(|param| self.program.decl(param).name).collect();
+        let is_bound = |param: DeclId| {
+            let param = self.program.decl(param);
+            let is_typed = param.kind == DeclKind::ValueParameter && param.ty.is_some_and(|ty| self.is_of_std(ty));
+            param.constraint.is_some() || is_typed
+        };
+        if self.program.list(decl.templates).any(is_bound) {
+            return true;
+        }
+        let known = self.instances.condition_names.get_or_init(|| self.condition_names());
         let is_condition = |k: u32| {
             let Some(name) = tokens.name(k) else {
                 return tokens.is(k, Op::Assign) && k < at && opens_list(tokens, k, at);
             };
+            if name == Symbol::AUTO && k > first {
+                let is_plain = |name: Symbol| matches!(name, Symbol::CONST | Symbol::STATIC | Symbol::INLINE);
+                return tokens.is(k - 1, Op::Greater) && k > at
+                    || tokens.name(k - 1).is_some_and(|name| !is_plain(name));
+            }
             if matches!(name, Symbol::DECLTYPE | Symbol::REQUIRES | Symbol::SIZEOF)
                 || own.contains(&name) && tokens.is(k + 1, Op::Scope)
             {
                 return true;
             }
-            let is_concept = |decl: &Decl| decl.kind == DeclKind::Concept && decl.name == name;
-            if k < at && self.program.decls.iter().any(is_concept) {
+            if known.concepts.contains(&name) {
                 return true;
             }
             let text = tokens.names.text(name);
             let is_trait = text.starts_with("enable_if") || text.ends_with("_v") || text.ends_with("_t");
-            tokens.is(k + 1, Op::Less) && (is_trait || self.is_alias_template(name))
+            tokens.is(k + 1, Op::Less) && (is_trait || known.alias_templates.contains(&name))
         };
-        !(first..last).any(is_condition)
+        (first..last).any(is_condition)
     }
 
-    fn is_alias_template(&self, name: Symbol) -> bool {
-        self.program.decls.iter().any(|decl| {
-            decl.name == name
-                && matches!(decl.kind, DeclKind::Alias | DeclKind::Variable)
-                && (!decl.templates.is_empty() || decl.live == Live::WhenInstantiated)
-        })
+    fn is_of_std(&self, ty: TypeNodeId) -> bool {
+        matches!(self.program.node(ty), TypeNode::Named { path, .. }
+            if self.program.path(path).first().is_some_and(|part| part.name == Symbol::STD))
+    }
+
+    fn condition_names(&self) -> ConditionNames {
+        let mut names = ConditionNames::default();
+        for decl in &self.program.decls {
+            match decl.kind {
+                DeclKind::Concept => names.concepts.insert(decl.name),
+                DeclKind::Alias | DeclKind::Variable
+                    if !decl.templates.is_empty() || decl.live == Live::WhenInstantiated =>
+                {
+                    names.alias_templates.insert(decl.name)
+                }
+                _ => false,
+            };
+        }
+        names
     }
 
     fn parts_of(&mut self, function: DeclId, range: (u32, u32)) -> Rc<Parts> {

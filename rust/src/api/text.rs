@@ -4,9 +4,9 @@ use super::patterns::{EMPTY_ARG, PACK_OR_BRACKET, TEMPLATE_INTEGER, TEMPLATE_NAM
 use super::table::Arity;
 use crate::base::{
     byte_at, char_at, is_decimal, is_space, is_word_char, py_lstrip, py_rstrip, py_strip, slice, starts_name, word_end,
-    word_start, HashSet, LintError, Unit, IDENT, NOT_A_STATEMENT_HEAD,
+    word_start, BracketPairs, HashSet, LintError, Text, Unit, IDENT, NOT_A_STATEMENT_HEAD,
 };
-use crate::flow::{count_args, first_word, skip_space};
+use crate::flow::{arg_counts_at, first_word, skip_space};
 
 const TEMPLATE_DEPTH_MAX: usize = 329;
 
@@ -230,15 +230,15 @@ pub(super) fn balanced_arguments(body: &str) -> bool {
     stack.is_empty()
 }
 
-pub(super) fn argument_bounds(body: &str) -> Option<Arity> {
+pub(super) fn argument_bounds(text: &Text, start: usize, end: usize) -> Option<Arity> {
+    let body = &text[start..end];
     if body.chars().all(is_space) {
         return Some((0, Some(0)));
     }
-    if !balanced_arguments(body) {
+    if !text.index::<BracketPairs>().are_around(start, end) && !balanced_arguments(body) {
         return None;
     }
-    let plain = count_args(body, false);
-    let angled = if body.contains('<') { count_args(body, true) } else { plain };
+    let (plain, angled) = arg_counts_at(text, start, end);
     if body.contains("...") {
         let (mut depth, mut packs) = (0i64, 0);
         for token in PACK_OR_BRACKET.find_iter(body) {
@@ -255,14 +255,15 @@ pub(super) fn argument_bounds(body: &str) -> Option<Arity> {
     Some((plain.min(angled), Some(plain.max(angled))))
 }
 
-pub(super) fn member_bounds(body: &str, macros: &HashSet<&str>) -> Option<Arity> {
+pub(super) fn member_bounds(text: &Text, start: usize, end: usize, macros: &HashSet<&str>) -> Option<Arity> {
+    let body = &text[start..end];
     if body.contains([';', '#'])
         || (body.contains(',') && EMPTY_ARG.is_match(body))
         || (!macros.is_empty() && names_in(body).any(|name| macros.contains(name)))
     {
         return None;
     }
-    argument_bounds(body)
+    argument_bounds(text, start, end)
 }
 
 pub fn range_intersects(got: Arity, want: Arity) -> bool {
@@ -418,6 +419,7 @@ mod tests {
 
     #[test]
     fn counts_arguments_both_ways() {
+        let argument_bounds = |body: &str| argument_bounds(&Text::new(body), 0, body.len());
         assert_eq!(argument_bounds(" "), Some((0, Some(0))));
         assert_eq!(argument_bounds("a < b, c > d"), Some((1, Some(2))));
         assert_eq!(argument_bounds("a, xs..."), Some((1, None)));

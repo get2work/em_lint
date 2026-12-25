@@ -3,7 +3,7 @@ use super::maps::HashSet;
 use super::nesting::{indexed_openers, partner, Round, Square};
 use super::patterns::*;
 use super::statements::{word_end, Word};
-use super::text::{byte_at, char_at, char_before, chars_back, py_rstrip, py_strip, word_start, Text};
+use super::text::{byte_at, char_at, char_before, chars_back, py_rstrip, py_strip, word_start, Text, TextIndex};
 use super::unicode::{is_alnum, is_decimal, is_space, is_word_char};
 use super::unit::Unit;
 use crate::flow::skip_space;
@@ -63,6 +63,18 @@ pub fn brace_scopes(text: &str) -> Vec<BraceScope> {
     scopes
 }
 
+struct Scopes(Vec<BraceScope>);
+
+impl TextIndex for Scopes {
+    fn build(text: &Text) -> Scopes {
+        Scopes(brace_scopes(text))
+    }
+}
+
+pub fn scopes_of(text: &Text) -> &[BraceScope] {
+    &text.index::<Scopes>().0
+}
+
 pub fn innermost(scopes: &[BraceScope], offset: usize) -> Option<usize> {
     let mut k = bisect(scopes, |scope| scope.open < offset).checked_sub(1);
     while let Some(scope) = k.map(|k| &scopes[k]).filter(|scope| scope.close < offset) {
@@ -120,10 +132,7 @@ pub fn back_token(unit: &Unit, at: usize) -> Option<usize> {
             end = start;
             continue;
         }
-        let line = unit.line_of(start);
-        if !unit.line(line).starts_with('#') {
-            return Some(start);
-        }
+        let Some(line) = unit.directive_line(start) else { return Some(start) };
         directives += 1;
         if directives > 8 {
             return unit.cached(|| CodeBefore::new(unit)).0[line];

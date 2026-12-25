@@ -38,19 +38,19 @@ pub use finding::{Finding, LintError, LintInputError, StripError};
 pub use generic::unchecked_spans;
 #[cfg(feature = "flow")]
 pub use generic::{
-    called_bodies, constexpr_arms, discardable_spans, generic_bodies, unchecked_lines, uninstantiated_spans,
-    CalledBodies, ConstexprArm, GenericBody, UncheckedLines,
+    called_bodies, constexpr_arms, discardable_spans, generic_bodies, in_discarded_arm, unchecked_lines,
+    uninstantiated_spans, CalledBodies, ConstexprArm, GenericBody, UncheckedLines,
 };
 pub use lex::{lex, literal_ranges, mask_attributes, mask_literals, masked, strip_comments, LexKind};
 pub use maps::{HashMap, HashSet, OrderedMap, OrderedSet};
 #[cfg(feature = "flow")]
-pub use nesting::{closing_paren, statement_openers};
+pub use nesting::{closing_brace, closing_paren, statement_openers, statement_start};
 pub use pattern::{escape, Flags, Match, Matches, Pattern};
 pub use patterns::*;
 #[cfg(feature = "flow")]
 pub use scopes::{
-    back_token, brace_scopes, innermost, is_word, opening_paren, plain_call, template_type_before, top_level_assign,
-    word_before, word_sites, BraceScope, ScopeKind,
+    back_token, brace_scopes, innermost, is_word, opening_paren, plain_call, scopes_of, template_type_before,
+    top_level_assign, word_before, word_sites, BraceScope, ScopeKind,
 };
 pub use spelled::{member_accesses, typed_names, TypedName};
 pub use statements::*;

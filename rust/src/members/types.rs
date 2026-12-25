@@ -1,25 +1,54 @@
 use std::cell::RefCell;
+use std::sync::Mutex;
 
 use super::patterns::{ANY_TYPEDEF, ANY_TYPE_DECL};
 use crate::api::is_api_type;
 use crate::base::opinion::names_an_object;
 use crate::base::{
-    brace_scopes, byte_at, has_entry_point, innermost, py_lstrip, trim, type_heads, word_end, word_sites, BraceScope,
-    BracketPairs, Finding, HashMap, ScopeKind, State, Text, Unit, CLASS_HEAD, DELEGATE_DECL, NUMERIC, NUM_INIT,
-    RET_NUM, RET_STR, STR_INIT, TEMPLATE_HEAD, TYPE_DECL, USING_DECL,
+    byte_at, has_entry_point, in_span, innermost, py_lstrip, scopes_of, statement_start, trim, type_heads, word_end,
+    word_sites, BraceScope, BracketPairs, Finding, HashMap, HashSet, ScopeKind, State, Text, TextIndex, Unit,
+    CLASS_HEAD, DELEGATE_DECL, NUMERIC, NUM_INIT, RET_NUM, RET_STR, STR_INIT, TEMPLATE_HEAD, TYPE_DECL, USING_DECL,
 };
 use crate::deep_expr::dexpr_zero_match;
 use crate::flow::{nested_bodies, skip_space, tables, word_index};
 use crate::names::{any_enum_names, declares, last_word, name_role, Role};
 
+#[derive(Default)]
+struct Given {
+    names: HashSet<String>,
+    are_all: bool,
+}
+
+#[derive(Default)]
+struct GivenByClass(Mutex<HashMap<usize, Given>>);
+
+impl TextIndex for GivenByClass {
+    fn build(_: &Text) -> Self {
+        GivenByClass::default()
+    }
+}
+
 /// The compiler never looks at `std::string s = 2;` if every constructor of the class gives `s` another value.
-pub fn is_always_given(text: &Text, scopes: &[BraceScope], at: usize, name: &str) -> bool {
+pub fn is_always_given(text: &Text, at: usize, name: &str) -> bool {
+    let scopes = scopes_of(text);
     let Some(k) = innermost(scopes, at).filter(|&k| scopes[k].kind == ScopeKind::Type) else { return false };
+    let mut known = text.index::<GivenByClass>().0.lock().expect("no panic");
+    let given = known.entry(k).or_insert_with(|| given_by_all(text, scopes, k));
+    given.are_all || given.names.contains(name)
+}
+
+fn given_by_all(text: &Text, scopes: &[BraceScope], k: usize) -> Given {
     let class = &scopes[k];
-    let head = text[..class.open].rfind([';', '{', '}']).map_or(0, |i| i + 1);
-    let Some(owner) = CLASS_HEAD.search_in(text, head, class.open).and_then(|m| m.get(1)) else { return false };
+    let nothing = Given::default();
+    let head = statement_start(text, class.open);
+    let Some(owner) = CLASS_HEAD.search_in(text, head, class.open).and_then(|m| m.get(1)) else { return nothing };
     let pairs = text.index::<BracketPairs>();
-    let (mut from, mut found) = (class.open, false);
+    let (mut from, mut names) = (class.open, None::<HashSet<String>>);
+    let mut found = false;
+    let result = |names: Option<HashSet<String>>, found: bool| Given {
+        are_all: found && names.is_none(),
+        names: names.unwrap_or_default(),
+    };
     while let Some(word) = word_sites(&text[..class.close], |word| word == owner, from).next() {
         from = word.start + owner.len();
         let open = skip_space(text, from, class.close);
@@ -27,33 +56,47 @@ pub fn is_always_given(text: &Text, scopes: &[BraceScope], at: usize, name: &str
         {
             continue;
         }
-        let Some(close) = pairs.get(open) else { return true };
+        let Some(close) = pairs.get(open) else { return result(names, true) };
         found = true;
-        match given_from(text, pairs, close + 1, [name, owner]) {
-            Some((true, end)) => from = end,
-            Some((false, _)) => return false,
-            None => return true,
-        }
+        let Some((given, end)) = given_from(text, pairs, close + 1) else { return result(names, true) };
+        from = end;
+        let given = match given {
+            Initializers::All => continue,
+            Initializers::None => return nothing,
+            Initializers::Of(given) if given.contains(owner) => continue,
+            Initializers::Of(given) => given,
+        };
+        names = Some(match names {
+            Some(names) => names.into_iter().filter(|name| given.contains(name.as_str())).collect(),
+            None => given.into_iter().map(String::from).collect(),
+        });
     }
-    found
+    result(names, found)
 }
 
-fn given_from(text: &str, pairs: &BracketPairs, at: usize, names: [&str; 2]) -> Option<(bool, usize)> {
+enum Initializers<'t> {
+    All,
+    None,
+    Of(HashSet<&'t str>),
+}
+
+fn given_from<'t>(text: &'t str, pairs: &BracketPairs, at: usize) -> Option<(Initializers<'t>, usize)> {
     let mut at = skip_space(text, at, text.len());
     match byte_at(text, at) {
-        b'{' => return Some((false, at)),
-        b'=' => return Some((!text[at + 1..].trim_start().starts_with("default"), at)),
+        b'{' => return Some((Initializers::None, at)),
+        b'=' if text[at + 1..].trim_start().starts_with("default") => return Some((Initializers::None, at)),
+        b'=' => return Some((Initializers::All, at)),
         b':' => {}
         _ => return None,
     }
-    let mut given = false;
+    let mut given = HashSet::default();
     loop {
         at = skip_space(text, at + 1, text.len());
         let end = word_end(text, at);
-        given |= names.contains(&&text[at..end]);
+        given.insert(&text[at..end]);
         at = skip_space(text, pairs.get(skip_space(text, end, text.len()))? + 1, text.len());
         if byte_at(text, at) != b',' {
-            return Some((given, at));
+            return Some((Initializers::Of(given), at));
         }
     }
 }
@@ -75,7 +118,6 @@ pub fn rule_type_literal(unit: &Unit, state: &State) -> Vec<Finding> {
         let message = format!("no viable conversion from `{got}` to `{want}` - {why}");
         out.push(Finding::new("type-literal", file, at, message));
     };
-    let mut scopes = None;
     for i in 0..unit.line_count() {
         let line = unit.src(i);
         if !line.contains('=') {
@@ -91,8 +133,7 @@ pub fn rule_type_literal(unit: &Unit, state: &State) -> Vec<Finding> {
             continue;
         }
         let at = unit.starts[i] + init.span(2).map_or(0, |(at, _)| at);
-        let scopes = scopes.get_or_insert_with(|| brace_scopes(&unit.text));
-        if is_always_given(&unit.text, scopes, at, name) {
+        if is_always_given(&unit.text, at, name) {
             continue;
         }
         let got = if value.starts_with('"') { "std::string" } else { "int64" };
@@ -115,7 +156,7 @@ pub fn rule_type_literal(unit: &Unit, state: &State) -> Vec<Finding> {
             }
             let at = unit.starts[i] + a;
             let nested = nested.get_or_insert_with(|| nested_bodies(&unit.text, body.start, body.end));
-            if nested.iter().any(|&(a, b)| a < at && at < b) {
+            if in_span(nested, at) {
                 continue;
             }
             let got = if numeric { "std::string" } else { "int64" };
@@ -143,9 +184,9 @@ fn first_declarations(unit: &Unit) -> HashMap<&str, usize> {
 
 fn types_of_namespaces(unit: &Unit) -> HashMap<&str, usize> {
     let mut out = HashMap::default();
-    let scopes = brace_scopes(&unit.text);
+    let scopes = scopes_of(&unit.text);
     for head in type_heads(&unit.text) {
-        let mut around = innermost(&scopes, head.at);
+        let mut around = innermost(scopes, head.at);
         let is_in_space = around.is_some();
         while let Some(k) = around.filter(|&k| scopes[k].kind == ScopeKind::Namespace) {
             around = scopes[k].parent;
@@ -191,7 +232,7 @@ fn names_a_later_type(text: &str, at: usize, name: &str) -> bool {
         && after[end..].trim_start().starts_with([';', '=', ',', ')', '('])
 }
 
-fn declares_a_type(text: &str, at: usize, name: &str) -> bool {
+fn declares_a_type(text: &Text, at: usize, name: &str) -> bool {
     let mut before = text[..at].trim_end();
     while let Some(path) = before.strip_suffix("::") {
         let path = path.trim_end();
@@ -204,25 +245,31 @@ fn declares_a_type(text: &str, at: usize, name: &str) -> bool {
         "using" => after.starts_with('='),
         "typename" => after.starts_with([',', '>', '=']),
         _ => {
-            let start = text[..at].rfind([';', '{', '}']).map_or(0, |k| k + 1);
+            let start = statement_start(text, at);
             after.starts_with([';', ',']) && text[start..at].trim_start().starts_with("typedef ")
         }
     }
 }
 
 pub(super) fn is_declared_twice(unit: &Unit, kind: &str) -> bool {
-    let text = unit.text.as_str();
     let kind = kind.split('<').next().unwrap_or(kind).trim_end();
     let name = &kind[kind.rfind(':').map_or(0, |k| k + 1)..];
-    word_index(&unit.text).sites(name).filter(|&at| declares_a_type(text, at, name)).nth(1).is_some()
+    unit.per_name::<DeclaredTwice, _>(name, || {
+        word_index(&unit.text).sites(name).filter(|&at| declares_a_type(&unit.text, at, name)).nth(1).is_some()
+    })
 }
+
+struct DeclaredTwice;
+struct TemplateParameter;
 
 fn is_template_parameter(unit: &Unit, name: &str) -> bool {
     let text = unit.text.as_str();
-    word_index(&unit.text).sites(name).any(|at| {
-        let before = text[..at].trim_end().trim_end_matches('.').trim_end();
-        matches!(last_word(before), "typename" | "class")
-            && text[at + name.len()..].trim_start().starts_with([',', '>', '='])
+    unit.per_name::<TemplateParameter, _>(name, || {
+        word_index(&unit.text).sites(name).any(|at| {
+            let before = text[..at].trim_end().trim_end_matches('.').trim_end();
+            matches!(last_word(before), "typename" | "class")
+                && text[at + name.len()..].trim_start().starts_with([',', '>', '='])
+        })
     })
 }
 

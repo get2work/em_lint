@@ -411,6 +411,9 @@ impl Types {
     }
 
     pub fn substitute_signature(&mut self, id: SignatureId, args: &[QTy]) -> SignatureId {
+        if args.is_empty() {
+            return id;
+        }
         let old = Rc::clone(self.signature(id));
         let params = old.params.iter().map(|&param| self.substitute(param, args)).collect();
         let result = self.substitute(old.result, args);

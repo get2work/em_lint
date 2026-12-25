@@ -233,7 +233,13 @@ fn is_indirect(decl: &Match, text: &str) -> bool {
     decl["ref"].contains('*') || matches!(byte_at(text, decl.end()), b'[' | b'(')
 }
 
-fn receiver_type(decl: &Match, text: &str, end: usize, types: &ReceiverTypes, factories: bool) -> Option<&'static str> {
+fn receiver_type(
+    decl: &Match,
+    text: &Text,
+    end: usize,
+    types: &ReceiverTypes,
+    factories: bool,
+) -> Option<&'static str> {
     let args = decl.name("args");
     if is_indirect(decl, text) || !clear_receiver_args(args) {
         return None;
@@ -251,7 +257,7 @@ fn receiver_type(decl: &Match, text: &str, end: usize, types: &ReceiverTypes, fa
     if close >= end || byte_at(text, skip_space(text, close + 1, end)) != b';' {
         return None;
     }
-    let bounds = member_bounds(&text[call.end()..close], types.macros)?;
+    let bounds = member_bounds(text, call.end(), close, types.macros)?;
     ranges.iter().any(|&range| range_intersects(bounds, range)).then_some(owner)
 }
 
@@ -358,7 +364,7 @@ pub(super) fn member_sites<'a>(
         for part in split_params(&text[opening..paren_end(text, opening)], true, false) {
             if let Some(decl) = RECEIVER_DECL.match_(part) {
                 if let Some(name) = decl.name("name").filter(|name| targets.contains(name)) {
-                    bind(&mut parameters, name, receiver_type(&decl, part, part.len(), types, false));
+                    bind(&mut parameters, name, receiver_type(&decl, &Text::new(part), part.len(), types, false));
                 }
             }
         }
@@ -389,7 +395,7 @@ fn declaration_events<'t>(
             continue;
         };
         if targets.contains(decl.name) {
-            let owner = decl.typed.as_ref().and_then(|typed| receiver_type(typed, text, end, types, true));
+            let owner = decl.typed.as_ref().and_then(|typed| receiver_type(typed, source, end, types, true));
             events.push(Event::bind(decl.at, decl.name, owner));
         }
         if byte_at(text, decl.end) != b';' {

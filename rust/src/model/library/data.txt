@@ -108,6 +108,8 @@ m	operator==	+	Hidden		?	cv
 m	scale_rgb	+		float64	color	
 m	with_alpha	+		uint8	color	
 C	colorpicker_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	attach_to	+		colorpicker_t	void	
 m	get	+			color	
 m	on_change	+		int64	void	
@@ -122,6 +124,9 @@ m	notify_one	+			void
 m	operator=	?		const cond_var&	cond_var&	
 m	wait	+		mutex&	void	
 C	cpu_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
+m	<constructor>	+		int64|int64	void	
 m	emu_stop	+			void	
 m	flush_code	+			bool	
 m	get_exception_address	+			int64	
@@ -142,15 +147,21 @@ m	setup_stack	+		int64|int64|int64	bool
 m	start	+		int64|int64	int64	c
 m	start	+		int64|int64|int64|int64	int64	c
 C	dropdown_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	get	+			int64	
 m	on_change	+		int64	void	
 m	set	+		int64	void	
 m	set_active	+		bool	void	
 m	set_tooltip	+		const char*	void	
 C	file_picker_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	close	+			void	
 m	open	+			void	
 C	frame_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	attach	+		frame_t	void	
 m	get_pos	+			vec2	
 m	get_size	+			vec2	
@@ -169,10 +180,14 @@ f	status	int64
 m	<constructor>	+			void	
 m	ok	+			bool	c
 C	inline_button_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	on_change	+		int64	void	
 m	set_active	+		bool	void	
 m	set_tooltip	+		const char*	void	
 C	inline_text_input_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	on_change	+		int64	void	
 m	set_active	+		bool	void	
 m	set_tooltip	+		const char*	void	
@@ -238,6 +253,7 @@ m	set_key	+		const std::string&|const char*	void	c
 m	size	+			int64	c
 m	stringify	+			std::string	c
 C	key_state_t	+		
+m	<constructor>	+			void	
 m	down	+			bool	
 m	fired	+			bool	
 m	pressed_edge	+			bool	
@@ -253,6 +269,8 @@ e	on
 e	single
 e	toggle
 C	keybind_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	bind	+		int64|bool|bool|bool|keybind_mode	void	
 m	binding_count	+			int64	
 m	is_active	+			bool	
@@ -267,12 +285,16 @@ m	set_active	+		bool	void
 m	set_text	+		const char*	void	
 m	set_tooltip	+		const char*	void	
 C	layer_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	frame_count	+			int64	
 m	promote_to_top	+			void	
 m	register_in_taskbar	+		const char*	bool	
 m	set_visible	+		bool	void	
 m	unregister_from_taskbar	+			void	
 C	list_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	get_selected	+			int64	
 m	on_change	+		int64	void	
 m	set_active	+		bool	void	
@@ -280,7 +302,7 @@ m	set_selected	+		int64	void
 m	set_tooltip	+		const char*	void	
 m	size	+			int64	
 C	lock_guard	+		
-m	<constructor>	?		mutex&	void	
+m	<constructor>	+		mutex&	void	
 m	operator=	?		const lock_guard&	lock_guard&	
 C	mat4	+		
 f	m00	float64
@@ -360,16 +382,21 @@ m	attach_to	?		text_input_t	void	c
 m	attach_to	?		text_editor_t	void	c
 m	attach_to	?		colorpicker_t	void	c
 C	module_info_t	+		
+m	<constructor>	+			void	
 m	base	+			uint64	c
 m	name	+			std::string	c
 m	size	+			uint64	c
 C	multi_dropdown_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	get_mask	+			int64	
 m	on_change	+		int64	void	
 m	set_active	+		bool	void	
 m	set_mask	+		int64	void	
 m	set_tooltip	+		const char*	void	
 C	multi_options_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	get_mask	+			int64	
 m	on_change	+		int64	void	
 m	set_active	+		bool	void	
@@ -387,6 +414,8 @@ m	unlock	+			void
 m	unlock_shared	+			void	
 T	nullptr_t
 C	options_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	get	+			int64	
 m	on_change	+		int64	void	
 m	set	+		int64	void	
@@ -476,6 +505,8 @@ m	wvm	+		uint64|const void*|int64	bool	c
 m	wws	+		uint64|const std::wstring&	bool	c
 m	wws	+		uint64|const wchar*	bool	c
 C	progress_bar_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	on_change	+		int64	void	
 m	set	+		float64	void	
 m	set_active	+		bool	void	
@@ -519,6 +550,8 @@ m	slerp	+		quat|float64	quat	c
 m	sub	+		quat	quat	c
 m	to_euler	+			vec3	c
 C	range_slider_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	get_hi	+			float64	
 m	get_lo	+			float64	
 m	on_change	+		int64	void	
@@ -536,6 +569,8 @@ m	operator=	?		const regex&	regex&
 m	replace	+		const std::string&|const std::string&	std::string	
 m	split	+		const std::string&	std::vector<std::string>	
 C	sidebar_section_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	create_button	+		const char*|ui_align	button_t	
 m	create_checkbox	+		const char*|bool	checkbox_t	
 m	create_colorpicker	+		const char*|color	colorpicker_t	
@@ -555,6 +590,8 @@ m	create_value_input	+		const char*|float64|float64|float64|float64	value_input_
 m	set_active	+		bool	void	
 T	size_t
 C	slider_icon_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	get	+			float64	
 m	on_change	+		int64	void	
 m	set	+		float64	void	
@@ -569,6 +606,8 @@ m	set	+		float64	void
 m	set_active	+		bool	void	
 m	set_tooltip	+		const char*	void	
 C	sound_inst_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	get_position_seconds	+			float64	
 m	is_playing	+			bool	
 m	operator=	?		sound_inst_t&&	sound_inst_t&	
@@ -577,6 +616,8 @@ m	set_pitch	?		float64	void
 m	set_volume	+		float64	void	
 m	stop	+			void	
 C	sound_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	operator=	?		const sound_t&	sound_t&	
 m	play	+		float64|float64|bool	sound_inst_t	
 C	spinlock	+		
@@ -585,6 +626,8 @@ m	lock	+			void
 m	try_lock	+			bool	
 m	unlock	+			void	
 C	spinner_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	on_change	+		int64	void	
 m	set_active	+		bool	void	
 m	set_tooltip	+		const char*	void	
@@ -2302,21 +2345,29 @@ m	starts_with	+		const wchar*	bool	c
 m	substr	+		int64=|int64=	std::wstring	c
 m	swap	+		std::wstring&	void	
 C	table_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	clear	+			void	
 m	on_change	+		int64	void	
 m	set_active	+		bool	void	
 m	set_tooltip	+		const char*	void	
 m	size	+			int64	
 C	tabs_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	get	+			int64	
 m	on_change	+		int64	void	
 m	set	+		int64	void	
 m	set_active	+		bool	void	
 m	set_tooltip	+		const char*	void	
 C	text_editor_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	on_change	+		int64	void	
 m	set_tooltip	+		const char*	void	
 C	text_input_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	on_change	+		int64	void	
 m	set_active	+		bool	void	
 m	set_tooltip	+		const char*	void	
@@ -2404,6 +2455,8 @@ e	ymm7
 e	ymm8
 e	ymm9
 C	udp_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	close	+			void	
 m	is_open	+			bool	
 m	last_sender_port	+			int64	
@@ -2508,11 +2561,14 @@ T	uint64_t
 T	uint8_t
 T	uintptr_t
 C	vad_region_t	+		
+m	<constructor>	+			void	
 m	heap_likely	+			bool	c
 m	protection	+			uint64	c
 m	size	+			uint64	c
 m	start	+			uint64	c
 C	value_input_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	get	+			float64	
 m	on_change	+		int64	void	
 m	set	+		float64	void	
@@ -2734,6 +2790,8 @@ e	scroll_y
 e	size
 e	size_unscaled
 C	widget_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	install_hook	+		ui_hook|int64	void	
 m	remove_hook	+		ui_hook	void	
 m	set_active	+		bool	void	
@@ -2743,6 +2801,7 @@ m	set_pos	+		vec2	void
 m	set_size	+		vec2	void	
 m	set_tooltip	+		const char*	void	
 C	window_info_t	+		
+m	<constructor>	+			void	
 m	hwnd	+			int64	c
 m	pid	+			int64	c
 m	tid	+			int64	c
@@ -2751,7 +2810,10 @@ f	is_closed	bool
 f	is_text	bool
 f	ok	bool
 f	payload	std::string
+m	<constructor>	+			void	
 C	ws_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	close	+		int64	void	
 m	is_open	+			bool	
 m	operator=	?		ws_t&&	ws_t&	
@@ -2769,6 +2831,8 @@ e	w64
 e	w8
 e	width_none
 C	zydis_builder_t	+		
+m	<constructor>	+			void	
+m	<constructor>	+		int64	void	
 m	clear	+			void	
 m	get_count	+			int64	
 m	operator=	?		zydis_builder_t&&	zydis_builder_t&	
@@ -4461,14 +4525,39 @@ S	win_key_down	class
 S	win_key_up	class
 K	atomic_int64	call convert index	-:1 r+:i
 K	button_t	call convert index	-:1 ==:s r+:i
+K	checkbox_t	call convert index	
 K	color	call convert index	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:s <:t ==:e ==:i ==:k ==:t r+:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:n ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:n r==:t ~:1 !=:f !=:n !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p <=:t ==:z >:e >:f >:k >:n >:p >:t >=:e >=:f >=:k >=:n >=:p >=:t r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
+K	colorpicker_t	call convert index	
+K	cpu_t	call convert index	
+K	dropdown_t	call convert index	
+K	file_picker_t	call convert index	
+K	frame_t	call convert index	
 K	http_response_t	call convert index	-:1 r+:i
+K	inline_button_t	call convert index	
+K	inline_text_input_t	call convert index	
 K	json_value	call convert	!=:e !=:i !=:k !=:s !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:s <:t ==:e ==:i ==:k ==:s ==:t r+:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:n ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:n r==:t ~:1 !=:f !=:n !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p <=:t ==:z >:e >:f >:k >:n >:p >:t >=:e >=:f >=:k >=:n >=:p >=:t r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
+K	key_state_t	call convert index	
+K	keybind_t	call convert index	
 K	label_t	call convert index	-:1 r+:i
+K	layer_t	call convert index	
+K	list_t	call convert index	
 K	mat4	call convert index	!=:k !=:t *:k *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t %:t &:t *:1 *=:i *=:k *=:n ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:n +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
+K	menu_t	call convert index	
+K	module_info_t	call convert index	
+K	multi_dropdown_t	call convert index	
+K	multi_options_t	call convert index	
+K	options_t	call convert index	
 K	proc_t	call convert index	-:1 r+:i
+K	progress_bar_t	call convert index	
 K	quat	call convert index	!=:k !=:t *:k *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t %:t &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:n +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
+K	range_slider_t	call convert index	
 K	regex		(:n
+K	sidebar_section_t	call convert index	
+K	slider_icon_t	call convert index	
+K	slider_t	call convert index	
+K	sound_inst_t	call convert index	
+K	sound_t	call convert index	
+K	spinner_t	call convert index	
 K	std::any		(:e (:ii
 K	std::array	call convert	-:1 r+:i (:t (:ii !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1
 K	std::deque	call convert	-:1 <:s ==:s r+:i !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1
@@ -4499,6 +4588,19 @@ K	std::vector	call convert	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +
 K	std::vector_iterator	call convert	!:1 !=:i !=:t *:i *:s *:t +:s +:t -:1 -:t <:i <:t ==:i ==:t ==:std::set_iterator -:std::deque_iterator -:std::list_iterator -:std::map_iterator -:std::set_iterator ==:std::deque_iterator ==:std::list_iterator ==:std::map_iterator ==:h -:h r==:h r-:h ==:std::vector_iterator -:std::vector_iterator ==:n !=:n r+:t
 K	std::weak_ptr	call convert index	-:1 r+:i
 K	std::wstring	call convert	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:k +:t +=:k +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:t <=:i <=:t <=>:i <=>:t ==:e ==:i ==:k ==:t >:i >:t >=:i >=:t r+:t !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:p /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:p ==:u r+:k r<:b r<:c r<:e r<:f r<:i r<:k r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:t ~:1 (:ti (:ki !=:f !=:p &:z *:b *:f *:n *:z +:z +=:p +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <<:z <=:e <=:f <=:k <=:p >:e >:f >:k >:p >=:e >=:f >=:k >=:p r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t /:z %:z
+K	table_t	call convert index	
+K	tabs_t	call convert index	
+K	text_editor_t	call convert index	
+K	text_input_t	call convert index	
+K	udp_t	call convert index	
+K	vad_region_t	call convert index	
+K	value_input_t	call convert index	
 K	vec2	call convert index	!=:k !=:t *:e *:i *:k *:s *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:proc_t ==:t %:t &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:b *:n *:z +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
 K	vec3	call convert index	!=:k !=:t *:e *:i *:k *:s *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t %:t &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:b *:n *:z +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
 K	vec4	call convert index	!=:k !=:t *:e *:i *:k *:s *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t *:1 *:n *:z ++:1 +:n +=:e +=:f +=:n +=:z <:n ==:n
+K	widget_t	call convert index	
+K	window_info_t	call convert index	
+K	ws_message_t	call convert index	
+K	ws_t	call convert index	
+K	zydis_builder_t	call convert index	
+K	zydis_req_t	call convert index	

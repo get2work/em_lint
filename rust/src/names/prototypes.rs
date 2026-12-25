@@ -1,10 +1,10 @@
 use super::text::{ends_qualified_name, in_directive};
 use crate::base::{
-    back_token, brace_scopes, byte_at, called_bodies, discardable_spans, generic_bodies, in_span, innermost,
-    merge_spans, plain_call, py_strip, span_index, template_type_before, HashMap, HashSet, PrototypeHead, ScopeKind,
-    State, Unit, BODY_AFTER, KEYWORDS, NOT_A_TYPE, PARAM_DECL, UNNAMED_PARAM,
+    back_token, byte_at, called_bodies, closing_paren, discardable_spans, generic_bodies, in_span, innermost,
+    merge_spans, plain_call, py_strip, scopes_of, span_index, template_type_before, HashMap, HashSet, PrototypeHead,
+    ScopeKind, State, Text, Unit, BODY_AFTER, KEYWORDS, NOT_A_TYPE, PARAM_DECL, UNNAMED_PARAM,
 };
-use crate::flow::{matching_bracket, semantic_types, split_params, word_index};
+use crate::flow::{semantic_types, split_params, word_index};
 use crate::patterns;
 
 patterns! {
@@ -41,7 +41,7 @@ pub fn prototype_calls<'u>(unit: &'u Unit, state: &State, prototypes: &'u [Proto
         return Vec::new();
     }
 
-    let scopes = brace_scopes(text);
+    let scopes = scopes_of(text);
     let discarded = span_index(merge_spans(discardable_spans(text)));
     let mut uses: Vec<(&str, usize)> = Vec::new();
     let mut shadows: HashMap<&str, Vec<(usize, usize)>> = HashMap::default();
@@ -52,14 +52,14 @@ pub fn prototype_calls<'u>(unit: &'u Unit, state: &State, prototypes: &'u [Proto
         }
         if !in_directive(unit, start)
             && !in_span(&discarded, start)
-            && plain_call(unit, start, word.end(), &scopes, &is_type)
+            && plain_call(unit, start, word.end(), scopes, &is_type)
         {
             uses.push((name, start));
             continue;
         }
         let declares = back_token(unit, start)
             .is_some_and(|j| byte_at(text, j) == b'>' && template_type_before(text, j, &is_type));
-        let mut k = innermost(&scopes, start).filter(|_| declares);
+        let mut k = innermost(scopes, start).filter(|_| declares);
         while let Some(outer) = k.filter(|&k| scopes[k].kind != ScopeKind::Block) {
             k = scopes[outer].parent;
         }
@@ -80,11 +80,16 @@ pub fn prototype_calls<'u>(unit: &'u Unit, state: &State, prototypes: &'u [Proto
     }
     let calls = called_bodies(unit);
     let mut out = Vec::new();
+    let spans = |is_meant: &dyn Fn(usize) -> bool| {
+        let meant = bodies.iter().enumerate().filter(|&(k, _)| is_meant(k));
+        span_index(merge_spans(meant.map(|(_, body)| (body.open, body.close + 1))))
+    };
+    let unsure = spans(&|k| bodies[k].name.as_ref().is_none_or(|name| calls.ambiguous.contains(name)));
+    let uncalled = spans(&|k| !calls.called.contains(&k));
     for (name, start) in uses {
-        let around = || bodies.iter().enumerate().filter(|(_, body)| body.open <= start && start <= body.close);
-        if around().any(|(_, body)| body.name.as_ref().is_none_or(|name| calls.ambiguous.contains(name))) {
+        if in_span(&unsure, start) {
             dropped.insert(name);
-        } else if !dropped.contains(name) && around().all(|(k, _)| calls.called.contains(&k)) {
+        } else if !dropped.contains(name) && !in_span(&uncalled, start) {
             out.push((name, start));
         }
     }
@@ -92,9 +97,8 @@ pub fn prototype_calls<'u>(unit: &'u Unit, state: &State, prototypes: &'u [Proto
     out
 }
 
-fn has_out_of_line_body(text: &str) -> bool {
+fn has_out_of_line_body(text: &Text) -> bool {
     memchr::memchr_iter(b'(', text.as_bytes()).any(|open| {
-        ends_qualified_name(text, open)
-            && BODY_AFTER.match_at(text, matching_bracket(text, open, b'(', b')', text.len()) + 1).is_some()
+        ends_qualified_name(text, open) && BODY_AFTER.match_at(text, closing_paren(text, open) + 1).is_some()
     })
 }

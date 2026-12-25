@@ -345,7 +345,7 @@ fn only_constructor(typer: &mut Typer, ty: QTy) -> Option<DeclId> {
 
 pub(super) fn arguments(typer: &mut Typer, function: DeclId, args: List) {
     let decl = *typer.program.decl(function);
-    if !decl.templates.is_empty() {
+    if !decl.templates.is_empty() || typer.returns_several(function) {
         return;
     }
     let params: Vec<DeclId> = typer.program.list(decl.params).collect();
@@ -359,7 +359,7 @@ pub(super) fn arguments(typer: &mut Typer, function: DeclId, args: List) {
 
 pub(super) fn method_arguments(typer: &mut Typer, method: DeclId, args: List) {
     let decl = *typer.program.decl(method);
-    if !decl.templates.is_empty() {
+    if !decl.templates.is_empty() || typer.returns_several(method) {
         return;
     }
     let params: Vec<DeclId> = typer.program.list(decl.params).collect();

@@ -89,6 +89,18 @@ static NESTED: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
+static ONE_FILE: Kind = Kind {
+    rule: "convert",
+    text: "nothing can be assigned to a {type}; declare a new variable for the next file",
+    live: &[Live::Always],
+    silent: None,
+};
+static UNSIGNED_JSON: Kind = Kind {
+    rule: "convert",
+    text: "a `json_value` cannot be set to {type}; write `(int64)` before the value",
+    live: &[Live::Always],
+    silent: None,
+};
 static LONG_TEXT: Kind = Kind {
     rule: "convert",
     text: "the text needs {number} characters with its end mark, but the array has {number2}",
@@ -1238,7 +1250,7 @@ impl Typer {
         )
     }
 
-    fn aggregate(&mut self, ty: QTy) -> Answer<Vec<QTy>> {
+    pub(super) fn aggregate(&mut self, ty: QTy) -> Answer<Vec<QTy>> {
         let TyKind::Class(owner, _) = self.types.kind(ty.id) else { return Answer::Unknown };
         let Owner::Script(class) = owner else { return Answer::No };
         let Some(scope) = self.program.decl(class).inner else { return Answer::Unknown };
@@ -1763,7 +1775,7 @@ impl Typer {
     }
 
     pub(super) fn assign_value(&mut self, expr: ExprId, op: Op, target: ExprId, value: ExprId) -> Value {
-        let to = self.value(target, Use { written: true, ..Use::default() });
+        let to = self.value(target, Use { written: true, assigned: op == Op::Assign, ..Use::default() });
         let from = self.value(value, wanting(to.ty));
         if op == Op::Assign && self.refuse_arms(target) {
             return Value::UNKNOWN;
@@ -1845,13 +1857,34 @@ impl Typer {
         }
     }
 
+    /// `m.find("a")->second = "x"` compiles for a number.
+    fn is_behind_library_arrow(&mut self, value: &Value) -> bool {
+        let Some(ExprKind::Member { base, arrow: true, .. }) = value.expr.map(|expr| self.program.expr_kind(expr))
+        else {
+            return false;
+        };
+        let object = self.value(base, Use::default()).ty;
+        matches!(self.types.kind(self.types.referred(object).0.id), TyKind::Class(Owner::Library(_), _))
+    }
+
     fn assigned(&mut self, to: &Value, from: &Value, value: ExprId, at: u32) -> Fit {
         if self.is_open(to.ty) {
             return Fit::Unknown;
         }
         let target = to.ty.without_const();
+        if self.is_of(target, "std::filesystem::file_t") {
+            return Fit::other(at, &ONE_FILE, target);
+        }
+        let unsigned = matches!(self.number_of(from.ty), Some(Number::Uint32 | Number::Uint64));
+        if unsigned && from.shape != Shape::Literal && self.is_of(target, "json_value") {
+            return Fit::other(at, &UNSIGNED_JSON, from.ty);
+        }
         let function = matches!(self.types.kind(from.ty.id), TyKind::Functions(_));
         if to.shape == Shape::Index && function && self.number_of(target).is_some() {
+            return Fit::Unknown;
+        }
+        let is_text = from.shape == Shape::Literal && matches!(self.types.kind(from.ty.id), TyKind::Array(..));
+        if is_text && self.number_of(target).is_some() && self.is_behind_library_arrow(to) {
             return Fit::Unknown;
         }
         match self.types.kind(to.ty.id) {

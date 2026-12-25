@@ -40,7 +40,8 @@ pub fn method_prototype_calls(unit: &Unit, state: &State) -> Vec<MethodCall> {
     }
     let sites = qualifiers(text, &methods.iter().map(|method| method.owner).collect());
     methods.retain(|method| {
-        !sites.get(method.owner).is_some_and(|sites| defined_out_of_line(text, sites, method.owner, &method.name))
+        let sites = sites.get(method.owner).map_or(Vec::new(), |sites| sites.of(&method.name));
+        !defined_out_of_line(text, &sites, method.owner, &method.name)
     });
     let mut candidates: HashMap<&str, Vec<&Method>> = HashMap::default();
     for method in &methods {
@@ -219,12 +220,34 @@ fn is_instance(kind: &str, owner: &str) -> bool {
     arguments.is_some_and(|arguments| !arguments.contains(['<', '>']))
 }
 
-fn qualifiers<'t>(text: &'t Text, owners: &HashSet<&str>) -> HashMap<&'t str, Vec<usize>> {
-    let mut found: HashMap<&str, Vec<usize>> = HashMap::default();
+#[derive(Default)]
+struct Qualifiers<'t> {
+    named: HashMap<&'t str, Vec<usize>>,
+    open: Vec<usize>,
+}
+
+impl Qualifiers<'_> {
+    fn of(&self, name: &str) -> Vec<usize> {
+        let mut sites = self.named.get(name).cloned().unwrap_or_default();
+        sites.extend(&self.open);
+        sites.sort_unstable();
+        sites
+    }
+}
+
+fn qualifiers<'t>(text: &'t Text, owners: &HashSet<&str>) -> HashMap<&'t str, Qualifiers<'t>> {
+    let mut found: HashMap<&str, Qualifiers> = HashMap::default();
     for word in word_index(text).sites_of_all(text, owners.iter().copied()) {
         let after = skip_space(text, word.end(), text.len());
-        if !text[..word.start].ends_with(':') && (byte_at(text, after) == b'<' || text[after..].starts_with("::")) {
-            found.entry(word.text).or_default().push(word.start);
+        if text[..word.start].ends_with(':') {
+            continue;
+        }
+        if byte_at(text, after) == b'<' {
+            found.entry(word.text).or_default().open.push(word.start);
+        } else if text[after..].starts_with("::") {
+            let start = skip_space(text, after + 2, text.len());
+            let name = &text.as_str()[start..word_end(text, start)];
+            found.entry(word.text).or_default().named.entry(name).or_default().push(word.start);
         }
     }
     found

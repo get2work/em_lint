@@ -25,11 +25,11 @@ pub use init::DELETE_NOTHING;
 pub use member::Member;
 pub use overload::{Call, Choice, Rank};
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 
 use super::library::Library;
 use super::problem::{Problem, Report};
-use super::program::{DeclId, DeclKind, Flags, Found, Live, Program, ProgramNames, ScopeKind};
+use super::program::{DeclId, DeclKind, Flags, Found, Live, Program, ProgramNames, ScopeId, ScopeKind};
 use super::quirks;
 use super::render;
 use super::syntax::{CastKind, ExprId, ExprKind};
@@ -102,6 +102,7 @@ impl Value {
 pub struct Use {
     pub wanted: Option<QTy>,
     pub written: bool,
+    pub assigned: bool,
     pub called: bool,
     pub address: bool,
     pub library_argument: bool,
@@ -146,6 +147,33 @@ enum Several {
     Copied,
 }
 
+#[derive(Default)]
+struct KnownSets(HashMap<(DeclId, usize, ArgsId), Vec<(Box<[DeclId]>, Overloads)>>);
+
+impl KnownSets {
+    fn get(&self, decls: &[DeclId], args: ArgsId) -> Option<Overloads> {
+        let known = self.0.get(&(*decls.first()?, decls.len(), args))?;
+        known.iter().find(|(own, _)| **own == *decls).map(|(_, set)| set.clone())
+    }
+
+    fn add(&mut self, decls: &[DeclId], args: ArgsId, set: &Overloads) {
+        if let Some(&first) = decls.first().filter(|_| set.complete) {
+            self.0.entry((first, decls.len(), args)).or_default().push((decls.into(), set.clone()));
+        }
+    }
+}
+
+type Counted = HashMap<DeclId, (Option<ExprId>, i128)>;
+
+struct Special {
+    class: DeclId,
+    is_full: bool,
+    is_closed: bool,
+    args: Option<Vec<QTy>>,
+    steps: u32,
+    depth: u32,
+}
+
 pub struct Typer {
     pub program: Program,
     pub library: Library,
@@ -158,6 +186,13 @@ pub struct Typer {
     typeless: HashMap<DeclId, (Several, QTy)>,
     unseen: HashSet<DeclId>,
     loop_parts: HashSet<DeclId>,
+    candidate_sets: KnownSets,
+    function_sets: KnownSets,
+    enumerators: HashMap<ScopeId, Counted>,
+    specials: HashMap<DeclId, Vec<Special>>,
+    pub(super) heads: OnceCell<Vec<u32>>,
+    pub(super) unions: RefCell<HashMap<DeclId, Vec<(u32, u32)>>>,
+    pub(super) calls: OnceCell<HashMap<Symbol, Vec<ExprId>>>,
     members: bases::Members,
     instances: instance::Instances,
     written_steps: Option<u32>,
@@ -165,6 +200,7 @@ pub struct Typer {
     called_by_main: OnceCell<HashSet<Symbol>>,
     pub(super) named_outside: OnceCell<HashSet<Symbol>>,
     pub(super) sorted_exprs: OnceCell<Vec<ExprId>>,
+    pub(super) decls_by_name: OnceCell<HashMap<Symbol, Vec<DeclId>>>,
     pub(super) run_time_constants: HashMap<DeclId, bool>,
     values: Vec<Option<Value>>,
     declared: Vec<Known<QTy>>,
@@ -179,6 +215,7 @@ impl Typer {
             called_by_main: OnceCell::new(),
             named_outside: OnceCell::new(),
             sorted_exprs: OnceCell::new(),
+            decls_by_name: OnceCell::new(),
             run_time_constants: HashMap::default(),
             values: vec![None; program.exprs.len()],
             declared: vec![Known::Not; program.decls.len()],
@@ -194,6 +231,13 @@ impl Typer {
             typeless: HashMap::default(),
             unseen: HashSet::default(),
             loop_parts: HashSet::default(),
+            candidate_sets: KnownSets::default(),
+            function_sets: KnownSets::default(),
+            enumerators: HashMap::default(),
+            specials: HashMap::default(),
+            heads: OnceCell::new(),
+            unions: RefCell::default(),
+            calls: OnceCell::new(),
             members: bases::Members::default(),
             instances: instance::Instances::default(),
         }
@@ -226,7 +270,7 @@ impl Typer {
             ExprKind::Lambda(function) => self.lambda_value(expr, function, usage),
             ExprKind::New { ty, args, braces, size } => self.new_value(expr, ty, args, braces, size),
             ExprKind::Delete { value, .. } => self.delete_value(expr, value),
-            ExprKind::SizeOf => Value::temporary(QTy::number(super::types::Number::Uint64), Shape::Computed),
+            ExprKind::SizeOf => self.size_value(expr),
             ExprKind::Expand(_)
             | ExprKind::Designated { .. }
             | ExprKind::MemberInit { .. }
@@ -302,6 +346,19 @@ impl Typer {
     }
 
     pub fn candidates(&mut self, decls: &[DeclId], args: &[QTy]) -> Overloads {
+        if decls.len() <= overload::LINEAR {
+            return self.candidates_of(decls, args);
+        }
+        let args_id = self.types.arguments(args);
+        if let Some(known) = self.candidate_sets.get(decls, args_id) {
+            return known;
+        }
+        let set = self.candidates_of(decls, args);
+        self.candidate_sets.add(decls, args_id, &set);
+        set
+    }
+
+    fn candidates_of(&mut self, decls: &[DeclId], args: &[QTy]) -> Overloads {
         let mut list = Vec::with_capacity(decls.len());
         for &id in decls {
             let Answer::Yes(signature) = self.signature(id) else { continue };

@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use super::overload::LINEAR;
-use super::{Answer, Context, Place, Typer, Use, Value};
+use super::{Answer, Context, Place, Special, Typer, Use, Value};
 use crate::base::HashMap;
 use crate::model::library::{LibraryName, TypeForm};
 use crate::model::program::{DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
@@ -216,7 +216,7 @@ impl Typer {
         }
     }
 
-    fn template_parameter_type(&mut self, param: DeclId, from: ScopeId) -> QTy {
+    pub(super) fn template_parameter_type(&mut self, param: DeclId, from: ScopeId) -> QTy {
         let decl = self.program.decl(param);
         if decl.flags.has(Flags::PACK) || !decl.templates.is_empty() {
             return QTy::UNKNOWN;
@@ -371,22 +371,45 @@ impl Typer {
     }
 
     fn specialised_class(&mut self, id: DeclId, args: &[QTy], depth: u32) -> QTy {
-        let decl = *self.program.decl(id);
-        let special: Vec<DeclId> = self
-            .program
-            .scope_of(decl.scope)
-            .named(decl.name)
-            .filter(|&one| self.program.decl(one).flags.has(Flags::SPECIALIZED))
-            .collect();
+        let mut specials = self.specials.remove(&id).unwrap_or_else(|| {
+            let decl = self.program.decl(id);
+            let same = self.program.scope_of(decl.scope).named(decl.name).map(|one| (one, self.program.decl(one)));
+            let special = same.filter(|(_, one)| one.flags.has(Flags::SPECIALIZED)).map(|(class, one)| {
+                let is_full = one.templates.is_empty();
+                Special { class, is_full, is_closed: false, args: None, steps: 0, depth: 0 }
+            });
+            special.collect()
+        });
+        let found = self.chosen_special(id, &mut specials, args, depth);
+        self.specials.insert(id, specials);
+        found
+    }
+
+    fn chosen_special(&mut self, id: DeclId, specials: &mut [Special], args: &[QTy], depth: u32) -> QTy {
         let mut sure = args.iter().all(|&arg| !self.is_open(arg));
-        for one in special {
-            let special = *self.program.decl(one);
-            let written = special.arguments.map_or_else(Vec::new, |list| self.program.list(list).collect());
-            let own: Vec<QTy> = written.into_iter().map(|arg| self.written(arg, depth + 1)).collect();
-            if special.templates.is_empty() && own == args && sure {
-                return self.types.class(Owner::Script(one), &[]).plain();
+        for special in specials {
+            let fits = depth <= special.depth && self.written_steps.is_none_or(|steps| steps + special.steps <= STEPS);
+            if let Some(own) = special.args.as_ref().filter(|_| fits) {
+                if special.is_full && own == args && sure {
+                    return self.types.class(Owner::Script(special.class), &[]).plain();
+                }
+                self.written_steps = self.written_steps.map(|steps| steps + special.steps);
+                sure &= special.is_full && special.is_closed;
+                continue;
             }
-            sure &= special.templates.is_empty() && own.iter().all(|&arg| !self.is_open(arg));
+            let written = self.program.decl(special.class).arguments;
+            let written = written.map_or_else(Vec::new, |list| self.program.list(list).collect());
+            let before = self.written_steps;
+            let own: Vec<QTy> = written.into_iter().map(|arg| self.written(arg, depth + 1)).collect();
+            if special.is_full && own == args && sure {
+                return self.types.class(Owner::Script(special.class), &[]).plain();
+            }
+            let is_closed = own.iter().all(|&arg| !self.is_open(arg));
+            let is_known = own.iter().all(|&arg| !self.types.is_open(arg));
+            if let (true, Some(before), Some(after)) = (is_known, before, self.written_steps) {
+                *special = Special { args: Some(own), is_closed, steps: after - before, depth, ..*special };
+            }
+            sure &= special.is_full && is_closed;
         }
         if sure {
             self.types.class(Owner::Script(id), args).plain()
@@ -621,6 +644,19 @@ impl Typer {
     }
 
     pub fn functions(&mut self, decls: &[DeclId]) -> Overloads {
+        if decls.len() <= LINEAR {
+            return self.distinct_functions(decls);
+        }
+        let args = self.types.arguments(&[]);
+        if let Some(known) = self.function_sets.get(decls, args) {
+            return known;
+        }
+        let set = self.distinct_functions(decls);
+        self.function_sets.add(decls, args, &set);
+        set
+    }
+
+    fn distinct_functions(&mut self, decls: &[DeclId]) -> Overloads {
         let set = self.candidates(decls, &[]);
         if set.list.len() < 2 {
             return set;

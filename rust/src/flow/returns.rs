@@ -1,3 +1,5 @@
+use std::cell::OnceCell;
+
 use memchr::{memchr, memmem};
 
 use super::dead::dead_code;
@@ -8,7 +10,8 @@ use super::tables::{return_token, tables, Body, BracePairs};
 use super::words::word_index;
 use crate::base::opinion::{is_undeclared, Opinion};
 use crate::base::{
-    byte_at, closing_paren, has_entry_point, py_strip, word_sites, word_start, Finding, State, Text, Unit, BODY_TAIL,
+    byte_at, closing_brace, closing_paren, has_entry_point, in_span, inner_spans, py_strip, statement_start,
+    word_sites, word_start, Finding, SpanIndex, State, Text, TextIndex, Unit, BODY_TAIL,
 };
 use crate::members::{lambda_called, returns_value};
 
@@ -56,17 +59,27 @@ fn entry_point(text: &str, head: usize, start: usize) -> bool {
         && text[..head].bytes().fold(0i64, |depth, b| depth + i64::from(b == b'{') - i64::from(b == b'}')) == 0
 }
 
-pub fn nested_bodies(text: &Text, start: usize, end: usize) -> Vec<(usize, usize)> {
-    let mut out = lambda_ranges(text, start, end);
-    let braces = &text.index::<BracePairs>().0;
-    for at in memchr::memchr_iter(b'{', &text.as_bytes()[start + 1..end]).map(|i| start + 1 + i) {
-        let before = text[..at].trim_end();
-        let arrow = before.strip_suffix("=>").is_some_and(|before| before.trim_end().ends_with(')'));
-        if arrow || heads_a_type(&before[before.rfind([';', '{', '}']).map_or(0, |i| i + 1)..]) {
-            out.push((at, braces.get(&at).map_or(end, |&close| close.min(end))));
-        }
+struct InnerBraces(Vec<(usize, Option<usize>)>);
+
+impl TextIndex for InnerBraces {
+    fn build(text: &Text) -> Self {
+        let braces = &text.index::<BracePairs>().0;
+        let is_inner = |&at: &usize| {
+            let before = text[..at].trim_end();
+            let arrow = before.strip_suffix("=>").is_some_and(|before| before.trim_end().ends_with(')'));
+            arrow || heads_a_type(&before[statement_start(text, before.len())..])
+        };
+        let inner = memchr::memchr_iter(b'{', text.as_bytes()).filter(is_inner);
+        InnerBraces(inner.map(|at| (at, braces.get(&at).copied())).collect())
     }
-    out
+}
+
+pub fn nested_bodies(text: &Text, start: usize, end: usize) -> SpanIndex {
+    let mut spans = lambda_ranges(text, start, end);
+    let InnerBraces(all) = text.index();
+    let inner = all[all.partition_point(|&(at, _)| at <= start)..].iter().take_while(|&&(at, _)| at < end);
+    spans.extend(inner.map(|&(at, close)| (at, close.map_or(end, |close| close.min(end)))));
+    inner_spans(spans)
 }
 
 fn heads_a_type(head: &str) -> bool {
@@ -102,8 +115,8 @@ fn noreturn_functions(unit: &Unit) -> impl Iterator<Item = &str> {
     })
 }
 
-fn follows_a_template_head(text: &str, name: usize) -> bool {
-    let start = text[..name].rfind([';', '{', '}']).map_or(0, |k| k + 1);
+fn follows_a_template_head(text: &Text, name: usize) -> bool {
+    let start = statement_start(text, name);
     let Some(rest) = text[start..name].trim_start().strip_prefix("template") else { return false };
     let open = skip_space(text, name - rest.len(), name);
     let rest = text[(matching_bracket(text, open, b'<', b'>', name) + 1).min(name)..name].trim_start();
@@ -116,7 +129,7 @@ fn operator_bodies(unit: &Unit, state: &State) -> Vec<Body> {
     let mut out = Vec::new();
     let mut add = |ret: &str, name: &str, head: usize, start: usize| {
         if byte_at(text, start) == b'{' && !dead.in_class_template(start) {
-            let end = matching_bracket(text, start, b'{', b'}', text.len());
+            let end = closing_brace(&unit.text, start);
             out.push(Body { ret: ret.trim().to_string(), name: name.trim().to_string(), head, start, end });
         }
     };
@@ -126,7 +139,7 @@ fn operator_bodies(unit: &Unit, state: &State) -> Vec<Body> {
         let from = if text[symbols..].starts_with("()") { symbols + 2 } else { symbols };
         let Some(open) = text[from..].find('(').map(|k| from + k) else { continue };
         let name = &text[head..open];
-        let statement = text[..head].rfind([';', '{', '}']).map_or(0, |k| k + 1);
+        let statement = statement_start(&unit.text, head);
         let before = text[statement..head].trim_end();
         if text[statement..head].trim_start().starts_with("template")
             || before.ends_with(['.', '=', ',', '('])
@@ -169,15 +182,16 @@ pub fn rule_return(unit: &Unit, state: &State) -> Vec<Finding> {
             || ret.is_empty()
             || !(is_qualified_name(ret)
                 || ret.ends_with([')', '*', '&'])
-                || ret.ends_with('>') && !follows_a_template_head(text, body.head))
+                || ret.ends_with('>') && !follows_a_template_head(&unit.text, body.head))
         {
             continue;
         }
         let dead = dead_code(unit, state);
         let opinion = || Opinion::of(unit);
+        let lambdas = OnceCell::new();
         let is_in_lambda = |at: usize| {
-            let lambdas = lambda_definitions(&unit.text, body.start + 1, body.end);
-            lambdas.iter().any(|lambda| lambda.body < at && at < lambda.stop)
+            let read = || inner_spans(lambda_ranges(&unit.text, body.start + 1, body.end));
+            in_span(lambdas.get_or_init(read), at)
         };
         let is_named = |value: &str| ident_end(value, 0, value.len()) == Some(value.len());
         for (at, value) in return_values(text, body.start + 1, body.end) {

@@ -82,6 +82,27 @@ pub fn closing_paren(text: &Text, open: usize) -> usize {
     partner::<Round>(text, open)
 }
 
+pub fn closing_brace(text: &Text, open: usize) -> usize {
+    partner::<Curly>(text, open)
+}
+
+struct Breaks(Vec<u32>);
+
+impl TextIndex for Breaks {
+    fn build(text: &Text) -> Self {
+        Breaks(memchr::memchr3_iter(b';', b'{', b'}', text.as_bytes()).map(|at| at as u32).collect())
+    }
+}
+
+pub fn statement_start(text: &Text, at: usize) -> usize {
+    let near = at.saturating_sub(NEAR);
+    if let Some(k) = memchr::memrchr3(b';', b'{', b'}', &text.as_bytes()[near..at]) {
+        return near + k + 1;
+    }
+    let Breaks(all) = text.index();
+    all.partition_point(|&k| (k as usize) < near).checked_sub(1).map_or(0, |k| all[k] as usize + 1)
+}
+
 struct Opener {
     at: u32,
     parent: u32,

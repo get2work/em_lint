@@ -1,10 +1,11 @@
 use std::cmp::Ordering;
 
 use super::convert::{common_number, promoted_number};
-use super::Typer;
-use crate::model::program::{DeclId, DeclKind, Flags, Found, Init, ScopeId};
+use super::{Context, Typer};
+use crate::base::HashMap;
+use crate::model::program::{DeclId, DeclKind, Flags, Found, Init, Live, ScopeId};
 use crate::model::syntax::{Constant, ExprId, ExprKind, Literal, Path, TypeNodeId};
-use crate::model::types::{Number, TyKind};
+use crate::model::types::{Number, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
 const STEPS: u32 = 4096;
@@ -101,8 +102,24 @@ impl Typer {
                 let (value, _) = if readable { self.evaluate(init, budget)? } else { return None };
                 Some((fit(value, number)?, number))
             }
+            DeclKind::ValueParameter => {
+                let args = self.context.arguments?;
+                let list = self.types.args(args).clone();
+                let param = self.template_parameter_type(id, scope);
+                let given = self.types.substitute(param, &list);
+                let TyKind::Constant(value) = self.types.kind(given.id) else { return None };
+                let ty = self.resolve(decl.ty?);
+                let TyKind::Number(number) = self.types.kind(ty.id) else { return None };
+                Some((Constant::Int(value.into()), number))
+            }
             _ => None,
         }
+    }
+
+    pub fn constant_for(&mut self, class: QTy, test: ExprId) -> Option<Constant> {
+        let TyKind::Class(_, args) = self.types.kind(class.id) else { return None };
+        let context = Context { live: Live::Always, arguments: Some(args), ..self.context };
+        self.within(context, |typer| typer.constant(test))
     }
 
     fn enumerator(&mut self, id: DeclId, budget: &mut Budget) -> Option<Typed> {
@@ -116,25 +133,24 @@ impl Typer {
             }
             None => Number::Int32,
         };
-        let (mut start, mut steps, mut found) = (None, 0, false);
-        for one in self.program.scope_of(decl.scope).decls() {
-            let other = self.program.decl(one);
-            if other.kind != DeclKind::Enumerator {
-                continue;
+        let program = &self.program;
+        let counted = self.enumerators.entry(decl.scope).or_insert_with(|| {
+            let (mut out, mut start, mut steps) = (HashMap::default(), None, 0);
+            for one in program.scope_of(decl.scope).decls() {
+                let other = program.decl(one);
+                if other.kind != DeclKind::Enumerator {
+                    continue;
+                }
+                match other.init {
+                    Init::None => steps += 1,
+                    Init::Value(value) => (start, steps) = (Some(value), 0),
+                    _ => break,
+                }
+                out.insert(one, (start, steps));
             }
-            match other.init {
-                Init::None => steps += 1,
-                Init::Value(value) => (start, steps) = (Some(value), 0),
-                _ => return None,
-            }
-            if one == id {
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            return None;
-        }
+            out
+        });
+        let &(start, steps) = counted.get(&id)?;
         let first = match start {
             Some(value) => match self.evaluate(value, budget)?.0 {
                 Constant::Int(value) => value,
@@ -146,7 +162,7 @@ impl Typer {
     }
 }
 
-fn is_true(value: Constant) -> bool {
+pub(super) fn is_true(value: Constant) -> bool {
     match value {
         Constant::Int(value) => value != 0,
         Constant::Float(value) => value != 0.0,

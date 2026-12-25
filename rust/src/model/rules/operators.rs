@@ -1,7 +1,8 @@
 use super::{kinds, lifetime, named, typed, DECLARATION};
+use crate::model::library::LibraryName;
 use crate::model::problem::Parts;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind};
+use crate::model::syntax::{ExprId, ExprKind, List};
 use crate::model::typer::{Place, Typer};
 use crate::model::types::{Binding, Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -17,6 +18,7 @@ kinds! {
     ADDRESS "operand", "this is no object with an address";
     KEY_ADDRESS "operand", "the compiler takes `{name}` here for a constant of the host; write `this->{name}`";
     KEY_BOUND "convert", "the compiler takes `{name}` here for a constant of the host; write `this->{name}`";
+    BIT_ADDRESS "operand", "`{name}` is a bit-field and has no address of its own; copy it to a variable first";
     ENUMERATOR_ADDRESS "operand", "`{name}` is an enumerator and has no address";
     DEFAULTED DECLARATION, "a defaulted `{name}` must be `const` and take a constant reference to {type}";
 }
@@ -185,6 +187,19 @@ pub(super) fn key_bound(typer: &mut Typer, value: ExprId) {
     }
 }
 
+pub(super) fn locked(typer: &mut Typer, of: QTy, method: Option<&str>, args: List) {
+    let locks = match typer.types.kind(typer.types.referred(of).0.id) {
+        TyKind::Class(Owner::Library(k), _) => match typer.library.type_name(k) {
+            "lock_guard" => method.is_none(),
+            "cond_var" => method == Some("wait"),
+            _ => false,
+        },
+        _ => false,
+    };
+    let Some(first) = typer.program.list::<ExprId>(args).next().filter(|_| locks) else { return };
+    key_bound(typer, first);
+}
+
 /// `w.text = s;` calls an operator, which the compiler accepts; `w.number = 1;` it does not.
 pub(super) fn key_written(typer: &mut Typer, target: ExprId) {
     let ExprKind::Member { base, arrow: false, .. } = typer.program.expr_kind(target) else { return };
@@ -214,6 +229,11 @@ pub(super) fn bound(typer: &mut Typer, value: ExprId, to: QTy) {
 }
 
 pub(super) fn initialized(typer: &mut Typer, init: Init, to: QTy) {
+    if let Init::Value(value) = init {
+        if let Some(name) = bit_field(typer, value).filter(|_| is_changeable(typer, to)) {
+            return typer.refuse_name(typer.start(value), &BIT_ADDRESS, name);
+        }
+    }
     let list = match init {
         Init::Value(value) => return bound(typer, value, to),
         Init::Paren(list) => list,
@@ -229,8 +249,52 @@ pub(super) fn initialized(typer: &mut Typer, init: Init, to: QTy) {
     }
 }
 
+fn bit_field(typer: &mut Typer, expr: ExprId) -> Option<Symbol> {
+    let ExprKind::Member { base, path, .. } = typer.program.expr_kind(expr) else { return None };
+    let &[part] = typer.program.path(path) else { return None };
+    let ty = typer.quiet(base).ty;
+    let class = match typer.types.kind(ty.id) {
+        TyKind::Pointer(to) => typer.plain_class(to),
+        _ => typer.plain_class(ty),
+    }?;
+    let is_field = |id: DeclId| typer.program.decl(id).flags.has(Flags::BIT_FIELD);
+    let scope = typer.program.decl(class).inner?;
+    typer.program.scope_of(scope).named(part.name).any(is_field).then_some(part.name)
+}
+
+pub(super) fn bit_argument(typer: &mut Typer, callee: ExprId, k: usize, arg: ExprId) -> bool {
+    let Some(name) = bit_field(typer, arg) else { return false };
+    let is_bound = match typer.program.found(callee, &typer.library) {
+        Found::Library(LibraryName::Function(k)) => {
+            matches!(typer.library.function_name(k), "std::format" | "std::swap")
+        }
+        Found::Functions(list) if list.len() == 1 && !typer.returns_several(list[0]) => {
+            let params = typer.program.decl(list[0]).params;
+            let param = typer.program.list::<DeclId>(params).nth(k);
+            param.is_some_and(|param| {
+                let ty = typer.declared(param);
+                is_changeable(typer, ty)
+            })
+        }
+        _ => false,
+    };
+    let span = typer.program.expr_span(arg);
+    let is_new = is_bound && !typer.reported_in(span.start, span.end);
+    if is_new {
+        typer.refuse_name(span.start, &BIT_ADDRESS, name);
+    }
+    is_new
+}
+
+fn is_changeable(typer: &Typer, ty: QTy) -> bool {
+    matches!(typer.types.referred(ty), (of, Some(Binding::Lvalue)) if !of.constant)
+}
+
 pub(super) fn address(typer: &mut Typer, expr: ExprId, operand: ExprId) {
     let span = typer.program.expr_span(expr);
+    if let Some(name) = bit_field(typer, operand).filter(|_| !typer.reported_in(span.start, span.end)) {
+        return typer.refuse_name(span.start, &BIT_ADDRESS, name);
+    }
     let none = match typer.program.expr_kind(operand) {
         ExprKind::Name { .. } => {
             if let Found::Decl(id) = typer.program.found(operand, &typer.library) {

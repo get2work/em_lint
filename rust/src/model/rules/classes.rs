@@ -5,7 +5,7 @@ use crate::base::{HashMap, HashSet};
 use crate::model::problem::Parts;
 use crate::model::program::ScopeId;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, TypeNode};
+use crate::model::syntax::{ExprId, ExprKind, List, TypeNode};
 use crate::model::typer::{Answer, Typer};
 use crate::model::types::{Binding, Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -29,12 +29,17 @@ kinds! {
     MUTABLE_FIELD CLASS, "`{name}` cannot be `mutable`: it is static, const or a reference";
     CONSTEXPR_FIELD CLASS, "`{name}` is a field; `constexpr` needs `static` here";
     INTERFACE_FIELD CLASS, "`{name}` is data, but an interface has only functions";
+    HELD_LATER CLASS, "`{name}` needs the size of {type}, which is not defined above; move its definition up or use a pointer";
     UNION_REFERENCE CLASS, "`{name}` is a reference and cannot be in a union";
     AUTO_FIELD CLASS, "`{name}` is a field and cannot be `auto`";
     BIT_FIELD_WIDE CLASS, "`{name}` has {number} bits, but its type has only {number2}";
     BIT_FIELD_TYPE CLASS, "`{name}` is a bit-field and needs an integer type, not {type}";
     LOCAL_STATIC CLASS, "`{name}` cannot be static: its class is inside a function";
     INIT_UNKNOWN CLASS, "`{name}` is no field and no base of {type}";
+    DESTRUCTOR_TWICE CLASS, "`{name}` has two destructors; a class can declare only one";
+    CONSTRUCTOR_TWICE CLASS, "`{name}` has two constructors without parameters; a class can declare only one";
+    EXCEPTION_TEXT CLASS, "`std::exception` takes no text; derive `{name}` from `std::runtime_error`";
+    COPY_DELEGATES CLASS, "the compiler takes this for a cycle of constructors of `{name}`; set the fields in the copy constructor itself";
     INIT_TWICE CLASS, "`{name}` is initialized twice";
     INIT_DELEGATES CLASS, "a constructor that calls another one can initialize nothing else";
     UNBOUND CLASS, "the constructor leaves the reference `{name}` without a target";
@@ -170,6 +175,9 @@ impl Classes {
             let copies = decl.ty.is_some_and(|ty| matches!(typer.program.node(ty), TypeNode::Auto));
             if local && copies {
             } else if local {
+                if let Some(ty) = typer.held_later(id, None).filter(|_| decl.live == Live::Always) {
+                    typer.refuse(decl.at, &HELD_LATER, typed(ty, decl.name));
+                }
                 self.object(typer, object, decl.at);
             } else {
                 self.created(typer, object, decl.at);
@@ -255,6 +263,29 @@ impl Typer {
     }
 }
 
+/// `~A();` and `A();` can each stand only once in a class, whatever stands behind them.
+fn special_twice(typer: &mut Typer, class: DeclId) {
+    let (mut first, mut second) = (Vec::new(), None);
+    for member in typer.members_of(class) {
+        let decl = *typer.program.decl(member);
+        let special = matches!(decl.kind, DeclKind::Destructor | DeclKind::Constructor)
+            && decl.params.is_empty()
+            && decl.templates.is_empty()
+            && decl.constraint.is_none()
+            && !decl.flags.has(Flags::VARIADIC)
+            && !typer.is_qualified(&decl);
+        if special && first.contains(&decl.kind) {
+            second = second.or(Some(decl));
+        } else if special {
+            first.push(decl.kind);
+        }
+    }
+    if let Some(decl) = second {
+        let kind = if decl.kind == DeclKind::Destructor { &DESTRUCTOR_TWICE } else { &CONSTRUCTOR_TWICE };
+        typer.refuse_name(decl.at, kind, typer.program.decl(class).name);
+    }
+}
+
 pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
     for id in typer.all_decls() {
         let decl = *typer.program.decl(id);
@@ -264,6 +295,7 @@ pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
         match decl.kind {
             DeclKind::Class if typer.is_plain_class(id) => {
                 bases(typer, id, &decl);
+                special_twice(typer, id);
                 for member in typer.members_of(id) {
                     let member_decl = *typer.program.decl(member);
                     match member_decl.kind {
@@ -601,6 +633,9 @@ fn field(typer: &mut Typer, class: &Decl, id: DeclId, decl: &Decl) {
     if class.flags.has(Flags::INTERFACE) {
         typer.refuse_name(decl.at, &INTERFACE_FIELD, decl.name);
     }
+    if let Some(ty) = typer.held_later(id, class.inner) {
+        typer.refuse(decl.at, &HELD_LATER, typed(ty, decl.name));
+    }
     if class.flags.has(Flags::UNION) && is_reference {
         let ty = typer.declared(id);
         typer.refuse(decl.at, &UNION_REFERENCE, typed(ty, decl.name));
@@ -741,9 +776,14 @@ fn constructor(typer: &mut Typer, decl: &Decl) {
     let mut seen: Vec<Symbol> = Vec::new();
     let mut delegates = false;
     for init in &inits {
-        let ExprKind::MemberInit { path, .. } = typer.program.expr_kind(*init) else { return };
+        let ExprKind::MemberInit { path, args, .. } = typer.program.expr_kind(*init) else { return };
         let at = typer.start(*init);
         let &[part] = typer.program.path(path) else {
+            let of_std = matches!(typer.program.path(path), [space, base] if space.name == Symbol::STD
+                && base.args.is_none() && typer.program.tokens.names.text(base.name) == "exception");
+            if of_std && gives_text(typer, args) {
+                typer.refuse_name(at, &EXCEPTION_TEXT, class_decl.name);
+            }
             seen.push(Symbol::NONE);
             continue;
         };
@@ -753,6 +793,9 @@ fn constructor(typer: &mut Typer, decl: &Decl) {
         }
         if part.name == class_decl.name {
             delegates = true;
+            if args.len() == 1 && copies_through_number(typer, class, decl, args) {
+                typer.refuse_name(at, &COPY_DELEGATES, class_decl.name);
+            }
             continue;
         }
         let is_field = typer
@@ -800,6 +843,57 @@ fn constructor(typer: &mut Typer, decl: &Decl) {
             _ => {}
         }
     }
+}
+
+/// `std::exception(other)` compiles.
+fn gives_text(typer: &mut Typer, args: List) -> bool {
+    let args: Vec<ExprId> = typer.program.list(args).collect();
+    let is_text = |typer: &mut Typer, arg: ExprId| {
+        let ty = match typer.program.found(arg, &typer.library) {
+            Found::Decl(id) => typer.declared(id),
+            _ => typer.quiet(arg).ty,
+        };
+        let ty = typer.types.referred(ty).0;
+        let is_string = ["std::string", "std::string_view"].iter().any(|name| typer.is_of(ty, name));
+        is_string || matches!(typer.types.kind(ty.id), TyKind::Number(_) | TyKind::Array(..) | TyKind::Pointer(_))
+    };
+    args.len() > 1 || args.first().is_some_and(|&arg| is_text(typer, arg))
+}
+
+fn copies_through_number(typer: &mut Typer, class: DeclId, decl: &Decl, args: List) -> bool {
+    let of_class = typer.type_of_class(class);
+    let taken = |typer: &mut Typer, decl: &Decl| {
+        let param = typer.program.list::<DeclId>(decl.params).next().filter(|_| decl.params.len() == 1)?;
+        let ty = typer.declared(param);
+        Some(typer.types.referred(ty))
+    };
+    let is_own = |found: Option<(QTy, Option<Binding>)>| {
+        found.is_some_and(|(ty, binding)| ty.id == of_class.id && binding.is_some())
+    };
+    let own = taken(typer, decl);
+    let Some(value) = typer.program.list::<ExprId>(args).next() else { return false };
+    let value = typer.quiet(value).ty;
+    if !is_own(own) || !matches!(typer.types.kind(typer.types.referred(value).0.id), TyKind::Number(_)) {
+        return false;
+    }
+    let mut above = 0;
+    for member in typer.members_of(class) {
+        let other = *typer.program.decl(member);
+        if other.kind != DeclKind::Constructor || other.at == decl.at || typer.is_qualified(&other) {
+            continue;
+        }
+        if !other.templates.is_empty() || other.flags.has(Flags::VARIADIC) {
+            return false;
+        }
+        let Some((ty, binding)) = taken(typer, &other) else { continue };
+        let is_number = binding.is_none() && matches!(typer.types.kind(ty.id), TyKind::Number(_));
+        if is_number && other.at < decl.at {
+            above += 1;
+        } else if !is_own(Some((ty, binding))) || other.at < decl.at {
+            return false;
+        }
+    }
+    above == 1
 }
 
 fn is_named_base(typer: &mut Typer, class: DeclId, name: Symbol) -> bool {

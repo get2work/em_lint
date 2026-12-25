@@ -3,6 +3,7 @@ use super::text::{Text, TextIndex};
 pub struct BracketPairs {
     opens: Vec<usize>,
     closes: Vec<Option<usize>>,
+    is_clean: bool,
 }
 
 pub(super) fn is_bracket(byte: u8) -> bool {
@@ -17,7 +18,7 @@ impl TextIndex for BracketPairs {
     const BRACKETS_ONLY: bool = true;
 
     fn build(text: &Text) -> BracketPairs {
-        let (mut opens, mut closes, mut stack) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut opens, mut closes, mut stack, mut is_clean) = (Vec::new(), Vec::new(), Vec::new(), true);
         for (at, ch) in text.bytes().enumerate() {
             if !is_bracket(ch) {
                 continue;
@@ -26,18 +27,22 @@ impl TextIndex for BracketPairs {
                 stack.push((ch, opens.len()));
                 opens.push(at);
                 closes.push(None);
-            } else if let Some(&(open, k)) = stack.last() {
-                if pairs_with(open, ch) {
-                    closes[k] = Some(at);
-                    stack.pop();
-                }
+            } else if let Some((_, k)) = stack.pop_if(|&mut (open, _)| pairs_with(open, ch)) {
+                closes[k] = Some(at);
+            } else {
+                is_clean = false;
             }
         }
-        BracketPairs { opens, closes }
+        is_clean &= stack.is_empty();
+        BracketPairs { opens, closes, is_clean }
     }
 }
 
 impl BracketPairs {
+    pub fn are_around(&self, start: usize, end: usize) -> bool {
+        self.is_clean && start.checked_sub(1).is_some_and(|open| self.get(open) == Some(end))
+    }
+
     pub fn get(&self, at: usize) -> Option<usize> {
         self.opens.binary_search(&at).ok().and_then(|k| self.closes[k])
     }
@@ -69,6 +74,10 @@ pub fn merge_spans(spans: impl IntoIterator<Item = (usize, usize)>) -> Vec<(usiz
         }
     }
     out
+}
+
+pub fn inner_spans(spans: impl IntoIterator<Item = (usize, usize)>) -> SpanIndex {
+    span_index(merge_spans(spans.into_iter().map(|(open, close)| (open + 1, close))))
 }
 
 /// Python's own steps: on a list that is not sorted, `partition_point` can end elsewhere.

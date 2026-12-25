@@ -5,7 +5,7 @@ use super::{Answer, Context, Typer};
 use crate::base::{HashMap, HashSet};
 use crate::model::library::{LibraryMember, LibraryName};
 use crate::model::program::{Access, DeclId, DeclKind, Extent, Flags, ScopeId, ScopeKind};
-use crate::model::types::{Candidate, Overloads, Owner, QTy, TyId, TyKind};
+use crate::model::types::{Overloads, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,6 +57,7 @@ pub struct Members {
     lookups: HashMap<(TyId, Symbol), Lookup>,
     sets: HashMap<(Symbol, TyId, Option<TyId>), Overloads>,
     operators: Option<HashMap<Symbol, Vec<DeclId>>>,
+    far_operators: HashMap<Symbol, Rc<[DeclId]>>,
     pub(super) functions: HashMap<(TyId, Symbol), QTy>,
     pub(super) texts: HashMap<DeclId, Rc<ClassText>>,
 }
@@ -407,22 +408,26 @@ impl Typer {
             return Overloads::unknown();
         }
         let name = Symbol::operator(op);
-        let mut set = (Vec::new(), !right.is_some_and(|right| vague(self, right)));
+        let (mut parts, mut complete) = (Vec::new(), !right.is_some_and(|right| vague(self, right)));
         if matches!(self.types.kind(left.id), TyKind::Class(..)) {
             match self.lookup(left, name) {
                 Lookup::Nothing => {}
                 Lookup::Found(found) => {
-                    let methods = self.methods_of(&found);
-                    set.0.extend_from_slice(&methods.list);
-                    set.1 &= methods.complete;
+                    parts.push(self.methods_of(&found));
                 }
-                _ => set.1 = false,
+                _ => complete = false,
             }
         }
         if !matches!(op, Op::Arrow | Op::Index | Op::Call | Op::Assign) {
-            self.free_operators(name, &[Some(left), right], &mut set);
+            complete &= self.free_operators(name, &[Some(left), right], &mut parts);
         }
-        Overloads { list: set.0.into(), complete: set.1 }
+        complete &= parts.iter().all(|part| part.complete);
+        parts.retain(|part| !part.list.is_empty());
+        let list = match &parts[..] {
+            [one] => Rc::clone(&one.list),
+            _ => parts.iter().flat_map(|part| part.list.iter().copied()).collect(),
+        };
+        Overloads { list, complete }
     }
 
     pub(super) fn methods_of(&mut self, found: &Found) -> Overloads {
@@ -436,7 +441,8 @@ impl Typer {
         }
     }
 
-    fn free_operators(&mut self, name: Symbol, operands: &[Option<QTy>], set: &mut (Vec<Candidate>, bool)) {
+    fn free_operators(&mut self, name: Symbol, operands: &[Option<QTy>], parts: &mut Vec<Overloads>) -> bool {
+        let mut complete = true;
         let (mut spaces, mut from_library) = (HashSet::default(), false);
         let mut open: Vec<TyId> = operands.iter().flatten().map(|ty| ty.id).collect();
         let mut met = HashSet::default();
@@ -453,36 +459,44 @@ impl Typer {
                     spaces.extend(self.definition(decl).and_then(|decl| self.program.decl(decl).inner));
                     match self.base_list(ty) {
                         Some(bases) => open.extend(bases.iter().map(|(base, ..)| base.id)),
-                        None => set.1 &= matches!(self.types.kind(ty), TyKind::Enum(_)),
+                        None => complete &= matches!(self.types.kind(ty), TyKind::Enum(_)),
                     }
                 }
                 TyKind::Class(Owner::Library(_), _) | TyKind::Enum(Owner::Library(_)) => from_library = true,
-                TyKind::Unknown => set.1 = false,
+                TyKind::Unknown => complete = false,
                 _ => {}
             }
         }
         if spaces.is_empty() && !from_library {
-            return;
+            return complete;
         }
         let near: Vec<DeclId> = self.free_operator_decls(name).to_vec();
         let (near, far): (Vec<DeclId>, Vec<DeclId>) = near.into_iter().partition(|&decl| {
             let scope = self.program.decl(decl).scope;
             self.program.scope_of(scope).kind == ScopeKind::File || spaces.contains(&scope)
         });
-        let own = self.functions(&near);
-        set.1 &= self.program.extent != Extent::Part;
-        set.0.extend_from_slice(&own.list);
-        set.1 &= own.complete && far.is_empty();
+        parts.push(self.functions(&near));
+        complete &= self.program.extent != Extent::Part && far.is_empty();
         if from_library {
             let text = self.program.tokens.names.text(name);
             for full in [format!("std::{text}"), text.to_string()] {
                 if let Some(LibraryName::Function(k)) = self.library.find(&full) {
-                    let own = self.library.functions(k, &mut self.types);
-                    set.0.extend_from_slice(&own.list);
-                    set.1 &= own.complete;
+                    parts.push(self.library.functions(k, &mut self.types));
                 }
             }
         }
+        complete
+    }
+
+    pub(super) fn far_operator_decls(&mut self, name: Symbol) -> Rc<[DeclId]> {
+        if let Some(known) = self.members.far_operators.get(&name) {
+            return Rc::clone(known);
+        }
+        let all = self.free_operator_decls(name).to_vec();
+        let is_far = |decl: &DeclId| self.program.scope_of(self.program.decl(*decl).scope).kind != ScopeKind::File;
+        let far: Rc<[DeclId]> = all.into_iter().filter(is_far).collect();
+        self.members.far_operators.insert(name, Rc::clone(&far));
+        far
     }
 
     pub(super) fn free_operator_decls(&mut self, name: Symbol) -> &[DeclId] {

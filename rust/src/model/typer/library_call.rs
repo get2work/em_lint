@@ -2,12 +2,25 @@ use super::{Call, Typer, Use, Value};
 use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts, Problem};
 use crate::model::program::Live;
-use crate::model::syntax::{ExprId, ExprKind};
-use crate::model::types::{Number, Overloads, QTy, TyKind};
+use crate::model::syntax::{ExprId, ExprKind, List};
+use crate::model::types::{Candidate, Number, Overloads, QTy, TyKind};
+use crate::model::words::Symbol;
 
 static JOINED_LIST: Kind = Kind {
     rule: "call-type",
     text: "`std::join` takes no list in braces; write `std::vector<std::string>{...}`",
+    live: &[Live::Always],
+    silent: None,
+};
+static SWAPPED_CONST: Kind = Kind {
+    rule: "const",
+    text: "`std::swap` cannot write to {type}; the object that holds it is constant",
+    live: &[Live::Always],
+    silent: None,
+};
+static LISTED_FOR_SEVERAL: Kind = Kind {
+    rule: "call-type",
+    text: "`{name}` returns several values, so the compiler takes no list in braces for its argument; write its type before the list",
     live: &[Live::Always],
     silent: None,
 };
@@ -18,7 +31,11 @@ impl Typer {
         if self.context.function.is_none() && self.context.lambda.is_none() {
             return false;
         }
-        self.library.function_name(k) == "std::join" && self.joins_list(call.args)
+        match self.library.function_name(k) {
+            "std::join" => self.joins_list(call.args),
+            "std::swap" => self.swaps_constant(call.args),
+            _ => false,
+        }
     }
 
     fn joins_list(&mut self, args: &[Value]) -> bool {
@@ -34,6 +51,32 @@ impl Typer {
                 self.number_of(ty).is_some() || narrow(self, ty)
             });
         fits && self.report(self.start(expr), Problem::Other { kind: &JOINED_LIST, parts: Parts::default() }, &[])
+    }
+
+    fn swaps_constant(&mut self, args: &[Value]) -> bool {
+        let is_part = |typer: &Typer, value: &Value| {
+            value.ty.constant
+                && value.expr.is_some_and(|expr| {
+                    matches!(typer.program.expr_kind(expr), ExprKind::Index { .. } | ExprKind::Member { .. })
+                })
+        };
+        let Some(value) = args.iter().find(|value| is_part(self, value)).copied() else { return false };
+        let Some(expr) = value.expr.filter(|_| args.len() == 2 && !self.is_open(value.ty)) else { return false };
+        let parts = Parts { types: [Some(value.ty), None], ..Parts::default() };
+        self.report(self.start(expr), Problem::Other { kind: &SWAPPED_CONST, parts }, &[value])
+    }
+
+    /// `auto (a, b) = ends({1, 2});`: one value in the list compiles.
+    pub(super) fn refuses_list(&mut self, set: &Overloads, args: List, name: Symbol) -> bool {
+        let returns_several = |one: &Candidate| one.decl.is_some_and(|id| self.returns_several(id));
+        if set.list.is_empty() || !set.list.iter().all(|one| one.templates == 0 && returns_several(one)) {
+            return false;
+        }
+        let is_long =
+            |&arg: &ExprId| matches!(self.program.expr_kind(arg), ExprKind::Braces { items, .. } if items.len() > 1);
+        let Some(list) = self.program.list::<ExprId>(args).find(is_long) else { return false };
+        let parts = Parts { names: [name; 2], ..Parts::default() };
+        self.report(self.start(list), Problem::Other { kind: &LISTED_FOR_SEVERAL, parts }, &[])
     }
 
     fn letter_of(&self, ty: QTy) -> Option<Number> {

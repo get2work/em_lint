@@ -108,14 +108,14 @@ impl Listed {
         let names = self.spaces.get(space)?.iter().copied();
         let close = names.filter(|other| !other.starts_with("__") && other.len().abs_diff(name.len()) <= limit);
         close
-            .map(|other| (slips(name.as_bytes(), other.as_bytes()), other))
+            .map(|other| (slips(name.as_bytes(), other.as_bytes(), limit), other))
             .filter(|one| one.0 <= limit)
             .min()
             .map(|one| one.1)
     }
 }
 
-fn slips(a: &[u8], b: &[u8]) -> usize {
+fn slips(a: &[u8], b: &[u8], limit: usize) -> usize {
     let (mut older, mut before): (Vec<usize>, Vec<usize>) = (Vec::new(), (0..=b.len()).collect());
     for i in 1..=a.len() {
         let mut row = vec![i];
@@ -127,6 +127,9 @@ fn slips(a: &[u8], b: &[u8]) -> usize {
             row.push(cost);
         }
         older = std::mem::replace(&mut before, row);
+        if [&older, &before].iter().all(|row| row.iter().all(|&count| count > limit)) {
+            return limit + 1;
+        }
     }
     before[b.len()]
 }

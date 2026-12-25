@@ -1,6 +1,6 @@
 use super::member::is_converted;
 use super::patterns::{ASSIGNED_NAME, BUILTIN_OPERATION, TERNARY_TAIL, USING_IMPORT};
-use crate::base::{back_token, byte_at, is_word, py_lstrip, statement_openers, word_before, State, Unit};
+use crate::base::{back_token, byte_at, in_span, is_word, py_lstrip, statement_openers, word_before, State, Unit};
 use crate::flow::{head_params, nested_bodies, own_name, param_spans, skip_space, tables};
 use crate::names::enclosing;
 
@@ -51,7 +51,7 @@ pub(super) fn reads_value(unit: &Unit, state: &State, scope: &impl Scope, mut st
             return word == "return"
                 && next == b';'
                 && is_converted(scope.returns())
-                && !nested_bodies(&unit.text, head, stop).iter().any(|&(a, b)| a < start && start < b)
+                && !in_span(&nested_bodies(&unit.text, head, stop), start)
                 && !text[statement_openers(text, head).0..head].contains('&');
         }
         let opener = match last {

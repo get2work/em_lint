@@ -125,6 +125,62 @@ pub struct Tables {
     pub methods: HashSet<String>,
     pub members: OrderedMap<String, HashSet<String>>,
     pub bodies: Vec<Body>,
+    nest: Vec<Nested>,
+}
+
+struct Nested {
+    start: usize,
+    end: usize,
+    parent: Option<usize>,
+    nearest: usize,
+    first: usize,
+    last: usize,
+}
+
+fn nest_bodies(bodies: &[Body]) -> Vec<Nested> {
+    let mut order: Vec<usize> = (0..bodies.len()).collect();
+    order.sort_by_key(|&k| bodies[k].start);
+    let mut out: Vec<Nested> = Vec::new();
+    for k in order {
+        let Body { start, end, .. } = bodies[k];
+        if let Some(same) = out.last_mut().filter(|one| one.start == start) {
+            same.last = same.last.max(k);
+            continue;
+        }
+        let mut parent = out.len().checked_sub(1);
+        while let Some(up) = parent.filter(|&up| out[up].end < start) {
+            parent = out[up].parent;
+        }
+        let first = parent.map_or(k, |up| out[up].first.min(k));
+        let last = parent.map_or(k, |up| out[up].last.max(k));
+        out.push(Nested { start, end, parent, nearest: k, first, last });
+    }
+    out
+}
+
+impl Tables {
+    fn nested(&self, at: usize) -> Option<&Nested> {
+        let mut k = self.nest.partition_point(|one| one.start < at).checked_sub(1);
+        while let Some(one) = k.map(|k| &self.nest[k]) {
+            if at < one.end {
+                return Some(one);
+            }
+            k = one.parent;
+        }
+        None
+    }
+
+    pub fn body_around(&self, at: usize) -> Option<&Body> {
+        self.nested(at).map(|one| &self.bodies[one.nearest])
+    }
+
+    pub fn first_body_around(&self, at: usize) -> Option<&Body> {
+        self.nested(at).map(|one| &self.bodies[one.first])
+    }
+
+    pub fn last_body_around(&self, at: usize) -> Option<&Body> {
+        self.nested(at).map(|one| &self.bodies[one.last])
+    }
 }
 
 pub fn tables<'s>(unit: &Unit, state: &'s State) -> &'s Tables {
@@ -132,7 +188,8 @@ pub fn tables<'s>(unit: &Unit, state: &'s State) -> &'s Tables {
 }
 
 fn build_tables(unit: &Unit) -> Tables {
-    let mut out = Tables { bodies: scan_bodies(unit), ..Tables::default() };
+    let bodies = scan_bodies(unit);
+    let mut out = Tables { nest: nest_bodies(&bodies), bodies, ..Tables::default() };
     for (_, statement) in unit.statements() {
         let head = py_lstrip(statement);
         if head.starts_with('#') {

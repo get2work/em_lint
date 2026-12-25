@@ -360,6 +360,7 @@ impl Reader<'_> {
                     self.tell("stmt", i, "expected { got =>");
                 }
             }
+            Op::Dot if tokens.is(i + 1, Op::Dot) => self.tell("stmt", i + 1, "expected identifier got ."),
             Op::Comma
                 if tokens.is(i + 1, Op::Comma)
                     && tokens.is_name(i + 2)

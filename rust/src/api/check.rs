@@ -10,8 +10,10 @@ use super::text::{
 };
 use super::{api_bare_names, is_host_name, Arity};
 use crate::base::opinion::is_of_the_host;
-use crate::base::{has_entry_point, Finding, HashSet, Shared, State, Unit, ACCESS_METHOD, API_RULES};
-use crate::flow::{call_at, dead_code, in_default_argument, names_a_type, paren_end, tables};
+use crate::base::{
+    closing_paren, has_entry_point, Finding, HashSet, Shared, State, Text, Unit, ACCESS_METHOD, API_RULES,
+};
+use crate::flow::{call_at, dead_code, in_default_argument, names_a_type, tables};
 use crate::names::declares;
 
 /// The type check knows no counts for these; in a file without `main` they get a warning here.
@@ -50,11 +52,11 @@ fn std_sites(unit: &Unit, state: &State, macros: &HashSet<&str>) -> Sites {
     found
 }
 
-fn opens_type(text: &str, end: usize) -> bool {
+fn opens_type(text: &Text, end: usize) -> bool {
     let Some(open) = call_at(text, end) else { return false };
-    let close = paren_end(text, open);
+    let close = closing_paren(text, open - 1);
     let inside = text[open..close].trim_start();
-    let pointer = inside.starts_with(['*', '&']) || inside.contains("::*");
+    let pointer = inside.starts_with(['*', '&']) || call_at(text, close + 1).is_some() && inside.contains("::*");
     pointer && call_at(text, close + 1).is_some() || names_a_type(text, open - 1)
 }
 
@@ -105,7 +107,7 @@ pub(super) fn check_api_arity(unit: &Unit, state: &State) -> Vec<(Shared<str>, u
         let index = unit.line_of(start);
         if directive_line(unit, index)
             || member.is_none() && !whole && !spelling.contains("::") && !UNCHECKED_BY_TYPES.contains(&terminal)
-            || member.is_none() && (opens_type(text, end) || declares(unit, start, end - start))
+            || member.is_none() && (opens_type(&unit.text, end) || declares(unit, start, end - start))
             || !dead_code(unit, state).checks_types(start)
             || in_default_argument(unit, start)
             || bodies.binary_search_by_key(&start, |body| body.head).is_ok()
@@ -116,7 +118,7 @@ pub(super) fn check_api_arity(unit: &Unit, state: &State) -> Vec<(Shared<str>, u
         let Some(opening) = call_open(text, end, &spelling) else {
             continue;
         };
-        let close = paren_end(text, opening + 1);
+        let close = closing_paren(&unit.text, opening);
         if close == text.len() {
             continue;
         }
@@ -140,8 +142,11 @@ pub(super) fn check_api_arity(unit: &Unit, state: &State) -> Vec<(Shared<str>, u
                 }
             }
         }
-        let body = &text[opening + 1..close];
-        let got = if member.is_some() { member_bounds(body, &macros) } else { argument_bounds(body) };
+        let got = if member.is_some() {
+            member_bounds(&unit.text, opening + 1, close, &macros)
+        } else {
+            argument_bounds(&unit.text, opening + 1, close)
+        };
         let Some(got) = got.filter(|&got| !ranges.iter().any(|&range| range_intersects(got, range))) else {
             continue;
         };

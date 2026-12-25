@@ -3,7 +3,7 @@ use super::convert::common_number;
 use super::{Answer, Call, Choice, Init, Place, Shape, Typer, Use, Value};
 use crate::model::library::Chosen;
 use crate::model::problem::{Kind, Parts, Problem};
-use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found, Init as Written, Live, ScopeKind};
+use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found, Init as Written, Live};
 use crate::model::syntax::{Arm, Constant, ExprId, ExprKind, Literal, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, Number, Overloads, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -251,10 +251,7 @@ impl Typer {
 
     /// Declared in a namespace for one of these types. Which places see it is not decided here.
     pub(super) fn has_far_operator(&mut self, op: Op, operands: [Option<QTy>; 2]) -> bool {
-        let decls = self.free_operator_decls(Symbol::operator(op)).to_vec();
-        let far = |decl: &DeclId| self.program.scope_of(self.program.decl(*decl).scope).kind != ScopeKind::File;
-        let decls: Vec<DeclId> = decls.into_iter().filter(far).collect();
-        decls.into_iter().any(|decl| {
+        self.far_operator_decls(Symbol::operator(op)).iter().any(|&decl| {
             let params: Vec<DeclId> = self.program.list(self.program.decl(decl).params).collect();
             params.into_iter().any(|param| {
                 let ty = self.declared(param);
@@ -716,7 +713,7 @@ impl Typer {
         Value::UNKNOWN
     }
 
-    pub(super) fn unary_value(&mut self, _expr: ExprId, op: Op, value: ExprId, postfix: bool, _usage: Use) -> Value {
+    pub(super) fn unary_value(&mut self, _expr: ExprId, op: Op, value: ExprId, postfix: bool, usage: Use) -> Value {
         let written = matches!(op, Op::Increment | Op::Decrement);
         let operand = self.value(value, Use { written, address: op == Op::Amp, ..Use::default() });
         let at = self.start(value);
@@ -734,6 +731,10 @@ impl Typer {
         }
         if written {
             return self.stepped_value(op, &operand, postfix, at);
+        }
+        // The compiler takes `*a = 1` for a number `a`, but not `*a += 1`.
+        if op == Op::Star && usage.assigned && self.number_of(operand.ty).is_some() {
+            return Value::UNKNOWN;
         }
         match self.unary_outcome(op, &operand) {
             Outcome::Yes(ty) => self.value_of(ty, if op == Op::Star { Shape::Pointee } else { Shape::Computed }),
@@ -1007,6 +1008,9 @@ impl Typer {
         if values.iter().any(|value| self.is_open(value.ty) || is_array(self, value) && value.shape != Shape::Literal) {
             return Value::UNKNOWN;
         }
+        if values.iter().any(|value| value.ty.id == TyId::VOID) {
+            return Value::temporary(QTy::VOID, Shape::Call);
+        }
         if values.len() > 1 && values.iter().all(|value| is_array(self, value)) {
             let letter = QTy::number(Number::Char).with_const(true);
             let same =
@@ -1230,6 +1234,17 @@ impl Typer {
     pub(super) fn compound(&mut self, op: Op, target: &Value, value: &Value, at: u32) {
         if self.is_open(target.ty) || self.is_open(value.ty) || op.without_assign().is_none() {
             return;
+        }
+        let is_vec = ["vec2", "vec3", "vec4"].iter().any(|name| self.is_of(target.ty, name));
+        let number = matches!(self.number_of(value.ty), Some(Number::Int32 | Number::Float64));
+        if is_vec && (number || op == Op::StarAssign && value.ty.id == target.ty.id) {
+            if matches!(op, Op::StarAssign | Op::SlashAssign) {
+                if !self.may_be_declared(op, target, Some(value)) {
+                    let problem = Problem::Operand { op, left: target.ty, right: Some(value.ty) };
+                    self.report(at, problem, &[*target, *value]);
+                }
+                return;
+            }
         }
         if self.is_operator_owner(target) || self.is_operator_owner(value) {
             let outcome = self.declared_operator(op, target, Some(value));

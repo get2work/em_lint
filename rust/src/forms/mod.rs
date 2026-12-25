@@ -41,6 +41,27 @@ const NUMBERS: [Symbol; 13] = [
     Symbol::FLOAT64,
 ];
 
+struct TemplateHeads(Vec<bool>);
+
+fn template_heads(tokens: &TokenIndex) -> TemplateHeads {
+    let mut found: Vec<bool> = Vec::with_capacity(tokens.len());
+    for i in 0..tokens.len() {
+        let is_head = tokens.is_word(first_word(tokens, i), Symbol::TEMPLATE);
+        found.push(is_head || tokens.parent(i).is_some_and(|up| found[up]));
+    }
+    TemplateHeads(found)
+}
+
+fn first_word(tokens: &TokenIndex, i: usize) -> usize {
+    let mut first = tokens.head(i);
+    while matches!(tokens.word(first), Some(Symbol::PUBLIC | Symbol::PRIVATE | Symbol::PROTECTED))
+        && tokens.is(first + 1, Op::Colon)
+    {
+        first += 2;
+    }
+    first
+}
+
 struct Forms<'u> {
     unit: &'u Unit,
     state: &'u State,
@@ -53,7 +74,15 @@ struct Forms<'u> {
 
 impl<'u> Forms<'u> {
     fn new(unit: &'u Unit, state: &'u State, rule: &'static str) -> Forms<'u> {
-        Forms { unit, state, tokens: TokenIndex::of(unit), facts: Facts::of(unit), rule, parens: Vec::new(), out: Vec::new() }
+        Forms {
+            unit,
+            state,
+            tokens: TokenIndex::of(unit),
+            facts: Facts::of(unit),
+            rule,
+            parens: Vec::new(),
+            out: Vec::new(),
+        }
     }
 
     fn report(&mut self, at: usize, message: String) {
@@ -121,22 +150,16 @@ impl<'u> Forms<'u> {
     }
 
     fn first_word(&self, i: usize) -> usize {
-        let mut first = self.tokens.head(i);
-        while matches!(self.tokens.word(first), Some(Symbol::PUBLIC | Symbol::PRIVATE | Symbol::PROTECTED))
-            && self.tokens.is(first + 1, Op::Colon)
-        {
-            first += 2;
-        }
-        first
+        first_word(self.tokens, i)
     }
 
     fn is_checked(&self, i: usize) -> bool {
         let at = self.tokens.at(i);
-        let mut around = std::iter::successors(Some(i), |&k| self.tokens.parent(k));
+        let TemplateHeads(heads) = self.unit.cached(|| template_heads(self.tokens));
         !self.facts.in_dead_code(at)
             && !self.facts.in_template(at)
             && !self.facts.in_generic_lambda(at)
-            && !around.any(|k| self.tokens.is_word(self.first_word(k), Symbol::TEMPLATE))
+            && !heads.get(i).copied().unwrap_or(false)
     }
 
     fn only_function(&self, name: Symbol) -> Option<usize> {

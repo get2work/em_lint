@@ -17,10 +17,11 @@ mod tables;
 mod words;
 
 pub use args::{
-    ambiguous_defaults, arity_message, arity_of, arity_text, call_arity, count_args, param_spans, split_params, Arity,
+    ambiguous_defaults, arg_counts_at, arity_message, arity_of, arity_text, call_arity, call_arity_at, param_spans,
+    split_params, split_params_at, Arity,
 };
 #[cfg(all(feature = "names", feature = "members"))]
-pub use arity::{is_left_of_an_assigned_index, rebound, rule_arity, visible_everywhere};
+pub use arity::{is_left_of_an_assigned_index, rebound, rule_arity, visible_everywhere, UNCHECKED};
 #[cfg(all(feature = "model", feature = "names", feature = "members", feature = "api"))]
 pub use captures::{rule_captures, token_at};
 #[cfg(all(feature = "names", feature = "members"))]

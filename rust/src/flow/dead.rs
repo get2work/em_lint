@@ -1,17 +1,17 @@
 use std::cell::OnceCell;
 use std::sync::Mutex;
 
-use super::args::{arity_of, call_arity, split_params, Arity};
+use super::args::{arity_of, call_arity_at, split_params_at, Arity};
 use super::arity::{rebound, visible_everywhere};
 use super::lambda::{lambda_definitions, LambdaDefinition};
 use super::offsets::{first_word, matching_bracket, paren_end, skip_space, skip_space_back, word_here};
-use super::statement::{statement_tail, Flow};
+use super::statement::{statement_tail, Flow, Prefix};
 use super::tables::{tables, Body};
 use super::words::word_index;
 use crate::base::{
-    brace_scopes, byte_at, chars_back, closing_paren, constexpr_arms, generic_bodies, in_span, innermost, is_word,
-    merge_spans, slice, span_index, top_level_assign, unchecked_spans, word_before, word_sites, word_start, HashMap,
-    HashSet, ScopeKind, SpanIndex, State, Text, Unit, BODY_TAIL, CLASS_HEAD, KEYWORDS,
+    byte_at, chars_back, closing_paren, constexpr_arms, generic_bodies, in_discarded_arm, in_span, innermost, is_word,
+    merge_spans, scopes_of, slice, span_index, statement_start, top_level_assign, unchecked_spans, word_before,
+    word_sites, word_start, HashMap, HashSet, ScopeKind, SpanIndex, State, Text, Unit, BODY_TAIL, CLASS_HEAD, KEYWORDS,
 };
 use crate::calls::is_calls_numeric;
 use crate::decl::type_definition_counts;
@@ -199,17 +199,34 @@ fn unreached_defers(text: &Text) -> Vec<(usize, usize)> {
     if sites.is_empty() {
         return Vec::new();
     }
-    let (scopes, flow) = (brace_scopes(text), Flow::new(text));
+    let (scopes, flow) = (scopes_of(text), Flow::new(text));
+    let mut prefixes: HashMap<usize, Prefix> = HashMap::default();
+    let mut completes = |k: usize, end: usize| {
+        let prefix = prefixes.entry(k).or_insert_with(|| Prefix::new(scopes[k].open + 1, scopes[k].close));
+        flow.completes_before(prefix, end)
+    };
+    let is_block = |k: &usize| scopes[*k].kind == ScopeKind::Block;
+    let mut unreached_blocks: HashMap<usize, bool> = HashMap::default();
     let is_unreached = |&at: &usize| {
-        let (mut around, mut end, mut is_inner) = (innermost(&scopes, at), at, true);
-        while let Some(k) = around.filter(|&k| scopes[k].kind == ScopeKind::Block) {
-            let ends = flow.block(scopes[k].open + 1, end, 0, false).0;
-            if ends == Some(false) || is_inner && ends.is_none() {
-                return true;
-            }
-            (around, end, is_inner) = (scopes[k].parent, scopes[k].open, false);
+        let Some(mut inner) = innermost(scopes, at).filter(is_block) else { return false };
+        if completes(inner, at) != Some(true) {
+            return true;
         }
-        false
+        let (mut passed, mut found) = (Vec::new(), false);
+        while let Some(outer) = scopes[inner].parent.filter(is_block) {
+            if let Some(&known) = unreached_blocks.get(&inner) {
+                found = known;
+                break;
+            }
+            passed.push(inner);
+            if completes(outer, scopes[inner].open) == Some(false) {
+                found = true;
+                break;
+            }
+            inner = outer;
+        }
+        unreached_blocks.extend(passed.into_iter().map(|k| (k, found)));
+        found
     };
     sites.into_iter().filter(is_unreached).map(|at| (at, statement_tail(text, at, text.len()))).collect()
 }
@@ -217,7 +234,7 @@ fn unreached_defers(text: &Text) -> Vec<(usize, usize)> {
 /// The functions of `template<> struct N<int32>` are read when `N<int32>` is used, its fields when it is made.
 fn unused_specialized_parts(text: &Text) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
-    let mut known: HashMap<&str, HashMap<String, Vec<Mention>>> = HashMap::default();
+    let mut known: HashMap<&str, HashMap<String, Mentions>> = HashMap::default();
     for start in word_index(text).sites("template") {
         let open = skip_space(text, start + "template".len(), text.len());
         let empty = skip_space(text, open + 1, text.len());
@@ -233,8 +250,8 @@ fn unused_specialized_parts(text: &Text) -> Vec<(usize, usize)> {
         let Some(arguments) = template_arguments(text, head + name.len()) else { continue };
         let Some(body) = text[arguments.1..].find(['{', ';']).map(|k| arguments.1 + k) else { continue };
         let used = known.entry(name).or_insert_with(|| uses_by_arguments(text, name));
-        let uses = used.get(&arguments.0).map_or(&[][..], Vec::as_slice);
-        let (is_used, is_made) = (uses.iter().any(|one| one.member.is_empty()), uses.iter().any(|one| one.is_made));
+        let uses = used.get(&arguments.0);
+        let (is_used, is_made) = uses.map_or((false, false), |uses| (uses.members.contains_key(""), uses.is_made));
         if byte_at(text, body) != b'{' || name.is_empty() || is_used && is_made {
             continue;
         }
@@ -247,8 +264,9 @@ fn unused_specialized_parts(text: &Text) -> Vec<(usize, usize)> {
                 || statement.starts_with("property");
             let is_type = matches!(first_word(statement), "struct" | "class" | "union" | "enum");
             let is_named = || {
-                let named = |member| word_index(text).sites(member).any(|at| head <= at && at < inner);
-                uses.iter().any(|one| named(one.member))
+                uses.is_some_and(|uses| {
+                    word_sites(&text[..inner], |word| uses.members.contains_key(word), head).next().is_some()
+                })
             };
             let close = matching_bracket(text, inner, b'{', b'}', text.len());
             if !is_made {
@@ -269,7 +287,7 @@ fn unused_specialized_parts(text: &Text) -> Vec<(usize, usize)> {
 /// `int32 S<int32>::f() { }` behind a specialization nobody uses.
 fn unused_specialized_definitions(unit: &Unit, state: &State) -> Vec<(usize, usize)> {
     let text = unit.text.as_str();
-    let mut known: HashMap<&str, HashMap<String, Vec<Mention>>> = HashMap::default();
+    let mut known: HashMap<&str, HashMap<String, Mentions>> = HashMap::default();
     let mut is_unused = |body: &Body| {
         let Some(before) = text[..body.head].trim_end().strip_suffix("::").map(str::trim_end) else { return false };
         let start = before.rfind([';', '{', '}']).map_or(0, |k| k + 1);
@@ -286,10 +304,8 @@ fn unused_specialized_definitions(unit: &Unit, state: &State) -> Vec<(usize, usi
         let name = &text[word_start(text, end)..end];
         let Some((arguments, _)) = template_arguments(text, open) else { return false };
         let used = known.entry(name).or_insert_with(|| uses_by_arguments(&unit.text, name));
-        let uses = used.get(&arguments).map_or(&[][..], Vec::as_slice);
-        !name.is_empty()
-            && !uses.iter().any(|one| one.member.is_empty())
-            && uses.iter().filter(|one| one.member == body.name).count() < 2
+        let count = |member: &str| used.get(&arguments).and_then(|uses| uses.members.get(member)).copied().unwrap_or(0);
+        !name.is_empty() && count("") == 0 && count(&body.name) < 2
     };
     tables(unit, state).bodies.iter().filter(|body| is_unused(body)).map(|body| (body.start, body.end)).collect()
 }
@@ -315,23 +331,20 @@ fn consteval_arms(text: &Text) -> Vec<(usize, usize)> {
     arms.collect()
 }
 
-struct Mention<'t> {
-    member: &'t str,
+#[derive(Default)]
+struct Mentions<'t> {
+    members: HashMap<&'t str, usize>,
     is_made: bool,
 }
 
-fn uses_by_arguments<'t>(text: &'t Text, name: &str) -> HashMap<String, Vec<Mention<'t>>> {
-    let mut out: HashMap<String, Vec<Mention>> = HashMap::default();
-    let (whole, scopes) = (text.as_str(), brace_scopes(text));
-    let in_type = |at: usize| innermost(&scopes, at).is_some_and(|k| scopes[k].kind == ScopeKind::Type);
+fn uses_by_arguments<'t>(text: &'t Text, name: &str) -> HashMap<String, Mentions<'t>> {
+    let mut out: HashMap<String, Mentions> = HashMap::default();
+    let (whole, scopes) = (text.as_str(), scopes_of(text));
+    let in_type = |at: usize| innermost(scopes, at).is_some_and(|k| scopes[k].kind == ScopeKind::Type);
     let is_unread = |at: usize| {
-        let arms = constexpr_arms(text);
-        let mut around = std::iter::successors(innermost(&scopes, at), |&k| scopes[k].parent);
-        let in_template = |end: usize| {
-            let start = whole[..end].rfind([';', '{', '}']).map_or(0, |k| k + 1);
-            first_word(whole[start..].trim_start()) == "template"
-        };
-        arms.iter().any(|arm| arm.start <= at && at < arm.end && arm.live == Some(false))
+        let mut around = std::iter::successors(innermost(scopes, at), |&k| scopes[k].parent);
+        let in_template = |end: usize| first_word(whole[statement_start(text, end)..].trim_start()) == "template";
+        in_discarded_arm(text, at)
             || in_template(at) && !whole[..at].trim_end().ends_with("template struct")
             || around.any(|k| in_template(scopes[k].open))
     };
@@ -346,7 +359,9 @@ fn uses_by_arguments<'t>(text: &'t Text, name: &str) -> HashMap<String, Vec<Ment
         let is_made = before.ends_with("new")
             || after.starts_with(['(', '{'])
             || !named.is_empty() && after[named.len()..].trim_start().starts_with([';', '{', '=', '[']);
-        out.entry(arguments).or_default().push(Mention { member, is_made });
+        let uses = out.entry(arguments).or_default();
+        *uses.members.entry(member).or_default() += 1;
+        uses.is_made |= is_made;
     }
     out
 }
@@ -619,16 +634,28 @@ fn accepts((low, high): Arity, (fewest, most): Arity) -> bool {
     high.is_none_or(|high| fewest <= high) && most.is_none_or(|most| most >= low)
 }
 
+#[derive(Default)]
+struct Braces(Mutex<HashMap<usize, Option<usize>>>);
+
 fn enclosing_class(unit: &Unit, at: usize) -> Option<&str> {
     let text = unit.text.as_str();
-    let mut end = at;
+    let mut known = unit.cached(Braces::default).0.lock().expect("no panic");
+    let (mut end, mut passed, mut brace) = (at, Vec::new(), None);
     while let Some(open) = enclosing(unit, end) {
         if byte_at(text, open) == b'{' {
-            return CLASS_HEAD.search_in(text, chars_back(text, open, 256), open)?.get(1);
+            brace = Some(open);
+            break;
         }
+        if let Some(&answer) = known.get(&open) {
+            brace = answer;
+            break;
+        }
+        passed.push(open);
         end = open;
     }
-    None
+    known.extend(passed.into_iter().map(|open| (open, brace)));
+    let open = brace?;
+    CLASS_HEAD.search_in(text, chars_back(text, open, 256), open)?.get(1)
 }
 
 fn receiver_name(before: &str) -> Option<&str> {
@@ -708,10 +735,42 @@ fn argument_type<'u>(unit: &'u Unit, inside: &'u str) -> Option<&'u str> {
     ["int32", "int64", "std::string"].into_iter().find(|kind| is_plain(kind))
 }
 
+#[derive(Default)]
+struct Namesakes<'u> {
+    functions: Vec<usize>,
+    free: Vec<usize>,
+    by_class: HashMap<usize, Vec<usize>>,
+    by_class_name: HashMap<&'u str, Vec<usize>>,
+}
+
+impl<'u> Namesakes<'u> {
+    fn add(&mut self, unit: &'u Unit, nodes: &[Node<'u>], k: usize) {
+        self.functions.push(k);
+        let owner = match nodes[k].class {
+            Some(class) => {
+                self.by_class.entry(class).or_default().push(k);
+                nodes[class].name
+            }
+            None => {
+                self.free.push(k);
+                enclosing_class(unit, nodes[k].head)
+            }
+        };
+        if let Some(owner) = owner {
+            self.by_class_name.entry(owner).or_default().push(k);
+        }
+    }
+
+    fn only(all: impl IntoIterator<Item = usize>, fits: impl Fn(&usize) -> bool) -> Option<usize> {
+        let mut fitting = all.into_iter().filter(fits);
+        fitting.next().filter(|_| fitting.next().is_none())
+    }
+}
+
 fn find_sites<'u>(
     unit: &'u Unit,
     state: &State,
-    nodes: &[Node],
+    nodes: &[Node<'u>],
     nest: &Nest,
     asked: &HashSet<usize>,
     certain: impl Fn(usize) -> bool,
@@ -724,6 +783,15 @@ fn find_sites<'u>(
             named.entry(name).or_default().push(k);
         }
     }
+    let mut functions: HashMap<&str, Namesakes> = HashMap::default();
+    let mut classes: HashMap<&str, Vec<usize>> = HashMap::default();
+    for (k, node) in nodes.iter().enumerate() {
+        match node.name {
+            Some(name) if node.is_class => classes.entry(name).or_default().push(k),
+            Some(name) => functions.entry(name).or_default().add(unit, nodes, k),
+            None => {}
+        }
+    }
     let mut heads: HashMap<&str, HashSet<usize>> = HashMap::default();
     let mut rivals: HashMap<&str, Vec<(Arity, bool)>> = HashMap::default();
     for node in nodes.iter().filter(|node| !node.is_class) {
@@ -731,16 +799,15 @@ fn find_sites<'u>(
     }
     let known: HashSet<usize> = nodes.iter().map(|node| node.head).collect();
     let receivers = receiver_types(unit, &named);
-    let receiver_is =
-        |before: &str, class: &str| receiver_name(before).is_some_and(|name| receivers.get(name) == Some(&Some(class)));
     for body in &tables(unit, state).bodies {
         if named.contains_key(body.name.as_str()) && !known.contains(&body.head) {
             let name = &text[body.head..body.head + body.name.len()];
             heads.entry(name).or_default().insert(body.head);
-            rivals
-                .entry(name)
-                .or_default()
-                .push((parameters(text, body.head), visible_everywhere(unit, name, body.head)));
+            let rival = (parameters(text, body.head), visible_everywhere(unit, name, body.head));
+            let known = rivals.entry(name).or_default();
+            if !known.contains(&rival) {
+                known.push(rival);
+            }
         }
     }
     let mut used_classes: HashSet<usize> = HashSet::default();
@@ -748,13 +815,17 @@ fn find_sites<'u>(
     let mut bound: HashSet<&str> = HashSet::default();
     for word in word_index(&unit.text).sites_of_all(text, named.keys().copied()) {
         let (name, start, end) = (word.text, word.start, word.end());
-        let own = &named[name];
-        for &k in own.iter().filter(|&&k| nodes[k].is_class) {
-            if start < nodes[k].head || start > nodes[k].span.1 {
-                used_classes.insert(k);
-            }
+        if let Some(unused) = classes.get_mut(name) {
+            unused.retain(|&k| {
+                let is_used = start < nodes[k].head || start > nodes[k].span.1;
+                if is_used {
+                    used_classes.insert(k);
+                }
+                !is_used
+            });
         }
-        if heads.get(name).is_some_and(|heads| heads.contains(&start)) || own.iter().all(|&k| nodes[k].is_class) {
+        let Some(own) = functions.get(name) else { continue };
+        if heads.get(name).is_some_and(|heads| heads.contains(&start)) {
             continue;
         }
         if name_role(unit, start, name.len()) == Role::Binding {
@@ -770,29 +841,22 @@ fn find_sites<'u>(
         if !called && !explicit || !certain(start) {
             continue;
         }
-        let count = if called { call_arity(slice(text, open + 1, paren_end(text, open + 1))) } else { (0, None) };
+        let count =
+            if called { call_arity_at(&unit.text, open + 1, closing_paren(&unit.text, open)) } else { (0, None) };
         let before = &text[..skip_space_back(text, start)];
         let on_object = before.ends_with('.') || before.ends_with("->");
-        let fits = |&&k: &&usize| {
-            let node = &nodes[k];
-            if node.is_class || !accepts(node.params, count) {
-                return false;
-            }
-            match node.class {
-                Some(class) => {
-                    let span = nodes[class].span;
-                    if on_object {
-                        nodes[class].name.is_some_and(|class| receiver_is(before, class))
-                    } else {
-                        before.ends_with("::") || span.0 < start && start < span.1
-                    }
-                }
-                None if on_object => enclosing_class(unit, node.head).is_some_and(|class| receiver_is(before, class)),
-                None => true,
-            }
+        let takes = |&k: &usize| accepts(nodes[k].params, count);
+        let node = if on_object {
+            let class = receiver_name(before).and_then(|name| receivers.get(name).copied().flatten());
+            let own = class.and_then(|class| own.by_class_name.get(class));
+            Namesakes::only(own.into_iter().flatten().copied(), takes)
+        } else if before.ends_with("::") {
+            Namesakes::only(own.functions.iter().copied(), takes)
+        } else {
+            let inner = nest.around(start).filter_map(|class| own.by_class.get(&class)).flatten();
+            Namesakes::only(own.free.iter().chain(inner).copied(), takes)
         };
-        let mut fitting = own.iter().filter(fits);
-        let (Some(&node), None) = (fitting.next(), fitting.next()) else { continue };
+        let Some(node) = node else { continue };
         let mut hidden = None;
         let mut may_take = |&(rival, visible): &(Arity, bool)| {
             let reaches = |hidden: &mut Option<bool>| *hidden.get_or_insert_with(|| rebound(unit, state, name, start));
@@ -939,6 +1003,14 @@ fn operator_use(text: &str, at: usize, size: usize, objects: &HashSet<&str>) -> 
     (is_last && objects.contains(name)).then_some(symbol)
 }
 
+fn count_methods<'u>(nodes: &[Node<'u>]) -> HashMap<(usize, &'u str), usize> {
+    let mut out = HashMap::default();
+    for (class, name) in nodes.iter().filter_map(|node| Some((node.class?, node.name?))) {
+        *out.entry((class, name)).or_default() += 1;
+    }
+    out
+}
+
 fn mark_constructed(
     unit: &Unit,
     state: &State,
@@ -956,7 +1028,7 @@ fn mark_constructed(
     if classes.is_empty() {
         return HashSet::default();
     }
-    let (bodies, scopes) = (&tables(unit, state).bodies, OnceCell::new());
+    let tables = tables(unit, state);
     let (mut used, mut redeclared) = (HashMap::<usize, u8>::default(), HashSet::<&str>::default());
     let (mut addressed, mut created) = (HashSet::default(), HashSet::<usize>::default());
     let mut objects: HashMap<usize, Vec<(&str, usize, usize)>> = HashMap::default();
@@ -988,8 +1060,8 @@ fn mark_constructed(
         }
         let conversion = if arguments.trim() == "int32" { CONVERSION | FROM_INT } else { CONVERSION };
         let is_number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-        let body = bodies.iter().find(|body| body.start < word.start && word.start < body.end);
-        let in_file = || innermost(scopes.get_or_init(|| brace_scopes(text)), word.start).is_none();
+        let body = tables.first_body_around(word.start);
+        let in_file = || innermost(scopes_of(&unit.text), word.start).is_none();
         let after = text[(close + 1).min(text.len())..].trim_start();
         let head = text[..before].trim_end();
         let is_static = head.strip_suffix("static").is_some_and(|rest| rest.trim_end().ends_with([';', '{', '}']));
@@ -1052,17 +1124,23 @@ fn mark_constructed(
     let mut called: HashSet<(usize, &str)> = HashSet::default();
     let with_operators: HashSet<usize> =
         nodes.iter().filter(|node| node.symbol.is_some()).filter_map(|node| node.class).collect();
+    let mut declared_once: HashMap<&str, bool> = HashMap::default();
     for class in with_operators {
         let Some(objects) = objects.get(&class) else { continue };
-        let is_declared_once =
-            |name: &str| word_index(&unit.text).sites(name).filter(|&at| declares(unit, at, name.len())).count() == 1;
+        let mut is_declared_once = |name| {
+            *declared_once.entry(name).or_insert_with(|| {
+                let mut declared = word_index(&unit.text).sites(name).filter(|&at| declares(unit, at, name.len()));
+                declared.next().is_some() && declared.next().is_none()
+            })
+        };
         let names: HashSet<&str> = objects.iter().map(|one| one.0).filter(|name| is_declared_once(name)).collect();
         for &(object, start, end) in objects.iter().filter(|one| names.contains(one.0)) {
-            let sites = word_index(&unit.text).sites(object).filter(|&at| start <= at && at < end && certain(at));
+            let sites = word_index(&unit.text).sites_between(object, start, end).filter(|&at| certain(at));
             let uses = sites.filter_map(|at| operator_use(text, at, object.len(), &names));
             called.extend(uses.map(|symbol| (class, symbol)));
         }
     }
+    let methods = OnceCell::new();
     for k in 0..nodes.len() {
         let Some(class) = nodes[k].class else { continue };
         let (uses, head) = (used.get(&class).copied().unwrap_or(0), nodes[k].head);
@@ -1074,15 +1152,14 @@ fn mark_constructed(
                 && nodes[k].params == (count, Some(count));
             continue;
         };
-        let is_alone =
-            || (0..nodes.len()).filter(|&j| nodes[j].class == Some(class) && nodes[j].name == Some(name)).count() == 1;
+        let is_alone = || methods.get_or_init(|| count_methods(nodes)).get(&(class, name)) == Some(&1);
         if addressed.contains(&(class, name)) && is_alone() {
             nodes[k].live = true;
         }
         if uses == 0 {
             continue;
         }
-        let start = text[..head].rfind([';', '{', '}']).map_or(0, |i| i + 1);
+        let start = statement_start(&unit.text, head);
         let is_virtual = word_sites(&text[start..head], |word| word == "virtual", 0).next().is_some();
         let is_destructor = text[..head].trim_end().ends_with('~');
         let is_constructor = nodes[k].name == nodes[class].name && !is_destructor;
@@ -1114,6 +1191,23 @@ fn is_live(nodes: &[Node], around: &[usize]) -> bool {
             node.live
         }
     })
+}
+
+fn revive(nodes: &mut [Node], sites: &[Site]) {
+    let mut waiting: HashMap<usize, Vec<usize>> = HashMap::default();
+    for (k, site) in sites.iter().enumerate() {
+        for &node in &site.around {
+            waiting.entry(node).or_default().push(k);
+        }
+    }
+    let mut left: Vec<usize> = (0..sites.len()).collect();
+    while let Some(k) = left.pop() {
+        let Site { node, around, .. } = &sites[k];
+        if !nodes[*node].live && is_live(nodes, around) {
+            nodes[*node].live = true;
+            left.extend(waiting.get(node).into_iter().flatten());
+        }
+    }
 }
 
 fn find_dead_code(unit: &Unit, state: &State) -> DeadCode {
@@ -1151,27 +1245,10 @@ fn find_dead_code(unit: &Unit, state: &State) -> DeadCode {
         }
         let asked: HashSet<usize> =
             arms.iter().filter(|arm| arm.undecided.is_some()).filter_map(|arm| arm.node).collect();
-        let mut left = find_sites(unit, state, &nodes, &nest, &asked, certain);
+        let left = find_sites(unit, state, &nodes, &nest, &asked, certain);
         calls.extend(left.iter().filter(|site| site.argument.is_some()).cloned());
         created = mark_constructed(unit, state, &mut nodes, &nest, certain);
-        loop {
-            let before = left.len();
-            let mut waiting = Vec::with_capacity(before);
-            for site in left {
-                if nodes[site.node].live {
-                    continue;
-                }
-                if is_live(&nodes, &site.around) {
-                    nodes[site.node].live = true;
-                } else {
-                    waiting.push(site);
-                }
-            }
-            left = waiting;
-            if left.len() == before {
-                break;
-            }
-        }
+        revive(&mut nodes, &left);
     }
     let arms = decided_arms(text, arms, &nodes, &calls);
     all.extend(&arms);
@@ -1204,7 +1281,8 @@ fn find_dead_code(unit: &Unit, state: &State) -> DeadCode {
     all.extend(&values);
     unnamed.extend(values);
     let noexcept = span_index(merge_spans(noexcept));
-    let mut counts: Vec<_> = all.iter().copied().filter(|span| !noexcept.starts.contains(&span.0)).collect();
+    let mut counts: Vec<_> =
+        all.iter().copied().filter(|span| noexcept.starts.binary_search(&span.0).is_err()).collect();
     counts.extend(counted);
     let unused_classes = nodes.iter().enumerate().filter(|(k, node)| node.is_class && !created.contains(k));
     DeadCode {
@@ -1221,8 +1299,8 @@ fn find_dead_code(unit: &Unit, state: &State) -> DeadCode {
     }
 }
 
-pub fn names_a_type(text: &str, open: usize) -> bool {
-    let close = paren_end(text, open + 1);
+pub fn names_a_type(text: &Text, open: usize) -> bool {
+    let close = closing_paren(text, open);
     let inside = slice(text, open + 1, close).trim();
     let after = byte_at(text, skip_space(text, close + 1, text.len()));
     if matches!(after, b'(' | b'[') {
@@ -1231,7 +1309,8 @@ pub fn names_a_type(text: &str, open: usize) -> bool {
             return true;
         }
     }
-    let mut parts = split_params(inside, true, false).into_iter();
+    let start = close - slice(text, open + 1, close).trim_start().len();
+    let mut parts = split_params_at(text, start, start + inside.len()).into_iter();
     let is_type = |part: &str| {
         let part = part.trim();
         let word = first_word(part);

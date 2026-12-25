@@ -7,12 +7,13 @@ type Found = Option<(usize, String)>;
 
 pub fn rule_statement_syntax(unit: &Unit, state: &State) -> Vec<Finding> {
     let mut forms = Forms::new(unit, state, "stmt");
+    let ways = Ways::of(&forms);
     for i in 0..forms.tokens.len() {
         if let Some((at, message)) = foreign(&forms, i) {
             forms.report_token(at, message);
             continue;
         }
-        let place = Place::of(&forms, i);
+        let place = Place::of(&forms, &ways, i);
         let found = match (place, forms.tokens.op(i), forms.tokens.word(i)) {
             (_, _, Some(Symbol::TEMPLATE)) => template_in_code(&forms, i),
             (Some(Place::Code), Some(op), _) => operator_in_code(&forms, i, op),
@@ -48,7 +49,23 @@ fn foreign(forms: &Forms, i: usize) -> Found {
         let is_outside = matches!(tokens.context(i), Block::File | Block::Namespace | Block::Type);
         return is_outside.then(|| (i, "`defer` can stand only inside a function".to_string()));
     }
-    type_behind_name(forms, i)
+    out_parameter(forms, i).or_else(|| type_behind_name(forms, i))
+}
+
+fn out_parameter(forms: &Forms, i: usize) -> Found {
+    let tokens = forms.tokens;
+    let next = i + 1;
+    let opens = matches!(tokens.op(i.wrapping_sub(1)), Some(Op::OpenParen | Op::Comma));
+    let name = tokens.name(i).filter(|&name| opens && !forms.is_type(name))?;
+    let typed = forms.is_number_type(next) && tokens.is_name(i + 2);
+    let message = match forms.text(i) {
+        "out" if tokens.is_word(next, Symbol::CONST) => "an `out` parameter cannot be `const`",
+        "in" if typed => "there is no `in` for parameters; write the type alone",
+        "inout" if typed => "there is no `inout` for parameters; write `out` or a reference",
+        _ => return None,
+    };
+    let is_free = !forms.state.macros.contains(tokens.names.text(name)) && forms.is_checked(i);
+    is_free.then(|| (next, message.to_string()))
 }
 
 fn tuple_as_argument(forms: &Forms, open: usize) -> Found {
@@ -95,19 +112,41 @@ enum Place {
     Code,
 }
 
-impl Place {
-    fn of(forms: &Forms, i: usize) -> Option<Place> {
-        let mut place = Place::File;
-        for up in std::iter::successors(forms.tokens.parent(i), |&up| forms.tokens.parent(up)) {
-            place = match (forms.tokens.block(up), place) {
-                (Some(Block::Lambda), _) | (Some(Block::Type), Place::Code) => return None,
-                (Some(Block::Type), _) => Place::Class,
-                (Some(Block::Function | Block::Control | Block::Block), Place::Class) => return None,
-                (Some(Block::Function | Block::Control | Block::Block), _) => Place::Code,
-                _ => place,
+struct Ways(Vec<[Option<Place>; 3]>);
+
+impl Ways {
+    fn of(forms: &Forms) -> Ways {
+        const START: [Option<Place>; 3] = [Some(Place::File), Some(Place::Class), Some(Place::Code)];
+        let tokens = forms.tokens;
+        let mut ways = Vec::with_capacity(tokens.len());
+        for i in 0..tokens.len() {
+            let way = if matches!(tokens.op(i), Some(Op::OpenParen | Op::OpenBracket | Op::OpenBrace)) {
+                let outer = tokens.parent(i).map_or(START, |up| ways[up]);
+                let block = tokens.block(i);
+                START.map(|place| place?.within(block).and_then(|place| outer[place as usize]))
+            } else {
+                START
             };
+            ways.push(way);
         }
-        forms.is_checked(i).then_some(place)
+        Ways(ways)
+    }
+}
+
+impl Place {
+    fn of(forms: &Forms, ways: &Ways, i: usize) -> Option<Place> {
+        let place = forms.tokens.parent(i).map_or(Some(Place::File), |up| ways.0[up][Place::File as usize]);
+        place.filter(|_| forms.is_checked(i))
+    }
+
+    fn within(self, block: Option<Block>) -> Option<Place> {
+        match (block, self) {
+            (Some(Block::Lambda), _) | (Some(Block::Type), Place::Code) => None,
+            (Some(Block::Type), _) => Some(Place::Class),
+            (Some(Block::Function | Block::Control | Block::Block), Place::Class) => None,
+            (Some(Block::Function | Block::Control | Block::Block), _) => Some(Place::Code),
+            _ => Some(self),
+        }
     }
 }
 
@@ -175,6 +214,35 @@ fn word_in_code(forms: &Forms, i: usize, word: Symbol) -> Found {
         Symbol::WHILE => {
             let empty = tokens.is(next, Op::OpenParen) && tokens.is(i + 2, Op::CloseParen);
             empty.then(|| (i + 2, "`while` needs a condition".to_string()))
+        }
+        Symbol::FOR => {
+            let written = tokens.is(next, Op::OpenParen)
+                && tokens.is_word(i + 2, Symbol::STD)
+                && tokens.is(i + 3, Op::Scope)
+                && tokens.is(i + 5, Op::Less);
+            let last = tokens.partner(next).filter(|_| tokens.is(next, Op::OpenParen))?;
+            let test = (next..last).find(|&k| tokens.is(k, Op::Semicolon) && tokens.parent(k) == Some(next));
+            if let Some(test) = test.filter(|&test| tokens.is(test + 4, Op::Semicolon)) {
+                let op = tokens.op(test + 2).filter(|op| matches!(op, Op::Amp | Op::And | Op::Star));
+                let declares = tokens.is_name(test + 1) && tokens.is_name(test + 3);
+                return op.filter(|_| declares).map(|op| {
+                    let (left, right) = (forms.text(test + 1), forms.text(test + 3));
+                    let whole = format!("{left} {} {right}", op.text());
+                    (test + 1, format!("the compiler reads `{whole}` here as a declaration; write `({whole})`"))
+                });
+            }
+            let close = tokens.angle(i + 5).filter(|_| written)?;
+            let list = (i + 5..close).any(|k| tokens.is(k, Op::Comma));
+            let steps = (close..last).any(|k| tokens.is(k, Op::Semicolon) && tokens.parent(k) == Some(next));
+            let name = format!("std::{}", forms.text(i + 4));
+            (list && steps).then(|| {
+                (
+                    i + 5,
+                    format!(
+                        "a `for` with `;` cannot begin with `{name}<...>` and a comma in it; use `auto` or `using`"
+                    ),
+                )
+            })
         }
         Symbol::ELSE => tokens.is(i.wrapping_sub(1), Op::OpenBrace).then(|| (i, "`else` without `if`".to_string())),
         Symbol::CATCH if tokens.is(next, Op::OpenBrace) => {

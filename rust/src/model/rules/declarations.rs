@@ -1,10 +1,12 @@
+use std::rc::Rc;
+
 use super::{attributes, kinds, typed, DECLARATION};
 use crate::base::{HashMap, HashSet};
 use crate::model::problem::Parts;
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{ExprKind, List};
 use crate::model::tokens::TokenKind;
-use crate::model::typer::Typer;
+use crate::model::typer::{Answer, Typer};
 use crate::model::types::{Number, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -58,6 +60,7 @@ kinds! {
 }
 
 const SPACES: usize = 256;
+const FEW: usize = 8;
 /// Only names the compiler refuses.
 const HOST_NAMESPACES: &[&str] = &["kernel", "render", "std", "vk"];
 const HOST_ENUMERATORS: &[&str] = &[
@@ -95,13 +98,23 @@ const BEFORE: &[Symbol] = &[
     Symbol::EXPLICIT,
 ];
 
+type Twins = HashMap<(usize, bool, Rc<[QTy]>), Vec<DeclId>>;
+
+#[derive(Default)]
+struct Earlier {
+    twins: HashMap<(ScopeId, Symbol), Option<Twins>>,
+    spaces: HashSet<Symbol>,
+}
+
 pub(super) fn check(typer: &mut Typer) {
     forwards(typer);
     template_defaults(typer);
+    let spaces = typer.program.decls.iter().filter(|decl| decl.kind == DeclKind::Namespace).map(|decl| decl.name);
+    let mut earlier = Earlier { spaces: spaces.collect(), ..Earlier::default() };
     for id in typer.all_decls() {
         let decl = *typer.program.decl(id);
         host_enumerator(typer, &decl);
-        taken(typer, &decl);
+        taken(typer, &decl, &earlier.spaces);
         match decl.kind {
             DeclKind::Function => {
                 default_order(typer, id, &decl);
@@ -110,7 +123,7 @@ pub(super) fn check(typer: &mut Typer) {
                 repeated_words(typer, &decl);
                 template_twice(typer, id, &decl);
                 if decl.live == Live::Always {
-                    function(typer, id, &decl);
+                    function(typer, id, &decl, &mut earlier);
                 }
                 defaults_outside(typer, &decl);
             }
@@ -233,7 +246,7 @@ fn repeated_words(typer: &mut Typer, decl: &Decl) {
     }
 }
 
-fn function(typer: &mut Typer, id: DeclId, decl: &Decl) {
+fn function(typer: &mut Typer, id: DeclId, decl: &Decl, earlier: &mut Earlier) {
     let has = |flag| decl.flags.has(flag);
     let scope = typer.program.scope_of(decl.scope);
     let (kind, owner) = (scope.kind, scope.owner);
@@ -279,7 +292,7 @@ fn function(typer: &mut Typer, id: DeclId, decl: &Decl) {
         typer.refuse_name(decl.at, wrong, decl.name);
     }
     if decl.templates.is_empty() {
-        against_earlier(typer, id, decl);
+        against_earlier(typer, id, decl, earlier);
     }
 }
 
@@ -302,9 +315,45 @@ fn scope_has(typer: &Typer, decl: &Decl) -> bool {
     met.len() >= SPACES || space.is_some() && (0..tokens.len()).any(is_written)
 }
 
-fn against_earlier(typer: &mut Typer, id: DeclId, decl: &Decl) {
-    let earlier: Vec<DeclId> =
-        typer.program.scope_of(decl.scope).named(decl.name).filter(|&other| other < id).collect();
+fn known_parameters(typer: &mut Typer, id: DeclId) -> Option<(usize, bool, Rc<[QTy]>)> {
+    let Answer::Yes(signature) = typer.signature(id) else { return None };
+    let signature = typer.types.signature(signature);
+    let is_closed = signature.params.iter().all(|&param| !typer.is_open(param));
+    let params = signature.params.iter().map(|param| param.without_const()).collect();
+    is_closed.then(|| (typer.program.decl(id).params.len(), signature.variadic, params))
+}
+
+fn twins_of(typer: &mut Typer, scope: ScopeId, name: Symbol) -> Option<Twins> {
+    let mut all: Vec<DeclId> = typer.program.scope_of(scope).named(name).collect();
+    if all.len() <= FEW {
+        return None;
+    }
+    all.retain(|&id| typer.program.decl(id).kind == DeclKind::Function);
+    let mut twins = Twins::default();
+    for id in all {
+        if let Some(key) = known_parameters(typer, id) {
+            if key.0 != key.2.len() {
+                return None;
+            }
+            twins.entry(key).or_default().push(id);
+        }
+    }
+    Some(twins)
+}
+
+fn against_earlier(typer: &mut Typer, id: DeclId, decl: &Decl, known: &mut Earlier) {
+    let place = (decl.scope, decl.name);
+    if !known.twins.contains_key(&place) {
+        let twins = twins_of(typer, decl.scope, decl.name);
+        known.twins.insert(place, twins);
+    }
+    let earlier: Vec<DeclId> = match &known.twins[&place] {
+        Some(twins) => {
+            let same = known_parameters(typer, id).and_then(|key| twins.get(&key));
+            same.into_iter().flatten().copied().filter(|&other| other < id).collect()
+        }
+        None => typer.program.scope_of(decl.scope).named(decl.name).filter(|&other| other < id).collect(),
+    };
     for other in earlier {
         let before = *typer.program.decl(other);
         let compares = before.kind == DeclKind::Function
@@ -516,7 +565,7 @@ fn host_enumerator(typer: &mut Typer, decl: &Decl) {
     }
 }
 
-fn taken(typer: &mut Typer, decl: &Decl) {
+fn taken(typer: &mut Typer, decl: &Decl, spaces: &HashSet<Symbol>) {
     let owner = typer.program.scope_of(decl.scope).owner.map(|owner| *typer.program.decl(owner));
     let of_plain_enum = decl.kind == DeclKind::Enumerator && owner.is_some_and(|owner| !owner.flags.has(Flags::SCOPED));
     if decl.flags.has(Flags::FRIEND) || decl.flags.has(Flags::EXTERN) || typer.is_qualified(decl) {
@@ -553,7 +602,8 @@ fn taken(typer: &mut Typer, decl: &Decl) {
         DeclKind::Function if HOST_NAMESPACES.contains(&text) => &HOST_NAMESPACE,
         DeclKind::Enum if decl.flags.has(Flags::SCOPED) && HOST_NAMESPACES.contains(&text) => &HOST_NAMESPACE,
         _ if is_global_definition(decl) && HOST_NAMESPACES.contains(&text) => &HOST_NAMESPACE,
-        _ if (is_named_object(decl) || is_function_template(decl))
+        _ if spaces.contains(&decl.name)
+            && (is_named_object(decl) || is_function_template(decl))
             && same(|other| other.kind == DeclKind::Namespace, true) =>
         {
             &OWN_NAMESPACE

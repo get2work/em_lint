@@ -1,4 +1,7 @@
 use std::borrow::Cow;
+use std::cell::{OnceCell, RefCell};
+use std::marker::PhantomData;
+use std::sync::Mutex;
 
 use super::defaults::is_used_default;
 #[cfg(all(feature = "model", feature = "decl"))]
@@ -16,11 +19,11 @@ use crate::base::opinion::{
     has_open_argument, is_in_template, is_received_by, is_unsure, names_a_declaration, names_an_object,
 };
 use crate::base::{
-    brace_scopes, byte_at, called_bodies, chars_back, constexpr_arms, discardable_spans, dll_attribute, generic_bodies,
-    has_entry_point, head_is_extern, in_span, innermost, is_space, is_word_char, masked, merge_spans, prototype_heads,
-    py_rstrip, py_strip, span_index, trim, word_end, BraceScope, Finding, HashMap, HashSet, OrderedMap, ScopeKind,
-    SpanIndex, State, StripError, Text, TextIndex, Unit, ACCESS_METHOD, ADDRESS_ARG, EXPRESSION_WORDS, KEYWORDS,
-    NUMERIC, PROTOTYPE,
+    byte_at, called_bodies, chars_back, closing_paren, constexpr_arms, discardable_spans, dll_attribute,
+    generic_bodies, has_entry_point, head_is_extern, in_span, innermost, is_space, is_word_char, masked, merge_spans,
+    prototype_heads, py_rstrip, py_strip, scopes_of, span_index, statement_start, trim, word_end, BraceScope, Finding,
+    HashMap, HashSet, OrderedMap, ScopeKind, SpanIndex, State, StripError, Text, TextIndex, Unit, ACCESS_METHOD,
+    ADDRESS_ARG, EXPRESSION_WORDS, KEYWORDS, NUMERIC, PROTOTYPE,
 };
 use crate::flow::{
     call_at, dead_code, first_word, in_default_argument, lambda_definitions, matching_bracket, paren_end, rebound,
@@ -99,10 +102,8 @@ fn lambdas_around(unit: &Unit, at: usize) -> impl Iterator<Item = &Lambda> {
     chain.map(|k| &lambdas[k]).filter(move |lambda| at < lambda.stop)
 }
 
-struct Scopes(Vec<BraceScope>);
-
 pub(super) fn class_around(unit: &Unit, at: usize) -> Option<&BraceScope> {
-    let scopes = &unit.cached(|| Scopes(brace_scopes(&unit.text))).0;
+    let scopes = scopes_of(&unit.text);
     innermost(scopes, at).map(|k| &scopes[k]).filter(|scope| scope.kind == ScopeKind::Type)
 }
 
@@ -113,13 +114,13 @@ fn is_directly_in_class(unit: &Unit, at: usize) -> bool {
 /// `int32 a = nope; S() : a(1) { }`: the compiler never looks at the value.
 pub fn in_unread_initializer(unit: &Unit, at: usize) -> bool {
     let text = unit.text.as_str();
-    let scopes = &unit.cached(|| Scopes(brace_scopes(&unit.text))).0;
+    let scopes = scopes_of(&unit.text);
     let (mut around, mut place) = (innermost(scopes, at), at);
     while let Some(k) = around.filter(|&k| scopes[k].kind != ScopeKind::Type) {
         (around, place) = (scopes[k].parent, scopes[k].open);
     }
     let Some(class) = around.map(|k| &scopes[k]) else { return false };
-    let start = text[..place].rfind([';', '{', '}']).map_or(0, |k| k + 1).max(class.open + 1);
+    let start = statement_start(&unit.text, place).max(class.open + 1);
     let field = text.get(start..place).unwrap_or("");
     let before = match field.find('=') {
         Some(assign) => field[..assign].trim_end(),
@@ -127,18 +128,18 @@ pub fn in_unread_initializer(unit: &Unit, at: usize) -> bool {
         None => return false,
     };
     let name = last_word(before);
-    !name.is_empty() && is_always_given(&unit.text, scopes, start + before.len() - name.len(), name)
+    !name.is_empty() && is_always_given(&unit.text, start + before.len() - name.len(), name)
 }
 
 fn accessor_around(unit: &Unit, at: usize) -> Option<&str> {
     let text = unit.text.as_str();
-    let scopes = &unit.cached(|| Scopes(brace_scopes(&unit.text))).0;
+    let scopes = scopes_of(&unit.text);
     let mut around = innermost(scopes, at);
     while let Some(k) = around {
         around = scopes[k].parent;
         let word = last_word(text[..scopes[k].open].trim_end());
         if let Some(outer) = around.filter(|_| matches!(word, "get" | "set")) {
-            let head = statement_before(text, scopes[outer].open);
+            let head = statement_before(&unit.text, scopes[outer].open);
             if head.split(|c| !is_word_char(c)).any(|word| word == "property") {
                 return Some(word);
             }
@@ -162,7 +163,7 @@ fn in_unread_operand(unit: &Unit, at: usize) -> bool {
         let before = text[..open].trim_end();
         let is_result = || {
             before.strip_suffix("decltype").is_some_and(|before| before.trim_end().ends_with("->"))
-                && statement_before(text, open).starts_with("template")
+                && statement_before(&unit.text, open).starts_with("template")
         };
         if last_word(before) == "explicit" || is_result() {
             return true;
@@ -206,18 +207,63 @@ pub fn in_unread_default(unit: &Unit, state: &State, at: usize) -> bool {
     default_argument_at(unit, at).is_some_and(|at| !is_used_default(unit, state, at))
 }
 
+#[derive(Default)]
+struct DefaultsAround(Mutex<HashMap<usize, Option<usize>>>);
+
 fn default_argument_at(unit: &Unit, at: usize) -> Option<usize> {
-    let lambdas = lambdas_around(unit, at).map(|lambda| lambda.start);
-    std::iter::once(at).chain(lambdas).find(|&at| in_default_argument(unit, at))
+    if in_default_argument(unit, at) {
+        return Some(at);
+    }
+    let known = &unit.cached(DefaultsAround::default).0;
+    let (mut passed, mut found) = (Vec::new(), None);
+    for start in lambdas_around(unit, at).map(|lambda| lambda.start) {
+        if let Some(&answer) = known.lock().expect("no panic").get(&start) {
+            found = answer;
+            break;
+        }
+        passed.push(start);
+        if in_default_argument(unit, start) {
+            found = Some(start);
+            break;
+        }
+    }
+    known.lock().expect("no panic").extend(passed.into_iter().map(|start| (start, found)));
+    found
+}
+
+struct Outward<Q>(Mutex<HashMap<usize, bool>>, PhantomData<fn() -> Q>);
+
+fn ask_outward<Q: 'static>(unit: &Unit, at: usize, ask: impl Fn(usize) -> Option<bool>) -> bool {
+    let known = &unit.cached(|| Outward::<Q>(Mutex::default(), PhantomData)).0;
+    let text = unit.text.as_str();
+    let (mut end, mut passed, mut found) = (at, Vec::new(), false);
+    while let Some(open) = enclosing(unit, end).filter(|&open| matches!(byte_at(text, open), b'(' | b'[')) {
+        let answer = known.lock().expect("no panic").get(&open).copied();
+        if let Some(answer) = answer {
+            found = answer;
+            break;
+        }
+        passed.push(open);
+        if let Some(answer) = ask(open) {
+            found = answer;
+            break;
+        }
+        end = open;
+    }
+    if !passed.is_empty() {
+        known.lock().expect("no panic").extend(passed.into_iter().map(|open| (open, found)));
+    }
+    found
 }
 
 /// The compiler never looks at the index in `v[nope] = 1;` unless `v` is a built-in array.
 pub fn in_assigned_index(unit: &Unit, at: usize) -> bool {
-    let (text, mut end) = (unit.text.as_str(), at);
+    struct AssignedIndex;
+    let text = unit.text.as_str();
     let close = |open: usize| {
         bracket_closer(unit, open).unwrap_or_else(|| matching_bracket(text, open, b'[', b']', text.len()))
     };
-    while let Some(open) = enclosing(unit, end).filter(|&open| matches!(byte_at(text, open), b'(' | b'[')) {
+    ask_outward::<AssignedIndex>(unit, at, |open| {
         if byte_at(text, open) == b'[' {
             let mut next = close(open) + 1;
             loop {
@@ -229,12 +275,11 @@ pub fn in_assigned_index(unit: &Unit, at: usize) -> bool {
                 }
             }
             if byte_at(text, next) == b'=' && byte_at(text, next + 1) != b'=' {
-                return !is_array(unit, open);
+                return Some(!is_array(unit, open));
             }
         }
-        end = open;
-    }
-    false
+        None
+    })
 }
 
 fn is_array(unit: &Unit, open: usize) -> bool {
@@ -246,22 +291,22 @@ fn is_array(unit: &Unit, open: usize) -> bool {
 
 /// In unused code these parts keep even plain names unread: `decltype`, `noexcept`, captures and array bounds.
 fn in_unread_part(unit: &Unit, at: usize) -> bool {
-    let (text, mut end) = (unit.text.as_str(), at);
-    while let Some(open) = enclosing(unit, end).filter(|&open| matches!(byte_at(text, open), b'(' | b'[')) {
+    struct UnreadPart;
+    let text = unit.text.as_str();
+    ask_outward::<UnreadPart>(unit, at, |open| {
         let before = text[..open].trim_end();
         let word = last_word(before);
         if byte_at(text, open) == b'(' && matches!(word, "decltype" | "noexcept") {
-            return true;
+            return Some(true);
         }
         let is_bound = || name_role(unit, before.len() - word.len(), word.len()) == Role::Binding;
         if byte_at(text, open) == b'['
             && (word.is_empty() && !before.ends_with([']', ')']) || !word.is_empty() && is_bound())
         {
-            return true;
+            return Some(true);
         }
-        end = open;
-    }
-    false
+        None
+    })
 }
 
 /// The compiler reads the types in a default argument before any call, but for a constructor only those behind `new`.
@@ -284,8 +329,8 @@ pub(super) fn listed_method(name: &str) -> bool {
     NAMES.get_or_init(|| METHODS.iter().map(|method| method.name).collect()).contains(name)
 }
 
-fn statement_before(text: &str, at: usize) -> &str {
-    let start = text[..at].rfind([';', '{', '}']).map_or(0, |k| k + 1);
+fn statement_before(text: &Text, at: usize) -> &str {
+    let start = statement_start(text, at);
     trim(start, &text[start..at]).1.trim_start()
 }
 
@@ -299,16 +344,16 @@ fn is_whole_requirement(text: &str, start: usize, end: usize) -> bool {
 fn names_only_a_type(unit: &Unit, at: usize) -> bool {
     let text = unit.text.as_str();
     let after_list = |open: usize| {
-        let next = skip_space(text, paren_end(text, open + 1) + 1, text.len());
+        let next = skip_space(text, closing_paren(&unit.text, open) + 1, text.len());
         let end = word_end(text, next);
-        end > next && call_at(text, end).is_some() && statement_before(text, open).is_empty()
+        end > next && call_at(text, end).is_some() && statement_before(&unit.text, open).is_empty()
     };
-    first_word(statement_before(text, at)) == "using"
+    first_word(statement_before(&unit.text, at)) == "using"
         || enclosing(unit, at).is_some_and(|open| byte_at(text, open) == b'(' && after_list(open))
 }
 
-fn names_a_space(text: &str, at: usize) -> bool {
-    let start = text[..at].rfind([';', '{', '}']).map_or(0, |k| k + 1);
+fn names_a_space(text: &Text, at: usize) -> bool {
+    let start = statement_start(text, at);
     text[start..at].rfind("namespace ").is_some_and(|k| text[start + k..at].contains('='))
 }
 
@@ -380,6 +425,7 @@ pub(super) struct Report<'u> {
     method_heads: HashSet<usize>,
     unevaluated: SpanIndex,
     operands: SpanIndex,
+    head_marks: OnceCell<(Vec<usize>, Vec<usize>)>,
     in_parentheses: HashMap<&'u str, bool>,
     seen: OrderedMap<(u32, usize, Cow<'u, str>), Finding>,
 }
@@ -404,6 +450,7 @@ impl<'u> Report<'u> {
             method_heads: ACCESS_METHOD.find_iter(text).filter_map(|m| m.name_span("name")).map(|(at, _)| at).collect(),
             unevaluated: SpanIndex::default(),
             operands: SpanIndex::default(),
+            head_marks: OnceCell::new(),
             in_parentheses: HashMap::default(),
             seen: OrderedMap::new(),
         }
@@ -447,7 +494,7 @@ impl<'u> Report<'u> {
             || name == "std" && in_unused_code(unit, self.state, start)
             || is_match_expression(text, name, end)
             || names_only_a_type(unit, start)
-            || names_a_space(text, start) && (dead.is_generic(start) || self.names_a_namespace(name))
+            || names_a_space(&unit.text, start) && (dead.is_generic(start) || self.names_a_namespace(name))
             || !is_call && dead.is_noexcept_operand(start)
         {
             return true;
@@ -471,14 +518,22 @@ impl<'u> Report<'u> {
     }
 
     fn is_template_head(&self, at: usize) -> bool {
-        let head = &self.unit.text[self.dependence.statement(at)..at];
-        let last = head.rfind(['{', '}', ';']).map_or(0, |k| k + 1);
+        let start = self.dependence.statement(at);
+        let head = &self.unit.text[start..at];
+        let last = statement_start(&self.unit.text, at).saturating_sub(start);
         if last > 0 && word_here(head, skip_space(head, last, head.len()), "template") {
             return true;
         }
-        !head.contains('{')
-            && (head.trim_start().starts_with("template")
-                || names_in(head, 0, head.len()).any(|word| word.text == "auto"))
+        let (braces, autos) = self.head_marks.get_or_init(|| {
+            let text = self.unit.text.as_str();
+            let autos = names_in(text, 0, text.len()).filter(|word| word.text == "auto").map(|word| word.start);
+            (memchr::memchr_iter(b'{', text.as_bytes()).collect(), autos.collect())
+        });
+        let is_inside = |places: &[usize]| {
+            let k = places.partition_point(|&place| place < at);
+            k > 0 && places[k - 1] >= start
+        };
+        !is_inside(braces) && (head.trim_start().starts_with("template") || is_inside(autos))
     }
 
     /// Whether an argument can be of a type of `std`, whose functions are then found without `std::`.
@@ -537,7 +592,8 @@ impl<'u> Report<'u> {
 
     pub fn has_dependent_argument(&self, end: usize) -> bool {
         let text = self.unit.text.as_str();
-        call_at(text, end).is_some_and(|open| self.dependence.has_dependent_argument(open, paren_end(text, open)))
+        call_at(text, end)
+            .is_some_and(|open| self.dependence.has_dependent_argument(open, closing_paren(&self.unit.text, open - 1)))
     }
 
     fn place(&self, start: usize) -> (u32, usize) {
@@ -773,6 +829,7 @@ struct Declarations<'u> {
     unknown: HashSet<&'u str>,
     local: HashSet<&'u str>,
     enumerators: SpanIndex,
+    listed: RefCell<HashMap<usize, HashSet<&'u str>>>,
 }
 
 impl<'u> Declarations<'u> {
@@ -819,14 +876,18 @@ impl<'u> Declarations<'u> {
             unknown.remove(&m[1]);
             local.remove(&m[1]);
         }
-        Declarations { unknown, local, enumerators }
+        Declarations { unknown, local, enumerators, listed: RefCell::default() }
     }
 
-    fn lists(&self, text: &str, name: &str, at: usize) -> bool {
+    fn lists(&self, text: &'u str, name: &str, at: usize) -> bool {
         let k = self.enumerators.starts.partition_point(|&start| start <= at);
         let Some(k) = k.checked_sub(1).filter(|&k| at < self.enumerators.ends[k]) else { return false };
-        let body = &text[self.enumerators.starts[k]..self.enumerators.ends[k]];
-        body.split(',').any(|part| py_strip(part.split('=').next().unwrap_or("")) == name)
+        let mut listed = self.listed.borrow_mut();
+        let names = listed.entry(k).or_insert_with(|| {
+            let body = &text[self.enumerators.starts[k]..self.enumerators.ends[k]];
+            body.split(',').map(|part| py_strip(part.split('=').next().unwrap_or(""))).collect()
+        });
+        names.contains(name)
     }
 }
 

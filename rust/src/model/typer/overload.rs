@@ -132,7 +132,11 @@ impl Typer {
         if possible.iter().any(|trial| self.has_follower(&trial.written)) {
             return Choice::Unknown;
         }
-        if set.complete {
+        let is_conditional = possible.iter().any(|trial| {
+            let decl = trial.written.decl.filter(|_| trial.written.templates > 0);
+            decl.is_some_and(|decl| !self.is_head_certain(decl))
+        });
+        if set.complete && !is_conditional {
             if let Some(exact) = self.exact_beside_hidden(&possible, sequences) {
                 return exact;
             }
@@ -164,6 +168,7 @@ impl Typer {
         });
         match best {
             Some(best) if open && best.fit == Fit::Unknown => Choice::Unknown,
+            best if is_conditional && best.is_none_or(|best| best.written.templates > 0) => Choice::Unknown,
             Some(best) if set.complete => self.chosen(best),
             None if open => Choice::Unknown,
             Some(best) if sequences[best.sequences.clone()].iter().all(Sequence::is_exact) => self.chosen(best),
@@ -199,11 +204,13 @@ impl Typer {
     fn agreed(&self, possible: &[&Trial]) -> Choice {
         let result = |trial: &Trial| self.types.signature(trial.completed.signature).result;
         let first = possible[0];
-        if possible.iter().all(|trial| trial.completed.templates == 0 && result(trial) == result(first)) {
-            self.chosen(first)
-        } else {
-            Choice::Unknown
+        if !possible.iter().all(|trial| trial.completed.templates == 0 && result(trial) == result(first)) {
+            return Choice::Unknown;
         }
+        let is_undecided = possible.iter().any(|trial| trial.written.templates > 0);
+        let decl = first.completed.decl.filter(|_| !is_undecided);
+        let result = self.known_result(first, result(first));
+        Choice::One { candidate: Candidate { decl, ..first.completed }, result }
     }
 
     // The compiler takes `clamp(1, 0.0, 1.0)` but not `max(1, 2.5)`.
@@ -238,7 +245,17 @@ impl Typer {
         if trial.completed.templates > 0 && self.types.is_generic(result) {
             return Choice::Unknown;
         }
-        Choice::One { candidate: trial.completed, result }
+        Choice::One { candidate: trial.completed, result: self.known_result(trial, result) }
+    }
+
+    // A friend of a class template is found without the arguments of its class.
+    fn known_result(&self, trial: &Trial, result: QTy) -> QTy {
+        let is_friend = trial.written.decl.is_some_and(|decl| self.program.decl(decl).flags.has(Flags::FRIEND));
+        if is_friend && self.types.is_generic(result) {
+            QTy::UNKNOWN
+        } else {
+            result
+        }
     }
 
     fn try_candidate(

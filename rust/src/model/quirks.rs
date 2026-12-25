@@ -43,15 +43,9 @@ pub fn silent(typer: &Typer, problem: &Problem, operands: &[Value]) -> bool {
             is_address(index) && !checked || class && float
         }
         Problem::Private { access, .. } => matches!(access, AccessUse::PlainWrite | AccessUse::Address),
-        Problem::NoMember { base, name, call: true } => {
+        Problem::NoMember { name, call: true, .. } => {
             let name = typer.program.tokens.names.text(name);
-            let is_own = matches!(kind(typer.types.referred(base).0), TyKind::Class(Owner::Script(_), _));
-            let of_host =
-                |&(of, method): &(&str, &str)| method == name && typer.is_of(typer.types.referred(base).0, of);
-            let is_refused = NO_METHOD_EITHER.contains(&name)
-                || is_own && NO_METHOD_OF_OWN_CLASS.contains(&name)
-                || NO_METHOD_OF_HOST_TYPE.iter().any(of_host);
-            typer.library.has_function(name) && !is_refused
+            typer.library.has_function(name) && !NO_METHOD_EITHER.contains(&name)
         }
         Problem::Other { kind, parts } => kind.silent.is_some_and(|silent| silent(typer, &parts, operands)),
         _ => false,
@@ -60,29 +54,11 @@ pub fn silent(typer: &Typer, problem: &Problem, operands: &[Value]) -> bool {
 
 /// Refused as a method by the compiler. `step`, `sign`, `ord` and others are accepted for any object of a class.
 const NO_METHOD_EITHER: &[&str] = &[
-    "abs",
-    "clamp",
-    "floor",
-    "get",
-    "hex_encode",
-    "hypot",
-    "key_down",
-    "lerp",
-    "log",
-    "pow",
-    "println",
-    "round",
-    "set",
-    "time_ms",
-];
-
-const NO_METHOD_OF_HOST_TYPE: &[(&str, &str)] =
-    &[("sidebar_section_t", "create_dropdown"), ("table_t", "add_row"), ("window_info_t", "title")];
-
-const NO_METHOD_OF_OWN_CLASS: &[&str] = &[
     "Sleep",
+    "abs",
     "acos",
     "acosh",
+    "add_row",
     "alt_down",
     "ampm",
     "any_key_down",
@@ -96,9 +72,11 @@ const NO_METHOD_OF_OWN_CLASS: &[&str] = &[
     "capture_window",
     "cbrt",
     "ceil",
+    "clamp",
     "class_name",
     "color_from_rgba32",
     "confine_cursor",
+    "contains_key",
     "copy_from_clipboard",
     "copy_to_clipboard",
     "copysign",
@@ -109,6 +87,7 @@ const NO_METHOD_OF_OWN_CLASS: &[&str] = &[
     "cpu_features",
     "create_default_frame",
     "create_draggable_frame",
+    "create_dropdown",
     "create_file_picker",
     "create_frame",
     "create_layer",
@@ -132,10 +111,12 @@ const NO_METHOD_OF_OWN_CLASS: &[&str] = &[
     "exp",
     "fabs",
     "find_window",
+    "floor",
     "fmax",
     "fmin",
     "fmod",
     "free",
+    "get",
     "get_all_hwnds",
     "get_default_layer",
     "get_focused_frame",
@@ -159,8 +140,10 @@ const NO_METHOD_OF_OWN_CLASS: &[&str] = &[
     "get_window_width",
     "gui_active",
     "hardware_threads",
+    "hex_encode",
     "hour",
     "hour12",
+    "hypot",
     "is_dark_theme",
     "is_foreground_window",
     "is_hovered",
@@ -168,6 +151,7 @@ const NO_METHOD_OF_OWN_CLASS: &[&str] = &[
     "is_window_active",
     "iso_parse",
     "key_combo",
+    "key_down",
     "key_fired",
     "key_prev_down",
     "key_raw_down",
@@ -176,8 +160,10 @@ const NO_METHOD_OF_OWN_CLASS: &[&str] = &[
     "keys_down_count",
     "last_sender_addr",
     "layer_count",
+    "lerp",
     "load_sound",
     "load_sound_mem",
+    "log",
     "log10",
     "log2",
     "malloc",
@@ -195,9 +181,12 @@ const NO_METHOD_OF_OWN_CLASS: &[&str] = &[
     "mouse_right_click",
     "mouse_scroll",
     "post_message",
+    "pow",
     "print",
     "print_console",
+    "println",
     "process_name",
+    "push_bytes",
     "random_bool",
     "random_double",
     "random_gaussian",
@@ -205,6 +194,7 @@ const NO_METHOD_OF_OWN_CLASS: &[&str] = &[
     "realloc",
     "ref_process",
     "register_routine",
+    "round",
     "scrolled_down",
     "scrolled_up",
     "second",
@@ -213,6 +203,7 @@ const NO_METHOD_OF_OWN_CLASS: &[&str] = &[
     "send_key",
     "send_mouse_input",
     "send_text",
+    "set",
     "set_dark_theme",
     "set_foreground_window",
     "set_items",
@@ -226,6 +217,13 @@ const NO_METHOD_OF_OWN_CLASS: &[&str] = &[
     "sleep_us",
     "sqrt",
     "stop_all_sounds",
+    "tan",
+    "tanh",
+    "time_ms",
+    "title",
+    "unregister_routine",
+    "year",
+    "zydis_builder_build",
 ];
 
 fn has_checked_index(typer: &Typer, base: QTy) -> bool {

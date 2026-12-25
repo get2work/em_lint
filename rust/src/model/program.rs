@@ -1,5 +1,7 @@
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
+use super::index::ARGUMENT_DEPENDENT;
 use super::library::{Library, LibraryName};
 use super::syntax::{ids, ExprId, ExprKind, List, Match, Part, Path, Span, StmtId, StmtKind, TypeNode, TypeNodeId};
 use super::tokens::Tokens;
@@ -190,6 +192,10 @@ impl Scope {
         many.iter().copied().chain(few.iter().filter(move |(own, _)| *own == name).map(|&(_, decl)| decl))
     }
 
+    pub(super) fn many(&self, name: Symbol) -> &[DeclId] {
+        self.map.get(&name).map_or(&[], Vec::as_slice)
+    }
+
     pub fn decls(&self) -> impl Iterator<Item = DeclId> + '_ {
         self.names.iter().map(|&(_, decl)| decl)
     }
@@ -223,6 +229,13 @@ pub enum Extent {
     Open,
 }
 
+#[derive(Clone, Default)]
+pub(super) struct Overloads {
+    pub count: usize,
+    pub list: Rc<[DeclId]>,
+    pub only_functions: bool,
+}
+
 pub struct Program {
     pub tokens: Tokens,
     pub exprs: Vec<(ExprKind, Span)>,
@@ -243,6 +256,8 @@ pub struct Program {
     /// Tokens inside of expressions that were not understood.
     pub unread: Vec<(u32, u32)>,
     pub(super) library_names: RefCell<HashMap<(ScopeId, Symbol), Option<LibraryName>>>,
+    pub(super) outside: RefCell<HashMap<Symbol, Option<Found>>>,
+    pub(super) overloads: RefCell<HashMap<(ScopeId, Symbol), Overloads>>,
     pub(super) search_steps: Cell<u32>,
     /// The namespaces that declare a name.
     pub(super) holders: HashMap<Symbol, Vec<ScopeId>>,
@@ -286,6 +301,8 @@ impl Program {
             yields: HashMap::default(),
             unread: Vec::new(),
             library_names: RefCell::default(),
+            outside: RefCell::default(),
+            overloads: RefCell::default(),
             search_steps: Cell::default(),
             holders: HashMap::default(),
             has_open_space: false,
@@ -344,6 +361,9 @@ impl Program {
     pub(super) fn open(&mut self, scope: ScopeId, inner: ScopeId, at: u32) {
         let merges = self.is_merged(inner);
         let here = &mut self.scopes[scope.0 as usize];
+        if at != ARGUMENT_DEPENDENT && here.opened.last().is_some_and(|&(last, first)| last == inner && first <= at) {
+            return;
+        }
         here.opened.push((inner, at));
         here.merges |= merges;
         self.scopes[inner.0 as usize].opened_by.push((scope, at));
@@ -379,6 +399,7 @@ impl Program {
     }
 
     pub fn forget(&mut self, first: usize) {
+        self.overloads.get_mut().clear();
         for decl in &mut self.decls[first..] {
             (decl.kind, decl.name) = (DeclKind::Unsure, Symbol::NONE);
         }

@@ -362,6 +362,18 @@ fn discarded_arms(text: &Text) -> impl Iterator<Item = (usize, usize)> + '_ {
     constexpr_arms(text).iter().filter(|arm| arm.live == Some(false)).map(|arm| (arm.start, arm.end))
 }
 
+struct DiscardedArms(SpanIndex);
+
+impl TextIndex for DiscardedArms {
+    fn build(text: &Text) -> DiscardedArms {
+        DiscardedArms(span_index(merge_spans(discarded_arms(text))))
+    }
+}
+
+pub fn in_discarded_arm(text: &Text, at: usize) -> bool {
+    in_span(&text.index::<DiscardedArms>().0, at)
+}
+
 pub fn discardable_spans(text: &Text) -> Vec<(usize, usize)> {
     let conditions = IF_CONSTEXPR.find_iter(text).map(|m| (m.start(), partner::<Round>(text, m.end() - 1) + 1));
     conditions.chain(discarded_arms(text)).collect()

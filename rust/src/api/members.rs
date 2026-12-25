@@ -2,7 +2,7 @@ use super::patterns::{AFTER_PARAMS_COMMA, NAMED_TYPE, QUALIFIER, TYPE_NAME_LIST}
 use super::receivers::receiver_sites;
 use super::text::{names_in, range_intersects};
 use super::Arity;
-use crate::base::opinion::is_compiled;
+use crate::base::opinion::{is_compiled, takes_anything};
 use crate::base::{
     further_names, identifiers, py_lstrip, py_strip, slice, split_statements, Finding, HashMap, HashSet, State, Unit,
     ACCESS_LABEL, CALL_HEAD, PARAM_DECL,
@@ -11,7 +11,7 @@ use crate::calls::is_calls_numeric;
 use crate::decl::type_definition_at_start;
 use crate::flow::{
     ambiguous_defaults, arity_message, arity_of, arity_text, call_arity, call_at, dead_code, head_params, paren_end,
-    split_params, tables,
+    split_params, tables, UNCHECKED,
 };
 
 #[derive(Default)]
@@ -124,9 +124,13 @@ pub fn user_receiver_findings(unit: &Unit, state: &State, arity: bool, member: b
         if counts.iter().any(|&count| range_intersects(got, count)) || !is_compiled(unit, start) {
             continue;
         }
-        let message = arity_message(&format!("{owner}.{name}"), counts, &arity_text(got.0, got.1));
+        let mut message = arity_message(&format!("{owner}.{name}"), counts, &arity_text(got.0, got.1));
+        let is_unchecked = takes_anything(unit, site.access.end - name.len());
+        if is_unchecked {
+            message += UNCHECKED;
+        }
         if seen.insert((file, line, message.clone())) {
-            out.push(Finding::new("arity", &**file, line, message));
+            out.push(Finding::new("arity", &**file, line, message).with_advisory(is_unchecked));
         }
     }
     out

@@ -70,21 +70,45 @@ fn close_in(pairs: &BracketPairs, at: usize, end: usize) -> usize {
     pairs.get(at).map_or(end, |close| close.min(end))
 }
 
-pub fn statement_tail(text: &Text, at: usize, end: usize) -> usize {
-    tail_in(text, text.index(), at, end)
+struct Tails(Vec<(u32, u32)>);
+
+impl TextIndex for Tails {
+    fn build(text: &Text) -> Self {
+        let (bytes, pairs) = (text.as_bytes(), text.index::<BracketPairs>());
+        let mut tails: Vec<(u32, u32)> = Vec::new();
+        for at in (0..bytes.len()).rev() {
+            let tail = match bytes[at] {
+                b';' => at + 1,
+                b'(' | b'[' | b'{' => pairs.get(at).map_or(bytes.len(), |close| {
+                    let behind = tails.partition_point(|&(at, _)| at as usize > close);
+                    behind.checked_sub(1).map_or(bytes.len(), |k| tails[k].1 as usize)
+                }),
+                _ => continue,
+            };
+            tails.push((at as u32, tail as u32));
+        }
+        tails.reverse();
+        Tails(tails)
+    }
 }
 
-fn tail_in(text: &str, pairs: &BracketPairs, at: usize, end: usize) -> usize {
-    let bytes = text.as_bytes();
+pub fn statement_tail(text: &Text, at: usize, end: usize) -> usize {
+    const NEAR: usize = 64;
+    let (bytes, pairs) = (text.as_bytes(), text.index::<BracketPairs>());
     let mut at = at;
-    while at < end {
+    for _ in 0..NEAR {
+        if at >= end {
+            return end;
+        }
         match bytes[at] {
             b';' => return at + 1,
             b'(' | b'[' | b'{' => at = close_in(pairs, at, end) + 1,
             _ => at += 1,
         }
     }
-    end
+    let Tails(tails) = text.index();
+    let k = tails.partition_point(|&(place, _)| (place as usize) < at);
+    tails.get(k).map_or(end, |&(_, tail)| (tail as usize).min(end))
 }
 
 fn either(a: Option<bool>, b: Option<bool>) -> Option<bool> {
@@ -180,6 +204,24 @@ fn split_top_level(text: &str, separator: u8) -> Vec<&str> {
     parts
 }
 
+#[derive(Clone, Copy)]
+struct Progress {
+    at: usize,
+    reachable: Option<bool>,
+    breaks: Option<bool>,
+}
+
+pub(crate) struct Prefix {
+    steps: Vec<Progress>,
+    limit: usize,
+}
+
+impl Prefix {
+    pub(crate) fn new(start: usize, limit: usize) -> Prefix {
+        Prefix { steps: vec![Progress { at: start, reachable: Some(true), breaks: Some(false) }], limit }
+    }
+}
+
 pub(crate) struct Flow<'t> {
     source: &'t Text,
     text: &'t str,
@@ -272,7 +314,7 @@ impl<'t> Flow<'t> {
         }
         match word {
             "return" | "throw" | "break" | "continue" | "goto" => {
-                return statement(tail_in(text, self.pairs, at, end), Some(false), Some(word == "break"));
+                return statement(statement_tail(self.source, at, end), Some(false), Some(word == "break"));
             }
             "defer" => {
                 let body = skip_space(text, at + word.len(), end);
@@ -298,7 +340,7 @@ impl<'t> Flow<'t> {
                 statement((close + 1).min(end), completes, breaks)
             }
             _ => {
-                let next = tail_in(text, self.pairs, at, end);
+                let next = statement_tail(self.source, at, end);
                 let expression = text[at..next].trim_end_matches(';');
                 let stops =
                     ends_program(unwrapped(expression)) || expression.contains("throw") && always_throws(expression);
@@ -400,7 +442,7 @@ impl<'t> Flow<'t> {
         let text = self.text;
         let body = self.statement(at + "do".len(), end, depth + 1, flow);
         let tail = skip_space(text, body.next, end);
-        let stop = tail_in(text, self.pairs, body.next, end);
+        let stop = statement_tail(self.source, body.next, end);
         if !flow || !word_here(text, tail, "while") || body.breaks != Some(false) {
             return statement(stop, None, Some(false));
         }
@@ -430,48 +472,74 @@ impl<'t> Flow<'t> {
         statement(next, if completes == Some(false) { Some(false) } else { None }, breaks)
     }
 
+    fn step(&self, read: Progress, word: &str, end: usize, depth: usize) -> Option<Progress> {
+        let Progress { at, reachable, breaks } = read;
+        if !word.is_empty() && !KEYWORDS.contains(word) {
+            if let Some((_, inside)) = statement_label(self.text, at, end) {
+                return Some(Progress { at: inside, reachable: reachable.filter(|&live| live), breaks });
+            }
+        }
+        let Statement { next, completes, breaks: mut broke } = self.statement(at, end, depth, true);
+        if next <= at {
+            return None;
+        }
+        if broke == Some(true) && reachable != Some(true) {
+            broke = if reachable.is_none() || self.source.index::<HasGoto>().0 { None } else { Some(false) };
+        }
+        let reachable = match (reachable, completes) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), completes) => completes,
+            (None, _) => None,
+        };
+        Some(Progress { at: next, reachable, breaks: either(breaks, broke) })
+    }
+
+    pub(crate) fn completes_before(&self, prefix: &mut Prefix, end: usize) -> Option<bool> {
+        let word_at = |at: usize, end: usize| ident_end(self.text, at, end).map_or("", |stop| &self.text[at..stop]);
+        while let Some(&last) = prefix.steps.last().filter(|last| last.at < end) {
+            let at = skip_space(self.text, last.at, end);
+            if at >= end || self.statement(at, prefix.limit, 0, false).next > end {
+                break;
+            }
+            let next = self.step(Progress { at, ..last }, word_at(at, prefix.limit), prefix.limit, 0);
+            let Some(next) = next.filter(|next| next.at <= end) else { break };
+            prefix.steps.push(next);
+        }
+        let mut read = prefix.steps[prefix.steps.partition_point(|step| step.at <= end).max(1) - 1];
+        loop {
+            read.at = skip_space(self.text, read.at, end);
+            if read.at >= end {
+                return read.reachable;
+            }
+            read = self.step(read, word_at(read.at, end), end, 0)?;
+        }
+    }
+
     pub(crate) fn block(&self, start: usize, end: usize, depth: usize, switch: bool) -> Outcome {
         let text = self.text;
         if depth >= FLOW_DEPTH_MAX {
             return UNDECIDED;
         }
-        let (mut at, mut reachable, mut breaks) = (start, Some(!switch), Some(false));
+        let mut read = Progress { at: start, reachable: Some(!switch), breaks: Some(false) };
         let (mut labels, mut default) = (false, false);
         loop {
-            at = skip_space(text, at, end);
-            if at >= end {
+            read.at = skip_space(text, read.at, end);
+            if read.at >= end {
                 break;
             }
-            let word = ident_end(text, at, end).map_or("", |stop| &text[at..stop]);
+            let word = ident_end(text, read.at, end).map_or("", |stop| &text[read.at..stop]);
             if switch && matches!(word, "case" | "default") {
-                let Some(inside) = self.case_label_end(at, end) else {
+                let Some(inside) = self.case_label_end(read.at, end) else {
                     return UNDECIDED;
                 };
-                (at, reachable, labels) = (inside, Some(true), true);
+                (read.at, read.reachable, labels) = (inside, Some(true), true);
                 default = default || word == "default";
                 continue;
             }
-            if !word.is_empty() && !KEYWORDS.contains(word) {
-                if let Some((_, inside)) = statement_label(text, at, end) {
-                    (at, reachable) = (inside, reachable.filter(|&live| live));
-                    continue;
-                }
-            }
-            let Statement { next, completes, breaks: mut broke } = self.statement(at, end, depth, true);
-            if next <= at {
-                return UNDECIDED;
-            }
-            if broke == Some(true) && reachable != Some(true) {
-                broke = if reachable.is_none() || self.source.index::<HasGoto>().0 { None } else { Some(false) };
-            }
-            breaks = either(breaks, broke);
-            reachable = match (reachable, completes) {
-                (Some(false), _) | (_, Some(false)) => Some(false),
-                (Some(true), completes) => completes,
-                (None, _) => None,
-            };
-            at = next;
+            let Some(next) = self.step(read, word, end, depth) else { return UNDECIDED };
+            read = next;
         }
+        let Progress { reachable, breaks, .. } = read;
         if !switch {
             return (reachable, breaks);
         }

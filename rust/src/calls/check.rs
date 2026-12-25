@@ -8,19 +8,23 @@ use super::text::{
     is_calls_string, is_name, split_args, strip_parens, Aliases,
 };
 use crate::base::opinion::refuses_arguments;
-use crate::base::{in_span, py_lstrip, py_strip, span_index, HashSet, Shared, State, Unit, IDENT};
+use crate::base::{closing_paren, in_span, py_lstrip, py_strip, span_index, HashSet, Shared, State, Unit, IDENT};
 use crate::deep_expr::dexpr_zero_match;
-use crate::flow::{
-    call_at, dead_code, in_default_argument, matching_bracket, names_a_type, own_name, paren_end, rebound, tables,
-};
+use crate::flow::{call_at, dead_code, in_default_argument, matching_bracket, names_a_type, own_name, rebound, tables};
 use crate::names::{in_assigned_index, is_declared_inside};
 
 struct Call<'a> {
     at: usize,
     name: &'a str,
-    overloads: Vec<&'a Signature>,
+    overloads: &'a [Signature],
     arguments: Vec<(usize, usize)>,
     line: usize,
+}
+
+impl Call<'_> {
+    fn fitting(&self) -> impl Iterator<Item = &Signature> {
+        self.overloads.iter().filter(|one| one.accepts(self.arguments.len()))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -118,7 +122,8 @@ impl Facts<'_> {
 
     fn message(&self, call: &Call, kinds: &[Cow<str>]) -> String {
         let name = call.name;
-        if let [signature] = call.overloads[..] {
+        let mut fitting = call.fitting();
+        if let (Some(signature), None) = (fitting.next(), fitting.next()) {
             let pairs = kinds.iter().zip(&signature.params).enumerate();
             let mut bad = pairs.filter(|(_, (kind, param))| self.fit(kind, &param.kind) == Fit::No);
             if let (Some((index, (got, param))), None) = (bad.next(), bad.next()) {
@@ -176,21 +181,21 @@ pub fn check_calls<'u>(unit: &'u Unit, state: &State) -> Vec<(&'u Shared<str>, u
             if blocked.binary_search(&line).is_ok() || in_span(&skipped, at) {
                 continue;
             }
-            let close = paren_end(text, open);
+            let close = closing_paren(&unit.text, open - 1);
             if close >= text.len()
-                || names_a_type(text, open - 1)
+                || names_a_type(&unit.text, open - 1)
                 || !dead.checks_types(at)
                 || in_default_argument(unit, at)
                 || in_assigned_index(unit, at)
             {
                 continue;
             }
-            let Some(arguments) = split_args(text, open, close) else {
+            let Some(arguments) = split_args(&unit.text, open, close) else {
                 continue;
             };
-            let overloads: Vec<_> = overloads.iter().filter(|one| one.accepts(arguments.len())).collect();
-            if !overloads.is_empty() {
-                calls.push(Call { at, name: &text[at..end], overloads, arguments, line });
+            let call = Call { at, name: &text[at..end], overloads, arguments, line };
+            if call.fitting().next().is_some() {
+                calls.push(call);
             }
         }
         if calls.is_empty() {
@@ -210,13 +215,13 @@ pub fn check_calls<'u>(unit: &'u Unit, state: &State) -> Vec<(&'u Shared<str>, u
                 let value = strip_parens(&unit.source_text[a..b]);
                 want == "bool" && calls_literal_string(value) || is_calls_string(want) && dexpr_zero_match(value)
             };
-            let excluded = |signature: &&Signature| {
+            let excluded = |signature: &Signature| {
                 let pairs = kinds.iter().zip(&signature.params).zip(&call.arguments);
                 pairs.into_iter().any(|((kind, param), &span)| {
                     facts.fit(kind, &param.kind) == Fit::No && !literal(span, &canonical(&param.kind, &aliases))
                 })
             };
-            if !call.overloads.iter().all(excluded)
+            if !call.fitting().all(excluded)
                 || is_declared_inside(unit, call.name) && rebound(unit, state, call.name, call.at)
             {
                 return;

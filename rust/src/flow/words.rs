@@ -106,6 +106,12 @@ impl WordIndex {
         self.of_word(word).iter().map(|site| site.at as usize)
     }
 
+    pub fn sites_between(&self, word: &str, from: usize, to: usize) -> impl Iterator<Item = usize> + '_ {
+        let sites = self.of_word(word);
+        let sites = &sites[sites.partition_point(|site| (site.at as usize) < from)..];
+        sites.iter().map(|site| site.at as usize).take_while(move |&at| at < to)
+    }
+
     /// What `names_in` finds: `0x10` also holds `x10`.
     pub fn name_sites(&self, name: &str) -> impl Iterator<Item = usize> + '_ {
         self.of_name(name).map(|site| site.at as usize)

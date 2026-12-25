@@ -3,10 +3,9 @@ mod reader;
 #[cfg(all(test, feature = "model"))]
 mod tests;
 
-use super::{HashMap, HashSet, Unit};
+use super::{in_span, HashMap, HashSet, SpanIndex, Unit};
 
 type Arity = (usize, Option<usize>);
-type Span = (usize, usize);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Meaning {
@@ -32,6 +31,7 @@ pub struct Opinion {
     repeated: HashSet<usize>,
     refused_arguments: HashSet<usize>,
     open_calls: HashSet<usize>,
+    unchecked_calls: HashSet<usize>,
     mixed_floats: HashSet<usize>,
     receivers: HashMap<usize, Receiver>,
     functions: HashMap<usize, Vec<usize>>,
@@ -40,19 +40,15 @@ pub struct Opinion {
     gives_a_value: HashMap<usize, bool>,
     /// The scope of every local; the outermost block of a function counts as the scope of its parameters.
     blocks: HashMap<usize, u32>,
-    templates: Vec<Span>,
+    templates: SpanIndex,
     /// Templates nobody calls: the compiler looks up their names and nothing else.
-    uncalled: Vec<Span>,
-    unread: Vec<Span>,
+    uncalled: SpanIndex,
+    unread: SpanIndex,
 }
 
 struct Receiver {
     class: String,
     has_member: bool,
-}
-
-fn is_inside(spans: &[Span], at: usize) -> bool {
-    spans.iter().any(|&(start, end)| start <= at && at < end)
 }
 
 impl Opinion {
@@ -74,7 +70,7 @@ impl Opinion {
     }
 
     fn is_compiled(&self, at: usize) -> bool {
-        !is_inside(&self.uncalled, at)
+        !in_span(&self.uncalled, at)
     }
 
     fn names_a_declaration(&self, at: usize) -> bool {
@@ -109,12 +105,16 @@ impl Opinion {
         self.open_calls.contains(&at)
     }
 
+    fn takes_anything(&self, at: usize) -> bool {
+        self.unchecked_calls.contains(&at)
+    }
+
     fn mixes_floats(&self, at: usize) -> bool {
         self.mixed_floats.contains(&at)
     }
 
     fn is_in_template(&self, at: usize) -> bool {
-        is_inside(&self.templates, at)
+        in_span(&self.templates, at)
     }
 
     pub fn gives_a_value(&self, function: usize) -> bool {
@@ -130,7 +130,7 @@ impl Opinion {
     }
 
     pub fn asks_for_a_value(&self, lambda: usize) -> bool {
-        self.gives_a_value.get(&lambda) != Some(&false) && !is_inside(&self.unread, lambda)
+        self.gives_a_value.get(&lambda) != Some(&false) && !in_span(&self.unread, lambda)
     }
 }
 
@@ -156,6 +156,7 @@ asked! {
     names_a_type false
     names_an_object false
     refuses_arguments true
+    takes_anything false
 }
 
 pub fn are_in_one_block(unit: &Unit, first: usize, second: usize) -> bool {

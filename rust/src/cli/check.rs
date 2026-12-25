@@ -253,37 +253,55 @@ impl Checked {
     }
 
     fn keep_one_message(&mut self) {
-        let mut certain: HashMap<(&str, usize), Vec<&str>> = HashMap::default();
+        let mut certain: HashMap<(&str, usize), HashSet<&str>> = HashMap::default();
         for f in self.guessed.iter().filter(|f| !f.advisory && !auto_advisory(f.rule)) {
-            certain.entry((&f.file, f.line)).or_default().push(&f.message);
+            let words = IDENT.find_iter(&f.message).map(|word| word.as_str());
+            certain.entry((&f.file, f.line)).or_default().extend(words);
         }
         self.proven.retain(|new| {
-            let told = certain.get(&(new.file.as_str(), new.line)).map_or(&[][..], Vec::as_slice);
-            told.is_empty()
-                || new.unknown_value.as_deref().is_some_and(|name| {
-                    !told.iter().any(|message| IDENT.find_iter(message).any(|word| word.as_str() == name))
-                })
+            certain
+                .get(&(new.file.as_str(), new.line))
+                .is_none_or(|told| new.unknown_value.as_deref().is_some_and(|name| !told.contains(name)))
         });
-        let guessed = by_line(&self.guessed);
+        let mut guessed = ByLine::default();
+        for old in &self.guessed {
+            let line = guessed.entry((&old.file, old.line)).or_default();
+            line.rules.insert(old.rule);
+            for word in unknown_names(old) {
+                line.names.entry(word).or_insert_with(|| (line.count, old));
+            }
+            line.count += 1;
+        }
+        let same_name = |new: &Finding| {
+            let line = guessed.get(&(new.file.as_str(), new.line)).filter(|_| new.rule == "undeclared")?;
+            let first = asked_names(new).into_iter().filter_map(|name| line.names.get(name));
+            first.min_by_key(|(k, _)| *k).map(|(_, old)| *old)
+        };
         self.proven.retain(|new| {
-            let is_told = |old: &&Finding| {
-                DEEP_RULES.contains(&old.rule)
-                    || COUNT_RULES.contains(&old.rule) && new.rule == old.rule
-                    || is_same_name(old, new)
+            let is_told = |line: &OnLine| {
+                DEEP_RULES.iter().any(|rule| line.rules.contains(rule))
+                    || COUNT_RULES.contains(&new.rule) && line.rules.contains(new.rule)
             };
-            !new.advisory || !on_line_of(&guessed, new).iter().any(is_told)
+            !new.advisory
+                || !guessed.get(&(new.file.as_str(), new.line)).is_some_and(is_told) && same_name(new).is_none()
         });
         for new in &mut self.proven {
-            let old = on_line_of(&guessed, new).iter().find(|old| is_same_name(old, new));
-            if let Some((message, hint)) = old.map(|old| (old.message.clone(), old.hint.clone())) {
+            if let Some((message, hint)) = same_name(new).map(|old| (old.message.clone(), old.hint.clone())) {
                 new.message = message;
                 new.hint = new.hint.take().or(hint);
             }
         }
-        let proven = by_line(&self.proven);
+        let mut proven: HashMap<(&str, usize), HashSet<&str>> = HashMap::default();
+        for new in self.proven.iter().filter(|new| !new.advisory) {
+            let names = proven.entry((&new.file, new.line)).or_default();
+            if new.rule == "undeclared" {
+                names.extend(asked_names(new));
+            }
+        }
         let is_told = |old: &Finding| {
-            let tells = |new: &&Finding| !new.advisory && (DEEP_RULES.contains(&old.rule) || is_same_name(old, new));
-            on_line_of(&proven, old).iter().any(tells)
+            proven.get(&(old.file.as_str(), old.line)).is_some_and(|names| {
+                DEEP_RULES.contains(&old.rule) || unknown_names(old).any(|word| names.contains(word))
+            })
         };
         let told: Vec<bool> = self.guessed.iter().map(is_told).collect();
         let mut told = told.into_iter();
@@ -306,27 +324,26 @@ fn words_of(_: &str) -> impl Iterator<Item = &str> {
     std::iter::empty()
 }
 
-type ByLine<'f> = HashMap<(&'f str, usize), Vec<&'f Finding>>;
+#[derive(Default)]
+struct OnLine<'f> {
+    count: usize,
+    rules: HashSet<&'static str>,
+    names: HashMap<&'f str, (usize, &'f Finding)>,
+}
 
-fn by_line(findings: &[Finding]) -> ByLine<'_> {
-    let mut out = ByLine::default();
-    for one in findings {
-        out.entry((&one.file, one.line)).or_default().push(one);
+type ByLine<'f> = HashMap<(&'f str, usize), OnLine<'f>>;
+
+fn unknown_names(old: &Finding) -> impl Iterator<Item = &str> {
+    let is_unknown =
+        old.rule == "undeclared" && (old.message.starts_with("undefined ") || old.message.starts_with("unknown "));
+    words_of(&old.message).filter(move |_| is_unknown)
+}
+
+fn asked_names(new: &Finding) -> Vec<&str> {
+    match &new.unknown_value {
+        Some(name) => vec![name],
+        None => words_of(&new.message).collect(),
     }
-    out
-}
-
-fn on_line_of<'m, 'f>(lines: &'m ByLine<'f>, finding: &'m Finding) -> &'m [&'f Finding] {
-    lines.get(&(finding.file.as_str(), finding.line)).map_or(&[], Vec::as_slice)
-}
-
-fn is_same_name(old: &Finding, new: &Finding) -> bool {
-    (old.rule, new.rule) == ("undeclared", "undeclared")
-        && (old.message.starts_with("undefined ") || old.message.starts_with("unknown "))
-        && words_of(&old.message).any(|word| match &new.unknown_value {
-            Some(name) => name == word,
-            None => words_of(&new.message).any(|other| other == word),
-        })
 }
 
 fn deep_findings(unit: &Unit, state: &State) -> (Vec<Finding>, Analysis) {

@@ -37,7 +37,7 @@ impl Program {
         self.type_node(TypeNode::Function { result, params, variadic })
     }
 
-    fn has_same_parameters(&self, a: DeclId, b: DeclId) -> bool {
+    pub(in crate::model) fn has_same_parameters(&self, a: DeclId, b: DeclId) -> bool {
         let types = |id: DeclId| self.list::<DeclId>(self.decl(id).params).map(|param| self.decl(param).ty);
         self.decl(a).flags.has(Flags::CONST) == self.decl(b).flags.has(Flags::CONST)
             && types(a).zip(types(b)).all(|pair| matches!(pair, (Some(a), Some(b)) if self.is_same_spelling(a, b)))

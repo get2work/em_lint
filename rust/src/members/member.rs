@@ -6,7 +6,7 @@ use super::patterns::{EXPLICIT_CALL, SEVERAL_BASES, TYPE_WORD};
 use super::reads::{reads_value, Scope};
 use super::types::is_declared_twice;
 use crate::api::found_as_method;
-use crate::base::opinion::{is_in_template, is_received_by};
+use crate::base::opinion::{is_in_template, is_received_by, takes_anything};
 use crate::base::{
     back_token, brace_scopes, byte_at, char_before, closing_paren, constexpr_arms, has_entry_point, in_span, innermost,
     is_word_char, member_accesses, py_lstrip, py_rstrip, py_strip, slice, typed_names, unchecked_spans,
@@ -381,14 +381,18 @@ impl<'a> Rule<'a> {
                 }
                 if mentioned.contains(member) {
                     let what = call.and_then(|call| self.own_method_problem(&access, call, &scope));
-                    if let Some(what) = what.filter(|_| scope.sure_receiver(name, start)) {
+                    let is_sure = |_: &String| scope.sure_receiver(name, start) && !takes_anything(unit, member_at);
+                    if let Some(what) = what.filter(is_sure) {
                         self.report(start, Some((member_at, kind)), what, false, false);
                     }
                     continue;
                 }
             }
             let problem = self.inherited_problem(&access, &scope);
-            if let Some(problem) = problem.filter(|_| scope.sure_receiver(name, start)) {
+            let is_sure = |problem: &Problem| {
+                scope.sure_receiver(name, start) && (problem.missing || !takes_anything(unit, member_at))
+            };
+            if let Some(problem) = problem.filter(is_sure) {
                 // The backtick matters: a mismatch of a literal is reported in unchecked code too.
                 let sure = !problem.message.contains(" cannot pass `");
                 let count = self.out.len();

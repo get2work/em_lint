@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use super::absent::ABSENT;
 use super::listed::{listed, TAKEN};
 use super::roles::declares;
@@ -50,6 +52,7 @@ pub fn rule_qualified_name(unit: &Unit, state: &State) -> Vec<Finding> {
         aliases,
         enumerators: any_enum_names(&unit.text).collect(),
         plain_classes: HashMap::default(),
+        only_used: RefCell::default(),
     };
     for i in 0..names.unknown.tokens.len() {
         names.read(i);
@@ -119,6 +122,14 @@ struct Names<'u> {
     aliases: HashMap<Symbol, Alias>,
     enumerators: HashSet<&'u str>,
     plain_classes: HashMap<Symbol, bool>,
+    only_used: RefCell<HashMap<(Symbol, Use), bool>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Use {
+    Called,
+    WithList,
+    BehindScope,
 }
 
 impl Names<'_> {
@@ -161,7 +172,7 @@ impl Names<'_> {
         if !is_own && !self.unknown.is_type(root) && !self.unknown.listed.has("", space) {
             self.read_unknown_root(i, space);
         } else if !is_own && is_host_function(space) && tokens.is(i + 3, Op::OpenParen) && self.is_live(i) {
-            if self.is_only_used(root, |_, after| after.starts_with(['(', ':'])) {
+            if self.is_only_used(root, Use::Called) {
                 self.unknown.tell(i, format!("undefined function `{space}::{name}`"), true, None);
             }
         } else if space == "std" && !is_own {
@@ -342,12 +353,38 @@ impl Names<'_> {
         let argument = tokens.word(i + 4).filter(|_| list == Some(i + 5)).map_or("", |word| self.unknown.text(word));
         let (owner, member) = (self.unknown.text(owner), self.unknown.text(member));
         let use_of = if tokens.is(scope + 2, Op::OpenParen) { format!("{member}()") } else { member.to_string() };
-        let is_read = self.is_live(i) || self.is_plain_declaration(i, scope + 2);
+        let next = if tokens.is(scope + 2, Op::Star) { scope + 3 } else { scope + 2 };
+        let is_read = self.is_live(i) || self.is_plain_declaration(i, next) || self.is_initializer(i);
         if !is_absent(owner, &use_of, argument) || self.unknown.is_added(member) || !is_read {
             return;
         }
         let class = &self.unknown.unit.source_text[tokens.at(i)..tokens.end(scope - 1)];
         self.unknown.tell(i, format!("`{class}` has no member `{member}`"), true, None);
+    }
+
+    fn is_initializer(&self, i: usize) -> bool {
+        let tokens = self.unknown.tokens;
+        let braces = std::iter::successors(tokens.parent(i), |&open| tokens.parent(open));
+        let mut braces = braces.filter(|&open| tokens.is(open, Op::OpenBrace));
+        let Some(around) = braces.find(|&open| tokens.block(open) != Some(Block::Init)) else { return false };
+        let is_listed =
+            matches!(tokens.block(around), Some(Block::Function | Block::Lambda | Block::Control | Block::Block))
+                && tokens.parent(i).is_some_and(|open| tokens.block(open) == Some(Block::Init));
+        let head = tokens.head(i);
+        let begins = |k: usize| {
+            tokens.parent(k) == Some(around)
+                && (tokens.is(k, Op::Assign) || tokens.is(k, Op::Colon) && tokens.is(k - 1, Op::CloseParen))
+        };
+        let words = [Symbol::STATIC, Symbol::CONSTEXPR, Symbol::USING, Symbol::TEMPLATE, Symbol::PROPERTY];
+        let is_member = tokens.block(around) == Some(Block::Type)
+            && matches!(tokens.context(around), Block::File | Block::Namespace | Block::Type)
+            && !(head..i).any(|k| tokens.is_any_word(k, &words))
+            && (head + 1..i).any(begins);
+        (is_listed || is_member)
+            && !self.unknown.is_unused(i)
+            && !self.unknown.facts.in_template(tokens.at(i))
+            && !dead_code(self.unknown.unit, self.unknown.state).is_generic(tokens.at(i))
+            && !self.unknown.is_skipped(i)
     }
 
     fn is_plain_declaration(&self, i: usize, next: usize) -> bool {
@@ -385,7 +422,7 @@ impl Names<'_> {
         }
         let space = self.unknown.text(root);
         if list.is_some() && self.is_named_nowhere(root) && !self.unknown.listed.has("", space) {
-            if self.is_live(i) && self.is_only_used(root, |_, after| after.starts_with('<')) {
+            if self.is_live(i) && self.is_only_used(root, Use::WithList) {
                 self.unknown.tell(i, format!("unknown namespace or type `{space}`"), true, None);
             }
             return;
@@ -399,7 +436,7 @@ impl Names<'_> {
             || self.unknown.is_added(self.unknown.text(member))
             || self.unknown.facts.is_open
             || !self.is_live(i)
-            || !self.is_only_used(member, |before, _| before.ends_with("::"))
+            || !self.is_only_used(member, Use::BehindScope)
         {
             return;
         }
@@ -444,7 +481,7 @@ impl Names<'_> {
             && self.unknown.is_unused(i)
             && !in_generic_lambda(self.unknown.unit, tokens.at(i))
             && !self.unknown.is_skipped(i)
-            && self.is_only_used(name, |_, after| after.starts_with('<'))
+            && self.is_only_used(name, Use::WithList)
             && !self.unknown.listed.is_open_anywhere(self.unknown.text(name))
             && !waits()
         {
@@ -459,8 +496,17 @@ impl Names<'_> {
         word_index(source).sites(name).map(move |at| (text[..at].trim_end(), text[at + name.len()..].trim_start()))
     }
 
-    fn is_only_used(&self, name: Symbol, is_use: impl Fn(&str, &str) -> bool) -> bool {
-        self.places(name).all(|(before, after)| is_use(before, after))
+    fn is_only_used(&self, name: Symbol, how: Use) -> bool {
+        if let Some(&known) = self.only_used.borrow().get(&(name, how)) {
+            return known;
+        }
+        let is_only = self.places(name).all(|(before, after)| match how {
+            Use::Called => after.starts_with(['(', ':']),
+            Use::WithList => after.starts_with('<'),
+            Use::BehindScope => before.ends_with("::"),
+        });
+        self.only_used.borrow_mut().insert((name, how), is_only);
+        is_only
     }
 
     fn is_plain_class(&self, name: Symbol) -> bool {

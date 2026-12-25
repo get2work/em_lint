@@ -1,6 +1,6 @@
 use super::patterns::{BOUND_LAMBDA, LOCAL_TYPE};
 use crate::base::{
-    chars_back, constexpr_arms, in_span, py_strip, slice, unchecked_spans, word_sites, HashMap, HashSet, State, Text,
+    chars_back, in_discarded_arm, in_span, py_strip, slice, unchecked_spans, word_sites, HashMap, HashSet, State, Text,
     Unit, BRACE, RETURN_STMT,
 };
 use crate::calls::is_calls_numeric;
@@ -27,8 +27,8 @@ pub fn returns_value(unit: &Unit, lambda: &LambdaDefinition) -> bool {
         let at = m.start();
         !py_strip(&m[1]).is_empty()
             && !m[1].contains(['(', '{'])
-            && !nested.iter().any(|&(a, b)| a < at && at < b)
-            && !constexpr_arms(&unit.text).iter().any(|arm| arm.live == Some(false) && arm.start <= at && at < arm.end)
+            && !in_span(&nested, at)
+            && !in_discarded_arm(&unit.text, at)
     });
     found
 }

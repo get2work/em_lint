@@ -40,10 +40,22 @@ fn unknown_suffix<'u>(unit: &'u Unit, number: &str, words: &mut Option<HashSet<&
     let suffix = &number[digits.len()..];
     let is_plain = digits.bytes().all(|c| c.is_ascii_digit() || c == b'.');
     let is_name = suffix[1..].starts_with(|c: char| c.is_ascii_alphabetic());
-    if !is_plain || !is_name || words.get_or_insert_with(|| words_alone(&unit.source_text)).contains(suffix) {
+    let is_split = is_split_number(digits, &suffix[1..]);
+    if !(is_plain && is_name || is_split) || words.get_or_insert_with(|| words_alone(&unit.source_text)).contains(suffix) {
         return None;
     }
-    Some(format!("`{suffix}` is no suffix: no `operator\"\"{suffix}` is declared"))
+    let advice = if is_split { "; write `1'000` to group digits" } else { "" };
+    Some(format!("`{suffix}` is no suffix: no `operator\"\"{suffix}` is declared{advice}"))
+}
+
+fn is_split_number(digits: &str, more: &str) -> bool {
+    let (digits, is_digit): (&str, fn(char) -> bool) = match digits.get(..2) {
+        Some("0x" | "0X") => (&digits[2..], |c| c.is_ascii_hexdigit()),
+        Some("0b" | "0B") => (&digits[2..], |c| matches!(c, '0' | '1')),
+        _ => (digits, |c| c.is_ascii_digit()),
+    };
+    let is_whole = |text: &str, others: &[char]| !text.is_empty() && text.chars().all(|c| is_digit(c) || others.contains(&c));
+    is_whole(digits, &['.']) && is_whole(more, &['_', '.'])
 }
 
 fn words_alone(text: &str) -> HashSet<&str> {

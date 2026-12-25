@@ -6,7 +6,7 @@ use crate::base::{
 use crate::flow::skip_space;
 
 pub fn in_directive(unit: &Unit, at: usize) -> bool {
-    unit.line(unit.line_of(at)).starts_with('#')
+    unit.directive_line(at).is_some()
 }
 
 pub fn last_word(text: &str) -> &str {

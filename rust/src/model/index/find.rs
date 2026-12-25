@@ -1,7 +1,11 @@
+use std::rc::Rc;
+
 use super::ARGUMENT_DEPENDENT;
 use crate::base::HashSet;
 use crate::model::library::{Library, LibraryName, TypeForm};
-use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Program, ScopeId, ScopeKind};
+use crate::model::program::{
+    Decl, DeclId, DeclKind, Extent, Flags, Found, Overloads, Program, Scope, ScopeId, ScopeKind,
+};
 use crate::model::syntax::{ExprId, ExprKind, Part, Path, TypeNode, TypeNodeId};
 use crate::model::types::Number;
 use crate::model::words::Symbol;
@@ -203,10 +207,46 @@ impl<'p> Search<'p> {
     fn own(self, scope: ScopeId, name: Symbol, hits: &mut Hits) {
         self.named_in(scope, name, hits);
         if self.program.scope_of(scope).merges {
-            for inner in self.merged(scope).into_iter().skip(1) {
-                self.named_in(inner, name, hits);
+            match self.program.holders.get(&name).map_or(&[][..], Vec::as_slice) {
+                [] => {}
+                &[one] if one == scope => {}
+                &[one] => {
+                    if self.merges_into(scope, one) {
+                        self.named_in(one, name, hits);
+                    }
+                }
+                _ => {
+                    for inner in self.merged(scope).into_iter().skip(1) {
+                        self.named_in(inner, name, hits);
+                    }
+                }
             }
         }
+    }
+
+    fn is_open(self, at: u32) -> bool {
+        (self.all || at < self.at) && at != ARGUMENT_DEPENDENT
+    }
+
+    fn merges_into(self, scope: ScopeId, inner: ScopeId) -> bool {
+        let (mut left, mut met) = (vec![inner], HashSet::default());
+        if !self.is_merged(inner) {
+            return false;
+        }
+        while let Some(one) = left.pop() {
+            for &(opener, at) in &self.program.scope_of(one).opened_by {
+                if !self.is_open(at) {
+                    continue;
+                }
+                if opener == scope {
+                    return true;
+                }
+                if self.is_merged(opener) && met.insert(opener) {
+                    left.push(opener);
+                }
+            }
+        }
+        false
     }
 
     /// `scope` itself, then every inline and unnamed namespace that is open in it, each of them once.
@@ -216,8 +256,7 @@ impl<'p> Search<'p> {
         let mut k = 0;
         while k < list.len() {
             for &(inner, at) in &self.program.scope_of(list[k]).opened {
-                let open = (self.all || at < self.at) && at != ARGUMENT_DEPENDENT && self.is_merged(inner);
-                if open && met.insert(inner) {
+                if self.is_open(at) && self.is_merged(inner) && met.insert(inner) {
                     list.push(inner);
                 }
             }
@@ -226,27 +265,66 @@ impl<'p> Search<'p> {
         list
     }
 
+    fn overloads(self, scope: ScopeId, name: Symbol) -> Option<Overloads> {
+        let all = self.program.scope_of(scope).many(name);
+        if all.len() < LINEAR {
+            return None;
+        }
+        let mut known = self.program.overloads.borrow_mut();
+        let known = known.entry((scope, name)).or_default();
+        if known.count != all.len() {
+            let is_visible = |id: &DeclId| {
+                let decl = self.program.decl(*id);
+                decl.name != Symbol::NONE && !decl.flags.has(Flags::SPECIALIZED)
+            };
+            let list: Rc<[DeclId]> = all.iter().copied().filter(is_visible).collect();
+            let at = |id: DeclId| self.program.decl(id).at;
+            let in_order = list.windows(2).all(|pair| at(pair[0]) <= at(pair[1]) && pair[0].0 < pair[1].0);
+            let are_functions = list.iter().all(|&id| self.program.decl(id).kind == DeclKind::Function);
+            *known = Overloads { count: all.len(), list, only_functions: in_order && are_functions };
+        }
+        Some(known.clone())
+    }
+
     fn named_in(self, scope: ScopeId, name: Symbol, hits: &mut Hits) {
         let here = self.program.scope_of(scope);
-        for id in here.named(name) {
-            let decl = self.program.decl(id);
-            let placed = match here.kind {
-                ScopeKind::Class | ScopeKind::Enum | ScopeKind::Function => true,
-                ScopeKind::Block => decl.at < self.at,
-                ScopeKind::File | ScopeKind::Namespace => self.all || decl.at < self.at,
-            };
-            let hidden = decl.name == Symbol::NONE
-                || decl.flags.has(Flags::SPECIALIZED)
-                || here.kind == ScopeKind::Class && decl.flags.has(Flags::FRIEND)
-                || self.scopes_only && !self.opens(decl);
-            if !placed || hidden {
-                continue;
-            }
-            if decl.kind == DeclKind::Using {
-                self.used(decl, name, hits);
+        let is_space = matches!(here.kind, ScopeKind::File | ScopeKind::Namespace);
+        if let Some(known) = is_space.then(|| self.overloads(scope, name)).flatten() {
+            let list = known.list;
+            if known.only_functions && hits.functions.is_empty() {
+                let count = list.partition_point(|&id| self.all || self.program.decl(id).at < self.at);
+                if !self.scopes_only && count > 0 {
+                    hits.functions = list[..count].to_vec();
+                    hits.largest = Some(list[count - 1]);
+                }
             } else {
-                hits.add(self.program, id);
+                list.iter().for_each(|&id| self.add_named(here, id, name, hits));
             }
+            return;
+        }
+        for id in here.named(name) {
+            self.add_named(here, id, name, hits);
+        }
+    }
+
+    fn add_named(self, here: &Scope, id: DeclId, name: Symbol, hits: &mut Hits) {
+        let decl = self.program.decl(id);
+        let placed = match here.kind {
+            ScopeKind::Class | ScopeKind::Enum | ScopeKind::Function => true,
+            ScopeKind::Block => decl.at < self.at,
+            ScopeKind::File | ScopeKind::Namespace => self.all || decl.at < self.at,
+        };
+        let hidden = decl.name == Symbol::NONE
+            || decl.flags.has(Flags::SPECIALIZED)
+            || here.kind == ScopeKind::Class && decl.flags.has(Flags::FRIEND)
+            || self.scopes_only && !self.opens(decl);
+        if !placed || hidden {
+            return;
+        }
+        if decl.kind == DeclKind::Using {
+            self.used(decl, name, hits);
+        } else {
+            hits.add(self.program, id);
         }
     }
 
@@ -445,6 +523,23 @@ impl<'p> Search<'p> {
                         {
                             return Found::Decl(id);
                         }
+                        Some(_)
+                            if here.named(name).take(LINEAR).any(|id| {
+                                let decl = self.program.decl(id);
+                                decl.kind == DeclKind::Unsure && decl.name != Symbol::NONE && decl.at < self.at
+                            }) =>
+                        {
+                            return Found::Unknown;
+                        }
+                        Some((_, one)) if here.kind == ScopeKind::Block && !self.scopes_only => {
+                            let is_one = |decl: &Decl| {
+                                decl.kind == DeclKind::Variable && decl.at < self.at && !decl.flags.has(Flags::EXTERN)
+                            };
+                            let mut both = here.named(name).take(2).map(|id| self.program.decl(id));
+                            if is_one(one) && both.all(is_one) {
+                                return Found::Unknown;
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -477,11 +572,14 @@ impl<'p> Search<'p> {
                 doubtful |= here.unsure;
             }
         }
-        let text = self.program.tokens.names.text(name);
-        if let Some(found) = self.library.find(text) {
-            return Found::Library(found);
-        }
-        if let Some(found) = self.bare_enumerator(text) {
+        let known = self.program.outside.borrow().get(&name).cloned();
+        let outside = known.unwrap_or_else(|| {
+            let text = self.program.tokens.names.text(name);
+            let found = self.library.find(text).map(Found::Library).or_else(|| self.bare_enumerator(text));
+            self.program.outside.borrow_mut().insert(name, found.clone());
+            found
+        });
+        if let Some(found) = outside {
             return found;
         }
         if doubtful {

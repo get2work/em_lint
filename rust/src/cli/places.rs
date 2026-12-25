@@ -1,4 +1,4 @@
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::rules::ADVISORY_RULES;
 use crate::api::is_global_name;
@@ -33,6 +33,15 @@ const PARSED: [&str; 2] = ["stmt", "separator"];
 const KEY_LENGTH: usize = 90;
 const DEPTH: u32 = 6;
 const TEMPLATES: u64 = TEMPLATE_UNUSED | TEMPLATE_USED | CLASS_METHOD_UNUSED | CLASS_METHOD_USED;
+const PRIMARY: u64 = TEMPLATES | CLASS_UNUSED | CLASS_USED | PARTIAL;
+const PARTIAL: u64 = PARTIAL_UNUSED | PARTIAL_USED | PARTIAL_METHOD_UNUSED | PARTIAL_METHOD_USED;
+const ACCESSORS: u64 = ACCESSOR_TYPE | GETTER | SETTER;
+/// Where the compiler does not look for a mistake: `defer { int32 a; int32 a; }` compiles.
+const UNASKED: [(&str, &str, u64); 3] = [
+    ("scope", "_ is already declared ", IN_DEFER | DEFER_BEHIND_RETURN | MATCH_ARM | LOCAL_METHOD | LOCAL_MEMBER),
+    ("declaration", "an alignment must be a power of two and ", PRIMARY | ACCESSORS | FULL_UNUSED | FULL_METHOD_UNUSED),
+    ("redeclared", "_ is declared twice in this scope", PRIMARY | ACCESSORS | LOCAL_METHOD),
+];
 const LEAVE: [Symbol; 5] = [Symbol::RETURN, Symbol::THROW, Symbol::BREAK, Symbol::CONTINUE, Symbol::GOTO];
 
 const PROVEN: &str = include_str!("proven.txt");
@@ -82,7 +91,8 @@ pub mod trace {
 
 /// Whether the compiler reads a place such as an unused template differs from message to message.
 pub fn is_proven(unit: &Unit, finding: &Finding) -> bool {
-    if finding.advisory || EVERYWHERE.contains(&finding.rule) || ADVISORY_RULES.contains(&finding.rule) {
+    let is_read = EVERYWHERE.contains(&finding.rule) && !finding.message.contains("` is no suffix: ");
+    if finding.advisory || is_read || ADVISORY_RULES.contains(&finding.rule) {
         return true;
     }
     let key = key(&finding.message);
@@ -96,11 +106,18 @@ pub fn is_proven(unit: &Unit, finding: &Finding) -> bool {
     // In a discarded arm the compiler knows the members of `std::string` and own classes, but not of `std::vector<T>`.
     let is_instance = finding.rule == "member" && finding.message.contains("`std::") && finding.message.contains('<');
     const DEAD: u64 = DEAD_ARM | DEAD_ARM_IN_TEMPLATE | DEAD_ARM_IN_FIELD;
-    let mut proofs = places.iter().map(|&places| answers.prove(places) && !(is_instance && places & DEAD != 0));
+    let is_asked = |places: u64| {
+        places & UNREAD_OPERAND == 0
+            && !(is_instance && places & DEAD != 0)
+            && !UNASKED
+                .iter()
+                .any(|&(rule, text, silent)| rule == finding.rule && key.starts_with(text) && places & silent != 0)
+    };
+    let mut proofs = places.iter().map(|&places| is_asked(places) && answers.prove(places));
     let is_kept = if finding.offsets.is_empty() { proofs.all(|proof| proof) } else { proofs.any(|proof| proof) };
     #[cfg(feature = "trace")]
     {
-        let seen = places.iter().enumerate().map(|(k, &places)| {
+        let seen = places.iter().enumerate().filter(|(_, &places)| is_asked(places)).map(|(k, &places)| {
             let at = finding.offsets.get(k).map(|&at| (unit.line_of(at), at));
             let line = at.map_or(finding.line, |(line, _)| unit.at(line).1);
             let column = at.map(|(line, at)| at - unit.starts[line]);
@@ -194,6 +211,14 @@ struct Known {
     jumps: Mutex<HashMap<usize, Jumps>>,
     lines: OnceLock<HashMap<usize, Vec<usize>>>,
     words: OnceLock<HashMap<Symbol, Vec<usize>>>,
+    row: Mutex<Option<(String, usize, Arc<Row>)>>,
+}
+
+struct Row {
+    tokens: Vec<usize>,
+    names: HashMap<Symbol, Vec<usize>>,
+    after: usize,
+    end: usize,
 }
 
 pub(super) struct Places<'u> {
@@ -221,20 +246,42 @@ impl<'u> Places<'u> {
         if !finding.offsets.is_empty() {
             return finding.offsets.iter().map(|&at| self.of(self.token(at), DEPTH)).collect();
         }
-        let line = self.on_line(&finding.file, finding.line);
+        let row = self.row(&finding.file, finding.line);
         let names = names_in(&finding.message);
-        let after = line.last().map_or(0, |&last| last + 1);
-        let ends = |&i: &usize| matches!(self.tokens.op(i), Some(Op::Semicolon | Op::OpenBrace | Op::CloseBrace));
-        let is_open = after > 0 && !ends(&(after - 1));
-        let end = if is_open { (after..self.tokens.len()).find(ends).unwrap_or(self.tokens.len()) } else { after };
         let sites = |&(_, name): &(usize, &str)| {
-            let is_named = |&i: &usize| self.tokens.is_name(i) && self.tokens.text(self.unit, i) == name;
-            let sites: Vec<usize> = line.iter().copied().filter(is_named).collect();
-            let sites = if sites.is_empty() { (after..end).find(is_named).into_iter().collect() } else { sites };
-            (!sites.is_empty()).then_some(sites)
+            let name = self.tokens.names.find(name)?;
+            if let Some(sites) = row.names.get(&name) {
+                return Some(sites.clone());
+            }
+            (row.after..row.end).find(|&i| self.tokens.name(i) == Some(name)).map(|i| vec![i])
         };
-        let chosen = names.iter().find_map(sites).unwrap_or(line);
+        let chosen = names.iter().find_map(sites).unwrap_or_else(|| row.tokens.clone());
         chosen.into_iter().map(|i| self.of(i, DEPTH)).collect()
+    }
+
+    fn row(&self, file: &str, number: usize) -> Arc<Row> {
+        let known = self.known.row.lock().ok().and_then(|known| {
+            let (own, line, row) = known.as_ref()?;
+            (own == file && *line == number).then(|| Arc::clone(row))
+        });
+        known.unwrap_or_else(|| {
+            let tokens = self.on_line(file, number);
+            let mut names: HashMap<Symbol, Vec<usize>> = HashMap::default();
+            for &i in &tokens {
+                if let Some(name) = self.tokens.name(i) {
+                    names.entry(name).or_default().push(i);
+                }
+            }
+            let after = tokens.last().map_or(0, |&last| last + 1);
+            let ends = |&i: &usize| matches!(self.tokens.op(i), Some(Op::Semicolon | Op::OpenBrace | Op::CloseBrace));
+            let is_open = after > 0 && !ends(&(after - 1));
+            let end = if is_open { (after..self.tokens.len()).find(ends).unwrap_or(self.tokens.len()) } else { after };
+            let row = Arc::new(Row { tokens, names, after, end });
+            if let Ok(mut known) = self.known.row.lock() {
+                *known = Some((file.to_string(), number, Arc::clone(&row)));
+            }
+            row
+        })
     }
 
     pub fn rows<'p>(&'p self, file: &'p str, number: usize) -> impl Iterator<Item = usize> + 'p {

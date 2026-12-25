@@ -14,6 +14,7 @@ mod lambdas;
 mod lifetime;
 mod operators;
 mod places;
+mod storage;
 mod templates;
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,7 @@ use super::syntax::{ExprId, ExprKind, Span, TypeNode, TypeNodeId};
 use super::typer::{Answer, Context, Typer, Use, Value};
 use super::types::{Owner, QTy, TyKind};
 use super::words::{Op, Symbol};
+use crate::base::{in_span, HashMap};
 
 const CLASS: &str = "class";
 const CONSTANT: &str = "constant";
@@ -67,10 +69,14 @@ pub fn check_instances(typer: &mut Typer) {
 fn drop_unread(typer: &mut Typer, known: usize) {
     let unread = typer.default_arguments();
     let mut own = typer.reports.split_off(known);
+    if own.is_empty() {
+        return;
+    }
+    let replaced = typer.replaced_defaults();
     own.retain(|report| {
         let before = unread.partition_point(|&(start, _)| start <= report.at);
         let is_unread = unread[..before].iter().rev().take(8).any(|&(_, end)| report.at < end);
-        !is_unread && !typer.is_replaced_default(report.at)
+        !is_unread && !in_span(&replaced, report.at as usize)
     });
     typer.reports.append(&mut own);
 }
@@ -242,7 +248,10 @@ impl Typer {
 
     /// One member with a value is enough for the whole union.
     fn given_unions(&self, class: DeclId, named: &[Symbol]) -> Vec<(u32, u32)> {
-        let mut unions = self.unnamed_unions(class);
+        let mut unions = self.unions.borrow_mut().entry(class).or_insert_with(|| self.unnamed_unions(class)).clone();
+        if unions.is_empty() {
+            return unions;
+        }
         let members = self.members_of(class);
         unions.retain(|&(start, end)| {
             members.iter().map(|&id| self.program.decl(id)).any(|member| {
@@ -290,18 +299,24 @@ impl Typer {
 
     fn head_of(&self, decl: &Decl) -> u32 {
         let tokens = &self.program.tokens;
-        let mut k = self.token_of(decl);
-        while k > 0 {
-            let before = k - 1;
+        let starts = |k: u32| {
+            let Some(before) = k.checked_sub(1) else { return true };
             let label = tokens.is(before, Op::Colon)
                 && before > 0
                 && matches!(tokens.name(before - 1), Some(Symbol::PUBLIC | Symbol::PRIVATE | Symbol::PROTECTED));
-            if label || [Op::Semicolon, Op::OpenBrace, Op::CloseBrace].iter().any(|&op| tokens.is(before, op)) {
-                break;
-            }
-            k = before;
-        }
-        k
+            label || [Op::Semicolon, Op::OpenBrace, Op::CloseBrace].iter().any(|&op| tokens.is(before, op))
+        };
+        let heads = self.heads.get_or_init(|| {
+            let mut head = 0;
+            let next = |k: u32| {
+                if starts(k) {
+                    head = k;
+                }
+                head
+            };
+            (0..=tokens.len()).map(next).collect()
+        });
+        heads[self.token_of(decl) as usize]
     }
 
     fn is_thread_local(&self, decl: &Decl) -> bool {
@@ -399,6 +414,10 @@ impl Typer {
     }
 
     fn exprs_within(&self, span: Span) -> impl Iterator<Item = (ExprKind, Span)> + '_ {
+        self.expr_ids_within(span).map(|id| self.program.exprs[id.0 as usize])
+    }
+
+    fn expr_ids_within(&self, span: Span) -> impl Iterator<Item = ExprId> + '_ {
         let start = |id: &ExprId| self.program.expr_span(*id).start;
         let all = self.sorted_exprs.get_or_init(|| {
             let mut all: Vec<ExprId> = (0..self.program.exprs.len() as u32).map(ExprId).collect();
@@ -406,8 +425,20 @@ impl Typer {
             all
         });
         let from = all.partition_point(|id| start(id) < span.start);
-        let inside = all[from..].iter().map(|id| self.program.exprs[id.0 as usize]);
-        inside.take_while(move |(_, own)| own.start < span.end).filter(move |(_, own)| own.end <= span.end)
+        let own = |id: &ExprId| self.program.expr_span(*id);
+        let inside = all[from..].iter().copied().take_while(move |id| own(id).start < span.end);
+        inside.filter(move |id| own(id).end <= span.end)
+    }
+
+    fn decls_named(&self, name: Symbol) -> impl Iterator<Item = &Decl> {
+        let all = self.decls_by_name.get_or_init(|| {
+            let mut all: HashMap<Symbol, Vec<DeclId>> = HashMap::default();
+            for (k, decl) in self.program.decls.iter().enumerate() {
+                all.entry(decl.name).or_default().push(DeclId(k as u32));
+            }
+            all
+        });
+        all.get(&name).into_iter().flatten().map(|&id| self.program.decl(id))
     }
 
     fn is_inside_function(&self, scope: ScopeId) -> bool {

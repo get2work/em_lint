@@ -11,6 +11,7 @@ use crate::model::types::{Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
 kinds! {
+    NAMED_EXTENTS CONSTANT, "the compiler reads no `constexpr` array `{name}` with named sizes in both places; write the numbers or `const`";
     CONSTEXPR_VARIABLE CONSTANT, "a `constexpr` variable needs a constant, but `{name}` is known only at run time";
     CONSTEXPR_FUNCTION CONSTANT, "a `constexpr` variable needs a constant, but `{name}` is no `constexpr` function";
     CONSTEXPR_ZERO CONSTANT, "a `constexpr` variable needs a constant, but this divides by zero";
@@ -848,8 +849,25 @@ pub(super) fn label(typer: &mut Typer, value: ExprId) {
     typer.need_constant(value, of_label());
 }
 
+/// `constexpr int32 grid[N][N] = {{...}};` outside of a function; with written numbers it compiles.
+fn named_extents(typer: &mut Typer, decl: &Decl) {
+    let Some(TypeNode::Array(inner, Some(rows))) = decl.ty.map(|ty| typer.program.node(ty)) else { return };
+    let TypeNode::Array(_, Some(columns)) = typer.program.node(inner) else { return };
+    let is_name = |size| matches!(typer.program.expr_kind(size), ExprKind::Name { .. });
+    let outside = matches!(typer.program.scope_of(decl.scope).kind, ScopeKind::File | ScopeKind::Namespace);
+    let (Init::Braces(value) | Init::Value(value)) = decl.init else { return };
+    let ExprKind::Braces { items, .. } = typer.program.expr_kind(value) else { return };
+    let is_row = |item| matches!(typer.program.expr_kind(item), ExprKind::Braces { .. });
+    let is_listed = typer.program.list(items).next().is_some_and(is_row);
+    let is_asked = decl.kind == DeclKind::Variable && decl.flags.has(Flags::CONSTEXPR) && outside && is_listed;
+    if is_asked && is_name(rows) && is_name(columns) && !typer.reported_in(decl.at, decl.at) {
+        typer.refuse_name(decl.at, &NAMED_EXTENTS, decl.name);
+    }
+}
+
 pub(super) fn variable(typer: &mut Typer, id: DeclId) {
     let decl = *typer.program.decl(id);
+    named_extents(typer, &decl);
     let of_run_time = decl.flags.has(Flags::STATIC) && typer.program.scope_of(decl.scope).kind == ScopeKind::Block;
     if decl.flags.has(Flags::CONSTEXPR) && !of_run_time {
         let ty = typer.declared(id);

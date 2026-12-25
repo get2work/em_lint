@@ -1,3 +1,6 @@
+use std::marker::PhantomData;
+use std::sync::Mutex;
+
 use super::cache::{Cache, Shared};
 use super::finding::LintInputError;
 use super::finding::StripError;
@@ -17,6 +20,7 @@ pub struct Unit {
     pub files: Vec<Shared<str>>,
     pub file_lines: OrderedMap<Shared<str>, Vec<usize>>,
     places: Vec<(u32, usize)>,
+    has_directives: bool,
     cache: Cache,
 }
 
@@ -101,6 +105,7 @@ impl Unit {
             wide.extend((a..b).filter(|&i| !source_text.is_char_boundary(i)));
         }
         let (literal_starts, literal_ends) = ranges.into_iter().unzip();
+        let has_directives = starts.iter().any(|&start| text.as_bytes().get(start) == Some(&b'#'));
         Ok(Unit {
             source_text,
             text: Text::masked(text, wide),
@@ -111,6 +116,7 @@ impl Unit {
             files,
             file_lines,
             places,
+            has_directives,
             cache: Cache::default(),
         })
     }
@@ -148,6 +154,11 @@ impl Unit {
 
     pub fn line_of(&self, offset: usize) -> usize {
         self.starts.partition_point(|&start| start <= offset) - 1
+    }
+
+    pub fn directive_line(&self, offset: usize) -> Option<usize> {
+        let line = self.has_directives.then(|| self.line_of(offset))?;
+        self.line(line).starts_with('#').then_some(line)
     }
 
     pub fn in_literal(&self, offset: usize) -> bool {
@@ -196,7 +207,19 @@ impl Unit {
     pub fn cached<T: Send + Sync + 'static>(&self, build: impl FnOnce() -> T) -> &T {
         self.cache.get_or_build(build)
     }
+
+    pub fn per_name<Q: 'static, T: Clone + Send + 'static>(&self, name: &str, ask: impl FnOnce() -> T) -> T {
+        let PerName(known, _) = self.cached(|| PerName::<Q, T>(Mutex::default(), PhantomData));
+        if let Some(answer) = known.lock().expect("no panic").get(name) {
+            return answer.clone();
+        }
+        let answer = ask();
+        known.lock().expect("no panic").insert(name.to_string(), answer.clone());
+        answer
+    }
 }
+
+struct PerName<Q, T>(Mutex<HashMap<String, T>>, PhantomData<fn() -> Q>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnitError {

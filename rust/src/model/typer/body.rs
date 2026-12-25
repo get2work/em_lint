@@ -1,3 +1,4 @@
+use super::constant::is_true;
 use super::{Answer, Call, Choice, Context, Init as How, Member, Place, Several, Shape, Typer, Use, Value};
 use crate::model::library::LibraryName;
 use crate::model::problem::{Callee, Kind, Parts, Problem, Report};
@@ -78,6 +79,18 @@ static MIXED_LIST: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
+static ASSERT_INSTANCE: Kind = Kind {
+    rule: "constant",
+    text: "this `static_assert` is false for the template arguments of a call",
+    live: &[Live::Always],
+    silent: None,
+};
+static RESULT_COUNT: Kind = Kind {
+    rule: "return",
+    text: "`{name}` returns {number} values, but {number2} names are bound to them",
+    live: &[Live::Always],
+    silent: None,
+};
 const NOT_ITERATED: &[&str] = &[
     "color",
     "json_value",
@@ -95,6 +108,24 @@ const NOT_ITERATED: &[&str] = &[
     "vec3",
     "vec4",
 ];
+static RANGE_LIST: Kind = Kind {
+    rule: "convert",
+    text: "a loop cannot run over an empty list or over lists without a type; write `std::vector<...>{{...}}`",
+    live: &[Live::Always],
+    silent: None,
+};
+static RANGE_MIXED: Kind = Kind {
+    rule: "convert",
+    text: "a loop needs values of one type, but this list holds {type} and {type2}",
+    live: &[Live::Always],
+    silent: None,
+};
+static RANGE_TEXT: Kind = Kind {
+    rule: "convert",
+    text: "a loop over text literals gives `const char*`, not {type}; write `const char* {name}` or `auto`",
+    live: &[Live::Always],
+    silent: None,
+};
 static NO_POINTER: Kind = Kind {
     rule: "convert",
     text: "`{name}` is `auto*`, but its value is {type}, not a pointer",
@@ -461,8 +492,16 @@ impl Typer {
                 self.statement(body);
             }
             StmtKind::Switch { first, test, body } => self.switch(first, test, body),
-            StmtKind::Case(Some(value)) | StmtKind::Throw(Some(value)) | StmtKind::Assert(value) => {
+            StmtKind::Case(Some(value)) | StmtKind::Throw(Some(value)) => {
                 self.value(value, Use::default());
+            }
+            StmtKind::Assert(value) => {
+                self.value(value, Use::default());
+                let in_instance = self.context.live == Live::Always && self.context.arguments.is_some();
+                if in_instance && self.constant(value).is_some_and(|value| !is_true(value)) {
+                    let parts = Parts::default();
+                    self.report(self.start(value), Problem::Other { kind: &ASSERT_INSTANCE, parts }, &[]);
+                }
             }
             StmtKind::Try { body, handlers } => {
                 self.statement(body);
@@ -1063,7 +1102,50 @@ impl Typer {
         last.filter(|_| list.len() == 1)
     }
 
+    fn range_list(&mut self, locals: List, bindings: bool, range: ExprId) -> Option<(&'static Kind, Parts)> {
+        let ExprKind::Braces { items, designated: false } = self.program.expr_kind(range) else { return None };
+        let is_list = |item| matches!(self.program.expr_kind(item), ExprKind::Braces { .. });
+        if self.program.list::<ExprId>(items).all(is_list) {
+            return Some((&RANGE_LIST, Parts::default()));
+        }
+        let types: Vec<QTy> = self.arguments(items, false).iter().map(|value| value.ty.without_const()).collect();
+        let is_text =
+            |ty: QTy| matches!(self.types.kind(ty.id), TyKind::Array(of, _) if of.id == QTy::number(Number::Char).id);
+        let is_library = |ty: QTy, names: &[&str]| {
+            matches!(self.types.kind(ty.id), TyKind::Class(Owner::Library(k), _)
+                if names.contains(&self.library.type_name(k)))
+        };
+        let is_number = |ty: QTy| {
+            let numbers = [Number::Int32, Number::Int64, Number::Float32, Number::Float64];
+            numbers.iter().any(|&number| ty.id == QTy::number(number).id)
+        };
+        let first = types[0];
+        let other = types.iter().copied().find(|&ty| {
+            is_number(ty) && is_number(first) && ty.id != first.id
+                || is_text(ty) && is_library(first, &["std::string"])
+                || is_text(first) && is_library(ty, &["std::string"])
+        });
+        if let Some(other) = other {
+            return Some((&RANGE_MIXED, Parts { types: [Some(first), Some(other)], ..Parts::default() }));
+        }
+        let literal = |item| matches!(self.program.expr_kind(item), ExprKind::Literal(_));
+        if bindings || !types.iter().all(|&ty| is_text(ty)) || !self.program.list::<ExprId>(items).all(literal) {
+            return None;
+        }
+        let local = self.program.list::<DeclId>(locals).next()?;
+        let (name, ty) = (self.program.decl(local).name, self.declared(local));
+        let of = self.types.referred(ty).0.without_const();
+        let refused = matches!(self.types.kind(of.id), TyKind::Class(Owner::Library(k), _)
+            if matches!(self.library.type_name(k), "std::string" | "std::string_view"));
+        let parts = Parts { types: [Some(of), None], names: [name, Symbol::NONE], ..Parts::default() };
+        refused.then_some((&RANGE_TEXT, parts))
+    }
+
     fn each_of(&mut self, locals: List, bindings: bool, range: ExprId) {
+        if let Some((kind, parts)) = self.range_list(locals, bindings, range) {
+            self.report(self.start(range), Problem::Other { kind, parts }, &[]);
+            return;
+        }
         let value = self.value(range, Use::default());
         let element = match self.range_element(&value) {
             Answer::Yes(element) => self.value_of(element, Shape::Pointee),
@@ -1073,6 +1155,7 @@ impl Typer {
             }
             Answer::Unknown => Value::UNKNOWN,
         };
+        self.check_steps(&value, range);
         if bindings {
             self.loop_parts.extend(self.program.list::<DeclId>(locals));
             return self.bind(locals, element);
@@ -1159,6 +1242,37 @@ impl Typer {
         }
     }
 
+    fn check_steps(&mut self, range: &Value, expr: ExprId) {
+        if !self.is_script_class(range.ty) || self.is_open(range.ty) {
+            return;
+        }
+        let [Some(from), Some(end)] = [Symbol::BEGIN, Symbol::END].map(|name| self.made_by(range, name)) else {
+            return;
+        };
+        if from.ty.id != end.ty.id || !self.is_script_class(from.ty) || self.is_open(from.ty) {
+            return;
+        }
+        let object = Value::object(from.ty.without_const(), Shape::Name);
+        let last = Value::object(end.ty.without_const(), Shape::Name);
+        let problem = if self.operator(Op::NotEqual, &object, Some(&last)).is_no() {
+            Problem::Operand { op: Op::NotEqual, left: from.ty, right: Some(end.ty) }
+        } else if self.operator(Op::Increment, &object, None).is_no() {
+            Problem::Operand { op: Op::Increment, left: from.ty, right: None }
+        } else if self.operator(Op::Star, &object, None).is_no() {
+            Problem::Dereference { ty: from.ty }
+        } else {
+            return;
+        };
+        self.report(self.start(expr), problem, &[object]);
+    }
+
+    fn made_by(&mut self, range: &Value, name: Symbol) -> Option<Value> {
+        let Answer::Yes(Member::Methods(set)) = self.member(range, name, false) else { return None };
+        let call = Call { object: Some(range), explicit: &[], args: &[], how: How::Argument };
+        let Choice::One { result, .. } = self.choose(&set, call) else { return None };
+        Some(self.value_of(result, Shape::Call))
+    }
+
     pub(super) fn is_script_class(&self, ty: QTy) -> bool {
         matches!(self.types.kind(ty.id), TyKind::Class(Owner::Script(_), _))
     }
@@ -1195,6 +1309,15 @@ impl Typer {
             }
         }
         None
+    }
+
+    fn result_count(&mut self, call: ExprId) -> Option<(Symbol, u32)> {
+        let ExprKind::Call { callee, .. } = self.program.expr_kind(call) else { return None };
+        let called = self.value(callee, Use::default());
+        let TyKind::Functions(set) = self.types.kind(called.ty.id) else { return None };
+        let [Candidate { decl: Some(id), .. }] = self.types.set(set).list[..] else { return None };
+        let decl = self.program.decl(id);
+        Some((decl.name, *self.program.several.get(&decl.ty?)?))
     }
 
     fn several_call(&mut self, call: ExprId) -> Option<(Several, Vec<TypeNodeId>)> {
@@ -1282,6 +1405,12 @@ impl Typer {
             let numbers = [parts.len() as i64, names.len() as i64];
             let parts = Parts { types: [Some(value.ty), None], numbers, ..Parts::default() };
             self.report(at, Problem::Other { kind: &BINDING_COUNT, parts }, &[value]);
+        }
+        let results = value.expr.and_then(|call| self.result_count(call));
+        if let Some((name, count)) = results.filter(|&(_, count)| count as usize != names.len()) {
+            let numbers = [count.into(), names.len() as i64];
+            let parts = Parts { names: [name; 2], numbers, ..Parts::default() };
+            self.report(at, Problem::Other { kind: &RESULT_COUNT, parts }, &[]);
         }
         if value.expr.is_some_and(|call| self.is_hidden_call(call)) {
             self.report(at, Problem::Other { kind: &HIDDEN_RESULTS, parts: Parts::default() }, &[value]);

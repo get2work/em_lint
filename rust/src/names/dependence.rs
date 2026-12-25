@@ -5,8 +5,8 @@ use super::roles::{enclosing, name_role, name_sites, Role};
 use super::text::{last_word, names_in};
 use super::undeclared::unevaluated_spans;
 use crate::base::{
-    byte_at, chars_back, in_span, is_digit, merge_spans, span_index, word_end, BracketPairs, HashMap, HashSet, Unit,
-    Word, CLASS_HEAD, KEYWORDS, NUMERIC,
+    byte_at, chars_back, closing_paren, in_span, is_digit, merge_spans, span_index, word_end, BracketPairs, HashMap,
+    HashSet, Unit, Word, CLASS_HEAD, KEYWORDS, NUMERIC,
 };
 use crate::flow::{matching_bracket, paren_end, skip_space};
 use crate::patterns;
@@ -81,7 +81,7 @@ impl<'u> Dependence<'u> {
 
     fn argument_around(&self, open: usize, at: usize) -> (usize, usize) {
         let text = &self.unit.text;
-        let (close, pairs) = (paren_end(text, open + 1), text.index::<BracketPairs>());
+        let (close, pairs) = (closing_paren(text, open), text.index::<BracketPairs>());
         let (mut from, mut k) = (open + 1, open + 1);
         while k < close {
             if byte_at(text, k) == b',' {

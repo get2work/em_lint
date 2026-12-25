@@ -1,4 +1,5 @@
 use super::overload::{LINEAR, MOST};
+use super::member::CONST_OBJECT;
 use super::{Answer, Member, Place, Shape, Typer, Use, Value};
 use crate::base::HashSet;
 use crate::model::library::LibraryName;
@@ -30,6 +31,12 @@ static NO_OBJECT: Kind = Kind {
 static NO_THIS: Kind = Kind {
     rule: "member",
     text: "`{name}` belongs to an object, and this lambda captures none; write `[this]`",
+    live: &[Live::Always],
+    silent: None,
+};
+static METHOD_VALUE: Kind = Kind {
+    rule: "member",
+    text: "`{name}` is a method and no value; call it with `()` or write a lambda with `[this]`",
     live: &[Live::Always],
     silent: None,
 };
@@ -372,6 +379,24 @@ impl Typer {
                 self.report(self.start(expr), Problem::Other { kind: &READ_ONLY, parts }, &[]);
                 Value::UNKNOWN
             }
+            DeclKind::Property
+                if usage.written
+                    && self.context.lambda.is_none()
+                    && self.context.this.is_some_and(|this| this.constant) =>
+            {
+                self.report(self.start(expr), Problem::ConstWrite { name: decl.name }, &[]);
+                Value::UNKNOWN
+            }
+            DeclKind::Property
+                if !usage.written
+                    && decl.flags.has(Flags::PLAIN_GETTER)
+                    && self.context.lambda.is_none()
+                    && self.context.this.is_some_and(|this| this.constant) =>
+            {
+                let parts = Parts { names: [decl.name; 2], ..Parts::default() };
+                self.report(self.start(expr), Problem::Other { kind: &CONST_OBJECT, parts }, &[]);
+                Value::UNKNOWN
+            }
             _ => Value::UNKNOWN,
         }
     }
@@ -488,8 +513,9 @@ impl Typer {
         let is_static = |&id: &DeclId| {
             self.program.decl(id).flags.has(Flags::STATIC) || self.program.decl(id).kind != DeclKind::Function
         };
+        let needs_object = !list.iter().any(is_static);
         let ExprKind::Name { path, scope } = self.program.expr_kind(expr) else { return Value::UNKNOWN };
-        if let Some(class) = owner.filter(|_| usage.called && !list.iter().any(is_static)) {
+        if let Some(class) = owner.filter(|_| usage.called && needs_object && !self.is_unchecked(first)) {
             let is_lost = self.is_in_closed_lambda(scope);
             let is_outside = self.program.path(path).len() > 1 && self.is_called_from_outside(class);
             if is_lost || is_outside {
@@ -498,6 +524,12 @@ impl Typer {
                 self.report(self.start(expr), Problem::Other { kind, parts }, &[]);
                 return Value::UNKNOWN;
             }
+        }
+        let is_read = !(usage.called || usage.written || usage.address && self.program.path(path).len() > 1);
+        if is_read && needs_object && !generic {
+            let parts = Parts { names: [decl.name; 2], ..Parts::default() };
+            self.report(self.start(expr), Problem::Other { kind: &METHOD_VALUE, parts }, &[]);
+            return Value::UNKNOWN;
         }
         let object = self.context.this.map(|this| Value::object(this, Shape::This));
         let set = match object {

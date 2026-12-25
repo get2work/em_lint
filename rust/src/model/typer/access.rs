@@ -1,9 +1,10 @@
+use std::ops::Range;
 use std::rc::Rc;
 
 use super::bases::Lookup;
 use super::{Answer, Context, Typer};
 use crate::base::HashSet;
-use crate::model::program::{Access, DeclId, DeclKind, ScopeKind};
+use crate::model::program::{Access, Decl, DeclId, DeclKind, ScopeKind};
 use crate::model::types::{Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -12,6 +13,18 @@ pub(super) struct ClassText {
     friends: Vec<Symbol>,
     pub borrows_operators: bool,
     pub has_attribute: bool,
+}
+
+fn is_named(friend: Symbol, names: &[Symbol]) -> bool {
+    names.contains(&friend) || friend == Symbol::OPERATOR && names.iter().any(|name| name.as_operator().is_some())
+}
+
+fn friend_name(decl: &Decl) -> Symbol {
+    match decl.kind {
+        DeclKind::Operator(op) => Symbol::operator(op),
+        DeclKind::Conversion => Symbol::OPERATOR,
+        _ => decl.name,
+    }
 }
 
 impl Typer {
@@ -32,6 +45,9 @@ impl Typer {
         };
         if decl.access == Access::Public && narrowed.is_empty() {
             return Answer::Yes(());
+        }
+        if self.is_unchecked(member) {
+            return Answer::Unknown;
         }
         let context = self.context;
         if context.function.is_none() && context.class.is_none() {
@@ -66,10 +82,7 @@ impl Typer {
     /// A friend function of a derived class reaches what its bases protect, a friend class only behind a private base.
     fn is_friend_below(&mut self, context: Context, names: &[Symbol], through: QTy, guard: DeclId) -> bool {
         let function = context.function.map(|id| *self.program.decl(id));
-        let function = function.map(|function| match function.kind {
-            DeclKind::Operator(_) | DeclKind::Conversion => Symbol::OPERATOR,
-            _ => function.name,
-        });
+        let function = function.map(|function| friend_name(&function));
         let (mut open, mut met) = (vec![(through, false, false)], HashSet::default());
         while let Some((class, is_friend, is_private)) = open.pop() {
             if !met.insert((class.id, is_friend, is_private)) {
@@ -80,7 +93,7 @@ impl Typer {
                 return true;
             }
             let text = self.class_text(decl);
-            if function.is_some_and(|name| text.friends.contains(&name)) {
+            if function.is_some_and(|name| text.friends.iter().any(|&friend| is_named(friend, &[name]))) {
                 return true;
             }
             let is_friend = is_friend || text.friends.iter().any(|&friend| self.is_friend(decl, friend, names));
@@ -97,7 +110,7 @@ impl Typer {
         let around = std::iter::successors(scope, |&scope| self.program.scope_of(scope).parent);
         let owners = around.filter_map(|scope| self.program.scope_of(scope).owner);
         let mut classes = std::iter::once(class).chain(owners);
-        names.contains(&friend)
+        is_named(friend, names)
             || classes.any(|class| {
                 let templates = self.program.decl(class).templates;
                 self.program.list::<DeclId>(templates).any(|id| self.program.decl(id).name == friend)
@@ -108,9 +121,7 @@ impl Typer {
         let (mut classes, mut names) = (Vec::from_iter(context.class), Vec::new());
         for start in [context.class, context.function, context.lambda].into_iter().flatten() {
             names.push(self.program.decl(start).name);
-            if matches!(self.program.decl(start).kind, DeclKind::Operator(_) | DeclKind::Conversion) {
-                names.push(Symbol::OPERATOR);
-            }
+            names.push(friend_name(self.program.decl(start)));
             let mut next = Some(self.program.decl(start).scope);
             while let Some(at) = next {
                 let scope = self.program.scope_of(at);
@@ -146,33 +157,46 @@ impl Typer {
         false
     }
 
+    fn body_behind(&self, start: u32) -> Option<Range<u32>> {
+        let tokens = &self.program.tokens;
+        let open = (start..tokens.len()).find(|&k| tokens.is(k, Op::OpenBrace) || tokens.is(k, Op::Semicolon))?;
+        Some(open..tokens.partner(open)?)
+    }
+
+    pub(super) fn head_with_body(&self, class: DeclId) -> u32 {
+        let tokens = &self.program.tokens;
+        let first = tokens.at_offset(self.program.decl(class).at);
+        if self.body_behind(first).is_some() {
+            return first;
+        }
+        let is_head = |&k: &u32| {
+            let word = tokens.name(k - 1);
+            let class = matches!(word, Some(Symbol::STRUCT | Symbol::CLASS | Symbol::UNION));
+            tokens.name(k) == tokens.name(first) && (class || tokens.is(k - 1, Op::CloseBracket))
+        };
+        let mut heads = (first + 1..tokens.len()).filter(is_head);
+        heads.find(|&k| self.body_behind(k).is_some()).unwrap_or(first)
+    }
+
     /// Read from the text: a friend can also be a class or function that is declared nowhere else.
     pub(super) fn class_text(&mut self, class: DeclId) -> Rc<ClassText> {
         if let Some(known) = self.members.texts.get(&class) {
             return Rc::clone(known);
         }
         let tokens = &self.program.tokens;
-        let first = tokens.at_offset(self.program.decl(class).at);
-        let body_behind = |start: u32| {
-            let open = (start..tokens.len()).find(|&k| tokens.is(k, Op::OpenBrace) || tokens.is(k, Op::Semicolon))?;
-            Some(open..tokens.partner(open)?)
-        };
-        // With `class A;` before it, the declaration stands at a place without a body.
-        let start = if body_behind(first).is_some() {
-            first
-        } else {
-            let is_head = |&k: &u32| {
-                let word = tokens.name(k - 1);
-                let class = matches!(word, Some(Symbol::STRUCT | Symbol::CLASS | Symbol::UNION));
-                tokens.name(k) == tokens.name(first) && (class || tokens.is(k - 1, Op::CloseBracket))
-            };
-            let mut heads = (first + 1..tokens.len()).filter(is_head);
-            heads.find(|&k| body_behind(k).is_some()).unwrap_or(first)
-        };
+        let start = self.head_with_body(class);
         let (mut text, mut inside) = (ClassText::default(), None);
-        for k in body_behind(start).unwrap_or(0..0) {
+        for k in self.body_behind(start).unwrap_or(0..0) {
             match tokens.name(k) {
                 Some(word @ (Symbol::FRIEND | Symbol::USING)) => inside = Some(word),
+                Some(Symbol::OPERATOR) if inside == Some(Symbol::FRIEND) => {
+                    let op = tokens.operator(k + 1).map(|(op, _)| match op {
+                        Op::OpenParen => Op::Call,
+                        Op::OpenBracket => Op::Index,
+                        op => op,
+                    });
+                    text.friends.push(op.map_or(Symbol::OPERATOR, Symbol::operator));
+                }
                 Some(name) if inside == Some(Symbol::FRIEND) => text.friends.push(name),
                 Some(Symbol::OPERATOR) if inside == Some(Symbol::USING) => text.borrows_operators = true,
                 _ if tokens.is(k, Op::Semicolon) || tokens.is(k, Op::OpenBrace) => inside = None,

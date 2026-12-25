@@ -1,8 +1,9 @@
+use std::cell::OnceCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::{Arity, Meaning, Opinion, Receiver};
 use crate::api::function;
-use crate::base::{HashMap, HashSet, Unit};
+use crate::base::{in_span, merge_spans, span_index, HashMap, HashSet, SpanIndex, Unit};
 use crate::model::library::LibraryName;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, ScopeId, ScopeKind};
 use crate::model::syntax::{Arm, ExprId, ExprKind, List, Path, Span, StmtId, StmtKind, TypeNode};
@@ -27,8 +28,15 @@ struct Reader<'t> {
     typer: &'t mut Typer,
     locals: HashMap<DeclId, bool>,
     called: HashSet<(ScopeId, Symbol)>,
+    templates: Vec<(usize, usize)>,
+    template_values: OnceCell<Vec<(u32, u32)>>,
+    has_thread_local: bool,
+    several: OnceCell<HashSet<Symbol>>,
+    counted: HashMap<(DeclId, usize), (Vec<DeclId>, Vec<Arity>)>,
     out: Opinion,
 }
+
+const MANY: usize = 16;
 
 const NO_TYPES: [DeclKind; 9] = [
     DeclKind::Variable,
@@ -46,12 +54,24 @@ const OBJECTS: [DeclKind; 4] = [DeclKind::Variable, DeclKind::Field, DeclKind::P
 
 impl<'t> Reader<'t> {
     fn new(typer: &'t mut Typer) -> Reader<'t> {
-        Reader { typer, locals: HashMap::default(), called: HashSet::default(), out: Opinion::default() }
+        let tokens = &typer.program.tokens;
+        Reader {
+            has_thread_local: (0..tokens.len()).any(|k| tokens.name(k) == Some(Symbol::THREAD_LOCAL)),
+            typer,
+            locals: HashMap::default(),
+            called: HashSet::default(),
+            templates: Vec::new(),
+            template_values: OnceCell::new(),
+            several: OnceCell::new(),
+            counted: HashMap::default(),
+            out: Opinion::default(),
+        }
     }
 
     fn read(mut self) -> Opinion {
-        self.unread_defaults();
-        self.unread_indexes();
+        let mut unread = self.unread_defaults();
+        self.unread_indexes(&mut unread);
+        self.out.unread = span_index(merge_spans(unread));
         for k in 0..self.typer.program.type_nodes.len() {
             if let TypeNode::Named { path, scope } = self.typer.program.type_nodes[k] {
                 self.type_name(path, scope);
@@ -65,6 +85,8 @@ impl<'t> Reader<'t> {
                     self.out.declared.insert(span.start as usize + usize::from(by_reference));
                 }
                 ExprKind::Call { callee, args } => {
+                    let unchecked = self.takes_anything(callee);
+                    self.out.unchecked_calls.extend(unchecked);
                     let open = self.open_call(callee, args);
                     self.out.open_calls.extend(open);
                     let refused = self.refused_arguments(callee, args);
@@ -81,6 +103,7 @@ impl<'t> Reader<'t> {
             self.function(id);
             self.declaration(id);
         }
+        self.out.templates = span_index(merge_spans(std::mem::take(&mut self.templates)));
         self.uncalled_templates();
         self.find_repeated();
         self.missing_names();
@@ -154,7 +177,12 @@ impl<'t> Reader<'t> {
         let found = self.typer.program.find_path(path, scope, &self.typer.library);
         if let Found::Functions(list) = &found {
             let program = &self.typer.program;
-            self.called.extend(list.iter().map(|&id| (program.decl(id).scope, program.decl(id).name)));
+            let mut last = None;
+            for one in list.iter().map(|&id| program.decl(id)).map(|decl| (decl.scope, decl.name)) {
+                if last.replace(one) != Some(one) {
+                    self.called.insert(one);
+                }
+            }
         }
         if let Some(&first) = self.typer.program.path(path).first() {
             self.add(first.at, found.clone());
@@ -273,7 +301,7 @@ impl<'t> Reader<'t> {
         }
         if let Some(body) = decl.body.filter(|_| !decl.templates.is_empty()) {
             let span = program.stmts[body.0 as usize].1;
-            self.out.templates.push((span.start as usize, span.end as usize));
+            self.templates.push((span.start as usize, span.end as usize));
         }
         let is_local = matches!(program.scope_of(decl.scope).kind, ScopeKind::Block | ScopeKind::Function);
         if is_local && LOCALS.contains(&decl.kind) {
@@ -306,7 +334,7 @@ impl<'t> Reader<'t> {
                 uncalled.push((decl.at as usize, program.stmts[body.0 as usize].1.end as usize));
             }
         }
-        self.out.uncalled = uncalled;
+        self.out.uncalled = span_index(merge_spans(uncalled));
     }
 
     fn captures(&mut self, id: DeclId) {
@@ -325,34 +353,20 @@ impl<'t> Reader<'t> {
         }
     }
 
-    fn unread_defaults(&mut self) {
+    fn unread_defaults(&self) -> Vec<(usize, usize)> {
         let program = &self.typer.program;
-        for decl in program.decls.iter().filter(|one| matches!(one.kind, DeclKind::Parameter | DeclKind::Field)) {
-            let (Init::Value(value) | Init::Braces(value)) = decl.init else { continue };
-            if decl.kind == DeclKind::Parameter || self.is_always_replaced(decl) {
-                let span = program.expr_span(value);
-                self.out.unread.push((span.start as usize, span.end as usize));
-            }
-        }
-    }
-
-    fn is_always_replaced(&self, field: &Decl) -> bool {
-        let program = &self.typer.program;
-        let members =
-            program.scope_of(field.scope).decls().chain(program.scope_of(field.scope).named(Symbol::CONSTRUCTOR));
-        let mut constructors =
-            members.map(|id| program.decl(id)).filter(|one| one.kind == DeclKind::Constructor).peekable();
-        let gives = |one: &Decl| {
-            program.list::<ExprId>(one.inits).any(|init| {
-                matches!(program.expr_kind(init), ExprKind::MemberInit { path, .. }
-                    if program.path(path).last().is_some_and(|part| part.name == field.name))
-            })
-        };
-        constructors.peek().is_some() && constructors.all(gives)
+        let params = program.decls.iter().filter(|one| one.kind == DeclKind::Parameter);
+        let spans = params.filter_map(|param| {
+            let (Init::Value(value) | Init::Braces(value)) = param.init else { return None };
+            let span = program.expr_span(value);
+            Some((span.start as usize, span.end as usize))
+        });
+        let SpanIndex { starts, ends } = self.typer.replaced_defaults();
+        spans.chain(starts.into_iter().zip(ends)).collect()
     }
 
     /// Of `v[k] = 1` the compiler checks `k` only when `v` is a local array.
-    fn unread_indexes(&mut self) {
+    fn unread_indexes(&mut self, unread: &mut Vec<(usize, usize)>) {
         for k in 0..self.typer.program.exprs.len() as u32 {
             let ExprKind::Assign { op: Op::Assign, target, .. } = self.typer.program.expr_kind(ExprId(k)) else {
                 continue;
@@ -362,23 +376,36 @@ impl<'t> Reader<'t> {
             let ty = self.typer.declared(id);
             if !self.is_automatic(id) || !matches!(self.typer.types.kind(ty.id), TyKind::Array(..)) {
                 let (start, end) = (self.typer.program.expr_span(base).end, self.typer.program.expr_span(target).end);
-                self.out.unread.push((start as usize, end as usize));
+                unread.push((start as usize, end as usize));
             }
         }
     }
 
     fn add(&mut self, at: u32, found: Found) {
-        if self.out.unread.iter().any(|&(a, b)| a <= at as usize && (at as usize) < b) {
+        if in_span(&self.out.unread, at as usize) {
             return;
         }
         let meaning = match found {
             Found::Nothing => Meaning::Nothing,
             Found::Library(_) => Meaning::Library,
-            Found::Functions(list) => Meaning::Functions(self.counts(&list)),
+            Found::Functions(list) => Meaning::Functions(self.known_counts(list)),
             Found::Decl(id) if self.needs_a_capture(id) => Meaning::Local(self.typer.program.decl(id).at as usize),
             _ => Meaning::Other,
         };
         self.out.names.insert(at as usize, meaning);
+    }
+
+    fn known_counts(&mut self, list: Vec<DeclId>) -> Vec<Arity> {
+        if list.len() < MANY {
+            return self.counts(&list);
+        }
+        let key = (list[0], list.len());
+        if let Some((_, counts)) = self.counted.get(&key).filter(|(own, _)| *own == list) {
+            return counts.clone();
+        }
+        let counts = self.counts(&list);
+        self.counted.insert(key, (list, counts.clone()));
+        counts
     }
 
     /// Default arguments of several declarations add up.
@@ -421,7 +448,8 @@ impl<'t> Reader<'t> {
         let tokens = &program.tokens;
         let ends = |k: u32| [Op::Semicolon, Op::OpenBrace, Op::OpenParen].iter().any(|&op| tokens.is(k, op));
         let mut head = (0..tokens.at_offset(decl.at)).rev().take_while(|&k| !ends(k));
-        is_object && is_local && !is_lasting && !head.any(|k| tokens.name(k) == Some(Symbol::THREAD_LOCAL))
+        let mut is_kept = || self.has_thread_local && head.any(|k| tokens.name(k) == Some(Symbol::THREAD_LOCAL));
+        is_object && is_local && !is_lasting && !is_kept()
     }
 
     fn is_constant(&mut self, id: DeclId) -> bool {
@@ -462,13 +490,25 @@ impl<'t> Reader<'t> {
 
     fn reads_a_template_value(&self, span: Span) -> bool {
         let program = &self.typer.program;
-        (0..program.exprs.len() as u32).map(ExprId).any(|expr| {
-            let own = program.expr_span(expr);
-            let is_inside = span.start <= own.start && own.end <= span.end;
-            is_inside
-                && matches!(program.found(expr, &self.typer.library), Found::Decl(id)
+        let values = self.template_values.get_or_init(|| {
+            let is_value = |&expr: &ExprId| {
+                matches!(program.found(expr, &self.typer.library), Found::Decl(id)
                     if program.decl(id).kind == DeclKind::ValueParameter)
-        })
+            };
+            let has_values = program.decls.iter().any(|decl| decl.kind == DeclKind::ValueParameter);
+            let all = (0..if has_values { program.exprs.len() as u32 } else { 0 }).map(ExprId);
+            let mut spans: Vec<_> = all
+                .filter(is_value)
+                .map(|expr| {
+                    let span = program.expr_span(expr);
+                    (span.start, span.end)
+                })
+                .collect();
+            spans.sort_unstable();
+            spans
+        });
+        let first = values.partition_point(|&(start, _)| start < span.start);
+        values[first..].iter().take_while(|&&(start, _)| start <= span.end).any(|&(_, end)| end <= span.end)
     }
 
     fn function(&mut self, id: DeclId) {
@@ -605,9 +645,48 @@ impl<'t> Reader<'t> {
         }
     }
 
+    fn takes_anything(&mut self, callee: ExprId) -> Option<usize> {
+        if self.typer.program.several.is_empty() {
+            return None;
+        }
+        let (path, is_member) = match self.typer.program.expr_kind(callee) {
+            ExprKind::Name { path, .. } => (path, false),
+            ExprKind::Member { path, .. } => (path, true),
+            _ => return None,
+        };
+        let part = *self.typer.program.path(path).last()?;
+        let set = match self.typer.program.found(callee, &self.typer.library) {
+            Found::Functions(list) if !is_member => Some(self.typer.candidates(&list, &[])),
+            _ => {
+                let called = self.typer.value(callee, Use { called: true, ..Use::default() });
+                match self.typer.types.kind(called.ty.id) {
+                    TyKind::Functions(set) => Some(self.typer.types.set(set).clone()),
+                    _ => None,
+                }
+            }
+        };
+        let takes = match set {
+            Some(set) => self.typer.takes_anything(&set) && set.list.iter().all(|one| one.templates == 0),
+            None => is_member && self.returns_several(part.name),
+        };
+        takes.then_some(part.at as usize)
+    }
+
+    fn returns_several(&self, name: Symbol) -> bool {
+        let program = &self.typer.program;
+        let names = self.several.get_or_init(|| {
+            let several = |decl: &&Decl| decl.ty.is_some_and(|ty| program.several.contains_key(&ty));
+            program.decls.iter().filter(several).map(|decl| decl.name).collect()
+        });
+        names.contains(&name)
+    }
+
     fn refused_arguments(&mut self, callee: ExprId, args: List) -> Option<usize> {
         let ExprKind::Name { path, .. } = self.typer.program.expr_kind(callee) else { return None };
         let at = self.typer.program.path(path).last()?.at as usize;
+        if self.out.unchecked_calls.contains(&at) {
+            return None;
+        }
         let Found::Functions(all) = self.typer.program.found(callee, &self.typer.library) else { return None };
         let args: Vec<ExprId> = self.typer.program.list(args).collect();
         let args: Vec<Value> = args.into_iter().map(|arg| self.typer.value(arg, Use::default())).collect();

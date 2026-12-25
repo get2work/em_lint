@@ -12,7 +12,7 @@ use super::words::word_index;
 use crate::api::{is_host_enumerator, is_key_name};
 use crate::base::opinion::{are_in_one_block, is_undeclared};
 use crate::base::{
-    brace_scopes, byte_at, char_at, char_before, declaration_type, has_entry_point, identifiers, is_word_char,
+    byte_at, char_at, char_before, declaration_type, has_entry_point, identifiers, is_word_char, scopes_of,
     whole_declarations, word_start, Finding, HashMap, HashSet, ScopeKind, Shared, State, Unit, FLOW_DEPTH_MAX,
     KEYWORDS, NOT_A_TYPE, PARAM_DECL,
 };
@@ -131,8 +131,7 @@ pub fn rule_scope(unit: &Unit, state: &State) -> Vec<Finding> {
     let mut outer: HashSet<&str> = locals.iter().filter(|&&(at, _)| !in_body(at)).map(|&(_, name)| name).collect();
     outer.extend(any_enum_names(&unit.text));
     let mut members: HashSet<&str> = tables.members.values().flatten().map(String::as_str).collect();
-    let local_types =
-        brace_scopes(&unit.text).into_iter().filter(|scope| scope.kind == ScopeKind::Type && in_body(scope.open));
+    let local_types = scopes_of(&unit.text).iter().filter(|scope| scope.kind == ScopeKind::Type && in_body(scope.open));
     members
         .extend(local_types.flat_map(|scope| identifiers(&unit.text, scope.open, scope.close)).map(|word| word.text));
     let mut rule = Scope {
@@ -369,7 +368,7 @@ impl<'u> Walk<'u> {
                 let repeated = |at: usize| {
                     call_at(self.text, at + name.len()).is_some_and(|open| {
                         paren_end(self.text, open) == skip_space(self.text, open, self.text.len())
-                            || names_a_type(self.text, open - 1)
+                            || names_a_type(&self.rebound.unit.text, open - 1)
                     })
                 };
                 if known.is_some_and(|first| repeated(first) && repeated(declared)) {

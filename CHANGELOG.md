@@ -27,6 +27,8 @@
 - `member` reports methods called without an object (`Noise::sample()`), fields used in a lambda that captures no `this`, members of literals and arrays, and `create_dropdown`, `add_row` and `title` of host types that do not have them.
 - `access` reports private fields read inside larger expressions, such as `"x" + std::to_string(a.b)`.
 - `literal` reports an unknown suffix (`60.0_cm`).
+- New checks: fields and constants that a `T&&` parameter cannot take, elements and loop variables that cannot be returned as a reference, bit-fields without an address, doubled constructors and destructors, classes whose size is not known yet, `static_assert` that is false for the given arguments, loops over mixed lists, `json_value` set to an unsigned number, unknown host methods, and constructors of host types.
+- Deeply nested and very long files are checked faster.
 
 ### Fixed
 
@@ -48,6 +50,9 @@ These errors of the first Rust version were wrong, because the compiler accepts 
 - `operand`: a string literal or a pointer as the index of an own `operator[](int64)`.
 - `member`: unknown members of `std::vector<T>` and other templates of `std` in a discarded `if constexpr` arm.
 - `undeclared`: in templates nothing uses and in discarded `if constexpr` arms, a name that an enumerator or a class of `std` also has (`size x;`), and `nope_t f();` inside a function.
+- `arity` and `call-type`: calls of a function that is declared as `(int64, int64) f(...)`. The compiler does not check their arguments when `f` has no overload, so a wrong count is a warning.
+- `convert`: bodies of templates with a constraint when it is not clear which overload is chosen, and an element, a field or a calculation assigned to a pointer (`p = table[i];`).
+- `literal`: an unknown suffix in a generic lambda that is never called.
 - In files without `main`, more findings that depend on the including file are warnings, also those in files that hold only a part of a function, a class or a list.
 
 ### Changes to existing rules

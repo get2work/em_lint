@@ -2,7 +2,9 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use super::patterns::*;
-use crate::base::{byte_at, is_space, py_strip, HashMap, HashSet, BODY_TAIL, CALL_HEAD, IDENT, KEYWORDS};
+use crate::base::{
+    byte_at, is_space, py_strip, BracketPairs, HashMap, HashSet, Text, BODY_TAIL, CALL_HEAD, IDENT, KEYWORDS,
+};
 use crate::flow::{matching_bracket, paren_end};
 
 pub const CALLS_NUMERIC: [&str; 13] = [
@@ -84,16 +86,24 @@ pub(super) fn canonical<'a>(name: &'a str, aliases: &'a Aliases) -> Cow<'a, str>
     Cow::Borrowed(value)
 }
 
-pub(super) fn split_args(text: &str, start: usize, end: usize) -> Option<Vec<(usize, usize)>> {
+pub(super) fn split_args(text: &Text, start: usize, end: usize) -> Option<Vec<(usize, usize)>> {
     let body = &text[start..end];
     if py_strip(body).is_empty() {
         return Some(Vec::new());
     }
-    if body.contains(['<', '>']) {
+    if memchr::memchr2(b'<', b'>', body.as_bytes()).is_some() {
         return None;
     }
     let (mut out, mut stack, mut mark) = (Vec::new(), Vec::new(), start);
-    for (at, byte) in body.bytes().enumerate() {
+    let pairs: &BracketPairs = text.index();
+    let (skips, mut next) = (pairs.are_around(start, end), 0);
+    while let Some(&byte) = body.as_bytes().get(next) {
+        let at = next;
+        next += 1;
+        if skips && matches!(byte, b'(' | b'[' | b'{') {
+            next = pairs.get(start + at).map_or(next, |close| close + 1 - start);
+            continue;
+        }
         match byte {
             b'(' => stack.push(b')'),
             b'[' => stack.push(b']'),

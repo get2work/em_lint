@@ -4,7 +4,7 @@ use crate::model::problem::Parts;
 use crate::model::program::{DeclId, DeclKind, Flags, ScopeKind};
 use crate::model::tokens::TokenKind;
 use crate::model::typer::Typer;
-use crate::model::types::{QTy, TyKind};
+use crate::model::types::{Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
 kinds! {
@@ -14,6 +14,8 @@ kinds! {
     OPERAND DECLARATION, "`[[{name}]]` needs a value in parentheses";
     ALIGNMENT DECLARATION, "an alignment must be a power of two and at most 4096, not {number}";
     OVERLAPS DECLARATION, "`{name}` at offset {number} overlaps the field `{name2}`";
+    OVERLAPS_BASE DECLARATION, "`{name}` at offset {number} overlaps the base class `{name2}`";
+    OVERLAPS_TABLE DECLARATION, "`{name}` at offset {number} overlaps the first 8 bytes, which hold the pointer for the virtual functions";
     NUMBER_WANTED DECLARATION, "`[[{name}]]` needs a plain number, not a name or a calculation";
     LAYOUT DECLARATION, "`[[{name}]]` applies to a type or a field, not to {name2}";
 }
@@ -129,18 +131,24 @@ fn whole_number(text: &str) -> Option<i64> {
 
 /// Where a field without an offset goes after a step back is not certain.
 fn overlaps(typer: &mut Typer, class: DeclId, offsets: &HashMap<DeclId, i64>) {
-    if !typer.is_plain_class(class) || !has_plain_layout(typer, class) {
+    if !typer.is_plain_class(class) || !has_plain_members(typer, class) {
         return;
     }
     let mut placed: Vec<(Symbol, i64, i64)> = Vec::new();
     let mut end = 0;
+    let has_table = is_virtual(typer, class);
+    let Some((first, _)) = before_fields(typer, class, 0) else { return };
+    if first > 0 {
+        placed.push((Symbol::NONE, 0, first));
+        end = first;
+    }
     for id in typer.members_of(class) {
         let decl = *typer.program.decl(id);
         if decl.kind != DeclKind::Field || decl.flags.has(Flags::STATIC) {
             continue;
         }
         let ty = typer.declared(id);
-        let Some((size, align)) = layout(typer, ty, 0).filter(|_| !decl.flags.has(Flags::BIT_FIELD)) else { return };
+        let Some((size, align)) = extent(typer, ty, 0).filter(|_| !decl.flags.has(Flags::BIT_FIELD)) else { return };
         let start = match offsets.get(&id) {
             Some(&offset) => offset,
             None if placed.iter().any(|&(.., to)| to > end) => return,
@@ -149,11 +157,101 @@ fn overlaps(typer: &mut Typer, class: DeclId, offsets: &HashMap<DeclId, i64>) {
         end = start + size;
         let over = placed.iter().find(|&&(_, from, to)| start < to && from < end);
         if let Some(&(name, ..)) = over.filter(|_| offsets.contains_key(&id)) {
-            let parts = Parts { names: [decl.name, name], numbers: [start, 0], ..Parts::default() };
-            typer.refuse(decl.at, &OVERLAPS, parts);
+            let base = typer.plain_bases(class).unwrap_or_default().first().map(|&base| typer.program.decl(base).name);
+            let kind = match (name, has_table) {
+                (Symbol::NONE, true) => &OVERLAPS_TABLE,
+                (Symbol::NONE, false) => &OVERLAPS_BASE,
+                _ => &OVERLAPS,
+            };
+            let names = [decl.name, if name == Symbol::NONE { base.unwrap_or(name) } else { name }];
+            typer.refuse(decl.at, kind, Parts { names, numbers: [start, 0], ..Parts::default() });
             return;
         }
         placed.push((decl.name, start, end));
+    }
+}
+
+fn is_virtual(typer: &Typer, class: DeclId) -> bool {
+    typer.members_of(class).iter().any(|&id| typer.program.decl(id).flags.has(Flags::VIRTUAL))
+}
+
+fn has_plain_members(typer: &Typer, class: DeclId) -> bool {
+    !typer.program.decl(class).flags.has(Flags::UNION)
+        && !typer.program.bases_of(class).iter().any(|base| base.is_virtual)
+        && typer.unnamed_unions(class).is_empty()
+        && typer
+            .members_of(class)
+            .iter()
+            .all(|&id| !matches!(typer.program.decl(id).kind, DeclKind::Unsure | DeclKind::Using))
+}
+
+fn before_fields(typer: &mut Typer, class: DeclId, depth: u32) -> Option<(i64, i64)> {
+    let bases = typer.plain_bases(class)?;
+    if bases.is_empty() {
+        return Some(if is_virtual(typer, class) { (8, 8) } else { (0, 1) });
+    }
+    if is_virtual(typer, class) {
+        return None;
+    }
+    let (mut end, mut widest) = (0, 1);
+    for base in bases {
+        let ty = typer.type_of_class(base);
+        let (size, align) = extent(typer, ty, depth + 1)?;
+        end = (end + align - 1) / align * align + size;
+        widest = widest.max(align);
+    }
+    Some((end, widest))
+}
+
+const EXTENTS: &[(&str, i64, i64)] = &[
+    ("color", 4, 1),
+    ("mat4", 128, 8),
+    ("quat", 32, 8),
+    ("std::shared_ptr", 16, 8),
+    ("std::string", 24, 8),
+    ("std::unique_ptr", 16, 8),
+    ("std::vector", 24, 8),
+    ("vec2", 16, 8),
+    ("vec3", 24, 8),
+    ("vec4", 32, 8),
+];
+
+fn extent(typer: &mut Typer, ty: QTy, depth: u32) -> Option<(i64, i64)> {
+    match typer.types.kind(ty.id) {
+        TyKind::Array(element, Some(count)) => {
+            let (size, align) = extent(typer, element, depth + 1)?;
+            Some((size.checked_mul(i64::try_from(count).ok()?)?, align))
+        }
+        TyKind::Enum(Owner::Script(id)) => match typer.program.decl(id).ty {
+            Some(of) => {
+                let of = typer.resolve(of);
+                layout(typer, of, depth)
+            }
+            None => Some((4, 4)),
+        },
+        TyKind::Class(Owner::Library(k), _) => {
+            let name = typer.library.type_name(k);
+            EXTENTS.iter().find(|one| one.0 == name).map(|&(_, size, align)| (size, align))
+        }
+        TyKind::Class(..) => {
+            let class = typer.plain_class(ty).filter(|&class| depth < 8 && typer.is_plain_class(class))?;
+            if !has_plain_members(typer, class) || is_marked(typer, class) {
+                return None;
+            }
+            let (mut end, mut widest) = before_fields(typer, class, depth + 1)?;
+            for id in typer.members_of(class) {
+                let decl = *typer.program.decl(id);
+                if decl.kind != DeclKind::Field || decl.flags.has(Flags::STATIC) {
+                    continue;
+                }
+                let ty = typer.declared(id);
+                let (size, align) = extent(typer, ty, depth + 1).filter(|_| !decl.flags.has(Flags::BIT_FIELD))?;
+                end = (end + align - 1) / align * align + size;
+                widest = widest.max(align);
+            }
+            Some(((end + widest - 1) / widest * widest, widest))
+        }
+        _ => layout(typer, ty, depth),
     }
 }
 

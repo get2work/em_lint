@@ -1,5 +1,3 @@
-use std::sync::Mutex;
-
 use super::text::{chars_forward, last_word, names_in, starts_name};
 use crate::base::{
     back_token, byte_at, char_at, chars_back, is_alnum, is_digit, is_space, is_word, is_word_char, py_rstrip,
@@ -356,18 +354,13 @@ pub fn name_sites(text: &str, start: usize, end: usize) -> HashMap<&str, Vec<usi
     sites
 }
 
-#[derive(Default)]
-struct DeclaredInside(Mutex<HashMap<String, bool>>);
+struct DeclaredInside;
 
 /// Without a declaration inside of brackets a name cannot be `rebound`, which is slow to ask for every call.
 pub fn is_declared_inside(unit: &Unit, name: &str) -> bool {
-    let known = &unit.cached(DeclaredInside::default).0;
-    if let Some(&answer) = known.lock().expect("no panic").get(name) {
-        return answer;
-    }
-    let answer = word_index(&unit.text).nested_name_sites(name).any(|site| declares(unit, site, name.len()));
-    known.lock().expect("no panic").insert(name.to_string(), answer);
-    answer
+    unit.per_name::<DeclaredInside, _>(name, || {
+        word_index(&unit.text).nested_name_sites(name).any(|site| declares(unit, site, name.len()))
+    })
 }
 
 pub fn unknown_values<'t>(unit: &'t Unit, candidates: HashSet<&'t str>) -> HashSet<&'t str> {
