@@ -1,6 +1,6 @@
 # em_lint sources
 
-The linter, written in Rust. `../em_lint.py` starts the built program. `../reference/em_lint.py` is the earlier Python version, called "the reference" here.
+The linter, written in Rust. `../em_lint.py` starts the built program. It began as a port of an earlier Python version, called "the reference" here. That version was removed; it is in the git history (commit 9c6d31a, `reference/em_lint.py`).
 
 ## Layout
 

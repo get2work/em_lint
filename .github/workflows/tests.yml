@@ -50,4 +50,3 @@ jobs:
         run: chmod +x bin/em_lint
       - run: python -B -m unittest discover -s tests -p "test_*.py"
       - run: python -I -S -B em_lint.py --self-test
-      - run: python -I -S -B reference/em_lint.py --self-test

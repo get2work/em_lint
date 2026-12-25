@@ -241,7 +241,7 @@ A call that the linter cannot resolve is skipped. The list is not complete; prin
 
 - All rules ran on more than 90,000 programs that the real Enma compiler had accepted or refused (compile runs only). The aim is that the linter reports no error for code the compiler accepts, and reports what the compiler refuses. It does not fully reach that aim: it misses some mistakes, and a wrong error is possible.
 - `rust/tests` holds small programs with their expected results: programs that must give no error, and programs that must keep their finding. Run them with `cargo test --locked` in `rust`.
-- `tests/` holds the Python tests of the command line, of `em_lint.py` and of the reference version. Run them from the repository root, after building the program:
+- `tests/` holds the Python tests of the command line and of `em_lint.py`. Run them from the repository root, after building the program:
 
 ```console
 python -B -m unittest discover -s tests -p "test_*.py"
@@ -258,15 +258,9 @@ The compiler is not part of this repository, so the comparison with it cannot be
 - It checks `[[dll(...)]] extern` declarations for syntax and names only. The compiler also needs FFI permission from the host, which most scripts do not have.
 - If you find an error for code that compiles, please report it with a small example.
 
-## Reference version
-
-`reference/em_lint.py` is the earlier linter, written in Python with the standard library only. It has fewer rules and is much slower on large scripts. It stays in the repository for comparison. See [rust/README.md](rust/README.md) for the differences.
-
 ## Development
 
 [rust/README.md](rust/README.md) describes the sources. After you change the help text or the rules, run `python tests/sync_readme.py` to update the generated parts of this file. `python tests/sync_readme.py --check` only checks them.
-
-`python tests/export_fixtures.py OUT_DIR` writes the test programs of the reference version and the examples of this file to `OUT_DIR`, with a JSON list, so that they can be compiled.
 
 ## License
 

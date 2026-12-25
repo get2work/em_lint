@@ -1,4 +1,7 @@
-"""Compile exported fixtures through a validator and classify each result against the manifest expectation.
+"""Compile fixtures through a validator and classify each result against the manifest expectation.
+
+FIXTURES_DIR/manifest.json holds {"fixtures": [{"file": "a.em", "expect": "clean"}]}: `expect` is clean, broken or
+problem (incomplete), and `ffi: true` marks a fixture that needs FFI permission.
 
 The validator gets one absolute .em path and must exit 0 when it compiles, or exit 1 and print the compiler's
 `"ok": false` reply when it does not. Anything else (a timeout, a connection error, an empty reply) is no verdict and
@@ -104,7 +107,7 @@ def prepare(item, fixtures, out):
     entry = fixtures / item["file"]
     if entry.name == "main.em":
         # The validator cannot resolve relative includes, so a multi-file fixture is compiled flattened.
-        flat = subprocess.run([sys.executable, "-B", str(ROOT / "reference/em_lint.py"), "-E", "main.em"], cwd=entry.parent,
+        flat = subprocess.run([sys.executable, "-B", str(ROOT / "em_lint.py"), "-E", "main.em"], cwd=entry.parent,
                               capture_output=True, encoding="utf-8", errors="replace")
         result["flattened"] = True
         if flat.returncode:
@@ -134,7 +137,7 @@ def summarize(results):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("fixtures", metavar="FIXTURES_DIR", type=Path, help="output of tests/export_fixtures.py")
+    parser.add_argument("fixtures", metavar="FIXTURES_DIR", type=Path, help="folder with manifest.json")
     parser.add_argument("--validator", required=True, help='command run as VALIDATOR PATH, e.g. "python em_validate.py"')
     parser.add_argument("--lock-file", type=Path, help="hold an exclusive lock on this file while compiling")
     parser.add_argument("--out", type=Path, default=ROOT / "_scratch" / "compile_gate",
