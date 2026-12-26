@@ -82,6 +82,10 @@ pub fn closing_paren(text: &Text, open: usize) -> usize {
     partner::<Round>(text, open)
 }
 
+pub fn closing_angle(text: &Text, open: usize) -> usize {
+    partner::<Angle>(text, open)
+}
+
 pub fn closing_brace(text: &Text, open: usize) -> usize {
     partner::<Curly>(text, open)
 }

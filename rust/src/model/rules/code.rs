@@ -1,7 +1,7 @@
 use super::classes::Classes;
 use super::{
     ambiguous, classes, constants, copies, duplicated, format, forwarded, kinds, lambdas, lifetime, named, operators,
-    storage, templates, undecided, CLASS, DECLARATION,
+    qualified, storage, templates, undecided, CLASS, DECLARATION,
 };
 use crate::model::library::LibraryName;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
@@ -373,7 +373,10 @@ impl Code<'_> {
                 self.expression(base);
                 self.expressions(args);
             }
-            ExprKind::Member { base, .. } => self.expression(base),
+            ExprKind::Member { base, path, .. } => {
+                qualified::field(self.typer, self.within, expr, path);
+                self.expression(base);
+            }
             ExprKind::Construct { ty, args, braces } => {
                 templates::made(self.typer, ty);
                 if args.is_empty() && !braces {
@@ -409,7 +412,10 @@ impl Code<'_> {
                 }
                 self.expression(value);
             }
-            ExprKind::Name { path, scope } => self.name(expr, path, scope),
+            ExprKind::Name { path, scope } => {
+                qualified::field(self.typer, self.within, expr, path);
+                self.name(expr, path, scope);
+            }
             ExprKind::Cast { ty, value, .. } => {
                 templates::made(self.typer, ty);
                 self.expression(value);

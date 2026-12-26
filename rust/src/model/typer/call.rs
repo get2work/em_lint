@@ -56,6 +56,12 @@ static DOUBLED_OPERATOR: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
+static DOUBLED_RESULT: Kind = Kind {
+    rule: "call-type",
+    text: "a template finds no type for the result of an overloaded `operator()`; copy it to a variable with a written type first",
+    live: &[Live::Always],
+    silent: None,
+};
 static ELEMENT_TEXT: Kind = Kind {
     rule: "call-type",
     text: "this method cannot take the text `{name}` of an element; copy it to a variable first",
@@ -408,9 +414,7 @@ impl Typer {
             self.report(at, Problem::Other { kind: &ELEMENT_TEXT, parts }, &[]);
             return self.only_result(&set).map_or(Value::UNKNOWN, |ty| self.value_of(ty, Shape::Call));
         }
-        if let Some((at, object)) = self.doubled_operator(&set, call) {
-            let parts = Parts { names: [object; 2], ..Parts::default() };
-            self.report(at, Problem::Other { kind: &DOUBLED_OPERATOR, parts }, &[]);
+        if self.doubled_operator(&set, call, name, &choice) {
             return Value::UNKNOWN;
         }
         if self.is_dependent_optional(callee, name) {
@@ -1360,40 +1364,126 @@ impl Typer {
         }
     }
 
-    fn doubled_operator(&mut self, set: &Overloads, call: Call) -> Option<(u32, Symbol)> {
-        let Some(LibraryName::Function(k)) = set.list.first().and_then(|one| one.library) else { return None };
-        let mut doubled = Vec::with_capacity(call.args.len());
-        let function = self.library.function_name(k);
-        if !call.explicit.is_empty() || !matches!(function, "std::format" | "std::make_pair" | "std::min" | "std::swap")
+    fn doubled_operator(&mut self, set: &Overloads, call: Call, name: Symbol, choice: &Choice) -> bool {
+        if !call.explicit.is_empty() || call.args.is_empty() {
+            return false;
+        }
+        let (skip, shared) = match set.list.first().and_then(|one| one.library) {
+            Some(LibraryName::Function(k)) => match self.library.function_name(k) {
+                "std::format" => (1, false),
+                "std::make_pair" | "std::swap" => (0, false),
+                "std::move" if call.args.len() == 1 => (0, false),
+                "std::min" => (0, true),
+                "std::max" if call.args.len() == 2 => (0, true),
+                _ => return false,
+            },
+            _ if call.args.len() == 1
+                && self.program.tokens.names.text(name) == "emplace_back"
+                && call.object.is_some_and(|object| self.is_vector(object.ty)) =>
+            {
+                (0, false)
+            }
+            _ if self.deduces_one_type(set, call) => (0, true),
+            _ => return false,
+        };
+        let mut first = None;
+        let mut known = false;
+        for arg in &call.args[skip..] {
+            if let Some(found) = arg.expr.and_then(|expr| Some((self.start(expr), self.doubled_object(expr)?))) {
+                first.get_or_insert(found);
+                if !shared {
+                    break;
+                }
+            } else {
+                known = true;
+            }
+        }
+        let Some((at, object)) = first else { return false };
+        if shared && known {
+            // Only the other argument counts for deduction, even if the two numbers have different types.
+            return matches!(choice, Choice::Nothing)
+                && call.args.len() == 2
+                && call.args.iter().all(|arg| matches!(self.types.kind(arg.ty.id), TyKind::Number(_)));
+        }
+        let kind = if object == Symbol::NONE { &DOUBLED_RESULT } else { &DOUBLED_OPERATOR };
+        let parts = Parts { names: [object; 2], ..Parts::default() };
+        self.report(at, Problem::Other { kind, parts }, &[]);
+        true
+    }
+
+    fn deduces_one_type(&self, set: &Overloads, call: Call) -> bool {
+        let [one] = set.list[..] else { return false };
+        let Some(id) = one.decl.filter(|_| set.complete && one.templates == 1 && call.args.len() <= 2) else {
+            return false;
+        };
+        let function = self.program.decl(id);
+        if function.kind != DeclKind::Function
+            || function.scope != Program::FILE
+            || function.constraint.is_some()
+            || self.program.scope_of(function.scope).named(function.name).nth(1).is_some()
         {
-            return None;
+            return false;
         }
-        let (skipped, all) = (usize::from(function == "std::format"), function == "std::min");
-        for arg in call.args.iter().skip(skipped) {
-            let found = arg.expr.and_then(|expr| Some((self.start(expr), self.doubled_object(expr)?)));
-            doubled.push(found);
-        }
-        let first = doubled.iter().flatten().next().copied();
-        first.filter(|_| !all || doubled.iter().all(Option::is_some))
+        let Some(param) = self.program.list::<DeclId>(function.templates).next() else { return false };
+        let param = self.program.decl(param);
+        let signature = self.types.signature(one.signature);
+        param.kind == DeclKind::TypeParameter
+            && param.ty.is_none()
+            && param.init == Start::None
+            && !param.flags.has(Flags::PACK)
+            && !signature.variadic
+            && signature.params.len() == call.args.len()
+            && signature
+                .params
+                .iter()
+                .all(|&ty| matches!(self.types.kind(self.types.referred(ty).0.id), TyKind::Parameter(0)))
+            && call.args.iter().all(|arg| matches!(self.types.kind(arg.ty.id), TyKind::Number(_)))
     }
 
     fn doubled_object(&mut self, expr: ExprId) -> Option<Symbol> {
-        let ExprKind::Call { callee, .. } = self.program.expr_kind(expr) else { return None };
-        let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
-        let &[part] = self.program.path(path) else { return None };
+        let ExprKind::Call { callee, args } = self.program.expr_kind(expr) else { return None };
+        let name = match self.program.expr_kind(callee) {
+            ExprKind::Name { path, .. } => {
+                let &[part] = self.program.path(path) else { return None };
+                part.name
+            }
+            ExprKind::Unary { op: Op::Star, value, .. }
+                if matches!(self.program.expr_kind(value), ExprKind::This | ExprKind::Name { .. }) =>
+            {
+                let pointer = self.value(value, Use::default());
+                if !matches!(self.types.kind(pointer.ty.id), TyKind::Pointer(_)) {
+                    return None;
+                }
+                Symbol::NONE
+            }
+            ExprKind::Construct { args, braces: false, .. } if args.is_empty() => Symbol::NONE,
+            _ => return None,
+        };
         let object = self.value(callee, Use::default());
         let TyKind::Class(Owner::Script(class), _) = self.types.kind(object.ty.id) else { return None };
         let decl = self.program.decl(class);
         let is_plain = self.program.bases_of(class).is_empty() && !decl.flags.has(Flags::SPECIALIZED);
-        let inner = decl.inner.filter(|_| is_plain && !object.ty.constant)?;
-        let calls: Vec<Decl> = (self.program.scope_of(inner).decls())
-            .map(|id| *self.program.decl(id))
-            .filter(|decl| decl.kind == DeclKind::Operator(Op::Call))
-            .collect();
-        let [one, other] = &calls[..] else { return None };
-        let same = one.params.len() == other.params.len() && one.templates.is_empty() && other.templates.is_empty();
-        let once_const = one.flags.has(Flags::CONST) != other.flags.has(Flags::CONST);
-        (same && once_const).then_some(part.name)
+        let inner = decl.inner.filter(|_| is_plain)?;
+        let operator = |&id: &DeclId| self.program.decl(id).kind == DeclKind::Operator(Op::Call);
+        let mut calls = self.program.scope_of(inner).decls().filter(operator);
+        let (first, second) = (calls.next()?, calls.next()?);
+        let (one, other) = (self.program.decl(first), self.program.decl(second));
+        let same = |decl: &Decl| {
+            decl.params.len() == args.len()
+                && decl.templates.is_empty()
+                && decl.constraint.is_none()
+                && !decl.flags.has(Flags::VARIADIC)
+        };
+        let distinct = one.flags.has(Flags::CONST) != other.flags.has(Flags::CONST)
+            || one.flags.has(Flags::CONST)
+                && one.body.is_some()
+                && other.body.is_some()
+                && !self.program.has_same_parameters(first, second);
+        if calls.next().is_some() || !same(one) || !same(other) || !distinct {
+            return None;
+        }
+        (name == Symbol::NONE || !self.library.has_function_somewhere(self.program.tokens.names.text(name)))
+            .then_some(name)
     }
 
     fn element_text(&mut self, set: &Overloads, call: Call, name: Symbol) -> Option<(u32, Symbol)> {

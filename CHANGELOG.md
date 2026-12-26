@@ -28,7 +28,7 @@
 - `access` reports private fields read inside larger expressions, such as `"x" + std::to_string(a.b)`.
 - `literal` reports an unknown suffix (`60.0_cm`).
 - New checks: fields and constants that a `T&&` parameter cannot take, elements and loop variables that cannot be returned as a reference, bit-fields without an address, doubled constructors and destructors, classes whose size is not known yet, `static_assert` that is false for the given arguments, loops over mixed lists, `json_value` set to an unsigned number, unknown host methods, and constructors of host types.
-- Deeply nested and very long files are checked faster.
+- Very long files and deeply nested calls, template types and `if` statements without braces are checked faster.
 - Every name behind `std::` that Enma does not have is an error, also behind `::std::`, in typedefs, delegates, `std::numbers`, `std::filesystem` and `std::this_thread`; `using namespace std;` no longer turns it into a warning.
 - Concepts, `requires`, `std::enable_if` and constrained `auto` are evaluated: a call or class whose arguments do not satisfy them is an error.
 - `constexpr` functions are evaluated for `static_assert`, `case` labels, array bounds and `consteval` calls, with overflow, division by zero and reads behind the end of an array.
@@ -38,6 +38,12 @@
 - Private types and constructors, methods without an object, types and namespaces in front of a `.`, classes used above their definition, missing arguments behind `make_unique`, `make_shared` and `emplace`, and deleted overloads are reported.
 - Host types such as frames, key states, sounds and controls have no operators; colors, key states and JSON values are no numbers.
 - `std::format` reports pointers and containers, `match` without values is no value, and `*=` and `/=` on vectors are reported.
+- `operand` checks more sums of named variables, such as `auto x = v + m;` for a vector and a map, and `v += p;` for a vector and a pair.
+- `access` reports `Base::value` for a protected field in a derived method, not an ordinary inherited read of `value`.
+- New checks for class templates: a type or an invalid constant in an integer parameter pack, and a temporary used to initialize an unrelated class with no constructor or conversion to make it fit.
+- `convert` can report `auto [a, b] = row;` when the local or parameter `row` is declared through a `using` alias of `std::tuple`. Writing the tuple type directly works.
+- `call-type` reports simple `requires` clauses that the compiler cannot decide for a lambda, such as `requires(T x) { x(1); }`, and more failures to deduce a type from an overloaded `operator()`, such as `std::max(f(1), f(2))`.
+- `std::format` checks some `auto` variables whose type the compiler gets wrong or cannot deduce: `2 * d.rate` with a `float64` property, or a template call whose result type is an alias template instance.
 
 ### Fixed
 
@@ -65,6 +71,8 @@ These errors of the first Rust version were wrong, because the compiler accepts 
 - `operand`: the index of an element that is only named, bound or changed, such as `spent[phase] += e` with an `enum class`, and the second index of `new int64[2][3]`.
 - `declaration` and `operand`: `Box<char>` with `template<std::integral T> struct Box`, `void f(std::name auto a)`, and `make_format_args` behind `using namespace std`.
 - `stmt`: a `requires { ... }` behind the parameters of a template.
+- `call-type`: `std::max(1, f(2))` and similar calls when `f` has two overloads of `operator()` and the other numeric argument determines the shared type.
+- In files without `main`, the linter could assume a bound of one for `wchar_t s[] = {L"abc"};` or a `bool` result for `||` with an unknown operand.
 - In files without `main`, more findings that depend on the including file are warnings, also those in files that hold only a part of a function, a class or a list.
 
 ### Changes to existing rules

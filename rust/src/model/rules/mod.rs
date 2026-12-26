@@ -21,7 +21,9 @@ mod lambdas;
 mod lifetime;
 mod operators;
 mod places;
+mod qualified;
 mod storage;
+mod sums;
 mod templates;
 #[cfg(test)]
 mod tests;
@@ -59,6 +61,7 @@ pub fn check(typer: &mut Typer) {
     classes::check(typer, &mut classes);
     declarations::check(typer);
     operators::check(typer);
+    sums::check(typer);
     templates::check(typer);
     hidden_types::check(typer);
     too_early::check(typer);

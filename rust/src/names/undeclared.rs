@@ -973,6 +973,7 @@ pub(super) fn undeclared(unit: &Unit, state: &State, strict: bool) -> Result<Vec
                 }
             } else if value_names.as_ref().is_some_and(|names| {
                 name.starts_with(|c: char| c.is_ascii_lowercase())
+                    && !KEYWORDS.contains(name)
                     && !report.is_known(name)
                     && !is_host_enumerator(name)
                     && !names.contains(name)

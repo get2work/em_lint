@@ -6,8 +6,8 @@ use crate::base::HashMap;
 use crate::model::library::LibraryName;
 use crate::model::problem::Parts;
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
-use crate::model::syntax::{Constant, ExprId, ExprKind, Part, Path, TypeNode, TypeNodeId};
-use crate::model::typer::Typer;
+use crate::model::syntax::{Constant, ExprId, ExprKind, Literal, Part, Path, TypeNode, TypeNodeId};
+use crate::model::typer::{Fault, Typer};
 use crate::model::types::{Binding, Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -22,6 +22,7 @@ kinds! {
     NO_PRIMARY DECLARATION, "`{name}` is specialized here, but no template of this name is declared above";
     VALUE_RANGE CONSTANT, "the template argument {number} does not fit `{name}`, which is {type}";
     VALUE_WHOLE CONSTANT, "the template parameter `{name}` needs a whole number";
+    PACK_CONSTANT CONSTANT, "the template parameter pack `{name}` needs a constant of type {type} here";
     ELEMENT DECLARATION, "the elements of a `std::vector` cannot be {type}";
     ELEMENT_REFERENCE DECLARATION, "`{name}` cannot hold the reference {type}";
     ELEMENT_CONST DECLARATION, "the elements of a `std::vector` cannot be `const`";
@@ -96,6 +97,9 @@ pub(super) fn check(typer: &mut Typer) {
             {
                 if let Some(ty) = decl.ty {
                     arguments(typer, ty);
+                    if decl.kind == DeclKind::Variable {
+                        pack_arguments(typer, ty);
+                    }
                     delegates(typer, ty, false);
                 }
             }
@@ -518,6 +522,9 @@ pub(super) fn made(typer: &mut Typer, node: TypeNodeId) {
         return;
     }
     let ty = typer.resolve(of);
+    if of == node && ty == QTy::UNKNOWN {
+        pack_arguments(typer, node);
+    }
     if let TyKind::Class(Owner::Script(class), _) = typer.types.kind(ty.id) {
         asserted(typer, class, (ty, of));
         constrained(typer, class, (ty, of));
@@ -613,6 +620,115 @@ pub(super) fn called(typer: &mut Typer, function: DeclId, callee: ExprId) {
             value_range(typer, param, value);
         }
     }
+}
+
+fn pack_arguments(typer: &mut Typer, node: TypeNodeId) {
+    let TypeNode::Named { path, scope } = typer.program.node(node) else { return };
+    let Some(args) = typer.program.path(path).last().and_then(|part| part.args) else { return };
+    let Found::Decl(class) = typer.program.find_path(path, scope, &typer.library) else { return };
+    let decl = typer.program.decl(class);
+    if decl.kind != DeclKind::Class || decl.inner.is_none() || decl.flags.has(Flags::SPECIALIZED) {
+        return;
+    }
+    let Some(last) = typer.program.list::<DeclId>(decl.templates).last() else { return };
+    let pack = *typer.program.decl(last);
+    if pack.kind != DeclKind::ValueParameter || !pack.flags.has(Flags::PACK) || pack.name == Symbol::NONE {
+        return;
+    }
+    if typer.program.is_specialised(class) || is_open_place(typer, scope) || is_in_template(typer, decl) {
+        return;
+    }
+    let first = decl.templates.len() - 1;
+    let Some(ty) = pack.ty.map(|node| typer.resolve(node)) else { return };
+    if !matches!(typer.types.kind(ty.id), TyKind::Number(number) if !number.is_float()) {
+        return;
+    }
+    let given: Vec<TypeNodeId> = typer.program.list(args).skip(first).collect();
+    for arg in given {
+        match typer.program.node(arg) {
+            TypeNode::Named { path, .. } => {
+                let &[part] = typer.program.path(path) else { continue };
+                let text = typer.program.tokens.names.text(part.name);
+                if let Some(number) = Number::named(text).filter(|n| n.text() == text && part.args.is_none()) {
+                    return typer.refuse(part.at, &TYPE_FOR_VALUE, typed(QTy::number(number), pack.name));
+                }
+            }
+            TypeNode::Value(value) if invalid_pack_constant(typer, value) => {
+                return typer.refuse(typer.start(value), &PACK_CONSTANT, typed(ty, pack.name));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn pack_global(typer: &Typer, expr: ExprId) -> Option<DeclId> {
+    let ExprKind::Name { path, .. } = typer.program.expr_kind(expr) else { return None };
+    let &[part] = typer.program.path(path) else { return None };
+    let Found::Decl(id) = typer.program.found(expr, &typer.library) else { return None };
+    let decl = typer.program.decl(id);
+    let global = decl.kind == DeclKind::Variable && decl.scope == Program::FILE;
+    (global && part.args.is_none() && decl.flags.has(Flags::CONSTEXPR)).then_some(id)
+}
+
+fn pack_operand(typer: &Typer, expr: ExprId) -> bool {
+    matches!(typer.program.expr_kind(expr), ExprKind::Literal(_)) || pack_global(typer, expr).is_some()
+}
+
+fn pack_array_element(typer: &mut Typer, expr: ExprId) -> bool {
+    let ExprKind::Index { base, .. } = typer.program.expr_kind(expr) else { return false };
+    let Some(id) = pack_global(typer, base) else { return false };
+    let ty = typer.declared(id);
+    let TyKind::Array(element, _) = typer.types.kind(ty.id) else { return false };
+    matches!(typer.types.kind(element.id), TyKind::Number(number) if !matches!(number, Number::Char | Number::Wchar))
+}
+
+fn invalid_pack_constant(typer: &mut Typer, mut expr: ExprId) -> bool {
+    while let ExprKind::Cast { ty, value, .. } = typer.program.expr_kind(expr) {
+        let ty = typer.resolve(ty);
+        let TyKind::Number(number) = typer.types.kind(ty.id) else { return false };
+        let (literal, sign) = match typer.program.expr_kind(value) {
+            ExprKind::Unary { op: Op::Minus, value, .. } => (value, -1.0),
+            _ => (value, 1.0),
+        };
+        if let ExprKind::Literal(Literal::Number(_, Some(Constant::Float(f)))) = typer.program.expr_kind(literal) {
+            let Some((low, high)) = range(number) else { return false };
+            return !matches!(number, Number::Char | Number::Wchar)
+                && !(low..=high).contains(&((sign * f).trunc() as i128));
+        }
+        expr = value;
+    }
+    match typer.program.expr_kind(expr) {
+        ExprKind::Call { callee, args } => {
+            let Found::Functions(list) = typer.program.found(callee, &typer.library) else { return false };
+            let &[only] = list.as_slice() else { return false };
+            let function = typer.program.decl(only);
+            if !matches!(typer.program.scope_of(function.scope).kind, ScopeKind::File | ScopeKind::Namespace)
+                || !function.templates.is_empty()
+                || !function.flags.has(Flags::CONSTEXPR)
+                || function.params.len() != args.len()
+            {
+                return false;
+            }
+            if !typer.program.list(args).all(|arg| pack_operand(typer, arg)) {
+                return false;
+            }
+        }
+        ExprKind::Binary {
+            op: Op::Plus | Op::Minus | Op::Star | Op::Slash | Op::Percent | Op::ShiftLeft | Op::ShiftRight,
+            left,
+            right,
+        } => {
+            if !pack_operand(typer, left) || !pack_operand(typer, right) {
+                return matches!(typer.program.expr_kind(right), ExprKind::Literal(Literal::Number(..)))
+                    && pack_array_element(typer, left)
+                    || matches!(typer.program.expr_kind(left), ExprKind::Literal(Literal::Number(..)))
+                        && pack_array_element(typer, right);
+            }
+        }
+        ExprKind::Index { .. } => return pack_array_element(typer, expr),
+        _ => return false,
+    }
+    matches!(typer.fault(expr), Some(Fault::Overflow(_) | Fault::Shift(..) | Fault::Zero | Fault::Range))
 }
 
 fn value_range(typer: &mut Typer, param: Decl, value: ExprId) {

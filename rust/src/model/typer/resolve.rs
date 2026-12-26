@@ -4,7 +4,7 @@ use super::overload::LINEAR;
 use super::{Answer, Context, Place, Special, Typer, Use, Value};
 use crate::base::HashMap;
 use crate::model::library::{LibraryName, TypeForm};
-use crate::model::program::{DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
+use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{Constant, ExprId, ExprKind, List, Literal, Path, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, Candidate, Number, Overloads, Owner, QTy, Signature, SignatureId, TyKind};
 use crate::model::words::Symbol;
@@ -509,11 +509,14 @@ impl Typer {
         let size = match self.program.expr_kind(expr) {
             ExprKind::Braces { items, designated: false } => {
                 let first = self.program.list(items).next().map(|item| self.program.expr_kind(item));
-                let of_text = matches!(self.types.kind(element.id), TyKind::Number(Number::Char | Number::Wchar));
-                if let (Some(ExprKind::Literal(Literal::Text { length, .. })), 1, true) = (first, items.len(), of_text)
-                {
-                    let id = self.types.id(TyKind::Array(element, Some(u64::from(length) + 1)));
-                    return QTy { id, constant: ty.constant };
+                if let (Some(ExprKind::Literal(Literal::Text { length, .. })), 1) = (first, items.len()) {
+                    if element.is_unknown() && self.program.extent == Extent::Part {
+                        return ty;
+                    }
+                    if matches!(self.types.kind(element.id), TyKind::Number(Number::Char | Number::Wchar)) {
+                        let id = self.types.id(TyKind::Array(element, Some(u64::from(length) + 1)));
+                        return QTy { id, constant: ty.constant };
+                    }
                 }
                 let expands = self
                     .program

@@ -1,15 +1,81 @@
 use memchr::memchr;
 
-use crate::base::{is_space, is_word_char, slice, BracketPairs, Text};
+use crate::base::{is_space, is_word_char, slice, BracketPairs, Text, TextIndex};
 
 pub type Arity = (usize, Option<usize>);
 
-type Pairs<'t> = Option<(&'t BracketPairs, usize)>;
+type Pairs<'t> = Option<(&'t Text, usize)>;
 
 const NEAR: usize = 64;
+const INDEX_AT: usize = 4096;
+
+#[derive(Default)]
+struct ArgumentMarks {
+    less: Vec<u32>,
+    greater: Vec<u32>,
+    packs: Vec<u32>,
+    commas: Vec<u32>,
+}
+
+impl TextIndex for ArgumentMarks {
+    fn build(text: &Text) -> Self {
+        let mut marks = Self::default();
+        for (at, byte) in text.bytes().enumerate() {
+            match byte {
+                b'<' => marks.less.push(at as u32),
+                b'>' => marks.greater.push(at as u32),
+                b'.' if text[at..].starts_with("...") => marks.packs.push(at as u32),
+                b',' => marks.commas.push(at as u32),
+                _ => {}
+            }
+        }
+        marks
+    }
+}
+
+fn between(marks: &[u32], start: usize, stop: usize) -> bool {
+    let k = marks.partition_point(|&at| (at as usize) < start);
+    marks.get(k).is_some_and(|&at| (at as usize) < stop)
+}
+
+fn indexed(pairs: Pairs<'_>, len: usize) -> Option<(&ArgumentMarks, usize, usize)> {
+    let (text, start) = pairs?;
+    (len >= INDEX_AT && text.is_char_boundary(start)).then(|| (text.index(), start, start + len))
+}
+
+fn has_comma(text: &[u8], pairs: Pairs) -> bool {
+    match indexed(pairs, text.len()) {
+        Some((marks, start, stop)) => between(&marks.commas, start, stop),
+        None => memchr(b',', text).is_some(),
+    }
+}
+
+fn has_pack(text: &str, pairs: Pairs) -> bool {
+    match indexed(pairs, text.len()) {
+        Some((marks, start, stop)) => between(&marks.packs, start, stop - 2),
+        None => text.contains("..."),
+    }
+}
+
+fn has_less(text: &str, pairs: Pairs) -> bool {
+    match indexed(pairs, text.len()) {
+        Some((marks, start, stop)) => between(&marks.less, start, stop),
+        None => text.contains('<'),
+    }
+}
+
+#[cfg(feature = "calls")]
+pub(crate) fn has_angles(text: &Text, start: usize, stop: usize) -> bool {
+    if stop - start < INDEX_AT {
+        return memchr::memchr2(b'<', b'>', &text.as_bytes()[start..stop]).is_some();
+    }
+    let marks: &ArgumentMarks = text.index();
+    between(&marks.less, start, stop) || between(&marks.greater, start, stop)
+}
 
 fn outer_delimiters(text: &str, start: usize, stop: usize, pairs: Pairs, mut found: impl FnMut(usize, u8)) {
     let bytes = &text.as_bytes()[..stop];
+    let pairs = pairs.map(|(text, from)| (text.index::<BracketPairs>(), from));
     let mut opened = 0;
     let mut stack: Vec<u8> = Vec::new();
     let mut middle = 0usize;
@@ -89,7 +155,7 @@ pub fn param_spans(text: &str, start: usize, stop: usize, angles: bool, call: bo
 fn spans_between(text: &str, start: usize, stop: usize, pairs: Pairs, angles: bool, call: bool) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut from = start;
-    if start < stop && memchr(b',', &text.as_bytes()[start..stop]).is_some() {
+    if start < stop && has_comma(&text.as_bytes()[start..stop], pairs.map(|(source, at)| (source, at + start))) {
         for comma in list_commas(text, start, stop, pairs, angles, call).0 {
             spans.push((from, comma));
             from = comma + 1;
@@ -104,7 +170,7 @@ pub fn split_params(params: &str, angles: bool, call: bool) -> Vec<&str> {
 }
 
 pub fn split_params_at(text: &Text, start: usize, stop: usize) -> Vec<&str> {
-    split_part(&text[start..stop], Some((text.index(), start)), true, false)
+    split_part(&text[start..stop], Some((text, start)), true, false)
 }
 
 fn split_part<'p>(params: &'p str, pairs: Pairs, angles: bool, call: bool) -> Vec<&'p str> {
@@ -148,7 +214,7 @@ fn count_part(text: &str, pairs: Pairs, angles: bool) -> usize {
     if text.chars().all(is_space) {
         return 0;
     }
-    if memchr(b',', text.as_bytes()).is_none() {
+    if !has_comma(text.as_bytes(), pairs) {
         return 1;
     }
     list_commas(text, 0, text.len(), pairs, angles, true).0.len() + 1
@@ -159,17 +225,17 @@ pub fn call_arity(args: &str) -> Arity {
 }
 
 pub fn call_arity_at(text: &Text, start: usize, stop: usize) -> Arity {
-    arity_of_part(slice(text, start, stop), Some((text.index(), start)))
+    arity_of_part(slice(text, start, stop), Some((text, start)))
 }
 
 pub fn arg_counts_at(text: &Text, start: usize, stop: usize) -> (usize, usize) {
-    let (args, pairs) = (slice(text, start, stop), Some((text.index(), start)));
+    let (args, pairs) = (slice(text, start, stop), Some((text, start)));
     let plain = count_part(args, pairs, false);
-    (plain, if args.contains('<') { count_part(args, pairs, true) } else { plain })
+    (plain, if has_less(args, pairs) { count_part(args, pairs, true) } else { plain })
 }
 
 fn arity_of_part(args: &str, pairs: Pairs) -> Arity {
-    if args.contains("...") {
+    if has_pack(args, pairs) {
         let fixed =
             |parts: &[&str]| parts.iter().filter(|part| !part.trim_end_matches(is_space).ends_with("...")).count();
         let parts = split_part(args, pairs, false, true);
@@ -179,7 +245,7 @@ fn arity_of_part(args: &str, pairs: Pairs) -> Arity {
         }
     }
     let plain = count_part(args, pairs, false);
-    let angled = if args.contains('<') { count_part(args, pairs, true) } else { plain };
+    let angled = if has_less(args, pairs) { count_part(args, pairs, true) } else { plain };
     (plain.min(angled), Some(plain.max(angled)))
 }
 

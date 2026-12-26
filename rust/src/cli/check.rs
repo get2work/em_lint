@@ -637,6 +637,24 @@ mod tests {
     }
 
     #[test]
+    fn bounds_and_logical_results_can_depend_on_the_includer() {
+        for part in [
+            "wchar_t s[] = {L\"abc\"}; int64 f() { return s[4]; }",
+            "struct Filter { int64 n; };
+             bool operator||(const Filter& a, const Filter& b) { return true; }
+             Filter operator!(const Filter& a) { return a; }
+             struct Column { Filter operator>(int64 n) const { return {n}; } };
+             int64 f() { Column age; Filter item = age > 30 || !(age > 40); return item.n; }",
+        ] {
+            let (blocking, warnings) = checked(part, &cli_rules(), false);
+            assert_eq!((blocking.len(), warnings.len()), (0, 1), "{part}");
+            let whole = format!("{part}\nint64 main() {{ return f(); }}");
+            let (blocking, warnings) = checked(&whole, &cli_rules(), false);
+            assert_eq!((blocking.len(), warnings.len()), (1, 0), "{whole}");
+        }
+    }
+
+    #[test]
     fn a_part_that_explains_its_names_keeps_its_errors() {
         for part in [
             "struct P { int64 go(int64 a) { return a; } };\nint64 f() { P p; return p.go(1, 2); }",

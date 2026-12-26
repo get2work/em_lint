@@ -1,16 +1,18 @@
 use std::borrow::Cow;
 
 use super::facts::{aliases, functions, globals, types, ClosedTypes, Globals, Signature};
-use super::patterns::CALLS_CONSTRUCT;
+use super::patterns::CALLS_CONSTRUCT_HEAD;
 use super::scopes::{directive_lines, Reader, Scopes};
 use super::text::{
     calls_literal_char, calls_literal_float, calls_literal_int, calls_literal_string, canonical, is_calls_numeric,
     is_calls_string, is_name, split_args, strip_parens, Aliases,
 };
 use crate::base::opinion::refuses_arguments;
-use crate::base::{closing_paren, in_span, py_lstrip, py_strip, span_index, HashSet, Shared, State, Unit, IDENT};
+use crate::base::{
+    closing_brace, closing_paren, in_span, py_lstrip, py_strip, span_index, HashSet, Shared, State, Unit, IDENT,
+};
 use crate::deep_expr::dexpr_zero_match;
-use crate::flow::{call_at, dead_code, in_default_argument, matching_bracket, names_a_type, own_name, rebound, tables};
+use crate::flow::{call_at, dead_code, in_default_argument, names_a_type, own_name, rebound, tables};
 use crate::names::{in_assigned_index, is_declared_inside};
 
 struct Call<'a> {
@@ -50,8 +52,9 @@ impl Facts<'_> {
         kinds.all(|kind| canonical(kind, self.aliases) == first).then_some(first)
     }
 
-    fn infer<'s>(&'s self, masked: &'s str, source: &str, scopes: &'s Scopes) -> Option<Cow<'s, str>> {
-        let (value, masked) = (strip_parens(source), strip_parens(masked));
+    fn infer<'s>(&'s self, unit: &'s Unit, (a, b): (usize, usize), scopes: &'s Scopes) -> Option<Cow<'s, str>> {
+        let value = strip_parens(&unit.source_text[a..b]);
+        let masked = strip_parens(&unit.text[a..b]);
         if calls_literal_string(value) {
             return Some("std::string".into());
         }
@@ -67,13 +70,15 @@ impl Facts<'_> {
         if calls_literal_int(value) {
             return Some("int64".into());
         }
-        let constructed = CALLS_CONSTRUCT.fullmatch(masked).and_then(|m| m.get(1)).filter(|name| {
-            let open = masked.len() - py_lstrip(&masked[name.len()..]).len();
-            let (opener, closer) = if masked[open..].starts_with('(') { (b'(', b')') } else { (b'{', b'}') };
-            matching_bracket(masked, open, opener, closer, masked.len()) + 1 == masked.len()
-        });
-        if let Some(kind) = constructed.map(|name| canonical(name, self.aliases)) {
-            if self.types.contains_key(&*kind) {
+        if let Some(head) = CALLS_CONSTRUCT_HEAD.match_(masked) {
+            let kind = canonical(head.get(1)?, self.aliases);
+            if !self.types.contains_key(&*kind) {
+                return None;
+            }
+            let start = masked.as_ptr() as usize - unit.text.as_ptr() as usize;
+            let open = start + head.end() - 1;
+            let close = if head.as_str().ends_with('(') { closing_paren } else { closing_brace };
+            if close(&unit.text, open) + 1 == start + masked.len() {
                 return Some(kind);
             }
         }
@@ -207,7 +212,7 @@ pub fn check_calls<'u>(unit: &'u Unit, state: &State) -> Vec<(&'u Shared<str>, u
             if scopes.find(call.name).is_some() {
                 return;
             }
-            let kinds = call.arguments.iter().map(|&(a, b)| facts.infer(&text[a..b], &unit.source_text[a..b], scopes));
+            let kinds = call.arguments.iter().map(|&span| facts.infer(unit, span, scopes));
             let Some(kinds) = kinds.collect::<Option<Vec<_>>>() else {
                 return;
             };

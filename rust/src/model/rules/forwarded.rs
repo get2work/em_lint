@@ -5,12 +5,14 @@ use crate::base::HashSet;
 use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, ScopeId, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, List, StmtKind, TypeNode};
-use crate::model::typer::Typer;
+use crate::model::syntax::{ExprId, ExprKind, List, Literal, StmtKind, TypeNode};
+use crate::model::typer::{Shape, Typer};
 use crate::model::types::{Binding, Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
 kinds! {
+    PROPERTY_RESULT "convert", "`std::format` deduces `int32` for `{name}` but the property makes the result `float64`; write the type of `{name}`";
+    ALIAS_RESULT "call-type", "`std::format` cannot deduce the type of `{name}` from a template alias; write the type of `{name}`";
     BELOW "convert", "`{name}` is declared below this method, so a `T&&` parameter cannot take it here; declare it above or write `this->{name}`";
     EARLY_ELEMENT "convert", "`{name}` is declared below this method, so the compiler does not know this element yet; declare `{name}` above or write `this->{name}`";
     OF_BASE "convert", "`{name}` belongs to a base class, so a `T&&` parameter cannot take it here; write `this->{name}`";
@@ -56,6 +58,7 @@ pub(super) fn check(typer: &mut Typer, callee: ExprId, args: List) {
         let of_class =
             written_with_class(typer, arg).filter(|(kind, _)| is_format || !std::ptr::eq(*kind, &WITH_CLASS));
         let found = of_class
+            .or_else(|| if is_format && k > 0 { formatted_auto(typer, arg) } else { None })
             .or_else(|| unknown_name(typer, arg))
             .or_else(|| early_argument(typer, callee, arg).map(|name| (&EARLY_ELEMENT, super::named(name))))
             .or_else(|| is_const_inside(typer, arg, is_format).then(|| (&CONST_INSIDE, Parts::default())));
@@ -65,6 +68,92 @@ pub(super) fn check(typer: &mut Typer, callee: ExprId, args: List) {
             typer.refuse(span.start, kind, parts);
             return;
         }
+    }
+}
+
+fn direct_local(typer: &Typer, arg: ExprId) -> Option<DeclId> {
+    let ExprKind::Name { path, scope } = typer.program.expr_kind(arg) else { return None };
+    let &[part] = typer.program.path(path) else { return None };
+    let Found::Decl(id) = typer.program.found(arg, &typer.library) else { return None };
+    let decl = typer.program.decl(id);
+    let local = decl.kind == DeclKind::Variable && typer.program.scope_of(decl.scope).kind == ScopeKind::Block;
+    if !local || path.global || part.args.is_some() || typer.crosses(scope, decl.scope, |kind| kind != ScopeKind::Block)
+    {
+        return None;
+    }
+    Some(id)
+}
+
+fn formatted_auto(typer: &mut Typer, arg: ExprId) -> Option<(&'static Kind, Parts)> {
+    let decl = *typer.program.decl(direct_local(typer, arg)?);
+    if decl.live != Live::Always || decl.flags.has(Flags::STATIC) || decl.flags.has(Flags::CONSTEXPR) {
+        return None;
+    }
+    let TypeNode::Auto = typer.program.node(decl.ty?) else { return None };
+    let Init::Value(init) = decl.init else { return None };
+    let kind = match typer.program.expr_kind(init) {
+        ExprKind::Binary { op: Op::Plus | Op::Star, left, right } => {
+            let ExprKind::Literal(Literal::Number(Number::Int32, _)) = typer.program.expr_kind(left) else {
+                return None;
+            };
+            let ExprKind::Member { arrow: false, .. } = typer.program.expr_kind(right) else { return None };
+            let value = typer.quiet(right);
+            if value.shape != Shape::Call || value.ty.id != QTy::number(Number::Float64).id {
+                return None;
+            }
+            &PROPERTY_RESULT
+        }
+        ExprKind::Call { callee, args } => alias_result(typer, callee, args)?,
+        _ => return None,
+    };
+    Some((kind, super::named(decl.name)))
+}
+
+fn alias_result(typer: &Typer, callee: ExprId, args: List) -> Option<&'static Kind> {
+    let program = &typer.program;
+    let Found::Functions(list) = program.found(callee, &typer.library) else { return None };
+    let &[id] = &list[..] else { return None };
+    let function = program.decl(id);
+    if function.kind != DeclKind::Function
+        || program.scope_of(function.scope).kind != ScopeKind::File
+        || function.templates.len() != 1
+        || function.params.len() != args.len()
+        || args.is_empty()
+        || program.may_find_by_argument(function.name, None)
+    {
+        return None;
+    }
+    let param = program.decl(program.list(function.templates).next()?);
+    if param.kind != DeclKind::TypeParameter || param.flags.has(Flags::PACK) {
+        return None;
+    }
+    let TypeNode::Named { path, scope } = program.node(function.ty?) else { return None };
+    let &[part] = program.path(path) else { return None };
+    let written = part.args?;
+    let is_param = |node| {
+        matches!(program.node(node), TypeNode::Named { path, .. } if !path.global
+            && matches!(program.path(path), [one] if one.name == param.name && one.args.is_none()))
+    };
+    if written.len() != 1 || !is_param(program.list(written).next()?) {
+        return None;
+    }
+    for id in program.list::<DeclId>(function.params) {
+        let arg = program.decl(id);
+        if arg.flags.has(Flags::PACK) || !is_param(arg.ty?) {
+            return None;
+        }
+    }
+    let Found::Decl(id) = program.find_path(path, scope, &typer.library) else { return None };
+    let alias = program.decl(id);
+    if alias.kind != DeclKind::Alias || alias.templates.len() != 1 {
+        return None;
+    }
+    let TypeNode::Named { path, .. } = program.node(alias.ty?) else { return None };
+    let text = |name| program.tokens.names.text(name);
+    match program.path(path) {
+        [one] if Number::named(text(one.name)).is_some() => Some(&ALIAS_RESULT),
+        [space, one] if space.name == Symbol::STD && text(one.name) == "conditional_t" => Some(&ALIAS_RESULT),
+        _ => None,
     }
 }
 
@@ -142,9 +231,9 @@ fn early_element(typer: &mut Typer, expr: ExprId) -> Option<Symbol> {
 }
 
 fn early_local(typer: &mut Typer, name: ExprId) -> Option<Symbol> {
-    let Found::Decl(id) = typer.program.found(name, &typer.library) else { return None };
+    let id = direct_local(typer, name)?;
     let decl = *typer.program.decl(id);
-    let node = decl.ty.filter(|_| decl.kind == DeclKind::Variable).map(|ty| typer.program.node(ty))?;
+    let node = typer.program.node(decl.ty?);
     let TypeNode::Reference(inner, Binding::Lvalue) = node else {
         let Init::Value(value) = decl.init else { return None };
         let is_read = matches!(typer.program.expr_kind(value), ExprKind::Call { callee, .. }

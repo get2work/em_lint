@@ -5,7 +5,7 @@ use super::patterns::*;
 use crate::base::{
     byte_at, is_space, py_strip, BracketPairs, HashMap, HashSet, Text, BODY_TAIL, CALL_HEAD, IDENT, KEYWORDS,
 };
-use crate::flow::{matching_bracket, paren_end};
+use crate::flow::{has_angles, matching_bracket, paren_end};
 
 pub const CALLS_NUMERIC: [&str; 13] = [
     "bool", "char", "wchar", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32",
@@ -91,7 +91,7 @@ pub(super) fn split_args(text: &Text, start: usize, end: usize) -> Option<Vec<(u
     if py_strip(body).is_empty() {
         return Some(Vec::new());
     }
-    if memchr::memchr2(b'<', b'>', body.as_bytes()).is_some() {
+    if has_angles(text, start, end) {
         return None;
     }
     let (mut out, mut stack, mut mark) = (Vec::new(), Vec::new(), start);

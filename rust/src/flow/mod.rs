@@ -16,6 +16,8 @@ mod statement;
 mod tables;
 mod words;
 
+#[cfg(feature = "calls")]
+pub(crate) use args::has_angles;
 pub use args::{
     ambiguous_defaults, arg_counts_at, arity_message, arity_of, arity_text, call_arity, call_arity_at, param_spans,
     split_params, split_params_at, Arity,

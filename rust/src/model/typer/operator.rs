@@ -1067,6 +1067,9 @@ impl Typer {
                 return Value::UNKNOWN;
             }
         }
+        if self.program.extent == Extent::Part && (left.0.ty.is_unknown() || right.0.ty.is_unknown()) {
+            return Value::UNKNOWN;
+        }
         Value::temporary(QTy::BOOL, Shape::Computed)
     }
 

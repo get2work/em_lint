@@ -9,9 +9,10 @@ use super::statement::{statement_tail, Flow, Prefix};
 use super::tables::{tables, Body};
 use super::words::word_index;
 use crate::base::{
-    byte_at, chars_back, closing_paren, constexpr_arms, generic_bodies, in_discarded_arm, in_span, innermost, is_word,
-    merge_spans, scopes_of, slice, span_index, statement_start, top_level_assign, unchecked_spans, word_before,
-    word_sites, word_start, HashMap, HashSet, ScopeKind, SpanIndex, State, Text, Unit, BODY_TAIL, CLASS_HEAD, KEYWORDS,
+    byte_at, chars_back, closing_angle, closing_paren, constexpr_arms, generic_bodies, in_discarded_arm, in_span,
+    innermost, is_word, merge_spans, scopes_of, slice, span_index, statement_start, top_level_assign, unchecked_spans,
+    word_before, word_sites, word_start, HashMap, HashSet, ScopeKind, SpanIndex, State, Text, Unit, BODY_TAIL,
+    CLASS_HEAD, KEYWORDS,
 };
 use crate::calls::is_calls_numeric;
 use crate::decl::type_definition_counts;
@@ -1047,7 +1048,7 @@ fn mark_constructed(
         if byte_at(text, open) != b'<' || nest.around(word.start).next().is_some() || !certain(word.start) {
             continue;
         }
-        let close = matching_bracket(text, open, b'<', b'>', text.len());
+        let close = closing_angle(&unit.text, open);
         let is_known = |part: &str| {
             let part = part.trim();
             let read = || type_definition_counts(text).into_iter().collect::<HashMap<_, _>>();
@@ -1055,7 +1056,8 @@ fn mark_constructed(
             part == "std::string" || SIZES.iter().any(|one| one.0 == part) || is_own()
         };
         let arguments = slice(text, open + 1, close);
-        if !arguments.split(',').all(is_known) || enclosing_class(unit, word.start).is_some() {
+        if arguments.contains('<') || !arguments.split(',').all(is_known) || enclosing_class(unit, word.start).is_some()
+        {
             continue;
         }
         let conversion = if arguments.trim() == "int32" { CONVERSION | FROM_INT } else { CONVERSION };

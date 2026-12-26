@@ -15,6 +15,12 @@ pub(super) static NO_INITIALIZER: Kind = Kind {
 };
 static VOID_VARIABLE: Kind =
     Kind { rule: "convert", text: "`{name}` cannot be a variable of type `void`", live: &[Live::Always], silent: None };
+static UNRELATED_INSTANCE: Kind = Kind {
+    rule: "convert",
+    text: "cannot convert an instance of `{name}` to {type}",
+    live: &[Live::Always],
+    silent: None,
+};
 static BINDING_COUNT: Kind = Kind {
     rule: "convert",
     text: "{type} has {number} fields, but {number2} names are bound to it",
@@ -79,6 +85,12 @@ static PRIVATE_FIELD: Kind = Kind {
 static SPLIT_FIELDS: Kind = Kind {
     rule: "convert",
     text: "the fields of {type} come from two classes, so they cannot be bound to names",
+    live: &[Live::Always],
+    silent: None,
+};
+static ALIASED_TUPLE: Kind = Kind {
+    rule: "convert",
+    text: "the compiler cannot decompose {type} through an alias; write the tuple type directly in the declaration",
     live: &[Live::Always],
     silent: None,
 };
@@ -988,6 +1000,12 @@ impl Typer {
                 let fits = self.initialise(to, &[expr], How::Copy, self.start(expr));
                 self.refuse_bound_arms(to, expr);
                 let from = self.value(expr, Use::default());
+                if fits && decl.kind == DeclKind::Variable && self.is_open(from.ty) {
+                    if let Some(name) = self.unrelated_instance(to, node, expr) {
+                        let parts = Parts { names: [name; 2], types: [Some(to), None], ..Parts::default() };
+                        self.report(self.start(expr), Problem::Other { kind: &UNRELATED_INSTANCE, parts }, &[from]);
+                    }
+                }
                 let text = from.shape == Shape::Literal && matches!(self.types.kind(from.ty.id), TyKind::Array(..));
                 if fits && text && to.id == QTy::BOOL.id && decl.flags.has(Flags::CONSTEXPR) {
                     self.report(
@@ -1015,6 +1033,51 @@ impl Typer {
                 self.initialise(to, &items, How::Braces, self.start(expr));
             }
         }
+    }
+
+    fn unrelated_instance(&mut self, to: QTy, node: TypeNodeId, expr: ExprId) -> Option<Symbol> {
+        let TyKind::Class(Owner::Script(target), _) = self.types.kind(to.id) else { return None };
+        let TypeNode::Named { path, .. } = self.program.node(node) else { return None };
+        let [dest] = self.program.path(path) else { return None };
+        let wanted = self.program.decl(target);
+        if dest.name != wanted.name || dest.args.is_some() || !wanted.templates.is_empty() {
+            return None;
+        }
+        let ExprKind::Construct { ty, args, braces: true } = self.program.expr_kind(expr) else { return None };
+        let TypeNode::Named { path, scope } = self.program.node(ty) else { return None };
+        let [part] = self.program.path(path) else { return None };
+        if part.args.is_none() || !args.is_empty() || part.name == wanted.name {
+            return None;
+        }
+        if self.context.arguments.is_some() || self.context.class.is_some() || self.context.lambda.is_some() {
+            return None;
+        }
+        let Found::Decl(source) = self.program.find_path(path, scope, &self.library) else { return None };
+        let own = *self.program.decl(source);
+        if own.name != part.name || own.templates.is_empty() {
+            return None;
+        }
+        let hidden = [Flags::SPECIALIZED, Flags::INCOMPLETE, Flags::UNION, Flags::INTERFACE, Flags::FORWARD];
+        for id in [source, target] {
+            let class = self.program.decl(id);
+            let home = self.program.scope_of(class.scope);
+            let body = self.program.scope_of(class.inner?);
+            if class.kind != DeclKind::Class
+                || home.kind != ScopeKind::File
+                || home.unsure
+                || !home.named(class.name).eq([id])
+                || hidden.into_iter().any(|flag| class.flags.has(flag))
+                || class.constraint.is_some()
+                || !self.program.bases_of(id).is_empty()
+                || body.unsure
+                || body.named(Symbol::CONVERSION).next().is_some()
+                || body.named(Symbol::CONSTRUCTOR).next().is_some()
+                || self.class_text(id).may_convert
+            {
+                return None;
+            }
+        }
+        self.is_head_certain(source).then_some(own.name)
     }
 
     /// `int32& r = std::move(i);`
@@ -1433,6 +1496,15 @@ impl Typer {
             let parts = Parts { types: [Some(value.ty), None], numbers, ..Parts::default() };
             self.report(at, Problem::Other { kind: &BINDING_COUNT, parts }, &[value]);
         }
+        if parts.len() == names.len()
+            && parts.len() > 1
+            && self.is_of(whole, "std::tuple")
+            && !self.is_open(whole)
+            && value.expr.is_some_and(|expr| self.binds_tuple_alias(first, expr))
+        {
+            let parts = Parts { types: [Some(value.ty), None], ..Parts::default() };
+            self.report(at, Problem::Other { kind: &ALIASED_TUPLE, parts }, &[value]);
+        }
         let results = value.expr.and_then(|call| self.result_count(call));
         if let Some((name, count)) = results.filter(|&(_, count)| count as usize != names.len()) {
             let numbers = [count.into(), names.len() as i64];
@@ -1454,6 +1526,41 @@ impl Typer {
             let known = if parts.len() == names.len() { parts[k] } else { QTy::UNKNOWN };
             self.set_declared(name, known);
         }
+    }
+
+    fn binds_tuple_alias(&self, first: DeclId, expr: ExprId) -> bool {
+        if self.context.live != Live::Always || self.context.arguments.is_some() || self.context.lambda.is_some() {
+            return false;
+        }
+        let plain = |mut node| {
+            if let TypeNode::Reference(inner, Binding::Lvalue) = self.program.node(node) {
+                node = inner;
+            }
+            if let TypeNode::Const(inner) = self.program.node(node) {
+                node = inner;
+            }
+            self.program.node(node)
+        };
+        if self.program.decl(first).ty.map(plain) != Some(TypeNode::Auto) {
+            return false;
+        }
+        let Found::Decl(id) = self.program.found(expr, &self.library) else { return false };
+        let object = self.program.decl(id);
+        let local = matches!(self.program.scope_of(object.scope).kind, ScopeKind::Block | ScopeKind::Function);
+        if !local || !matches!(object.kind, DeclKind::Variable | DeclKind::Parameter) {
+            return false;
+        }
+        let Some(TypeNode::Named { path, scope }) = object.ty.map(plain) else { return false };
+        let Found::Decl(id) = self.program.find_path(path, scope, &self.library) else { return false };
+        let alias = self.program.decl(id);
+        let tokens = &self.program.tokens;
+        let source = tokens.at_offset(self.start(expr));
+        alias.kind == DeclKind::Alias
+            && alias.templates.is_empty()
+            && tokens.name(tokens.at_offset(alias.at).saturating_sub(1)) == Some(Symbol::USING)
+            && tokens.is(source.saturating_sub(1), Op::Assign)
+            && tokens.name(source) == Some(object.name)
+            && tokens.is(source + 1, Op::Semicolon)
     }
 
     fn is_map_iterator(&self, ty: QTy) -> bool {
@@ -1931,6 +2038,18 @@ mod tests {
             ("void f() { for (auto x : K::a) { } }", &no_loop("K")),
             ("void f() { for (auto x : \"abc\") { } }", ""),
             ("void f() { std::queue<int32> v; for (auto x : v) { } }", &no_loop("std::queue<int32>")),
+        ]);
+    }
+
+    #[test]
+    fn binding_depends_on_the_written_tuple_type() {
+        check(&[
+            (
+                "using Row = std::tuple<int64, int64>; void f() { Row row; auto& [a, b] = row; }",
+                "the compiler cannot decompose `std::tuple<int64, int64>` through an alias; write the tuple type directly in the declaration",
+            ),
+            ("using Row = std::tuple<int64, int64>; void f() { std::tuple<int64, int64> row; auto [a, b] = row; }", ""),
+            ("using Row = std::tuple<int64, int64>; void f() { Row row; auto [a] = row; }", "`std::tuple<int64, int64>` has 2 fields, but 1 names are bound to it"),
         ]);
     }
 

@@ -44,7 +44,7 @@ pub use generic::{
 pub use lex::{lex, literal_ranges, mask_attributes, mask_literals, masked, strip_comments, LexKind};
 pub use maps::{HashMap, HashSet, OrderedMap, OrderedSet};
 #[cfg(feature = "flow")]
-pub use nesting::{closing_brace, closing_paren, statement_openers, statement_start};
+pub use nesting::{closing_angle, closing_brace, closing_paren, statement_openers, statement_start};
 pub use pattern::{escape, Flags, Match, Matches, Pattern};
 pub use patterns::*;
 #[cfg(feature = "flow")]

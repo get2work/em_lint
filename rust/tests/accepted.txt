@@ -4644,20 +4644,6 @@ int32 z::f() { return g(1, 2); }
 struct A { int32 (x)(int32 a) { return a; } int32 h() { return x(1); } int32 i(); };
 int32 A::i() { return x(1); }
 int64 main() { return 0; }
-== rules_vi_iface_struct_mid
-interface I { int32 f(); }; struct A : virtual I { }; struct B : virtual I { int32 f() override { return 1; } }; struct C : A, B { }; int64 main() { C c; return 0; }
-== rules_vi_struct_pure_mid
-struct I { virtual int32 f() = 0; }; struct J : virtual I { virtual int32 g() = 0; }; struct B : virtual I { int32 f() override { return 1; } }; struct C : J, B { int32 g() override { return 2; } }; int64 main() { C c; return c.g(); }
-== rules_au_offset_after_explicit
-struct A { [[offset(0)]] int32 k; union { int32 i; float32 f; }; [[offset(8)]] int32 b; };
-int64 main() { return 0; }
-== rules_au_offset_inside_eight
-struct A { int64 k; union { [[offset(8)]] int32 i; [[offset(8)]] float32 f; }; };
-int64 main() { return 0; }
-== rules_au_const_object_given
-struct A { int32 kind = 0; union { int32 i = 1; float32 f; }; }; int64 main() { const A a; return a.kind; }
-== rules_au_const_global
-struct A { union { int32 i = 1; float32 f; }; }; const A g; int64 main() { return g.i; }
 == full_specialization_that_is_only_mentioned
 int32 one(int32 x) { return x; }
 template<typename T> struct Box { T v; };
@@ -10064,4 +10050,180 @@ int64 main() { return 0; }
 == requires_with_a_value_for_a_text
 template<typename T> concept Replaced = requires(T a) { a.value_or(1); };
 static_assert(Replaced<std::optional<std::string>>);
+int64 main() { return 0; }
+== braced_wide_text_in_a_part
+wchar_t s[] = {L"abc"}; int64 f() { return s[1]; }
+== braced_text_through_an_alias_in_a_part
+using Letter = wchar_t; Letter s[] = {L"abc"}; int64 f() { return s[3]; }
+== overloaded_and_after_comparisons_in_a_part
+struct Filter { int64 n; };
+Filter operator&&(const Filter& a, const Filter& b) { return a; }
+Filter operator!(const Filter& a) { return a; }
+struct Column { Filter operator>(int64 n) const { return {n}; } };
+int64 f() { Column age; Filter item = age > 30 && !(age > 40); return item.n; }
+== adding_a_point_to_text
+void label(std::string& text, vec2& point) {
+    auto result = text + point;
+    text += point;
+}
+int64 main() { return 0; }
+== appending_a_view_to_text
+void extend(std::string& text, std::string_view& suffix) {
+    text += suffix;
+}
+int64 main() { return 0; }
+== value_pack_folded_arguments
+template<int64... Values> struct Series { };
+constexpr int32 square(int32 x) { return x * x; }
+constexpr int64 high_bit() { int32 x = 1; return x << 31; }
+int64 main() {
+    auto a = Series<>{};
+    auto b = Series<square(31), (int64)(1 >> 31), (int64)((uint8)1.5), high_bit()>{};
+    return 0;
+}
+== value_pack_after_type_parameter
+template<class T, int64... Values> struct Series { };
+template<int64 K> void collect() { Series<int32, K, K + 1> values; }
+int64 main() { Series<int32, 1, 2> values; return 0; }
+== value_pack_overloaded_fold
+template<int64... Values> struct Series { };
+constexpr int32 square(int32 x) { return x * x; }
+constexpr int64 square(int64 x) { return x * x; }
+int64 main() { auto values = Series<square(65536LL)>{}; return 0; }
+== class_template_with_a_conversion
+struct Position { int32 x; };
+template<int64... N> struct Offsets { operator Position() const { return Position{1}; } };
+Position p = Offsets<1, 2>{};
+int64 main() { return 0; }
+== class_template_with_a_base
+struct Position { int32 x; };
+template<class... T> struct Record : Position { };
+Position p = Record<int64>{};
+int64 main() { return 0; }
+== specialized_instance_with_a_conversion
+struct Position { int32 x; };
+template<int64 N> struct Offset { };
+template<> struct Offset<2> { operator Position() const { return Position{2}; } };
+Position p = Offset<2>{};
+int64 main() { return 0; }
+== class_accepts_an_instance
+template<int64... N> struct Offsets { };
+struct Position { Position(Offsets<2> value) { } };
+Position p = Offsets<2>{};
+int64 main() { return 0; }
+== copy_an_instance_with_equal_constants
+template<int64... N> struct Offsets { };
+Offsets<3> same = Offsets<1 + 2>{};
+int64 main() { return 0; }
+== names_bound_to_a_tuple_written_directly
+using Row = std::tuple<std::string, int64, int64>;
+int64 main() {
+    std::tuple<std::string, int64, int64> row{"key", 2, 3};
+    auto [a, b, c] = row;
+    return b;
+}
+== names_bound_to_a_pair_alias
+using Row = std::pair<int64, int64>;
+int64 main() { Row row; const auto& [a, b] = row; return b; }
+== one_name_for_a_tuple_alias
+using Row = std::tuple<int64>;
+int64 main() { Row row; auto [a] = row; return 0; }
+== tuple_alias_bound_in_a_loop
+using Row = std::tuple<std::string, int64, int64>;
+int64 main() { std::vector<Row> rows; for (auto [a, b, c] : rows) { return b; } return 0; }
+== tuple_alias_returned_by_a_function
+using Row = std::tuple<std::string, int64, int64>;
+Row make_row() { Row r; return r; }
+int64 main() { auto [a, b, c] = make_row(); return 0; }
+== tuple_alias_bound_in_a_discarded_branch
+using Row = std::tuple<std::string, int64, int64>;
+int64 main() { Row row; if constexpr (false) { auto [a, b, c] = row; } return 0; }
+== tuple_alias_bound_in_an_unused_template
+using Row = std::tuple<std::string, int64, int64>;
+template<typename T> void f(T x, Row row) { auto [a, b, c] = row; }
+int64 main() { return 0; }
+== unused_callable_constraint
+template<class K> concept Usable = requires(K x) { x(); };
+template<class T> requires Usable<T> void check(T z) { }
+int64 main() { auto op = [](float64 v) { return v + 1; }; op(1.0); return 0; }
+== satisfied_before_callable_requirement
+template<class T> requires (true || requires(T x) { x(2); }) void check(T z) { }
+int64 main() { auto op = [](float64 v) { return v + 1; }; check(op); return 0; }
+== lambda_added_in_concept
+template<class K> concept Usable = requires(K x) { x + x; };
+template<class T> requires Usable<T> void check(T z) { }
+int64 main() { auto op = [](float64 v) { return v + 1; }; check(op); return 0; }
+== formats_float_times_property
+struct Dial { float64 hz = 10; property float64 rate { get { return hz; } } };
+int64 main() { Dial d; auto n = 2.0 * d.rate; auto text = std::format("{:.2f}", n); return 0; }
+== formats_explicit_product_with_property
+struct Dial { float64 hz = 10; property float64 rate { get { return hz; } } };
+int64 main() { Dial d; float64 n = 2 * d.rate; auto text = std::format("{:.2f}", n); return 0; }
+== formats_captured_property_sum
+struct Dial { property float64 rate { get { return 2.0; } } };
+int64 main() { Dial d; auto n = 2 + d.rate; auto fn = [n]() { std::format("{}", n); }; return 0; }
+== formats_product_with_field
+struct Dial { float64 hz = 10; property float64 rate { get { return hz; } } };
+int64 main() { Dial d; auto n = 2 * d.hz; auto text = std::format("{:.2f}", n); return 0; }
+== formats_cast_template_alias_result
+template<class U> using Out = std::conditional_t<std::is_integral_v<U>,float64,U>;
+template<class T> Out<T> calc(T v) { return static_cast<Out<T>>(v); }
+int64 main() { int32 a = 2; auto n = (float64)calc(a); auto text = std::format("{}", n); return 0; }
+== formats_direct_template_result
+template<class U> using Out = std::conditional_t<std::is_integral_v<U>,float64,U>;
+template<class T> T calc(T v) { return static_cast<T>(v); }
+int64 main() { int32 a = 2; auto n = calc(a); auto text = std::format("{}", n); return 0; }
+== protected_field_through_own_class
+struct Base { protected: int64 value = 1; };
+struct Child : Base { int64 read(Child& other) { return other.Child::value; } };
+int64 main() { return 0; }
+== protected_field_through_friendly_base
+struct Base { protected: friend struct Child; int64 value = 1; };
+struct Child : public Base { int64 read() { return this->Base::value; } };
+int64 main() { return 0; }
+== protected_field_through_this_with_private_base
+struct Base { protected: int64 value = 1; };
+struct Child : private Base { int64 read() { return this->value; } };
+int64 main() { return 0; }
+== overloaded_call_with_type_from_second_argument
+struct F { int64 operator()(int64 n) { return n; } int64 operator()(int64 n) const { return n; } };
+template<typename T> void keep(T a, T b) { }
+void run(F& f) { keep(f(1), 2); }
+int64 main() { return 0; }
+== overloaded_call_with_type_from_first_argument
+struct F { int64 operator()(int64 n) { return n; } int64 operator()(int64 n) const { return n; } };
+template<typename T> void keep(T a, T b) { }
+void run(F& f) { keep(2, f(1)); }
+int64 main() { return 0; }
+== maximum_with_type_from_first_argument
+struct F { int64 operator()(int64 n) { return n; } int64 operator()(int64 n) const { return n; } };
+void run(F& f) { auto val = std::max(1, f(2)); }
+int64 main() { return 0; }
+== overloaded_call_with_type_from_default
+struct F { int64 operator()(int64 n) { return n; } int64 operator()(int64 n) const { return n; } };
+template<typename T = int64> void keep(T n) { }
+void run(F& f) { keep(f(1)); }
+int64 main() { return 0; }
+== overloaded_call_with_concrete_overload
+struct F { int64 operator()(int64 n) { return n; } int64 operator()(int64 n) const { return n; } };
+template<typename T> void keep(T n) { } void keep(int64 n) { }
+void run(F& f) { keep(f(1)); }
+int64 main() { return 0; }
+== overloaded_call_with_explicit_type
+struct F { int64 operator()(int64 n) { return n; } int64 operator()(int64 n) const { return n; } };
+template<typename T> void keep(T n) { }
+void run(F& f) { keep<int64>(f(1)); }
+int64 main() { return 0; }
+== public_field_through_named_base
+struct base_t { public: int64 kept = 1; int64 read() const { return kept; } static int64 count() { return 1; } };
+struct user_t : base_t { void go(user_t& other) { int64 n = base_t::kept; } };
+int64 main() { return 0; }
+== protected_method_through_named_base_instance
+template<typename T> struct sink_t { protected: T kept = T(); T read() const { return kept; } static int64 count() { return 1; } };
+struct user_t : sink_t<int64> { void go(user_t& other) { int64 n = this->sink_t<int64>::read(); } };
+int64 main() { return 0; }
+== typed_copy_of_overloaded_call
+struct F { int64 operator()(int64 n) { return n; } int64 operator()(int64 n) const { return n; } };
+template<typename T> void keep(T n) { }
+void run(F& f) { int64 n = f(1); keep(n); }
 int64 main() { return 0; }

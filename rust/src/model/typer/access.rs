@@ -12,6 +12,7 @@ use crate::model::words::{Op, Symbol};
 pub(super) struct ClassText {
     friends: Vec<Symbol>,
     pub borrows_operators: bool,
+    pub may_convert: bool,
     pub has_attribute: bool,
 }
 
@@ -227,8 +228,13 @@ impl Typer {
         let tokens = &self.program.tokens;
         let start = self.head_with_body(class);
         let (mut text, mut inside) = (ClassText::default(), None);
-        for k in self.body_behind(start).unwrap_or(0..0) {
-            match tokens.name(k) {
+        let body = self.body_behind(start);
+        text.may_convert = body.is_none();
+        let own = self.program.decl(class).name;
+        for k in body.unwrap_or(0..0) {
+            let name = tokens.name(k);
+            text.may_convert |= name == Some(Symbol::OPERATOR) || name == Some(own);
+            match name {
                 Some(word @ (Symbol::FRIEND | Symbol::USING)) => inside = Some(word),
                 Some(Symbol::OPERATOR) if inside == Some(Symbol::FRIEND) => {
                     let op = tokens.operator(k + 1).map(|(op, _)| match op {

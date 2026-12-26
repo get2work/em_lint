@@ -3,7 +3,8 @@ crate::patterns! {
     pub CALLS_LITERAL_FLOAT = [r"[+-]?(?:(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)([fF]?)"];
     pub CALLS_LITERAL_STRING: S = [r#""(?:[^"\\]|\\.)*""#];
     pub CALLS_LITERAL_CHAR: S = [r"'(?:[^'\\]|\\.)*'"];
-    pub CALLS_CONSTRUCT: S = [r"([A-Za-z_]\w*(?:::\w+)*)\s*(?:\{.*\}|\(.*\))"];
+    pub(super) CALLS_CONSTRUCT_HEAD = [CONSTRUCT_NAME, r"[({]"];
+    pub CALLS_CONSTRUCT: S = [CONSTRUCT_NAME, r"(?:\{.*\}|\(.*\))"];
     pub CALLS_USING_ALIAS: S = [r"^using\s+([A-Za-z_]\w*)\s*=\s*([^;]+?)\s*;?\s*$"];
     pub CALLS_VALUE_DECL: S = [
         r"^(?:(?:const|constexpr|static|inline|mutable)\s+)*",
@@ -21,4 +22,5 @@ crate::patterns! {
     pub INTRINSICS_MACRO: M = [r"^\s*#\s*define\s+(min|max)\b"];
 }
 
+const CONSTRUCT_NAME: &str = r"([A-Za-z_]\w*(?:::\w+)*)\s*";
 const INTRINSICS_TYPE: &str = r"(int32|int64|uint64|float32|float64)";

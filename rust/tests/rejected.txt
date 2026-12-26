@@ -5100,3 +5100,141 @@ int64 main() { Outer o; return o.inner.n; }
 struct P { int64 held; P(int64 a) : held(a) { } };
 struct S { std::unique_ptr<P> p = std::make_unique<P>(missing_value); int64 k = 0; };
 int64 main() { S s{}; return s.k; }
+== vector_plus_map 2: operand: no `+` for `std::vector<std::string>` and `std::map<std::string, int64>`
+void join(std::vector<std::string>& names, std::map<std::string, int64>& counts) {
+    auto both = names + counts;
+}
+int64 main() { return 0; }
+== vector_plus_assign_pair 2: operand: no `+=` for `std::vector<std::string>` and `std::pair<int64, int64>`
+void add(std::vector<std::string>& names, std::pair<int64, int64>& entry) {
+    names += entry;
+}
+int64 main() { return 0; }
+== set_appended_to_view 2: operand: no `+=` for `std::string_view` and `std::set<std::string>`
+void collect(std::string_view& title, std::set<std::string>& names) {
+    title += names;
+}
+int64 main() { return 0; }
+== value_pack_shift_after_first 2: constant: the template parameter pack `Values` needs a constant of type `int64`
+template<int64... Values> struct Series { };
+int64 main() { auto values = Series<2, (int64)(1 >> 32)>{}; return 0; }
+== value_pack_overflow_in_call 3: constant: the template parameter pack `Values` needs a constant of type `int64`
+template<int64... Values> struct Series { };
+constexpr int32 square(int32 x) { return x * x; }
+int64 main() { auto values = Series<(int64)(square(65536))>{}; return 0; }
+== value_pack_float_out_of_range 2: constant: the template parameter pack `Values` needs a constant of type `int64`
+template<int64... Values> struct Series { };
+int64 main() { auto values = Series<(int64)((uint8)-1.5)>{}; return 0; }
+== value_pack_raw_array_element 3: constant: the template parameter pack `Values` needs a constant of type `int64`
+template<int64... Values> struct Series { };
+constexpr int32 counts[2] = {4, 5};
+int64 main() { auto values = Series<2, (int64)(counts[0])>{}; return 0; }
+== value_pack_type_after_fixed_parameter 2: declaration: the template parameter `Values` needs a value, not the type `int32`
+template<class T, int64... Values> struct Series { };
+int64 main() { Series<int16, 2, int32> values; return 0; }
+== unrelated_class_with_computed_arguments 3: convert: cannot convert an instance of `Offsets` to `Position`
+struct Position { int32 x; }; template<int64... N> struct Offsets { };
+constexpr int64 offset() { char c = 127; c++; return c; }
+Position p = Offsets<(int64)(offset())>{};
+int64 main() { return 0; }
+== unrelated_class_with_deduced_types 3: convert: cannot convert an instance of `Types` to `Count`
+struct Count { int32 n; };
+template<class... T> struct Types { };
+Count count = Types<decltype(std::sqrt(4))>{};
+int64 main() { return 0; }
+== names_bound_to_a_tuple_alias 4: convert: the compiler cannot decompose `std::tuple<std::string, int64, int64>` through an alias
+using Row = std::tuple<std::string, int64, int64>;
+int64 main() {
+    Row row{"key", 2, 3};
+    auto [a, b, c] = row;
+    return b;
+}
+== names_bound_by_reference_to_a_tuple_alias 4: convert: the compiler cannot decompose `std::tuple<int64, int64>` through an alias
+using Row = std::tuple<int64, int64>;
+int64 main() {
+    Row row;
+    const auto& [a, b] = row;
+    return b;
+}
+== names_bound_to_a_tuple_alias_parameter 2: convert: the compiler cannot decompose
+using Row = std::tuple<std::string, int64, int64>;
+void f(const Row& row) { auto [a, b, c] = row; }
+int64 main() { return 0; }
+== unused_names_for_a_tuple_alias 2: convert: the compiler cannot decompose
+using Row = std::tuple<int64, int64, int64, int64>;
+int64 main() { Row row; auto [a, b, c, d] = row; return 0; }
+== lambda_called_in_concept 3: call-type: `check` cannot be called: the compiler cannot decide the requirement `x(...)` for a lambda
+template<class K> concept Usable = requires(K x) { x(2); };
+template<class T> requires Usable<T> void check(T z, int32 y) { }
+int64 main() { auto op = [](float64 v) { return v + 1; }; check(op, 3); return 0; }
+== lambda_called_in_requirement 2: call-type: `check` cannot be called: the compiler cannot decide the requirement `x(...)` for a lambda
+template<class T> requires (requires(T x) { x(1.0); }) void check(T z) { }
+int64 main() { auto op = [](float64 v) { return v + 1; }; check(op); return 0; }
+== formats_sum_with_property 2: convert: `std::format` deduces `int32` for `n` but the property makes the result `float64`; write the type of `n`
+struct Dial { float64 hz = 10; property float64 rate { get { return hz; } } };
+int64 main() { Dial d; auto n = 1 + d.rate; auto text = std::format("{:.2f}", n); return 0; }
+== formats_product_with_property 2: convert: `std::format` deduces `int32` for `n` but the property makes the result `float64`; write the type of `n`
+struct Dial { float64 hz = 10; property float64 rate { get { return hz; } } };
+int64 main() { Dial d; auto n = 2 * d.rate; auto text = std::format("{}", n); return 0; }
+== formats_template_alias_result 3: call-type: `std::format` cannot deduce the type of `n` from a template alias; write the type of `n`
+template<class U> using Out = std::conditional_t<std::is_integral_v<U>,float64,U>;
+template<class T> Out<T> calc(T v) { return static_cast<Out<T>>(v); }
+int64 main() { int32 a = 2; auto n = calc(2); auto text = std::format("{}", n); return 0; }
+== protected_field_through_named_base 2: access: `value` is protected
+struct Base { protected: int64 value = 1; };
+struct Child : Base { int64 read(Child& other) { return Base::value; } };
+int64 main() { return 0; }
+== protected_field_through_base_on_another_object 2: access: `value` is protected
+struct Base { protected: int64 value = 1; };
+struct Child : Base { int64 read(Child& other) { return other.Base::value; } };
+int64 main() { return 0; }
+== protected_field_through_private_base 2: access: `value` is protected
+struct Base { protected: int64 value = 1; };
+struct Child : private Base { int64 read() { return this->Base::value; } };
+int64 main() { return 0; }
+== overloaded_call_as_template_argument 3: call-type: a template finds no type for `f(...)`
+struct F { int64 operator()(int64 n) { return n; } int64 operator()(int64 n) const { return n; } };
+template<typename T> void keep(T n) { }
+void run(F& f) { keep(f(1)); }
+int64 main() { return 0; }
+== overloaded_calls_as_both_template_arguments 3: call-type: a template finds no type for `f(...)`
+struct F { int64 operator()(int64 n) { return n; } int64 operator()(int64 n) const { return n; } };
+template<typename T> void keep(T a, T b) { }
+void run(F& f) { keep(f(1), f(2)); }
+int64 main() { return 0; }
+== maximum_of_overloaded_calls 2: call-type: a template finds no type for `f(...)`
+struct F { int64 operator()(int64 n) { return n; } int64 operator()(int64 n) const { return n; } };
+void run(F& f) { auto val = std::max(f(1), f(2)); }
+int64 main() { return 0; }
+== move_of_overloaded_call 2: call-type: a template finds no type for `f(...)`
+struct F { int64 operator()(int64 n) { return n; } int64 operator()(int64 n) const { return n; } };
+void run(F& f) { auto val = std::move(f(1)); }
+int64 main() { return 0; }
+== single_call_conflicts_with_second_argument 3: call-type: no overload of `keep`
+struct F { int64 operator()(int64 n) { return n; }  };
+template<typename T> void keep(T a, T b) { }
+void run(F& f) { keep(f(1), 2); }
+int64 main() { return 0; }
+== single_call_conflicts_with_first_argument 3: call-type: no overload of `keep`
+struct F { int64 operator()(int64 n) { return n; }  };
+template<typename T> void keep(T a, T b) { }
+void run(F& f) { keep(2, f(1)); }
+int64 main() { return 0; }
+== maximum_of_single_call_and_a_different_type 2: call-type: no overload of `std::max`
+struct F { int64 operator()(int64 n) { return n; }  };
+void run(F& f) { auto val = std::max(1, f(2)); }
+int64 main() { return 0; }
+== protected_field_through_named_base_instance 2: access: `kept` is protected
+template<typename T> struct sink_t { protected: T kept = T(); T read() const { return kept; } static int64 count() { return 1; } };
+struct user_t : sink_t<int64> { void go(user_t& other) { int64 n = (&other)->sink_t<int64>::kept; } };
+int64 main() { return 0; }
+== protected_field_through_intermediate_base 3: access: `kept` is protected
+struct base_t { protected: int64 kept = 1; int64 read() const { return kept; } static int64 count() { return 1; } };
+struct mid_t : base_t { };
+struct user_t : mid_t { void go(user_t& other) { int64 n = mid_t::kept; } };
+int64 main() { return 0; }
+== overloaded_call_with_zero_arguments 3: call-type: a template finds no type for `f(...)`
+struct F { int64 operator()() { return 1; } int64 operator()() const { return 2; } };
+template<typename T> void keep(T n) { }
+void run(F& f) { keep(f()); }
+int64 main() { return 0; }
