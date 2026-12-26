@@ -10227,3 +10227,29 @@ struct F { int64 operator()(int64 n) { return n; } int64 operator()(int64 n) con
 template<typename T> void keep(T n) { }
 void run(F& f) { int64 n = f(1); keep(n); }
 int64 main() { return 0; }
+== only_one_call_operator_accepts_the_short_form
+struct F { int64 operator()(int32 n, int32 k = 0) { return n; } int64 operator()(int32 n, int32 k) const { return n; } };
+void run(F& f) { auto s = std::format("{}", f(1)); }
+int64 main() { return 0; }
+== only_const_call_operator_accepts_the_short_form
+struct F { int64 operator()(int32 n, int32 k) { return n; } int64 operator()(int32 n, int32 k = 0) const { return n; } };
+void run(F& f) { auto s = std::format("{}", f(1)); }
+int64 main() { return 0; }
+== distinct_call_operator_counts
+struct F { int64 operator()(int32 n) { return n; } int64 operator()(int32 n, int32 k) const { return n; } };
+void run(F& f) { auto s = std::format("{}", f(1)); }
+int64 main() { return 0; }
+== defaulted_call_with_type_from_second_argument
+struct F { int64 operator()(int32 n, int32 k = 0) { return n; } int64 operator()(int32 n, int32 k = 0) const { return n; } };
+template<typename T> void keep(T a, T b) { }
+void run(F& f) { keep(f(1), 2); }
+int64 main() { return 0; }
+== defaulted_call_with_type_from_first_argument
+struct F { int64 operator()(int32 n, int32 k = 0) { return n; } int64 operator()(int32 n, int32 k = 0) const { return n; } };
+template<typename T> void keep(T a, T b) { }
+void run(F& f) { keep(2, f(1)); }
+int64 main() { return 0; }
+== maximum_with_defaulted_call_as_second_argument
+struct F { int64 operator()(int32 n, int32 k = 0) { return n; } int64 operator()(int32 n, int32 k = 0) const { return n; } };
+void run(F& f) { auto v = std::max(1, f(1)); }
+int64 main() { return 0; }

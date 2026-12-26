@@ -1465,11 +1465,14 @@ impl Typer {
         let is_plain = self.program.bases_of(class).is_empty() && !decl.flags.has(Flags::SPECIALIZED);
         let inner = decl.inner.filter(|_| is_plain)?;
         let operator = |&id: &DeclId| self.program.decl(id).kind == DeclKind::Operator(Op::Call);
-        let mut calls = self.program.scope_of(inner).decls().filter(operator);
-        let (first, second) = (calls.next()?, calls.next()?);
+        let (first, second) = {
+            let mut calls = self.program.scope_of(inner).decls().filter(operator);
+            let pair = (calls.next()?, calls.next()?);
+            calls.next().is_none().then_some(pair)?
+        };
         let (one, other) = (self.program.decl(first), self.program.decl(second));
-        let same = |decl: &Decl| {
-            decl.params.len() == args.len()
+        let fixed = |decl: &Decl| {
+            decl.params.len() >= args.len()
                 && decl.templates.is_empty()
                 && decl.constraint.is_none()
                 && !decl.flags.has(Flags::VARIADIC)
@@ -1479,8 +1482,16 @@ impl Typer {
                 && one.body.is_some()
                 && other.body.is_some()
                 && !self.program.has_same_parameters(first, second);
-        if calls.next().is_some() || !same(one) || !same(other) || !distinct {
+        if !fixed(one) || !fixed(other) || !distinct {
             return None;
+        }
+        for id in [first, second] {
+            if args.len() < self.program.decl(id).params.len() {
+                let signature = self.signature(id).yes()?;
+                if args.len() < usize::from(self.types.signature(signature).required) {
+                    return None;
+                }
+            }
         }
         (name == Symbol::NONE || !self.library.has_function_somewhere(self.program.tokens.names.text(name)))
             .then_some(name)
