@@ -10513,3 +10513,43 @@ int64 main() { return 0; }
 uint32 sample() { return 1; }
 void run() { auto read = [](auto x) { return sample(); }; }
 int64 main() { return 0; }
+== integer_bit_field_in_a_local_method
+int64 main() {
+    struct Reader {
+        int64 read(int64 size) const {
+            struct Header { int16 mode : 4; };
+            return size;
+        }
+    };
+    Reader reader;
+    return reader.read(6);
+}
+== local_destructor_in_an_unused_generic_lambda
+int64 main() {
+    auto scale = [](auto factor) {
+        struct Action { ~Action() { } };
+        return factor + factor;
+    };
+    return 0;
+}
+== const_local_field_in_a_discarded_arm
+int64 main() {
+    if constexpr (false) {
+        struct Page { const int32 size = 32; };
+    }
+    return 0;
+}
+== virtual_local_method_in_a_field_initializer
+struct Entry {
+    int64 capacity = [](int32 count) -> int64 {
+        struct Event { virtual int32 code() { return 0; } };
+        return count * 16;
+    }(3);
+};
+int64 main() { Entry row; return row.capacity; }
+== conditional_sum_before_an_int64_variable
+int64 main() { bool flag = false; int64 x = 4; auto item = flag ? 1 + 2 : x; static_assert(std::is_same_v<decltype(item), int32>); return 0; }
+== conditional_int32_cast_before_an_int64_variable
+int64 main() { bool flag = false; int64 x = 4; auto item = flag ? int32(3) : x; static_assert(std::is_same_v<decltype(item), int32>); return 0; }
+== conditional_bool_before_an_int64_variable
+int64 main() { bool flag = false; int64 x = 1; auto item = flag ? true : x; static_assert(std::is_same_v<decltype(item), bool>); return 0; }

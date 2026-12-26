@@ -49,11 +49,13 @@
 - `call-type` reports delegates passed instead of numbers to host functions such as `add_days`, and temporaries such as `std::initializer_list<int32>{1, 2, 3}`.
 - `std::format` checks keys and values from loops over maps declared through an alias, and calculations such as `std::atan2(y, x)` on names bound to several results of a function.
 - `operand` checks more comparisons, sums and indices, such as a map compared to a vector and a fractional array index in `std::to_string`. `convert` and `call-type` catch more wrong values for containers, such as a pointer for `std::array` or a number for `std::optional<std::string>`.
+- `class` reports more invalid declarations in local classes, such as a destructor with parameters in an unused generic lambda or a non-static `constexpr` field in a discarded `if constexpr` branch.
 
 ### Fixed
 
 These errors of the first Rust version were wrong, because the compiler accepts the code:
 
+- `--deep` no longer guesses a common numeric type for `flag ? 1 + 2 : x` when `x` is an `int64` variable. That guess could make `inference` reject a valid `static_assert` on the type of an `auto` variable.
 - `call-type`: calls of an own function with a reference parameter and the name of a host function, such as `void log(int64& counter)`, were ambiguous; `std::format` refused a pair or an optional that has its own `to_string`.
 - `intrinsics` took a global `float32` for a variable of the same name in a namespace, a field, or one declared in a condition or by a structured binding.
 - `operand` and `const`: `Base& b = flag ? k1 : k2;`, a comma expression returned by reference, and `switch` with only a `default` on a class with `operator==`.

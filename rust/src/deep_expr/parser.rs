@@ -380,8 +380,8 @@ impl<'t, 'e> Parser<'t, 'e> {
             let right = self.pointer_zero(right, &left, colon + 1, self.i);
             let is_written =
                 |from: usize, to: usize| to == from + 1 && self.t.at(from).starts_with(|c: char| c.is_ascii_digit());
-            // `a == 1 ? 1 : a` is an `int32` for an `int64 a`, and so is `b ? 0 : p` for a pointer `p`.
-            value = if left.kind != right.kind && (is_written(arm, colon) || is_written(colon + 1, self.i)) {
+            let mixed = !left.lvalue && right.lvalue && is_number(&left.kind) && is_number(&right.kind);
+            value = if left.kind != right.kind && (mixed || is_written(arm, colon) || is_written(colon + 1, self.i)) {
                 DValue::unknown()
             } else {
                 binary("?:", &left, &right)

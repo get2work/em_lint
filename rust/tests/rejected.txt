@@ -5492,3 +5492,37 @@ uint32 sample();
 void apply(uint32 value = sample()) { }
 void run() { auto task = [](auto n) { apply(); }; }
 int64 main() { return 0; }
+== floating_bit_field_in_a_local_method 4: class: `mode` is a bit-field and needs an integer type
+int64 main() {
+    struct Reader {
+        int64 read(int64 size) const {
+            struct Header { float32 mode : 4; };
+            return size;
+        }
+    };
+    Reader reader;
+    return reader.read(6);
+}
+== local_destructor_with_parameter_in_an_unused_generic_lambda 3: class: a destructor takes no parameters
+int64 main() {
+    auto scale = [](auto factor) {
+        struct Action { ~Action(bool flush) { } };
+        return factor + factor;
+    };
+    return 0;
+}
+== constexpr_local_field_in_a_discarded_arm 3: class: `size` is a field; `constexpr` needs `static` here
+int64 main() {
+    if constexpr (false) {
+        struct Page { constexpr int32 size = 32; };
+    }
+    return 0;
+}
+== static_virtual_local_method_in_a_field_initializer 3: class: `code` cannot be both `static` and `virtual`
+struct Entry {
+    int64 capacity = [](int32 count) -> int64 {
+        struct Event { static virtual int32 code() { return 0; } };
+        return count * 16;
+    }(3);
+};
+int64 main() { Entry row; return row.capacity; }
