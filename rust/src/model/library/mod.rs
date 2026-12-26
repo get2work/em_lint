@@ -274,6 +274,12 @@ impl Library {
         }
     }
 
+    pub fn refuses_delegate(&self, k: u16, index: usize) -> bool {
+        let function = &self.functions[k as usize];
+        let Some(positions) = function.strict.strip_prefix("delegate ") else { return false };
+        function.rows.len() == 1 && positions.split(' ').any(|n| n.parse::<usize>() == Ok(index + 1))
+    }
+
     pub fn type_name(&self, k: u16) -> &'static str {
         self.types[k as usize].name
     }

@@ -10253,3 +10253,263 @@ int64 main() { return 0; }
 struct F { int64 operator()(int32 n, int32 k = 0) { return n; } int64 operator()(int32 n, int32 k = 0) const { return n; } };
 void run(F& f) { auto v = std::max(1, f(1)); }
 int64 main() { return 0; }
+== tuple_alias_in_block
+int64 main() { using Entry = std::tuple<int64, std::string>; Entry data; return 0; }
+== tuple_alias_in_namespace
+namespace db { using Entry = std::tuple<int64, std::string>; }
+int64 main() { db::Entry data; return 0; }
+== tuple_alias_after_tail
+using Part = std::tuple<std::string, bool>;
+using Entry = std::tuple<int64, std::string, bool>;
+int64 main() { Entry data; return 0; }
+== tuple_alias_after_local_tail
+void f() { std::tuple<std::string> text; }
+using Entry = std::tuple<int64, std::string>;
+int64 main() { Entry data; return 0; }
+== tuple_alias_with_pointer
+using Entry = std::tuple<int32, const std::string*>;
+int64 main() { Entry data; return 0; }
+== tuple_alias_with_reference
+using Entry = std::tuple<int32, std::string&>;
+int64 main() { Entry* data = nullptr; return 0; }
+== tuple_alias_with_vector
+using Entry = std::tuple<int32, std::vector<int64>>;
+int64 main() { Entry data; return 0; }
+== tuple_alias_with_forward_class
+struct Item;
+using Entry = std::tuple<int64, Item>;
+struct Item { int64 n; };
+int64 main() { Entry data; return 0; }
+== delegate_for_gaussian_deviation
+delegate int64 Getter();
+void probe(Getter given) { random_gaussian(1.0, given); }
+int64 main() { return 0; }
+== delegate_for_allocation_size
+delegate int64 Getter();
+void probe(Getter given) { aligned_alloc(1, given); }
+int64 main() { return 0; }
+== host_takes_delegate_result
+delegate int64 Clock();
+void tomorrow(Clock now) { add_days(now(), 1); }
+int64 main() { return 0; }
+== delegate_for_own_function_with_host_name
+delegate int64 Getter();
+void add_days(Getter source, int32 offset) { }
+void probe(Getter given) { add_days(given, 1); }
+int64 main() { return 0; }
+== static_field_braces_and_method_parameter
+struct Counts { inline static int64 count{3}; static int64 read(int64 offset) { return count + offset; } };
+int64 main() { return 0; }
+== class_template_field_braces
+template<class T> struct Bag { std::vector<int64> items{3}; T item; };
+int64 main() { return 0; }
+== later_field_in_declaration_with_parentheses
+struct Counts { int64 low, high(5); };
+int64 main() { return 0; }
+== local_vector_with_parenthesized_size
+void count() { std::vector<int64> items(3); }
+int64 main() { return 0; }
+== named_string_initializer_list
+void run() { std::initializer_list<std::string> words = {"one", "two"}; }
+int64 main() { return 0; }
+== untyped_initializer_list_argument
+void take(std::initializer_list<int32> entries) { }
+int64 main() { take({1, 2}); return 0; }
+== fixed_array_value_copy_and_assignment
+void take(std::array<int64, 3> scores) { }
+int64 main() { std::array<int64, 3> a = {1, 2, 3}; auto b = a; b = a; take(b); return 0; }
+== fixed_array_overload_with_integer
+void take(std::array<int64, 3> scores) { }
+void take(int32 score) { }
+int64 main() { take(5); return 0; }
+== optional_text_from_string_and_empty
+void take(std::optional<std::string> word) { }
+int64 main() { std::string s = "one"; std::optional<std::string> word = s; word = "two"; take(s); word = std::nullopt; return 0; }
+== optional_number_from_value
+int64 main() { std::optional<int32> n = 1; n = 2; return 0; }
+== text_compared_to_its_optional
+void compare(std::optional<std::string>& item, std::string& text) {
+    auto same = item == text;
+}
+int64 main() { return 0; }
+== mixed_vector_sum_and_equality
+void compare(vec2& small, vec3& large) {
+    auto together = small + large;
+    auto same = small == large;
+}
+int64 main() { return 0; }
+== vector_appended_to_text
+void combine(std::string& text, vec2& point) { text += point; }
+int64 main() { return 0; }
+== same_container_assignment
+void replace(std::deque<int32>& items, std::deque<int32>& other) { items = other; }
+int64 main() { return 0; }
+== own_container_comparison
+bool operator==(std::map<int32, int32>& entries, std::vector<int32>& keys) { return true; }
+void compare(std::map<int32, int32>& entries, std::vector<int32>& keys) {
+    auto same = entries == keys;
+}
+int64 main() { return 0; }
+== converting_assignment_to_set
+struct Keys { operator std::set<int32>() const { std::set<int32> items; return items; } };
+void replace(std::set<int32>& items, Keys source) { items = source; }
+int64 main() { return 0; }
+== member_assignment_from_vector
+struct Bag { Bag& operator=(const std::vector<int32>& values) { return *this; } };
+void replace(Bag& bag, std::vector<int32>& values) { bag = values; }
+int64 main() { return 0; }
+== reference_bound_by_maximum
+void pick(float64 index) { int32 values[3]; int32 result = std::max(values[index], 1); }
+int64 main() { return 0; }
+== pointer_key_in_integer_map_step
+void count() { int32 n = 0; int32* p = &n; std::map<int32, int32> totals; totals[p]++; }
+int64 main() { return 0; }
+== array_element_read_by_text
+void collect(std::string& text, int32 index) { char letters[3]; text += letters[index]; }
+int64 main() { return 0; }
+== named_enum_key_when_incrementing
+enum class Stage { idle, ready };
+void count() {
+    Stage key = Stage::ready; std::map<Stage, int64> totals;
+    ++totals[key]; totals[Stage::ready] += 1;
+}
+int64 main() { return 0; }
+== map_with_enum_field_as_a_key
+enum class Stage { idle, ready };
+struct Item { Stage stage = Stage::idle; };
+void count(const Item& entry) {
+    std::unordered_map<Stage, int64> totals;
+    totals[entry.stage] += 1;
+}
+int64 main() { return 0; }
+== text_pointer_read_with_integer
+void show_title(int32 n) { const char* titles[3]; std::string title = titles[n]; }
+int64 main() { return 0; }
+== throw_indexed_value
+void stop(int32 n) { int32 codes[3]; throw codes[n]; }
+int64 main() { return 0; }
+== overloaded_addition_of_map_and_vector
+int32 operator+(std::map<int32, int32>& entries, std::vector<int32>& keys) { return 1; }
+void collect(std::map<int32, int32>& entries, std::vector<int32>& keys) { auto size = entries + keys; }
+int64 main() { return 0; }
+== overloaded_compound_addition_of_map_and_vector
+int32 operator+=(std::map<int32, int32>& entries, std::vector<int32>& keys) { return 1; }
+void collect(std::map<int32, int32>& entries, std::vector<int32>& keys) { entries += keys; }
+int64 main() { return 0; }
+== vector_compared_to_another_vector
+bool same(const std::vector<int32>& a, const std::vector<int32>& b) { return a == b; }
+int64 main() { return 0; }
+== format_direct_map_bindings
+using Stock = std::map<std::string, float64>;
+int64 main() {
+    std::map<std::string, float64> weights;
+    for (auto [material, portion] : weights) { auto report = std::format("{}", material); }
+    return 0;
+}
+== format_map_alias_constructor
+using Stock = std::map<std::string, float64>;
+int64 main() {
+    auto weights = Stock{};
+    for (auto [material, portion] : weights) { auto report = std::format("{}", material); }
+    return 0;
+}
+== format_map_key_typed_copy
+using Stock = std::map<std::string, float64>;
+int64 main() {
+    Stock weights;
+    for (auto [material, portion] : weights) {
+        std::string label = material; auto report = std::format("{}", label);
+    }
+    return 0;
+}
+== format_map_value_arithmetic
+using Stock = std::map<std::string, float64>;
+int64 main() {
+    Stock weights;
+    for (auto [material, portion] : weights) {
+        auto grams = 2.0 * portion / 100; auto report = std::format("{}", grams);
+    }
+    return 0;
+}
+== format_math_on_pair
+int64 main() {
+    auto [horizontal, vertical] = std::make_pair(1.0, 2.0);
+    auto direction = std::atan2(vertical, horizontal);
+    auto report = std::format("{}", direction);
+    return 0;
+}
+== format_math_explicit_result_type
+(float64, float64) turn(float64 east, float64 north) { return (-north, east); }
+int64 main() {
+    auto (horizontal, vertical) = turn(3.5, 2.0);
+    float64 direction = std::atan2(vertical, horizontal);
+    auto report = std::format("{}", direction);
+    return 0;
+}
+== format_math_typed_operands
+(float64, float64) turn(float64 east, float64 north) { return (-north, east); }
+int64 main() {
+    auto (horizontal, vertical) = turn(3.5, 2.0);
+    float64 x = horizontal, y = vertical;
+    auto direction = std::atan2(y, x);
+    auto report = std::format("{}", direction);
+    return 0;
+}
+== format_math_expression
+(float64, float64) turn(float64 east, float64 north) { return (-north, east); }
+int64 main() {
+    auto (horizontal, vertical) = turn(3.5, 2.0);
+    auto direction = std::atan2(vertical, horizontal);
+    auto report = std::format("{}", direction + 0.5);
+    return 0;
+}
+== unused_default_with_prototype
+uint32 sample();
+void apply(uint32 value = sample()) { }
+int64 main() { return 0; }
+== supplied_argument_instead_of_prototype
+uint32 sample();
+void apply(uint32 value = sample()) { }
+void run() { apply(4); }
+int64 main() { return 0; }
+== supplied_second_argument_instead_of_prototype
+uint32 sample(int32 n);
+void apply(int32 index, uint32 value = sample(5)) { }
+void run() { apply(3, 4); }
+int64 main() { return 0; }
+== discarded_call_with_prototype_in_default
+uint32 sample();
+void apply(uint32 value = sample()) { }
+void run() { if constexpr (false) { apply(); } }
+int64 main() { return 0; }
+== unused_template_call_with_prototype_in_default
+uint32 sample();
+void apply(uint32 value = sample()) { }
+template<typename T> void run(T x) { apply(); }
+int64 main() { return 0; }
+== local_lambda_hides_function_with_prototype_in_default
+uint32 sample();
+void apply(uint32 value = sample()) { }
+void run() { auto apply = []() { }; apply(); }
+int64 main() { return 0; }
+== member_hides_function_with_prototype_in_default
+uint32 sample();
+void apply(uint32 value = sample()) { }
+struct S { void apply() { } void run() { apply(); } };
+int64 main() { return 0; }
+== prototype_in_dependent_arm_of_generic_lambda
+uint32 sample();
+void run() { auto read = [](auto x) { if constexpr (sizeof(x) == 4) { sample(); } }; }
+int64 main() { return 0; }
+== prototype_in_unevaluated_operand_of_generic_lambda
+uint32 sample();
+void run() { auto read = [](auto x) { return sizeof(sample()); }; }
+int64 main() { return 0; }
+== prototype_in_generic_lambda_in_unused_template
+uint32 sample();
+template<typename T> void run(T n) { auto read = [](auto x) { return sample(); }; }
+int64 main() { return 0; }
+== body_present_in_generic_lambda_call
+uint32 sample() { return 1; }
+void run() { auto read = [](auto x) { return sample(); }; }
+int64 main() { return 0; }

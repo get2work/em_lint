@@ -28,6 +28,7 @@ pub struct Opinion {
     objects: HashSet<usize>,
     unsure: HashSet<usize>,
     later: HashSet<usize>,
+    later_references: HashMap<usize, usize>,
     repeated: HashSet<usize>,
     refused_arguments: HashSet<usize>,
     open_calls: HashSet<usize>,
@@ -91,6 +92,10 @@ impl Opinion {
 
     fn is_declared_later(&self, at: usize) -> bool {
         self.later.contains(&at)
+    }
+
+    pub(crate) fn later_reference(&self, at: usize) -> Option<usize> {
+        self.later_references.get(&at).copied()
     }
 
     fn is_repeated(&self, at: usize) -> bool {

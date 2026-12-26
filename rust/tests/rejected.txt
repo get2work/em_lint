@@ -5247,3 +5247,248 @@ struct F { int64 operator()(int32 n) { return n; } int64 operator()(int32 n, int
 template<typename T> void keep(T a) { }
 void run(F& f) { keep(f(1)); }
 int64 main() { return 0; }
+== tuple_tail_in_unused_alias 1: declaration: the tuple tail in `Entry` needs `std::string`
+using Entry = std::tuple<int64, std::string>;
+int64 main() { return 0; }
+== tuple_tail_in_long_alias 1: declaration: the tuple tail in `Entry` needs `std::string`
+using Entry = std::tuple<int32, bool, int64, std::string, bool>;
+int64 main() { Entry data; return 0; }
+== tuple_tail_through_alias 2: declaration: the tuple tail in `Entry` needs `std::string`
+using Text = std::string;
+using Entry = std::tuple<int64, Text>;
+int64 main() { Entry data; return 0; }
+== tuple_tail_in_typedef 1: declaration: the tuple tail in `Entry` needs `std::string`
+typedef std::tuple<int64, std::string> Entry;
+int64 main() { Entry data; return 0; }
+== tuple_tail_before_prior_type_is_available 1: declaration: the tuple tail in `Entry` needs `std::string`
+using Entry = std::tuple<int64, std::string>;
+using Part = std::tuple<std::string>;
+int64 main() { Entry data; return 0; }
+== tuple_tail_with_view 1: declaration: the tuple tail in `Entry` needs `std::string_view`
+using Entry = std::tuple<int32, std::string_view>;
+int64 main() { Entry data; return 0; }
+== tuple_tail_with_optional 1: declaration: the tuple tail in `Entry` needs `std::optional<int64>`
+using Entry = std::tuple<int32, std::optional<int64>>;
+int64 main() { Entry data; return 0; }
+== delegate_for_duration 2: call-type: argument 1 of `add_days` is `Clock`
+delegate int64 Clock();
+void tomorrow(Clock now) { add_days(now, 1); }
+int64 main() { return 0; }
+== delegate_for_logarithm_base 2: call-type: argument 2 of `log_base` is `Action`
+delegate void Action(int64 amount);
+void probe(Action given) { log_base(8.0, given); }
+int64 main() { return 0; }
+== delegate_for_tolerance 2: call-type: argument 3 of `approx_eq` is `Getter`
+delegate int64 Getter();
+void probe(Getter given) { approx_eq(1.0, 1.0, given); }
+int64 main() { return 0; }
+== delegate_for_render_slot 2: call-type: argument 1 of `render::capture_backbuffer` is `Getter`
+delegate int64 Getter();
+void probe(Getter given) { render::capture_backbuffer(given); }
+int64 main() { return 0; }
+== static_field_parenthesized_size 1: class: the field `items` cannot get its value in `(...)`
+struct Counts { static std::vector<int64> items(3); };
+int64 main() { return 0; }
+== inline_static_field_parenthesized_number 1: class: the field `count` cannot get its value in `(...)`
+struct Counts { inline static int64 count(3); };
+int64 main() { return 0; }
+== class_template_field_parenthesized_text 1: class: the field `title` cannot get its value in `(...)`
+template<class T> struct Bag { std::string title("bag"); T value; };
+int64 main() { return 0; }
+== explicit_string_list_temporary_argument 2: call-type: no overload of `std::initializer_list<std::string>` takes arguments of these types
+template<class T> void take(T words) { }
+int64 main() { take(std::initializer_list<std::string>{"one", "two"}); return 0; }
+== fixed_array_initialized_from_pointer 2: convert: cannot convert `Row*` to `std::array<int64, 3>`
+struct Row { int64 score; };
+void run(Row* ptr) { std::array<int64, 3> scores = ptr; }
+int64 main() { return 0; }
+== fixed_array_assigned_text 1: convert: cannot convert a string literal to `std::array<int64, 3>`
+int64 main() { std::array<int64, 3> scores; scores = "one"; return 0; }
+== fixed_array_enum_argument 3: call-type: argument 1 (`scores`) of `take` is `Code`, but `std::array<int64, 3>` is wanted
+enum Code { First };
+void take(std::array<int64, 3> scores) { }
+int64 main() { take(First); return 0; }
+== optional_text_assigned_integer 1: convert: cannot convert `int32` to `std::optional<std::string>`
+int64 main() { std::optional<std::string> text; text = 5; return 0; }
+== optional_text_initialized_from_vector 1: convert: cannot convert `std::vector<int64>` to `std::optional<std::string>`
+int64 main() { std::vector<int64> items; std::optional<std::string> text = items; return 0; }
+== optional_text_integer_argument 2: call-type: argument 1 (`text`) of `take` is `int32`, but `std::optional<std::string>` is wanted
+void take(std::optional<std::string> text) { }
+int64 main() { take(5); return 0; }
+== explicit_integer_list_temporary 1: call-type: no overload of `std::initializer_list<int32>` takes arguments of these types
+int64 main() { auto scores = std::initializer_list<int32>{1, 2, 3}; return 0; }
+== explicit_float_list_temporary 1: call-type: no overload of `std::initializer_list<float64>` takes arguments of these types
+int64 main() { auto scores = std::initializer_list<float64>{1.5, 2.5}; return 0; }
+== explicit_list_of_constructed_strings 1: call-type: no overload of `std::initializer_list<std::string>` takes arguments of these types
+int64 main() { auto words = std::initializer_list<std::string>{std::string("a"), std::string("b")}; return 0; }
+== optional_text_assigned_decimal 1: convert: cannot convert `float64` to `std::optional<std::string>`
+int64 main() { std::optional<std::string> text; text = 1.5; return 0; }
+== counts_compared_to_names 2: operand: no `==` for `std::map<std::string, int64>` and `std::vector<std::string>`
+void compare(std::map<std::string, int64>& counts, std::vector<std::string>& names) {
+    auto same = counts == names;
+}
+int64 main() { return 0; }
+== set_compared_to_a_view 2: operand: no `==` for `std::set<std::string>` and `std::string_view`
+void compare(std::set<std::string>& names, std::string_view& text) {
+    auto same = names == text;
+}
+int64 main() { return 0; }
+== pointer_appended_to_a_vector 3: operand: no `+=` for `std::vector<std::string>` and `Entry*`
+struct Entry { int64 id; };
+void collect(std::vector<std::string>& names, Entry*& item) {
+    names += item;
+}
+int64 main() { return 0; }
+== color_added_to_a_view 2: operand: no `+` for `std::string_view` and `color`
+void combine(std::string_view& label, color& tint) {
+    auto tagged = label + tint;
+}
+int64 main() { return 0; }
+== vector_compound_dimensions 2: operand: no `+=` for `vec3` and `vec2`
+void translate(vec3& position, vec2& offset) {
+    position += offset;
+}
+int64 main() { return 0; }
+== number_assigned_to_set 2: convert: cannot convert `int32` to `std::set<int64>`
+void reset() {
+    std::set<int64> keys; keys = 5;
+}
+int64 main() { return 0; }
+== vector_assigned_to_list 2: convert: cannot convert `std::vector<int64>` to `std::list<int64>`
+void copy() {
+    std::list<int64> items; std::vector<int64> values; items = values;
+}
+int64 main() { return 0; }
+== text_assigned_to_hash_map 2: convert: cannot convert `std::string` to `std::unordered_map<int64, int64>`
+void store() {
+    std::unordered_map<int64, int64> counts; std::string label = "blue"; counts = label;
+}
+int64 main() { return 0; }
+== pointer_key_when_changing_map 2: operand: `int32*` cannot be an index into `std::map<std::string, int32>`
+void count() {
+    std::map<std::string, int32> totals; int32 n = 0; int32* p = &n; totals[p] += 1;
+}
+int64 main() { return 0; }
+== scoped_index_read_by_resize 3: operand: `Key` cannot be an index into
+enum class Key { first, last };
+void grow(std::vector<int32>& values, Key k) {
+    int32 sizes[3]; values.resize(sizes[k]);
+}
+int64 main() { return 0; }
+== fractional_index_read_by_text 2: operand: `float64` cannot be an index into
+void collect(std::string& text, float64 index) {
+    char letters[3]; text += letters[index];
+}
+int64 main() { return 0; }
+== fractional_index_read_by_number_format 2: operand: `float64` cannot be an index into
+void show_number(float64 index) {
+    int32 values[4]; std::string text = std::to_string(values[index]);
+}
+int64 main() { return 0; }
+== enumerator_as_key_when_incrementing 4: operand: to increment or decrement this element of `std::map<Stage, int64>`
+enum class Stage { idle, ready };
+void count() {
+    std::map<Stage, int64> totals;
+    ++totals[Stage::ready];
+}
+int64 main() { return 0; }
+== enum_field_as_key_when_decrementing 5: operand: to increment or decrement this element of `std::unordered_map<Stage, int64>`
+enum class Stage { idle, ready };
+struct Item { Stage stage = Stage::idle; };
+void count(const Item& entry) {
+    std::unordered_map<Stage, int64> totals;
+    --totals[entry.stage];
+}
+int64 main() { return 0; }
+== text_pointer_read_with_fraction 2: operand: `float64` cannot be an index into
+void show_title(float64 n) {
+    const char* titles[3]; std::string title = titles[n];
+}
+int64 main() { return 0; }
+== thrown_element_read_with_fraction 2: operand: `float64` cannot be an index into
+void stop(float64 n) {
+    int32 codes[3]; throw codes[n];
+}
+int64 main() { return 0; }
+== comparing_vector_with_string_in_return 2: operand: no `==` for `const std::vector<int32>` and `const std::string`
+bool same(const std::vector<int32>& values, const std::string& text) {
+    return values == text;
+}
+int64 main() { return 0; }
+== enumerator_as_key_when_incrementing_hash_map 2: operand: to increment or decrement this element of `std::unordered_map<Kind, int32>`
+enum Kind { low, high };
+void count(std::unordered_map<Kind, int32>& totals) { ++totals[high]; }
+int64 main() { return 0; }
+== format_map_key_through_alias 4: call-type: `std::format` cannot take `material` from a loop over a map declared through an alias
+using Stock = std::map<std::string, float64>;
+int64 main() {
+    Stock weights = {{"grain", 2.0}};
+    for (auto [material, portion] : weights) { auto report = std::format("{}", material); }
+    return 0;
+}
+== format_map_value_through_alias 4: call-type: `std::format` cannot take `portion` from a loop over a map declared through an alias
+using Stock = std::map<std::string, int64>;
+int64 main() {
+    Stock weights;
+    for (auto [material, portion] : weights) { auto report = std::format("{}", portion); }
+    return 0;
+}
+== format_map_key_auto_copy 5: call-type: `std::format` cannot take `material` from a loop over a map declared through an alias
+using Stock = std::map<std::string, float64>;
+int64 main() {
+    Stock weights;
+    for (auto [material, portion] : weights) {
+        auto label = material; auto report = std::format("{}", label);
+    }
+    return 0;
+}
+== format_math_on_two_results 5: call-type: `std::format` cannot deduce the type of `std::atan2(...)` applied to a binding
+(float64, float64) turn(float64 east, float64 north) { return (-north, east); }
+int64 main() {
+    auto (horizontal, vertical) = turn(3.5, 2.0);
+    auto direction = std::atan2(vertical, horizontal);
+    auto report = std::format("{}", direction);
+    return 0;
+}
+== format_math_directly_on_a_result 4: call-type: `std::format` cannot deduce the type of `std::atan2(...)` applied to a binding
+(float64, float64) turn(float64 east, float64 north) { return (-north, east); }
+int64 main() {
+    auto (horizontal, vertical) = turn(3.5, 2.0);
+    auto report = std::format("{}", std::atan2(vertical, horizontal));
+    return 0;
+}
+== format_unary_math_on_a_result 5: call-type: `std::format` cannot deduce the type of `std::sin(...)` applied to a binding
+(float64, float64) turn(float64 east, float64 north) { return (-north, east); }
+int64 main() {
+    auto (horizontal, vertical) = turn(3.5, 2.0);
+    auto height = std::sin(horizontal);
+    auto report = std::format("{}", height);
+    return 0;
+}
+== names_missing_body_in_generic_lambda 2: undeclared: function 'sample' is declared at rejected.em:1 but never defined
+uint32 sample();
+void run() { auto read = [](auto x) { return sample(); }; }
+int64 main() { return 0; }
+== names_missing_body_in_lambda_initializer 2: undeclared: function 'sample' is declared at rejected.em:1 but never defined
+uint32 sample();
+void run() { auto read = [&](auto x) { uint32 n = sample(); return n; }; }
+int64 main() { return 0; }
+== names_missing_body_in_lambda_statement 2: undeclared: function 'sample' is declared at rejected.em:1 but never defined
+uint32 sample();
+void run() { auto read = [](auto x) { sample(); }; }
+int64 main() { return 0; }
+== names_missing_body_in_required_default 2: undeclared: function 'sample' is declared at rejected.em:1 but never defined
+uint32 sample();
+void apply(uint32 value = sample()) { }
+void run() { apply(); }
+int64 main() { return 0; }
+== names_missing_body_in_second_default 2: undeclared: function 'sample' is declared at rejected.em:1 but never defined
+uint32 sample(int32 n);
+void apply(int32 index, uint32 value = sample(5)) { }
+void run() { apply(3); }
+int64 main() { return 0; }
+== names_missing_body_in_default_used_by_lambda 2: undeclared: function 'sample' is declared at rejected.em:1 but never defined
+uint32 sample();
+void apply(uint32 value = sample()) { }
+void run() { auto task = [](auto n) { apply(); }; }
+int64 main() { return 0; }

@@ -50,6 +50,7 @@ kinds! {
     PLAIN_DEFAULT CLASS, "`{name}` cannot be `= default`; only special members and comparisons can";
     THROWS CLASS, "`{name}` must be `noexcept`, like the function it overrides";
     PAREN_VALUE CLASS, "the field `{name}` cannot get its value in `(...)`; write `= value` or `{{value}}`";
+    STATIC_PAREN CLASS, "the field `{name}` cannot get its value in `(...)`; define it outside the class";
     METHOD_TWICE CLASS, "the class has two methods `{name}` with the same parameters";
     STATIC_VALUE CLASS, "the static field `{name}` cannot get its value in the class; write `inline static`, or define it outside";
     NO_DEFAULT CLASS, "`{name}` needs values in braces: its type {type} has a constant or a reference without one";
@@ -322,12 +323,22 @@ fn method_twice(typer: &mut Typer, class: DeclId) {
 
 fn paren_value(typer: &mut Typer, decl: &Decl) {
     let name = typer.program.tokens.at_offset(decl.at);
-    let is_field =
-        decl.tokens.is_some() && !decl.flags.has(Flags::STATIC) && typer.program.tokens.name(name) == Some(decl.name);
+    let is_field = decl.tokens.is_some() && typer.program.tokens.name(name) == Some(decl.name);
+    if decl.flags.has(Flags::STATIC) || decl.live == Live::WhenInstantiated {
+        let Init::Paren(args) = decl.init else { return };
+        let Some(first) = typer.program.list::<ExprId>(args).next() else { return };
+        let tokens = &typer.program.tokens;
+        if tokens.name(name - 1).is_none() && !tokens.is(name - 1, Op::Greater)
+            || !matches!(typer.program.expr_kind(first), ExprKind::Literal(_))
+        {
+            return;
+        }
+    }
     // `int64 e, f(5);` compiles: only the first name of a declaration is refused.
     let is_first = !typer.program.tokens.is(name - 1, Op::Comma);
     if is_field && is_first && typer.program.tokens.is(name + 1, Op::OpenParen) {
-        typer.refuse_name(decl.at, &PAREN_VALUE, decl.name);
+        let outside = decl.flags.has(Flags::STATIC) && !decl.flags.has(Flags::INLINE);
+        typer.refuse_name(decl.at, if outside { &STATIC_PAREN } else { &PAREN_VALUE }, decl.name);
     }
 }
 
@@ -359,6 +370,18 @@ pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
     for id in typer.all_decls() {
         let decl = *typer.program.decl(id);
         if decl.live != Live::Always {
+            if decl.kind == DeclKind::Field && matches!(decl.init, Init::Paren(_)) {
+                let scope = typer.program.scope_of(decl.scope);
+                let Some(class) = scope.owner.map(|owner| typer.program.decl(owner)) else { continue };
+                if !scope.unsure
+                    && class.kind == DeclKind::Class
+                    && !class.templates.is_empty()
+                    && class.arguments.is_none()
+                    && typer.program.scope_of(class.scope).kind == ScopeKind::File
+                {
+                    paren_value(typer, &decl);
+                }
+            }
             continue;
         }
         match decl.kind {

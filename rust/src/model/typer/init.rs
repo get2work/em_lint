@@ -1756,6 +1756,26 @@ impl Typer {
         std::iter::once(this).chain(bases.into_iter().map(|(base, ..)| base)).find(|&ty| is_named(ty))
     }
 
+    fn refuses_list_temporary(&mut self, to: QTy, items: &[ExprId]) -> bool {
+        let TyKind::Class(_, parts) = self.types.kind(to.id) else { return false };
+        let Some(&of) = self.types.args(parts).first() else { return false };
+        if items.len() < 2 || self.context.function.is_none() || !self.is_of(to, "std::initializer_list") {
+            return false;
+        }
+        if self.is_of(of, "std::string") {
+            return items.iter().all(|&item| match self.program.expr_kind(item) {
+                ExprKind::Literal(Literal::Text { wide: false, .. }) => true,
+                ExprKind::Construct { .. } | ExprKind::Call { .. } => self.value(item, Use::default()).ty.id == of.id,
+                _ => false,
+            });
+        }
+        let Some(number) = self.number_of(of) else { return false };
+        (number == Number::Float64 || number == Number::Int32 && items.len() > 2)
+            && items.iter().all(
+                |&item| matches!(self.program.expr_kind(item), ExprKind::Literal(Literal::Number(n, _)) if n == number),
+            )
+    }
+
     pub(super) fn construct_value(&mut self, _expr: ExprId, ty: TypeNodeId, args: List, braces: bool) -> Value {
         let to = self.resolve(ty);
         let items: Vec<ExprId> = self.program.list(args).collect();
@@ -1772,6 +1792,11 @@ impl Typer {
             _ => self.initialise(to, &items, if braces { Init::Braces } else { Init::Direct }, at),
         };
         if !fits || self.lacks_arguments(to) {
+            return Value::UNKNOWN;
+        }
+        if braces && self.refuses_list_temporary(to, &items) {
+            let fit = self.no_constructor(to, items.len(), at);
+            self.settle(fit);
             return Value::UNKNOWN;
         }
         Value::temporary(to, Shape::Computed)
@@ -1995,6 +2020,34 @@ impl Typer {
         matches!(self.types.kind(self.types.referred(object).0.id), TyKind::Class(Owner::Library(_), _))
     }
 
+    pub(super) fn has_no_bases_or_conversions(&mut self, ty: QTy) -> bool {
+        self.has_no_conversions(ty) && matches!(self.bases(ty), Answer::Yes(bases) if bases.is_empty())
+    }
+
+    fn refuses_container_assignment(&mut self, to: &Value, from: &Value) -> bool {
+        let TyKind::Class(Owner::Library(k), _) = self.types.kind(to.ty.id) else { return false };
+        if to.shape != Shape::Name || !matches!(from.shape, Shape::Name | Shape::Literal) || self.is_open(from.ty) {
+            return false;
+        }
+        let name = self.library.type_name(k);
+        let other = self.is_of(from.ty, "std::vector") || self.is_of(from.ty, "json_value");
+        match name {
+            "std::map" | "std::shared_ptr" | "std::unique_ptr" => return other,
+            "std::array" | "std::deque" | "std::list" | "std::set" | "std::unordered_set" | "std::unordered_map"
+            | "std::weak_ptr" => {}
+            _ => return false,
+        }
+        match self.types.kind(from.ty.id) {
+            TyKind::Number(Number::Int32 | Number::Int64) => !self.is_zero_literal(from),
+            TyKind::Enum(Owner::Script(_)) => true,
+            TyKind::Null => name != "std::weak_ptr",
+            TyKind::Array(of, _) => from.shape == Shape::Literal && self.number_of(of) == Some(Number::Char),
+            TyKind::Pointer(of) => self.is_script_class(of),
+            TyKind::Class(Owner::Script(_), _) => self.has_no_bases_or_conversions(from.ty),
+            _ => other || self.is_of(from.ty, "std::string") || self.is_of(from.ty, "vec3"),
+        }
+    }
+
     fn assigned(&mut self, to: &Value, from: &Value, value: ExprId, at: u32) -> Fit {
         if self.is_open(to.ty) {
             return Fit::Unknown;
@@ -2032,6 +2085,9 @@ impl Typer {
             _ => return self.one(target, value, Init::Assign),
         }
         let fit = self.one(target, value, Init::Assign);
+        if !matches!(fit, Fit::Fits(_)) && self.refuses_container_assignment(to, from) {
+            return Fit::bad(at, Problem::Convert { how: Init::Assign, from: from.ty, to: target }, *from);
+        }
         let pointers = self.is_owner(target) && self.is_owner(from.ty) && from.place != Place::Object;
         let settled = from.ty.id == QTy::VOID.id
             || pointers

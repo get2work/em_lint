@@ -5,7 +5,7 @@ use super::{Arity, Meaning, Opinion, Receiver};
 use crate::api::function;
 use crate::base::{in_span, merge_spans, span_index, HashMap, HashSet, SpanIndex, Unit};
 use crate::model::library::LibraryName;
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, ScopeId, ScopeKind};
+use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{Arm, ExprId, ExprKind, List, Path, Span, StmtId, StmtKind, TypeNode};
 use crate::model::typer::{Answer, Init as How, Member, Typer, Use, Value};
 use crate::model::types::{Number, Owner, QTy, TyId, TyKind};
@@ -511,12 +511,48 @@ impl<'t> Reader<'t> {
         values[first..].iter().take_while(|&&(start, _)| start <= span.end).any(|&(_, end)| end <= span.end)
     }
 
+    fn signature_references(&mut self, function: &Decl) {
+        let program = &self.typer.program;
+        if function.kind != DeclKind::Function
+            || function.scope != Program::FILE
+            || function.live != Live::Always
+            || function.flags.has(Flags::FRIEND)
+            || !function.templates.is_empty()
+        {
+            return;
+        }
+        let params = program.list::<DeclId>(function.params).filter_map(|id| program.decl(id).ty);
+        for ty in function.ty.into_iter().chain(params) {
+            let TypeNode::Reference(inner, _) = program.node(ty) else { continue };
+            let inner = match program.node(inner) {
+                TypeNode::Const(plain) => plain,
+                _ => inner,
+            };
+            let TypeNode::Named { path, scope } = program.node(inner) else { continue };
+            let &[part] = program.path(path) else { continue };
+            if path.global || part.args.is_some() {
+                continue;
+            }
+            let Found::Decl(id) = program.find_path(path, scope, &self.typer.library) else { continue };
+            let ty = program.decl(id);
+            if ty.at > part.at
+                && ty.scope == Program::FILE
+                && ty.is_type()
+                && ty.templates.is_empty()
+                && self.typer.library.find(program.tokens.names.text(part.name)).is_none()
+            {
+                self.out.later_references.insert(part.at as usize, ty.at as usize);
+            }
+        }
+    }
+
     fn function(&mut self, id: DeclId) {
         let decl = *self.typer.program.decl(id);
         if !decl.is_callable() && decl.kind != DeclKind::Property {
             return;
         }
         if let Some(body) = decl.body {
+            self.signature_references(&decl);
             self.returns(body, decl.at as usize);
         }
         if decl.kind == DeclKind::Lambda && decl.ty.is_none_or(|ty| self.typer.program.node(ty) == TypeNode::Auto) {

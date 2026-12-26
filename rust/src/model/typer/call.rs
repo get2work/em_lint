@@ -458,7 +458,7 @@ impl Typer {
         match (&choice, &set.list[..]) {
             (Choice::One { candidate, .. }, _) => {
                 self.need_instance(&set, candidate, call);
-                self.refuse_read_indexes(candidate, &values);
+                self.refuse_read_indexes(candidate, name, &values);
             }
             (Choice::Unknown, [one]) if one.decl.is_some_and(|id| self.program.decl(id).constraint.is_some()) => {
                 self.need_instance(&set, one, call)
@@ -528,9 +528,24 @@ impl Typer {
         }
     }
 
-    fn refuse_read_indexes(&mut self, candidate: &Candidate, values: &[Value]) {
-        if candidate.decl.is_none() || self.unread_indexes.is_empty() {
+    fn refuse_read_indexes(&mut self, candidate: &Candidate, name: Symbol, values: &[Value]) {
+        if self.unread_indexes.is_empty() {
             return;
+        }
+        if candidate.decl.is_none() {
+            let reads = match candidate.library {
+                Some(LibraryName::Function(k)) => {
+                    matches!(self.library.function_name(k), "abs" | "sqrt" | "pow" | "std::to_string")
+                }
+                Some(LibraryName::Type(k)) => matches!(
+                    (self.library.type_name(k), self.program.tokens.names.text(name)),
+                    ("std::vector", "at" | "resize") | ("std::string", "substr" | "push_back")
+                ),
+                _ => false,
+            };
+            if !reads {
+                return;
+            }
         }
         let params = self.types.signature(candidate.signature).params.clone();
         for (&param, value) in params.iter().zip(values) {

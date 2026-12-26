@@ -13,6 +13,8 @@ use crate::model::words::{Op, Symbol};
 kinds! {
     PROPERTY_RESULT "convert", "`std::format` deduces `int32` for `{name}` but the property makes the result `float64`; write the type of `{name}`";
     ALIAS_RESULT "call-type", "`std::format` cannot deduce the type of `{name}` from a template alias; write the type of `{name}`";
+    MAP_BINDING "call-type", "`std::format` cannot take `{name}` from a loop over a map declared through an alias; copy it to a variable with a written type first";
+    MATH_RESULT "call-type", "`std::format` cannot deduce the type of `std::{name}(...)` applied to a binding from a function with several results; store the calculation in a typed variable first";
     BELOW "convert", "`{name}` is declared below this method, so a `T&&` parameter cannot take it here; declare it above or write `this->{name}`";
     EARLY_ELEMENT "convert", "`{name}` is declared below this method, so the compiler does not know this element yet; declare `{name}` above or write `this->{name}`";
     OF_BASE "convert", "`{name}` belongs to a base class, so a `T&&` parameter cannot take it here; write `this->{name}`";
@@ -71,12 +73,12 @@ pub(super) fn check(typer: &mut Typer, callee: ExprId, args: List) {
     }
 }
 
-fn direct_local(typer: &Typer, arg: ExprId) -> Option<DeclId> {
+fn direct_local(typer: &Typer, arg: ExprId, kind: DeclKind) -> Option<DeclId> {
     let ExprKind::Name { path, scope } = typer.program.expr_kind(arg) else { return None };
     let &[part] = typer.program.path(path) else { return None };
     let Found::Decl(id) = typer.program.found(arg, &typer.library) else { return None };
     let decl = typer.program.decl(id);
-    let local = decl.kind == DeclKind::Variable && typer.program.scope_of(decl.scope).kind == ScopeKind::Block;
+    let local = decl.kind == kind && typer.program.scope_of(decl.scope).kind == ScopeKind::Block;
     if !local || path.global || part.args.is_some() || typer.crosses(scope, decl.scope, |kind| kind != ScopeKind::Block)
     {
         return None;
@@ -85,12 +87,18 @@ fn direct_local(typer: &Typer, arg: ExprId) -> Option<DeclId> {
 }
 
 fn formatted_auto(typer: &mut Typer, arg: ExprId) -> Option<(&'static Kind, Parts)> {
-    let decl = *typer.program.decl(direct_local(typer, arg)?);
+    if let Some(found) = formatted_binding(typer, arg) {
+        return Some(found);
+    }
+    let decl = *typer.program.decl(direct_local(typer, arg, DeclKind::Variable)?);
     if decl.live != Live::Always || decl.flags.has(Flags::STATIC) || decl.flags.has(Flags::CONSTEXPR) {
         return None;
     }
     let TypeNode::Auto = typer.program.node(decl.ty?) else { return None };
     let Init::Value(init) = decl.init else { return None };
+    if let Some(found) = formatted_binding(typer, init) {
+        return Some(found);
+    }
     let kind = match typer.program.expr_kind(init) {
         ExprKind::Binary { op: Op::Plus | Op::Star, left, right } => {
             let ExprKind::Literal(Literal::Number(Number::Int32, _)) = typer.program.expr_kind(left) else {
@@ -107,6 +115,83 @@ fn formatted_auto(typer: &mut Typer, arg: ExprId) -> Option<(&'static Kind, Part
         _ => return None,
     };
     Some((kind, super::named(decl.name)))
+}
+
+fn formatted_binding(typer: &mut Typer, expr: ExprId) -> Option<(&'static Kind, Parts)> {
+    if typer.program.extent == Extent::Part {
+        return None;
+    }
+    if let ExprKind::Call { callee, args } = typer.program.expr_kind(expr) {
+        return math_on_results(typer, callee, args).map(|name| (&MATH_RESULT, super::named(name)));
+    }
+    let id = direct_local(typer, expr, DeclKind::Binding)?;
+    let range = loop_range(typer, id)?;
+    let binding = *typer.program.decl(id);
+    let mut node = binding.ty?;
+    if let TypeNode::Reference(inner, Binding::Lvalue) = typer.program.node(node) {
+        node = inner;
+    }
+    if let TypeNode::Const(inner) = typer.program.node(node) {
+        node = inner;
+    }
+    if binding.live != Live::Always || typer.program.node(node) != TypeNode::Auto {
+        return None;
+    }
+    let ExprKind::Name { path, .. } = typer.program.expr_kind(range) else { return None };
+    let Found::Decl(object) = typer.program.found(range, &typer.library) else { return None };
+    let decl = typer.program.decl(object);
+    let local = matches!(typer.program.scope_of(decl.scope).kind, ScopeKind::Block | ScopeKind::Function);
+    if !local || typer.program.path(path).len() != 1 || !matches!(decl.kind, DeclKind::Variable | DeclKind::Parameter) {
+        return None;
+    }
+    let TypeNode::Named { path, scope } = typer.program.node(decl.ty?) else { return None };
+    let Found::Decl(alias) = typer.program.find_path(path, scope, &typer.library) else { return None };
+    let alias = typer.program.decl(alias);
+    if alias.kind != DeclKind::Alias || !alias.templates.is_empty() {
+        return None;
+    }
+    let ty = typer.declared(object);
+    let TyKind::Class(Owner::Library(k), args) = typer.types.kind(ty.id) else { return None };
+    let plain = |&ty: &QTy| typer.is_of(ty, "std::string") || matches!(typer.types.kind(ty.id), TyKind::Number(_));
+    let args = typer.types.args(args);
+    if !matches!(typer.library.type_name(k), "std::map" | "std::unordered_map")
+        || args.len() != 2
+        || !args.iter().all(plain)
+    {
+        return None;
+    }
+    Some((&MAP_BINDING, super::named(binding.name)))
+}
+
+fn math_on_results(typer: &Typer, callee: ExprId, args: List) -> Option<Symbol> {
+    let ExprKind::Name { path, .. } = typer.program.expr_kind(callee) else { return None };
+    let &[space, part] = typer.program.path(path) else { return None };
+    let Found::Library(LibraryName::Function(k)) = typer.program.found(callee, &typer.library) else { return None };
+    let name = typer.library.function_name(k);
+    if space.name != Symbol::STD
+        || part.args.is_some()
+        || !matches!((name, args.len()), ("atan2" | "hypot" | "pow" | "fmod", 2) | ("sqrt" | "sin" | "cos" | "abs", 1))
+    {
+        return None;
+    }
+    let mut bound = false;
+    let mut kind = None;
+    for arg in typer.program.list(args) {
+        let number = match typer.program.expr_kind(arg) {
+            ExprKind::Literal(Literal::Number(Number::Float64, _)) if name == "atan2" => Number::Float64,
+            _ => {
+                let id = direct_local(typer, arg, DeclKind::Binding)?;
+                bound = true;
+                typer.number_from_results(id)?
+            }
+        };
+        if kind.replace(number).is_some_and(|prior| prior != number) {
+            return None;
+        }
+    }
+    let known =
+        kind == Some(Number::Float64) || name == "atan2" && matches!(kind, Some(Number::Float32 | Number::Int64));
+    (bound && known).then_some(part.name)
 }
 
 fn alias_result(typer: &Typer, callee: ExprId, args: List) -> Option<&'static Kind> {
@@ -230,8 +315,19 @@ fn early_element(typer: &mut Typer, expr: ExprId) -> Option<Symbol> {
     }
 }
 
+fn loop_range(typer: &Typer, id: DeclId) -> Option<ExprId> {
+    let ranges = typer.loop_ranges.get_or_init(|| {
+        let loops = typer.program.stmts.iter().filter_map(|&(stmt, _)| match stmt {
+            StmtKind::Each { locals, range, .. } => Some((locals, range)),
+            _ => None,
+        });
+        loops.flat_map(|(locals, range)| typer.program.list(locals).map(move |local| (local, range))).collect()
+    });
+    ranges.get(&id).copied()
+}
+
 fn early_local(typer: &mut Typer, name: ExprId) -> Option<Symbol> {
-    let id = direct_local(typer, name)?;
+    let id = direct_local(typer, name, DeclKind::Variable)?;
     let decl = *typer.program.decl(id);
     let node = typer.program.node(decl.ty?);
     let TypeNode::Reference(inner, Binding::Lvalue) = node else {
@@ -249,16 +345,7 @@ fn early_local(typer: &mut Typer, name: ExprId) -> Option<Symbol> {
             ExprKind::Index { base, .. } => base,
             _ => return early_element(typer, value),
         },
-        _ => {
-            let ranges = typer.loop_ranges.get_or_init(|| {
-                let loops = typer.program.stmts.iter().filter_map(|&(stmt, _)| match stmt {
-                    StmtKind::Each { locals, range, .. } => Some((locals, range)),
-                    _ => None,
-                });
-                loops.flat_map(|(locals, range)| typer.program.list(locals).map(move |local| (local, range))).collect()
-            });
-            *ranges.get(&id)?
-        }
+        _ => loop_range(typer, id)?,
     };
     let (field, ty) = early_field(typer, of_array)?;
     matches!(typer.types.kind(ty.id), TyKind::Array(..)).then_some(field)

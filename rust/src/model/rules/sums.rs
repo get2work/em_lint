@@ -31,11 +31,11 @@ pub(super) fn check(typer: &mut Typer) {
         for k in list.start..list.end {
             let stmt = StmtId(typer.program.lists[k as usize]);
             let kind = typer.program.stmt_kind(stmt);
-            if matches!(kind, StmtKind::Return(_) | StmtKind::Throw(_)) {
-                break;
-            }
             if let Some((op, left, right)) = sum(&typer.program, kind) {
                 check_sum(typer, op, left, right);
+            }
+            if matches!(kind, StmtKind::Return(_) | StmtKind::Throw(_)) {
+                break;
             }
         }
     }
@@ -46,9 +46,19 @@ fn sum(program: &Program, stmt: StmtKind) -> Option<(Op, ExprId, ExprId)> {
         StmtKind::Local(locals) if locals.len() == 1 => {
             let local = program.decl(program.list::<DeclId>(locals).next()?);
             let Init::Value(expr) = local.init else { return None };
-            let ExprKind::Binary { op: Op::Plus, left, right } = program.expr_kind(expr) else { return None };
-            (program.node(local.ty?) == TypeNode::Auto).then_some((Op::Plus, left, right))
+            let ExprKind::Binary { op, left, right } = program.expr_kind(expr) else { return None };
+            let ty = program.node(local.ty?);
+            let boolean = matches!(ty, TypeNode::Named { path, .. } if matches!(program.path(path), [part] if part.name == Symbol::BOOL));
+            match op {
+                Op::Plus if ty == TypeNode::Auto => Some((op, left, right)),
+                Op::Equal if ty == TypeNode::Auto || boolean => Some((op, left, right)),
+                _ => None,
+            }
         }
+        StmtKind::Return(Some(expr)) => match program.expr_kind(expr) {
+            ExprKind::Binary { op: Op::Equal, left, right } => Some((Op::Equal, left, right)),
+            _ => None,
+        },
         StmtKind::Expr(expr) => match program.expr_kind(expr) {
             ExprKind::Assign { op: Op::PlusAssign, target, value } => Some((Op::PlusAssign, target, value)),
             _ => None,
@@ -57,7 +67,7 @@ fn sum(program: &Program, stmt: StmtKind) -> Option<(Op, ExprId, ExprId)> {
     }
 }
 
-fn object(typer: &mut Typer, expr: ExprId) -> Option<(Value, u16)> {
+fn object(typer: &mut Typer, expr: ExprId) -> Option<(Value, Option<u16>)> {
     let ExprKind::Name { .. } = typer.program.expr_kind(expr) else { return None };
     let Found::Decl(id) = typer.program.found(expr, &typer.library) else { return None };
     let decl = typer.program.decl(id);
@@ -65,30 +75,109 @@ fn object(typer: &mut Typer, expr: ExprId) -> Option<(Value, u16)> {
         TypeNode::Reference(to, _) => typer.program.node(to),
         other => other,
     };
+    let node = match node {
+        TypeNode::Const(inner) => typer.program.node(inner),
+        other => other,
+    };
     if !matches!(decl.kind, DeclKind::Variable | DeclKind::Parameter)
         || !matches!(typer.program.scope_of(decl.scope).kind, ScopeKind::Block | ScopeKind::Function)
-        || !matches!(node, TypeNode::Named { .. })
+        || !matches!(node, TypeNode::Named { .. } | TypeNode::Pointer(_))
     {
         return None;
     }
     let value = typer.quiet(expr);
-    let TyKind::Class(Owner::Library(k), _) = typer.types.kind(value.ty.id) else { return None };
-    let known = value.place == Place::Object && !value.ty.constant && !typer.is_open(value.ty);
+    let k = match typer.types.kind(value.ty.id) {
+        TyKind::Class(Owner::Library(k), _) => Some(k),
+        TyKind::Pointer(to) if matches!(typer.types.kind(to.id), TyKind::Class(Owner::Script(_), _)) => None,
+        _ => return None,
+    };
+    let known = value.place == Place::Object && !typer.is_open(value.ty);
     known.then_some((value, k))
+}
+
+fn refused_pair(op: Op, first: &str, second: &str) -> bool {
+    let container = |a, b| CONTAINERS.contains(&a) && (CONTAINERS.contains(&b) || OTHERS.contains(&b));
+    if first == second {
+        return false;
+    }
+    if op == Op::Equal {
+        let view_or_point = matches!(second, "std::string_view" | "vec2" | "vec3");
+        let sequence = view_or_point || matches!(second, "std::string" | "std::vector");
+        let owned = sequence || matches!(second, "std::shared_ptr" | "std::unique_ptr");
+        return match first {
+            "std::vector" | "std::shared_ptr" => sequence,
+            "std::unique_ptr" => view_or_point || second == "std::vector",
+            "std::set" => owned,
+            "std::pair" => owned || second == "std::set",
+            "std::map" => owned || matches!(second, "std::set" | "std::pair"),
+            "color" | "json_value" => {
+                owned || matches!(second, "std::set" | "std::pair" | "std::map" | "json_value" | "color")
+            }
+            "std::string" => matches!(second, "std::vector" | "std::unique_ptr" | "vec2" | "vec3"),
+            "vec2" | "vec3" => second == "std::string_view",
+            _ => false,
+        };
+    }
+    if container(first, second) || container(second, first) {
+        return true;
+    }
+    match (first, second) {
+        ("color" | "json_value", _) => OTHERS.contains(&second),
+        (_, "color" | "json_value") => OTHERS.contains(&first),
+        ("std::string_view", "vec2" | "vec3") | ("vec2" | "vec3", "std::string_view") => true,
+        ("std::string_view", "std::string") | ("vec2" | "vec3", "std::string" | "vec2" | "vec3") => {
+            op == Op::PlusAssign
+        }
+        _ => false,
+    }
 }
 
 fn check_sum(typer: &mut Typer, op: Op, left: ExprId, right: ExprId) {
     let Some((a, x)) = object(typer, left) else { return };
     let Some((b, y)) = object(typer, right) else { return };
-    let (first, second) = (typer.library.type_name(x), typer.library.type_name(y));
-    let refused = |a, b| CONTAINERS.contains(&a) && (CONTAINERS.contains(&b) || OTHERS.contains(&b));
-    if x == y || !(refused(first, second) || refused(second, first)) {
+    if op != Op::Equal && (a.ty.constant || b.ty.constant) {
         return;
+    }
+    match (x, y) {
+        (Some(x), Some(y)) => {
+            let (first, second) = (typer.library.type_name(x), typer.library.type_name(y));
+            if !refused_pair(op, first, second) || typer.library.refuses(x, &format!("{}:{second}", op.text())) {
+                return;
+            }
+        }
+        (Some(k), None) | (None, Some(k)) => {
+            let name = typer.library.type_name(k);
+            let refused = match op {
+                Op::Equal if x.is_some() => matches!(name, "std::map" | "color" | "json_value"),
+                Op::Equal => matches!(
+                    name,
+                    "std::string"
+                        | "std::vector"
+                        | "std::set"
+                        | "std::pair"
+                        | "std::shared_ptr"
+                        | "std::unique_ptr"
+                        | "vec2"
+                        | "vec3"
+                        | "std::string_view"
+                ),
+                Op::PlusAssign if x.is_none() => false,
+                _ => {
+                    CONTAINERS.contains(&name)
+                        || matches!(name, "std::string" | "std::string_view" | "color" | "json_value")
+                }
+            };
+            if !refused {
+                return;
+            }
+        }
+        _ => return,
     }
     let free =
         |decl: &Decl| decl.flags.has(Flags::FRIEND) || typer.program.scope_of(decl.scope).kind != ScopeKind::Class;
-    let covered = typer.library.refuses(x, &format!("{}:{second}", op.text()));
-    if covered || typer.decls_named(Symbol::operator(op)).any(free) {
+    if typer.decls_named(Symbol::operator(op)).any(free)
+        || op == Op::Equal && typer.decls_named(Symbol::operator(Op::Spaceship)).any(free)
+    {
         return;
     }
     let problem = Problem::Operand { op, left: a.ty, right: Some(b.ty) };

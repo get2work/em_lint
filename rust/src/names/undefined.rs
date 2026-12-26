@@ -4,7 +4,7 @@ use crate::api::METHODS;
 use crate::base::opinion::means_function;
 use crate::base::tokens::{Block, Facts, TokenIndex, WordClass};
 use crate::base::{HashMap, State, Unit, KEYWORDS, NUMERIC};
-use crate::flow::{dead_code, in_default_argument};
+use crate::flow::{dead_code, in_default_argument, word_index};
 use crate::model::words::{Op, Symbol};
 
 pub(super) struct UndefinedCall {
@@ -12,6 +12,7 @@ pub(super) struct UndefinedCall {
     pub name: String,
     pub at: usize,
     pub declared: usize,
+    pub external: bool,
 }
 
 type Counts = (usize, Option<usize>);
@@ -117,10 +118,11 @@ impl Reader<'_> {
         };
         let source = |k: usize| tokens.at(k);
         let before = head.checked_sub(1).map_or(0, |k| tokens.end(k));
-        head < name
-            && (head..name).all(is_type)
+        let first = head + usize::from(self.text(head) == "extern" && tokens.context(head) == Block::File);
+        first < name
+            && (first..name).all(is_type)
             && !tokens.is(name - 1, Op::Scope)
-            && !NOT_A_FUNCTION.contains(&self.text(head))
+            && !NOT_A_FUNCTION.contains(&self.text(first))
             && !self.unit.source_text.get(before..source(name)).is_none_or(|text| text.contains("[["))
     }
 
@@ -228,7 +230,9 @@ impl Reader<'_> {
         let is_plain = matches!(tokens.context(i), Block::Function | Block::Lambda | Block::Control | Block::Block);
         if ends_type || declares_pointer || word == "new" {
             uses.unclear = true;
-        } else if is_plain && !(i + 2..close).any(|k| tokens.is(k, Op::Ellipsis)) {
+        } else if (is_plain || self.is_in_a_list(i) && in_default_argument(self.unit, tokens.at(i)))
+            && !(i + 2..close).any(|k| tokens.is(k, Op::Ellipsis))
+        {
             uses.calls.push(Call { i, given: self.parts(i + 2, close).len(), is_member });
         }
     }
@@ -250,11 +254,19 @@ impl Reader<'_> {
             let start = self.tokens.path_start(call.i);
             let qualifier = (start < call.i).then(|| self.tokens.name(call.i - 2)).flatten();
             let is_open = |one: &Declared| qualifier.is_none() || one.scope.last() == qualifier.as_ref();
+            let direct = || {
+                !is_method
+                    && !call.is_member
+                    && start == call.i
+                    && first.i < call.i
+                    && !means_function(self.unit, self.tokens.at(call.i), |at| at != self.tokens.at(first.i))
+                    && (self.in_local_lambda(call.i, state) || self.in_needed_default(call.i, state))
+            };
             uses.prototypes.iter().any(|one| takes(one, call.given))
                 && !uses.definitions.iter().any(|one| is_open(one) && is_body_of(one, call.given))
                 && (start == call.i || self.is_named_by(start, call.i, &first.scope))
                 && (start < call.i || self.is_reached(call, &first.scope, is_method))
-                && self.is_live(call.i, state)
+                && (self.is_live(call.i, state) || direct())
                 && means_function(self.unit, self.tokens.at(call.i), |at| {
                     uses.prototypes.iter().any(|one| takes(one, call.given) && self.tokens.at(one.i) == at)
                 })
@@ -268,6 +280,7 @@ impl Reader<'_> {
                 name: path.join("::"),
                 at: self.tokens.at(call.i),
                 declared: self.tokens.at(given.i),
+                external: self.text(self.tokens.head(given.i)) == "extern",
             }
         });
         found.collect()
@@ -305,6 +318,71 @@ impl Reader<'_> {
             tokens.name(k) == name
                 && tokens.path_start(k).checked_sub(1).is_some_and(|before| self.text(before) == "using")
                 && self.is_named_by(tokens.path_start(k), k, scope)
+        })
+    }
+
+    fn in_local_lambda(&self, i: usize, state: &State) -> bool {
+        let tokens = self.tokens;
+        let Some(brace) = tokens.parent(i).filter(|&open| tokens.block(open) == Some(Block::Lambda)) else {
+            return false;
+        };
+        let (local, head) = (tokens.head(brace), tokens.head(i));
+        tokens.context(brace) == Block::Function
+            && tokens.is_word(local, Symbol::AUTO)
+            && tokens.is_name(local + 1)
+            && tokens.is(local + 2, Op::Assign)
+            && tokens.is(local + 3, Op::OpenBracket)
+            && tokens.partner(local + 3).is_some_and(|close| tokens.is(close + 1, Op::OpenParen))
+            && self.facts.in_generic_lambda(tokens.at(i))
+            && !self.facts.in_template(tokens.at(local))
+            && self.is_live(local, state)
+            && (i == head
+                || i == head + 1 && tokens.is_word(head, Symbol::RETURN)
+                || i == head + 3 && tokens.is_name(head + 1) && tokens.is(head + 2, Op::Assign))
+    }
+
+    fn in_needed_default(&self, i: usize, state: &State) -> bool {
+        let tokens = self.tokens;
+        let Some(open) = tokens.parent(i).filter(|&open| tokens.is(open, Op::OpenParen)) else { return false };
+        let Some(close) = tokens.partner(open) else { return false };
+        let function = open.wrapping_sub(1);
+        if !tokens.is_name(function)
+            || !tokens.is(i.wrapping_sub(1), Op::Assign)
+            || tokens.block(close + 1) != Some(Block::Function)
+            || !self.is_result(tokens.head(function), function)
+            || !in_default_argument(self.unit, tokens.at(i))
+            || self.facts.in_dead_code(tokens.at(i))
+            || !dead_code(self.unit, state).checks_types(tokens.at(i))
+            || dead_code(self.unit, state).in_class_template(tokens.at(i))
+        {
+            return false;
+        }
+        let params = self.parts(open + 1, close);
+        let Some(index) = params.iter().position(|&(from, to)| from < i && i < to) else { return false };
+        let (from, _) = params[index];
+        if (from..i - 1).any(|k| tokens.is(k, Op::Assign)) {
+            return false;
+        }
+        let name = self.text(function);
+        word_index(&self.unit.text).name_sites(name).any(|at| {
+            let call = tokens.count_before(at);
+            let Some(end) = tokens.partner(call + 1).filter(|_| tokens.is(call + 1, Op::OpenParen)) else {
+                return false;
+            };
+            if !tokens.is(end + 1, Op::Semicolon)
+                || !means_function(self.unit, at, |found| found == tokens.at(function))
+                || means_function(self.unit, at, |found| found != tokens.at(function))
+            {
+                return false;
+            }
+            let args = self.parts(call + 2, end);
+            args.len() <= index
+                && args.iter().all(|&(from, to)| from + 1 == to && tokens.is_number(from))
+                && (self.in_local_lambda(call, state)
+                    || tokens.context(call) == Block::Function
+                        && !self.facts.in_template(at)
+                        && (tokens.head(call) == call || tokens.head(call) + 2 == call && tokens.is(call - 1, Op::Dot))
+                        && self.is_live(call, state))
         })
     }
 

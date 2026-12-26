@@ -11,8 +11,8 @@ const RULE_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "undeclared",
         if cfg!(feature = "model") {
-            "flag unknown names (always advisory without a main, with possible imports, near a real std name, and for \
-             called functions, externs or methods never defined)"
+            "flag unknown names (advisory without a main, with possible imports or near a real std name); in a file \
+             with main, calls to functions, unbound externs or methods declared but never defined are errors"
         } else {
             "flag unknown names (strict with --deep or explicit selection; possible imports, unknown \
              lower-case values and called functions, externs or methods never defined always advisory)"
@@ -26,7 +26,7 @@ const RULE_DESCRIPTIONS: &[(&str, &str)] = &[
     ("arity", "find free-function and known method calls with an impossible argument count"),
     ("member", "find missing or ambiguous members and calls to scalar fields on a known struct or class"),
     ("type-literal", "find string and numeric literals used with incompatible types"),
-    ("type-order", "find types used above their same-file declarations"),
+    ("type-order", "find types used before their declarations in include order"),
     ("delegate-ref", "find unsafe floating-point reference parameters in delegates"),
     ("tuple-param", "find unsafe string or reference parameters in tuple-returning functions"),
     ("scope", "find same-scope redeclarations and locals used before their declaration or after their block"),

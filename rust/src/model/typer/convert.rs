@@ -180,7 +180,43 @@ impl Typer {
         self.types.args(args).first().and_then(|&of| self.number_of(of))
     }
 
+    fn refuses_container_value(&mut self, from: &Value, to: QTy, how: Init) -> bool {
+        let TyKind::Class(Owner::Library(k), args) = self.types.kind(to.id) else { return false };
+        let Some(&element) = self.types.args(args).first() else { return false };
+        let array = match self.library.type_name(k) {
+            "std::array" if self.number_of(element).is_some() => true,
+            "std::optional" if self.is_of(element, "std::string") => false,
+            _ => return false,
+        };
+        if self.is_open(from.ty) || self.is_open(to) {
+            return false;
+        }
+        match self.types.kind(from.ty.id) {
+            TyKind::Number(Number::Int32) if array => how == Init::Assign,
+            TyKind::Number(Number::Int32) => how != Init::Copy && !self.is_zero_literal(from),
+            TyKind::Number(Number::Float64) => !array && how == Init::Assign,
+            TyKind::Null | TyKind::Array(..) => array && how == Init::Assign && from.shape == Shape::Literal,
+            TyKind::Enum(owner) => self.is_scoped(owner) == Some(false),
+            TyKind::Pointer(of) => self.is_script_class(of),
+            TyKind::Class(Owner::Script(_), _) => how != Init::Copy && self.has_no_bases_or_conversions(from.ty),
+            TyKind::Class(Owner::Library(source), _) => match self.library.type_name(source) {
+                "vec3" | "json_value" | "std::vector" => true,
+                "std::string" => array,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     pub(super) fn is_known_refusal(&mut self, from: &Value, to: QTy, binding: Option<Binding>, how: Init) -> bool {
+        if binding.is_none()
+            && matches!(how, Init::Copy | Init::Assign | Init::Argument)
+            && self.context.function.is_some()
+            && matches!(from.shape, Shape::Name | Shape::Literal)
+            && self.refuses_container_value(from, to, how)
+        {
+            return true;
+        }
         let copied = how == Init::Copy && binding.is_none();
         let is_function = |typer: &Typer, ty: QTy| matches!(typer.types.kind(ty.id), TyKind::Function(_));
         match (self.types.kind(from.ty.id), self.types.kind(to.id)) {

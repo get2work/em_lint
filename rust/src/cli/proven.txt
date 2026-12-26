@@ -369,7 +369,7 @@
 0~1d8ffffe009 expected { got identifier
 0,8000,10000,40000,80000,400000,800000 expected { got keyword
 0~81d8fdffe009 expected } got ;
-0,8000000,10000000,20000000,40000000,80000000,4000000000,8000000000 function _ is declared at _ but never defined
+0,4000000,8000000,10000000,20000000,40000000,80000000,200000000,4000000000,8000000000 function _ is declared at _ but never defined
 0,10000000,20000000,40000000,800000000,4000000000,8000000000 goto names undefined label _
 0,4000,200000,10000000,20000000,40000000,80000000,80080000,8000000000 index # is outside of _, which has # elements
 0,4000,200000,10000000,20000000,40000000,80000000,80080000,8000000000 index -# is outside of _, which has # elements
@@ -416,6 +416,7 @@
 0,200 the default value of _ belongs to the declaration in the class
 0,80000,8000000 the default value of _ cannot use the parameter _
 0,4000,80000,200000,10000000,20000000,40000000,80000000,8000000000,10000000000 the elements of a _ cannot be _
+0,8000 the field _ cannot get its value in _; write _ or _
 0,4000,200000,10000000,20000000,40000000,80000000,8000000000,10000000000 the fields of _ come from two classes, so they cannot be bound to names
 0,200000,10000000,20000000,80000000,8000000000,800000004000,200000000080000 the first value for _ goes to its empty base; write empty braces for it first
 0,4000,200000,10000000,20000000,40000000,80000000,80080000,8000000000,200000020000000 the format of _ must be a string literal, not _

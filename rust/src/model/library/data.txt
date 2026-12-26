@@ -4526,6 +4526,138 @@ S	sleep_us	class
 S	usleep	class
 S	win_key_down	class
 S	win_key_up	class
+S	add_days	delegate 1 2
+S	add_seconds	delegate 1 2
+S	align_down	delegate 1 2
+S	align_up	delegate 1 2
+S	approx_eq	delegate 1 3
+S	char_to_str	delegate 1
+S	clear_bit	delegate 1 2
+S	days_in_month	delegate 1 2
+S	diff_ms	delegate 1 2
+S	diff_s	delegate 1 2
+S	diff_us	delegate 1 2
+S	extract_bits	delegate 1 3
+S	from_ymd	delegate 1 3
+S	from_ymdhms	delegate 1 6
+S	insert_bits	delegate 1 2 4
+S	inverse_lerp	delegate 1 3
+S	key_combo	delegate 1 2
+S	lerp_angle	delegate 1 3
+S	log_base	delegate 1 2
+S	mat4_orthographic	delegate 1 6
+S	mat4_perspective	delegate 1 4
+S	move_toward	delegate 1 3
+S	ord	delegate 1
+S	quat_from_euler	delegate 1 3
+S	rand_int	delegate 1 2
+S	remap	delegate 1 5
+S	render::bind_depth_texture	delegate 1 3
+S	render::bind_structured_buffer	delegate 1 3
+S	render::bind_texture_uav	delegate 1 2
+S	render::buffer_cpu_ptr	delegate 1 2
+S	render::buffer_cpu_size	delegate 1 2
+S	render::capture_backbuffer	delegate 1
+S	render::capture_state	delegate 1
+S	render::clear_depth_stencil	delegate 1 5
+S	render::clear_render_target	delegate 1
+S	render::clear_structured_buffer	delegate 1 2
+S	render::clear_texture_rw	delegate 1
+S	render::copy_buffer	delegate 1 7
+S	render::copy_texture	delegate 1 10
+S	render::create_constant_buffer	delegate 1
+S	render::create_depth_buffer	delegate 1 2
+S	render::create_depth_buffer_msaa	delegate 1 3
+S	render::create_index_buffer	delegate 1
+S	render::create_pipeline_state	delegate 1 6
+S	render::create_render_target	delegate 1 2
+S	render::create_render_target_ex	delegate 1 3
+S	render::create_render_target_msaa	delegate 1 4
+S	render::create_structured_buffer	delegate 1 2
+S	render::create_texture_array	delegate 1 4
+S	render::create_texture_rw	delegate 1 3
+S	render::create_vertex_buffer	delegate 1 2
+S	render::custom_bind_rt_as_texture	delegate 1 2
+S	render::custom_bind_texture	delegate 1 3
+S	render::custom_clear_depth_buffer	delegate 1
+S	render::custom_clear_render_target	delegate 1 5
+S	render::custom_set_rasterizer_state	delegate 1
+S	render::custom_set_render_target	delegate 1
+S	render::custom_set_render_target_ext	delegate 1 2
+S	render::custom_set_scissor	delegate 1 4
+S	render::custom_set_viewport	delegate 1 4
+S	render::custom_set_viewport_depth	delegate 1 6
+S	render::destroy_blend_state	delegate 1
+S	render::destroy_compute_shader	delegate 1
+S	render::destroy_constant_buffer	delegate 1
+S	render::destroy_depth_buffer	delegate 1
+S	render::destroy_depth_stencil_state	delegate 1
+S	render::destroy_gpu_timer	delegate 1
+S	render::destroy_index_buffer	delegate 1
+S	render::destroy_mesh	delegate 1
+S	render::destroy_pipeline_state	delegate 1
+S	render::destroy_rasterizer_state	delegate 1
+S	render::destroy_render_target	delegate 1
+S	render::destroy_sampler	delegate 1
+S	render::destroy_shader	delegate 1
+S	render::destroy_structured_buffer	delegate 1
+S	render::destroy_texture	delegate 1
+S	render::destroy_vertex_buffer	delegate 1
+S	render::dispatch_compute	delegate 1 4
+S	render::draw_arc	delegate 3 6
+S	render::draw_bitmap	delegate 1
+S	render::draw_circle	delegate 2 4
+S	render::draw_four_corner_gradient	delegate 7
+S	render::draw_line	delegate 4
+S	render::draw_rect	delegate 4 6
+S	render::draw_rect_corners	delegate 4 6
+S	render::draw_rect_filled	delegate 4 5
+S	render::draw_rect_filled_corners	delegate 4 5
+S	render::draw_rect_outline_lines	delegate 4
+S	render::draw_triangle	delegate 5
+S	render::generate_texture_mips	delegate 1
+S	render::get_char_advance	delegate 1 2
+S	render::get_gpu_timer_ms	delegate 1
+S	render::get_mesh_bounds_center	delegate 1
+S	render::get_mesh_bounds_max	delegate 1
+S	render::get_mesh_bounds_max_x	delegate 1
+S	render::get_mesh_bounds_max_y	delegate 1
+S	render::get_mesh_bounds_max_z	delegate 1
+S	render::get_mesh_bounds_min	delegate 1
+S	render::get_mesh_bounds_min_x	delegate 1
+S	render::get_mesh_bounds_min_y	delegate 1
+S	render::get_mesh_bounds_min_z	delegate 1
+S	render::get_mesh_bounds_size	delegate 1
+S	render::get_mesh_index_count	delegate 1
+S	render::get_mesh_stride	delegate 1
+S	render::get_mesh_vert_count	delegate 1
+S	render::get_texture_height	delegate 1
+S	render::get_texture_size	delegate 1
+S	render::get_texture_width	delegate 1
+S	render::gpu_timer_begin	delegate 1
+S	render::gpu_timer_end	delegate 1
+S	render::readback_buffer_async	delegate 1
+S	render::readback_cancel	delegate 1
+S	render::readback_ready	delegate 1
+S	render::readback_size	delegate 1
+S	render::readback_state	delegate 1
+S	render::resolve_render_target	delegate 1 2
+S	render::set_2d_target	delegate 1
+S	render::set_pipeline_state	delegate 1
+S	render::update_buffer_range	delegate 1 4
+S	rotl	delegate 1 2
+S	rotl_i32	delegate 1 2
+S	rotr	delegate 1 2
+S	rotr_i32	delegate 1 2
+S	smoothstep	delegate 1 3
+S	test_bit	delegate 1 2
+S	toggle_bit	delegate 1 2
+S	wrap	delegate 1 3
+S	wstring_from_utf8_ptr	delegate 1
+S	wstring_from_wchar_ptr	delegate 1
+S	zydis_mnemonic_to_string	delegate 1
+S	zydis_nop_fill	delegate 1
+S	zydis_register_to_string	delegate 1
 K	atomic_int64	call convert index	-:1 r+:i
 K	button_t	call convert index	-:1 ==:s r+:i any
 K	checkbox_t	call convert index	any

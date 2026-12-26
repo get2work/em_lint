@@ -694,9 +694,13 @@ void f(){ ticks(); }
                     self.lint(*mode, source=source)
         with self.subTest(noexcept=True):
             self.undeclared('extern uint32 ticks() noexcept;\n' + call, [(2, never)])
-        self.known_miss('uint32 ticks();\nvoid f(){ auto l = [](auto x){ return ticks(); }; }\n')
-        self.known_miss('extern uint32 ticks();\nvoid g(uint32 a = ticks()){ }\nvoid f(){ g(); }\n')
-        self.known_miss('extern uint32 ticks();\nvoid f(uint32 i, uint32 n, uint32 m){ if (i<n && m>ticks()) { } }\n')
+        self.undeclared('uint32 ticks();\nvoid f(){ auto l = [](auto x){ return ticks(); }; }\n', [(2, never)])
+        for proto in ('uint32 ticks();\n', 'extern uint32 ticks();\n'):
+            default = proto + 'void g(uint32 a = ticks()){ }\n'
+            self.undeclared(default + 'void f(){ g(); }\n', [(2, never)])
+            self.undeclared(entry(default + 'void f(){ g(1); }\n'), [])
+            self.undeclared(entry(default + 'void f(){ if constexpr (false) { g(); } }\n'), [])
+            self.undeclared(proto + 'void f(uint32 i, uint32 n, uint32 m){ if (i<n && m>ticks()) { } }\n', [(2, never)])
         for source in ('void f(){ auto p = &ticks; }\n', 'void f(){ ::ticks(); }\n',
                        'void f(){ run(ticks); }\nvoid run(auto cb){ }\n', 'void f(){ ticks(); auto p = &ticks; }\n',
                        'namespace N { uint32 ticks() { return 1; } }\n' + call):
@@ -1030,7 +1034,7 @@ void f(){
                        template + 'void f() {\n    auto l = [](auto x) { return tt(x); };\n}\n'):
             with self.subTest(source=source):
                 self.undeclared(source, [])
-        self.known_miss('uint32 ticks();\n\nvoid f() {\n    auto l = [](auto x) { return ticks(); };\n}\n')
+        self.undeclared('uint32 ticks();\n\nvoid f() {\n    auto l = [](auto x) { return ticks(); };\n}\n', [(4, never)])
         self.undeclared(template + 'void f() {\n    auto l = [](auto x) { return tt(x); };\n    uint32 r = tt(1);\n}\n',
                         [(5, never)])
         self.undeclared('uint32 ticks();\nint32 a = 1;\nint32 b = 2;\nvoid f(){\n    bool c = (a < b, 2 > ticks());\n}\n',

@@ -171,7 +171,7 @@ em_lint --deep --json main.em
 | `cycle` | error | error | no | report unresolved includes and include cycles |
 | `balance` | error | error | yes | find unbalanced braces, parentheses, and brackets |
 | `separator` | error | error | yes | find missing or empty separators and empty assignments |
-| `undeclared` | error | error | yes | flag unknown names (always advisory without a main, with possible imports, near a real std name, and for called functions, externs or methods never defined) |
+| `undeclared` | error | error | yes | flag unknown names (advisory without a main, with possible imports or near a real std name); in a file with main, calls to functions, unbound externs or methods declared but never defined are errors |
 | `order` | error | error | yes | find names used too early inside same-file templates |
 | `const-order` | advisory | advisory | yes | find file-scope constants initialized before their dependencies |
 | `redeclared` | error | error | yes | find duplicate file-scope and namespace declarations and definitions |
@@ -180,7 +180,7 @@ em_lint --deep --json main.em
 | `arity` | error | error | yes | find free-function and known method calls with an impossible argument count |
 | `member` | error | error | yes | find missing or ambiguous members and calls to scalar fields on a known struct or class |
 | `type-literal` | error | error | yes | find string and numeric literals used with incompatible types |
-| `type-order` | error | error | yes | find types used above their same-file declarations |
+| `type-order` | error | error | yes | find types used before their declarations in include order |
 | `delegate-ref` | advisory | advisory | yes | find unsafe floating-point reference parameters in delegates |
 | `tuple-param` | advisory | advisory | yes | find unsafe string or reference parameters in tuple-returning functions |
 | `scope` | error | error | yes | find same-scope redeclarations and locals used before their declaration or after their block |

@@ -625,7 +625,11 @@ impl<'u> Report<'u> {
             || last_word(unit.text[..start].trim_end()) == "namespace"
             || self.names_a_namespace(name) && names_a_space(&unit.text, start)
             || !self.externs.contains_key(name) && (names_a_declaration(unit, start) || is_unsure(unit, start))
-            || self.externs.get(name).is_some_and(|at| at.contains(&start) || in_span(&self.unevaluated, start))
+            || self.externs.get(name).is_some_and(|at| {
+                at.contains(&start)
+                    || in_span(&self.unevaluated, start)
+                    || self.runs(start) && in_default_argument(unit, start)
+            })
         {
             return;
         }
@@ -662,14 +666,14 @@ impl<'u> Report<'u> {
         self.whole && dead.checks_types(start) && !dead.in_class_template(start)
     }
 
-    fn never_defined(&mut self, kind: &str, name: Cow<'u, str>, start: usize, declared: usize) {
+    fn never_defined(&mut self, kind: &str, name: Cow<'u, str>, start: usize, declared: usize, required: bool) {
         let (file, line) = self.place(start);
         let what = format!("{kind} '{name}'");
         let key = (file, line, name);
         if let Some(finding) = self.seen.get_mut(&key) {
             finding.offsets.push(start);
         } else {
-            let finding = never_defined(self.unit, &what, (file, line), declared).with_advisory(!self.runs(start));
+            let finding = never_defined(self.unit, &what, (file, line), declared).with_advisory(!required);
             self.seen.insert(key, finding.with_offsets(vec![start]));
         }
     }
@@ -1044,17 +1048,22 @@ pub(super) fn undeclared(unit: &Unit, state: &State, strict: bool) -> Result<Vec
     }
     let calls = if has_entry_point(unit) { prototype_calls(unit, state, &prototypes) } else { Vec::new() };
     for (name, start) in calls {
-        if !skips_names(unit, state, start) && !names_an_object(unit, start) {
-            report.never_defined("function", shown(unit, name), start, prototype_at[name]);
+        if !skips_names(unit, state, start) && !names_an_object(unit, start) && !in_default_argument(unit, start) {
+            report.never_defined("function", shown(unit, name), start, prototype_at[name], report.runs(start));
         }
     }
     #[cfg(all(feature = "model", feature = "decl"))]
     if has_entry_point(unit) {
         for call in super::undefined::undefined_calls(unit, state) {
-            if !names_an_object(unit, call.at)
+            let unbound = || {
+                report.externs.get(call.name.as_str()).is_some_and(|at| at.contains(&call.declared))
+                    && !report.is_known(&call.name)
+            };
+            if (!call.external || unbound())
+                && !names_an_object(unit, call.at)
                 && !report.seen.values().any(|finding| finding.offsets.contains(&call.at))
             {
-                report.never_defined(call.kind, Cow::Owned(call.name), call.at, call.declared);
+                report.never_defined(call.kind, Cow::Owned(call.name), call.at, call.declared, report.whole);
             }
         }
     }
@@ -1066,7 +1075,7 @@ pub(super) fn undeclared(unit: &Unit, state: &State, strict: bool) -> Result<Vec
         let is_meant =
             if on_object { is_received_by(unit, call.at, owner, false) } else { !names_an_object(unit, call.at) };
         if is_meant && !skips_names(unit, state, call.at) {
-            report.never_defined("method", Cow::Owned(call.method), call.at, call.declared);
+            report.never_defined("method", Cow::Owned(call.method), call.at, call.declared, report.runs(call.at));
         }
     }
     Ok(report.seen.into_items().map(|(_, finding)| finding).collect())

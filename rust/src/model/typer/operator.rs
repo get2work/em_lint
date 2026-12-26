@@ -15,6 +15,12 @@ static MATCH_ARMS: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
+static ENUM_KEY_STEP: Kind = Kind {
+    rule: "operand",
+    text: "to increment or decrement this element of {type}, first store the {type2} key in a variable",
+    live: &[Live::Always],
+    silent: None,
+};
 static NO_ADDRESS: Kind = Kind {
     rule: "operand",
     text: "`&` needs a variable, field, element or function, not a value of type {type}",
@@ -835,8 +841,42 @@ impl Typer {
         }
     }
 
+    fn step_key(&mut self, operand: &Value) -> Option<(Value, Value)> {
+        if operand.shape != Shape::Index || !matches!(self.number_of(operand.ty), Some(Number::Int32 | Number::Int64)) {
+            return None;
+        }
+        let ExprKind::Index { base, args } = self.program.expr_kind(operand.expr?) else { return None };
+        let map = self.value(base, Use::default());
+        if map.shape != Shape::Name
+            || args.len() != 1
+            || !(self.is_of(map.ty, "std::map") || self.is_of(map.ty, "std::unordered_map"))
+        {
+            return None;
+        }
+        let key = self.key_of(map.ty)?;
+        if !matches!(self.types.kind(key.id), TyKind::Enum(Owner::Script(_))) {
+            return None;
+        }
+        let expr = self.program.list::<ExprId>(args).next()?;
+        let index = self.value(expr, Use::default());
+        let refused = match self.program.expr_kind(expr) {
+            ExprKind::Name { .. } => matches!(self.program.found(expr, &self.library),
+                Found::Decl(id) if self.program.decl(id).kind == DeclKind::Enumerator),
+            ExprKind::Member { arrow: false, .. } => {
+                operand.ty.id == QTy::INT64.id && index.shape == Shape::Field && index.ty.constant
+            }
+            _ => false,
+        };
+        (key.id == index.ty.id && refused).then_some((map, index))
+    }
+
     fn stepped_value(&mut self, op: Op, operand: &Value, postfix: bool, at: u32) -> Value {
         if self.is_open(operand.ty) {
+            return Value::UNKNOWN;
+        }
+        if let Some((map, index)) = self.step_key(operand) {
+            let parts = Parts { types: [Some(map.ty), Some(index.ty.without_const())], ..Parts::default() };
+            self.report(at, Problem::Other { kind: &ENUM_KEY_STEP, parts }, &[map, index]);
             return Value::UNKNOWN;
         }
         if self.is_operator_owner(operand) {
@@ -996,6 +1036,13 @@ impl Typer {
     fn reads_operands(&mut self, op: Op, left: &Value, right: Option<&Value>) -> bool {
         if self.unread_indexes.is_empty() {
             return false;
+        }
+        if matches!(op, Op::Plus | Op::PlusAssign) && self.is_of(left.ty, "std::string") {
+            let character = |ty| self.number_of(ty) == Some(Number::Char);
+            let text = right.is_some_and(|r| {
+                character(r.ty) || matches!(self.types.kind(r.ty.id), TyKind::Pointer(of) if character(of))
+            });
+            return text && !self.may_be_declared(op, left, right);
         }
         let operands = || [Some(left), right].into_iter().flatten();
         if operands().any(|value| self.is_open(value.ty) || self.is_class_value(value)) {
@@ -1335,6 +1382,12 @@ impl Typer {
 
     pub(super) fn compound(&mut self, op: Op, target: &Value, value: &Value, at: u32) {
         if self.is_open(target.ty) || self.is_open(value.ty) || op.without_assign().is_none() {
+            return;
+        }
+        if self.is_of(target.ty, "std::string")
+            && self.reads_operands(op, target, Some(value))
+            && value.expr.is_some_and(|expr| self.refuse_index(expr))
+        {
             return;
         }
         let is_vec = ["vec2", "vec3", "vec4"].iter().any(|name| self.is_of(target.ty, name));

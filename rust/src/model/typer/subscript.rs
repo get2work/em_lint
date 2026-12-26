@@ -3,7 +3,7 @@ use super::{Answer, Call, Candidate, Choice, Init, Overloads, Place, Shape, Type
 use crate::model::problem::{Kind, Parts, Problem};
 use crate::model::program::Live;
 use crate::model::syntax::{ExprId, ExprKind, List};
-use crate::model::types::{Binding, Owner, QTy, TyId, TyKind};
+use crate::model::types::{Binding, Number, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
 static NO_HASH: Kind = Kind {
@@ -142,6 +142,13 @@ impl Typer {
     }
 
     pub(super) fn refuse_index_for(&mut self, to: QTy, expr: ExprId) -> bool {
+        if self.unread_indexes.contains_key(&expr) && self.is_of(self.types.referred(to).0, "std::string") {
+            let value = self.value(expr, Use::default());
+            if matches!(self.types.kind(value.ty.id), TyKind::Pointer(of) if of.constant && self.number_of(of) == Some(Number::Char))
+            {
+                return self.refuse_index(expr);
+            }
+        }
         matches!(self.types.kind(to.id), TyKind::Number(_) | TyKind::Enum(_) | TyKind::Pointer(_))
             && self.refuse_index(expr)
     }
@@ -270,8 +277,14 @@ impl Typer {
         let is_number = |ty: QTy| matches!(self.types.kind(ty.id), TyKind::Number(_) | TyKind::Enum(_));
         if !self.is_script_class(object.ty) {
             let changed = usage.written && !usage.assigned;
-            let is_pointer = matches!(self.types.kind(index.ty.id), TyKind::Pointer(_));
-            return is_pointer && (changed || !self.has_bound_key(object.ty));
+            let TyKind::Pointer(of) = self.types.kind(index.ty.id) else { return false };
+            if !self.has_bound_key(object.ty) {
+                return true;
+            }
+            let Some(key) = self.key_of(object.ty) else { return changed };
+            let scoped = matches!(self.types.kind(key.id), TyKind::Enum(owner) if self.is_scoped(owner) == Some(true));
+            let integer = matches!(self.number_of(of), Some(Number::Int32 | Number::Int64));
+            return changed && !(integer && (scoped || self.is_of(key, "std::string")));
         }
         let takes_number = |one: &Candidate| {
             let params = &self.types.signature(one.signature).params;

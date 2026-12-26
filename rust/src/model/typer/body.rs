@@ -526,8 +526,12 @@ impl Typer {
                 self.statement(body);
             }
             StmtKind::Switch { first, test, body } => self.switch(first, test, body),
-            StmtKind::Case(Some(value)) | StmtKind::Throw(Some(value)) => {
+            StmtKind::Case(Some(value)) => {
                 self.value(value, Use::default());
+            }
+            StmtKind::Throw(Some(value)) => {
+                let thrown = self.value(value, Use::default());
+                self.refuse_index_for(thrown.ty, value);
             }
             StmtKind::Assert(value) => {
                 self.value(value, Use::default());
@@ -1451,6 +1455,11 @@ impl Typer {
         let Found::Decl(id) = self.program.found(expr, &self.library) else { return None };
         let &(several, ty) = self.typeless.get(&id)?;
         fits(several).then(|| (self.program.decl(id).name, ty))
+    }
+
+    pub(in crate::model) fn number_from_results(&self, id: DeclId) -> Option<Number> {
+        let &(Several::Other, ty) = self.typeless.get(&id)? else { return None };
+        self.number_of(ty)
     }
 
     fn bind(&mut self, locals: List, value: Value) {

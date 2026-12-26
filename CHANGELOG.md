@@ -44,6 +44,11 @@
 - `convert` can report `auto [a, b] = row;` when the local or parameter `row` is declared through a `using` alias of `std::tuple`. Writing the tuple type directly works.
 - `call-type` reports simple `requires` clauses that the compiler cannot decide for a lambda, such as `requires(T x) { x(1); }`, and more failures to deduce a type from an overloaded `operator()`, such as `std::max(f(1), f(2))`.
 - `std::format` checks some `auto` variables whose type the compiler gets wrong or cannot deduce: `2 * d.rate` with a `float64` property, or a template call whose result type is an alias template instance.
+- `type-order` follows include order for reference parameters and return types of free function definitions. `undeclared` finds more calls to functions without a body in generic lambdas and in default arguments that a call uses.
+- `declaration` reports some tuple aliases at the start of a file, such as `using Entry = std::tuple<int64, std::string>;`, even if unused. `class` checks initializers in parentheses (`int64 count(3);`) also on static fields and in class templates.
+- `call-type` reports delegates passed instead of numbers to host functions such as `add_days`, and temporaries such as `std::initializer_list<int32>{1, 2, 3}`.
+- `std::format` checks keys and values from loops over maps declared through an alias, and calculations such as `std::atan2(y, x)` on names bound to several results of a function.
+- `operand` checks more comparisons, sums and indices, such as a map compared to a vector and a fractional array index in `std::to_string`. `convert` and `call-type` catch more wrong values for containers, such as a pointer for `std::array` or a number for `std::optional<std::string>`.
 
 ### Fixed
 

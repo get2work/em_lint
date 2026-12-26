@@ -6,7 +6,7 @@ use super::convert::Sequence;
 use super::{Answer, Init, Typer, Value};
 use crate::base::HashMap;
 use crate::model::library::LibraryName;
-use crate::model::program::{DeclId, Flags, ScopeKind};
+use crate::model::program::{DeclId, DeclKind, Flags, Found, Live, ScopeKind};
 use crate::model::types::{Binding, Candidate, Overloads, Owner, QTy, Signature, TyKind};
 
 pub(super) const LINEAR: usize = 8;
@@ -309,7 +309,7 @@ impl Typer {
                 sequences.push(Sequence::ellipsis());
                 continue;
             };
-            if self.is_strict_about(one, arg, param, k == 0) {
+            if self.is_strict_about(one, arg, param, k) {
                 return (completed, Fit::No(Some(((k + shift) as u16, param))));
             }
             match self.sequence(arg, param, call.how, true) {
@@ -423,17 +423,29 @@ impl Typer {
             }
     }
 
-    fn is_strict_about(&self, one: &Candidate, arg: &Value, param: QTy, first: bool) -> bool {
+    fn is_strict_about(&self, one: &Candidate, arg: &Value, param: QTy, index: usize) -> bool {
         let Some(LibraryName::Function(k)) = one.library else { return false };
+        if !matches!(self.types.kind(param.id), TyKind::Number(_)) {
+            return false;
+        }
         let kind = match self.types.kind(arg.ty.id) {
             TyKind::Enum(owner) if self.is_scoped(owner) == Some(true) => "enum",
+            TyKind::Delegate(_) if self.library.refuses_delegate(k, index) => {
+                let Some(expr) = arg.expr else { return false };
+                let Found::Decl(id) = self.program.found(expr, &self.library) else { return false };
+                let decl = self.program.decl(id);
+                return self.context.live == Live::Always
+                    && self.context.lambda.is_none()
+                    && decl.kind == DeclKind::Parameter
+                    && self.context.function.is_some_and(|f| self.program.scope_of(decl.scope).owner == Some(f));
+            }
             TyKind::Functions(_) | TyKind::Delegate(_) => "enum",
             TyKind::Class(Owner::Library(k), _) if matches!(self.library.type_name(k), "vec2" | "vec3" | "quat") => {
                 "class"
             }
             _ => return false,
         };
-        matches!(self.types.kind(param.id), TyKind::Number(_)) && self.library.is_strict(k, kind, first)
+        self.library.is_strict(k, kind, index == 0)
     }
 
     fn candidate_has_pack(&self, one: &Candidate) -> bool {
@@ -782,6 +794,12 @@ mod tests {
         for (call, count) in [
             ("hour(given)", 0),
             ("random_gaussian(1.0, given)", 0),
+            ("aligned_alloc(1, given)", 0),
+            ("add_days(given(), 1)", 0),
+            ("add_days(given, 1)", 1),
+            ("log_base(8.0, given)", 1),
+            ("approx_eq(1.0, 1.0, given)", 1),
+            ("render::capture_backbuffer(given)", 1),
             ("max(given, 2)", 0),
             ("register_routine(given, given)", 0),
             ("key_down(given)", 1),

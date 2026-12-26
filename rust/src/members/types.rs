@@ -289,7 +289,25 @@ fn is_other_name(unit: &Unit, name: &str) -> bool {
         })
 }
 
-pub fn rule_type_order(unit: &Unit, _: &State) -> Vec<Finding> {
+fn references_later_type(unit: &Unit, state: &State, site: usize, name: &str, line: usize) -> bool {
+    struct Elaborated;
+    let first = || {
+        word_index(&unit.text).sites(name).find(|&at| {
+            matches!(last_word(unit.text[..at].trim_end()), "struct" | "class" | "union" | "enum" | "interface")
+        })
+    };
+    unit.text[site + name.len()..].trim_start().starts_with('&')
+        && !crate::api::is_global_name(name)
+        && !state.allowed.contains(name)
+        && state.bundle_errors.is_empty()
+        && crate::names::is_whole_program(unit)
+        && crate::base::opinion::Opinion::of(unit)
+            .and_then(|known| known.later_reference(site))
+            .is_some_and(|at| unit.line_of(at) == line)
+        && unit.per_name::<Elaborated, _>(name, first).is_none_or(|at| at > site)
+}
+
+pub fn rule_type_order(unit: &Unit, state: &State) -> Vec<Finding> {
     let mut types: HashMap<(u32, &str), usize> = HashMap::default();
     let mut first: HashMap<&str, usize> = HashMap::default();
     for (offset, statement) in unit.statements() {
@@ -328,7 +346,8 @@ pub fn rule_type_order(unit: &Unit, _: &State) -> Vec<Finding> {
                     && !NUMERIC.contains(name)
                     && !is_api_type(name)
                     && !is_template_parameter(unit, name)
-                    && names_a_later_type(&unit.text, unit.starts[i] + column, name)
+                    && (names_a_later_type(&unit.text, unit.starts[i] + column, name)
+                        || references_later_type(unit, state, unit.starts[i] + column, name, line))
             };
             let declared = match types.get(&(id, name)) {
                 Some(&declared) if at < declared => {
