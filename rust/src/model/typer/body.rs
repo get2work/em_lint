@@ -1012,6 +1012,8 @@ impl Typer {
                 self.value(expr, Use::default());
                 self.drop_private_reads(count, &[expr], true);
                 self.drop_arrows_in(count, expr);
+            } else {
+                self.check_bound_element(expr);
             }
         }
         if self.has_auto(node) {

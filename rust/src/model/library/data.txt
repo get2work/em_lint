@@ -4658,12 +4658,13 @@ S	wstring_from_wchar_ptr	delegate 1
 S	zydis_mnemonic_to_string	delegate 1
 S	zydis_nop_fill	delegate 1
 S	zydis_register_to_string	delegate 1
+K	atomic_int32		+:s
 K	atomic_int64	call convert index	-:1 r+:i
 K	button_t	call convert index	-:1 ==:s r+:i any
 K	checkbox_t	call convert index	any
-K	color	call convert index	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:s <:t ==:e ==:i ==:k ==:t r+:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:n ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:n r==:t ~:1 !=:f !=:n !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p <=:t ==:z >:e >:f >:k >:n >:p >:t >=:e >=:f >=:k >=:n >=:p >=:t r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
+K	color	call convert index	!=:z !=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:s <:t ==:e ==:i ==:k ==:t r+:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:n ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:n r==:t ~:1 !=:f !=:n !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p <=:t ==:z >:e >:f >:k >:n >:p >:t >=:e >=:f >=:k >=:n >=:p >=:t r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
 K	colorpicker_t	call convert index	any
-K	cpu_t	call convert index	any
+K	cpu_t	call convert index	any =:std::string =:button_t
 K	dropdown_t	call convert index	any
 K	file_picker_t	call convert index	any
 K	frame_t	call convert index	any
@@ -4686,12 +4687,14 @@ K	proc_t	call convert index	-:1 r+:i any
 K	progress_bar_t	call convert index	
 K	quat	call convert index	!=:k !=:t *:k *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t %:t &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:n +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
 K	range_slider_t	call convert index	any
-K	regex		(:n
+K	lock_guard		==:n !:1
+K	regex		(:n ==:n
 K	sidebar_section_t	call convert index	
 K	slider_icon_t	call convert index	any
 K	slider_t	call convert index	any
-K	sound_inst_t	call convert index	any
-K	sound_t	call convert index	any
+K	sound_inst_t	call convert index	any =:std::string =:button_t
+K	sound_t	call convert index	any =:std::string =:button_t
+K	spinlock		+:s ==:s
 K	spinner_t	call convert index	any
 K	std::any		(:e (:ii
 K	std::array	call convert	-:1 r+:i (:t (:ii !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1
@@ -4701,10 +4704,11 @@ K	std::error_code	call convert index	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e
 K	std::error_condition		(:ii
 K	std::exception	convert	
 K	std::list	call convert index	-:1 <:s ==:s r+:i !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1
+K	std::list_const_iterator		-:s
 K	std::list_iterator	index	!:1 !=:i !=:t *:i *:s *:t +:i +:s +:t +=:i -:1 -:i -:s -:t -=:i <:i <:s <:t ==:i ==:t -:std::deque_iterator -:std::map_iterator -:std::set_iterator -:std::vector_iterator ==:std::deque_iterator ==:std::map_iterator ==:std::set_iterator ==:std::vector_iterator ==:h -:h r==:h r-:h
 K	std::map	call convert	-:1 <:s ==:s r+:i !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1 r+:t !=:s >:s
-K	std::map_const_iterator	convert	==:i !=:i ==:z !=:n ==:n
-K	std::map_iterator	index	!:1 !=:i !=:t *:i *:s *:t +:i +:s +:t +=:i -:1 -:i -:s -:t -=:i <:i <:s <:t ==:i ==:t -:std::deque_iterator -:std::list_iterator -:std::set_iterator -:std::vector_iterator ==:std::deque_iterator ==:std::list_iterator ==:std::set_iterator ==:std::vector_iterator ==:h -:h r==:h r-:h ==:n !=:n ==:z >=:z
+K	std::map_const_iterator	convert	==:i !=:i ==:z !=:n ==:n -:s
+K	std::map_iterator	index	==:b !:1 !=:i !=:t *:i *:s *:t +:i +:s +:t +=:i -:1 -:i -:s -:t -=:i <:i <:s <:t ==:i ==:t -:std::deque_iterator -:std::list_iterator -:std::set_iterator -:std::vector_iterator ==:std::deque_iterator ==:std::list_iterator ==:std::set_iterator ==:std::vector_iterator ==:h -:h r==:h r-:h ==:n !=:n ==:z >=:z
 K	std::optional	call convert index	!=:k *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:k <=>:i <=>:s <=>:t ==:k r+:i %:i %:s %:t &:i &:s &:t *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:n <:u <<:i <<:s <<:t ==:n ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:k r<:n r==:k r==:n ~:1 !=:n &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <<:z <=:k <=:n >:k >:n >=:k >=:n r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t /:z %:z
 K	std::pair	call convert index	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:t <=:i <=:t <=>:i <=>:t ==:e ==:i ==:k ==:t >:i >:t >=:i >=:t r+:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:n ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:n r==:t ~:1 !=:f !=:n !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p ==:z >:e >:f >:k >:n >:p >=:e >=:f >=:k >=:n >=:p r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
 K	std::queue	call convert index	-:1 r+:i (:i (:f (:t (:n (:k (:e (:std::string (:b (:ii
@@ -4712,13 +4716,14 @@ K	std::set	call convert index	-:1 <:s ==:s r+:i !:1 *:1 *:e *:f *:i *:k *:n *:t 
 K	std::set_iterator	index	!:1 !=:i !=:t *:i *:s *:t +:i +:s +:t +=:i -:1 -:i -:s -:t -=:i <:i <:s <:t ==:i ==:t -:std::deque_iterator -:std::list_iterator -:std::map_iterator -:std::vector_iterator ==:std::deque_iterator ==:std::list_iterator ==:std::map_iterator ==:std::vector_iterator ==:h -:h r==:h r-:h
 K	std::shared_ptr	call convert	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:t <=:i <=:t <=>:i <=>:t ==:e ==:i ==:k ==:p ==:t >:i >:t >=:i >=:t r+:i %:i %:s %:t &:i &:s &:t *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:o ==:u ==:z r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:t ~:1 !=:f !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:p >:e >:f >:k >:p >=:e >=:f >=:k >=:p r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
 K	std::stack	call convert index	-:1 r+:i (:i (:f (:t (:n (:k (:e (:std::string (:b (:ii
-K	std::string	call convert	!:1 !=:e !=:i !=:k *:1 *:e *:i *:k *:s *:t +:e +:k +:std::string_view +=:e +=:k +=:std::vector -:1 -:e -:f -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <=:i <=>:i ==:c ==:e ==:i ==:k >:i >=:i r-:i r==:i %:i %:s %:t &:i &:s &:t *=:i *=:k *=:n *=:t ++:1 +:1 +:p /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:p <:u <<:i <<:s <<:t ==:b ==:f ==:p ==:u r+:k r<:b r<:c r<:e r<:f r<:i r<:k r==:b r==:c r==:e r==:f r==:k ~:1 (:ki !=:f !=:p &:z *:b *:f *:n *:z +:z +=:p +=:z -:b -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <<:z <=:e <=:f <=:k <=:p >:e >:f >:k >:p >=:e >=:f >=:k >=:p r*:f r*:i r*:t r-:f r-:t r/:f r/:i r/:t /:z %:z
+K	std::string	call convert	+:o +:std::vector +:std::optional +:std::vector_iterator !:1 !=:e !=:i !=:k *:1 *:e *:i *:k *:s *:t +:e +:k +:std::string_view +=:e +=:k +=:std::vector -:1 -:e -:f -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <=:i <=>:i ==:c ==:e ==:i ==:k >:i >=:i r-:i r==:i %:i %:s %:t &:i &:s &:t *=:i *=:k *=:n *=:t ++:1 +:1 +:p /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:p <:u <<:i <<:s <<:t ==:b ==:f ==:p ==:u r+:k r<:b r<:c r<:e r<:f r<:i r<:k r==:b r==:c r==:e r==:f r==:k ~:1 (:ki !=:f !=:p &:z *:b *:f *:n *:z +:z +=:p +=:z -:b -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <<:z <=:e <=:f <=:k <=:p >:e >:f >:k >:p >=:e >=:f >=:k >=:p r*:f r*:i r*:t r-:f r-:t r/:f r/:i r/:t /:z %:z
 K	std::string_view	call convert	!=:e !=:i !=:k *:e *:i *:k *:s *:t +:e +:i +:k +:s +:std::string +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <=:i <=>:i ==:e ==:i ==:k >:i >=:i r+:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r==:b r==:c r==:e r==:f r==:i r==:k ~:1 (:ii (:ki !=:f !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <<:z <=:e <=:f <=:k <=:p >:e >:f >:k >:p >=:e >=:f >=:k >=:p r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t /:z %:z
 K	std::unique_ptr	call convert index	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:t ==:e ==:i ==:k ==:t r+:i %:i %:s %:t &:i &:s &:t *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:i r==:k r==:t ~:1 !=:f !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p <=:t ==:z >:e >:f >:k >:n >:p >:t >=:e >=:f >=:k >=:n >=:p >=:t r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
 K	std::unordered_map	call convert	-:1 <:s ==:s r+:i !:1 *:1 *:e *:f *:i *:k *:n *:t *:z ++:1 +:1 +:e +:f +:i +:k +:n +:t +:z +=:e +=:f +=:i +=:k +=:n +=:t +=:z <:e <:f <:i <:k <:n <:t <:z ==:e ==:f ==:i ==:k ==:n ==:t ==:z ~:1
-K	std::unordered_map_const_iterator		==:n !=:n
+K	std::unordered_map_const_iterator		==:n !=:n -:s --:1
 K	std::unordered_map_iterator	index	!:1 !=:i !=:t *:i *:s *:t +:i +:s +:t +=:i --:1 -:1 -:i -:s -:t -=:i <:i <:s <:t ==:i ==:t ==:n !=:n
 K	std::unordered_set	call convert index	-:1 r+:i
+K	std::unordered_set_iterator		+:i -:s <:s --:1
 K	std::vector	call convert	!=:e !=:i !=:k !=:t *:e *:i *:k *:s *:t +:e +:i +:k +:s +:t +=:i +=:k +=:s +=:t -:1 -:e -:i -:k -:s -:t -=:i -=:k -=:s -=:t <:e <:i <:k <:t <=:i <=:t <=>:i <=>:t ==:e ==:i ==:k ==:t >:i >:t >=:i >=:t r+:i r==:i r>=:i !:1 %:i %:s %:t &:i &:s &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:1 +:b +:c +:f +:n +:p +:u /:i /:s /:t /=:i /=:k /=:n /=:t <:b <:c <:f <:n <:p <:u <<:i <<:s <<:t ==:b ==:c ==:f ==:n ==:p ==:u r+:b r+:c r+:e r+:f r+:k r+:n r+:t r<:b r<:c r<:e r<:f r<:i r<:k r<:n r<:t r==:b r==:c r==:e r==:f r==:k r==:n r==:t ~:1 !=:f !=:n !=:p &:z *:b *:f *:n *:z +:z +=:b +=:c +=:f +=:n +=:p +=:u +=:z -:b -:f -:n -:z -=:b -=:c -=:f -=:n -=:p -=:u -=:z <:z <<:z <=:e <=:f <=:k <=:n <=:p ==:z >:e >:f >:k >:n >:p >=:e >=:f >=:k >=:n >=:p r*:f r*:i r*:t r-:f r-:i r-:t r/:f r/:i r/:t r==:z /:z %:z
 K	std::vector_iterator	call convert	!:1 !=:i !=:t *:i *:s *:t +:s +:t -:1 -:t <:i <:t ==:i ==:t ==:std::set_iterator -:std::deque_iterator -:std::list_iterator -:std::map_iterator -:std::set_iterator ==:std::deque_iterator ==:std::list_iterator ==:std::map_iterator ==:h -:h r==:h r-:h ==:std::vector_iterator -:std::vector_iterator ==:n !=:n r+:t
 K	std::weak_ptr	call convert index	-:1 r+:i !:1 *:1 ==:n !=:n ==:std::shared_ptr r==:n
@@ -4727,15 +4732,15 @@ K	table_t	call convert index	any
 K	tabs_t	call convert index	any
 K	text_editor_t	call convert index	any
 K	text_input_t	call convert index	any
-K	udp_t	call convert index	
+K	udp_t	call convert index	=:std::string =:button_t
 K	vad_region_t	call convert index	any
 K	value_input_t	call convert index	any
 K	vec2	call convert index	!=:k !=:t *:e *:i *:k *:s *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:proc_t ==:t %:t &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:b *:n *:z +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
 K	vec3	call convert index	!=:k !=:t *:e *:i *:k *:s *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t %:t &:t *:1 *=:i *=:k *=:n *=:t ++:1 +:n /:t /=:i /=:k /=:n /=:t <:n <:p <<:t ==:n ==:p r+:k r+:n r<:k r<:n r<:t r==:k r==:n r==:t !=:n !=:p *:b *:n *:z +=:b +=:c +=:f +=:n +=:u +=:z -:n -=:b -=:c -=:f -=:n -=:u -=:z <=:k <=:n <=:p <=:t >:k >:n >:p >:t >=:k >=:n >=:p >=:t r*:t r/:t
-K	vec4	call convert index	!=:k !=:t *:e *:i *:k *:s *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t *:1 *:n *:z ++:1 +:n +=:e +=:f +=:n +=:z <:n ==:n
+K	vec4	call convert index	!=:n !=:k !=:t *:e *:i *:k *:s *:t +:k +=:i +=:k -:k -:t -=:i -=:k <:k <:t ==:k ==:t *:1 *:n *:z ++:1 +:n +=:e +=:f +=:n +=:z <:n ==:n
 K	widget_t	call convert index	any
 K	window_info_t	call convert index	any
 K	ws_message_t	call convert index	any
-K	ws_t	call convert index	
-K	zydis_builder_t	call convert index	any
-K	zydis_req_t	call convert index	any
+K	ws_t	call convert index	=:std::string =:button_t
+K	zydis_builder_t	call convert index	any =:std::string =:button_t
+K	zydis_req_t	call convert index	any =:std::string =:button_t

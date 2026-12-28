@@ -2592,6 +2592,29 @@ impl Typer {
         self.has_no_conversions(ty) && matches!(self.bases(ty), Answer::Yes(bases) if bases.is_empty())
     }
 
+    fn refuses_handle_assignment(&mut self, to: &Value, from: &Value) -> bool {
+        let TyKind::Class(Owner::Library(k), _) = self.types.kind(to.ty.id) else { return false };
+        let TyKind::Class(Owner::Library(source), _) = self.types.kind(from.ty.id) else { return false };
+        if to.shape != Shape::Name
+            || from.shape != Shape::Name
+            || !self.in_plain_function()
+            || self.program.extent != Extent::Whole
+            || !self.program.unread.is_empty()
+            || !self.library.refuses(k, &format!("=:{}", self.library.type_name(source)))
+        {
+            return false;
+        }
+        let set = self.operators(Op::Assign, to.ty, Some(from.ty));
+        let [one] = set.list[..] else { return false };
+        let [param] = self.types.signature(one.signature).params[..] else { return false };
+        let (own, binding) = self.types.referred(param);
+        one.on_object
+            && one.templates == 0
+            && binding.is_some()
+            && own.id == to.ty.id
+            && self.convert(from, own.without_const(), Init::Copy).is_no()
+    }
+
     fn refuses_container_assignment(&mut self, to: &Value, from: &Value) -> bool {
         let TyKind::Class(Owner::Library(k), _) = self.types.kind(to.ty.id) else { return false };
         if to.shape != Shape::Name || !matches!(from.shape, Shape::Name | Shape::Literal) || self.is_open(from.ty) {
@@ -2643,6 +2666,22 @@ impl Typer {
         if self.is_of(target, "std::filesystem::file_t") {
             return Fit::other(at, &ONE_FILE, target);
         }
+        if self.is_of(target, "json_value") && self.in_plain_function() && self.program.extent == Extent::Whole {
+            let refused = match (to.shape, from.shape, self.types.kind(from.ty.id)) {
+                (Shape::Name, Shape::Name, TyKind::Pointer(of)) => {
+                    self.is_script_class(of) && self.has_no_bases_or_conversions(of)
+                }
+                (Shape::Name, _, _) => self.is_of(from.ty, "color") && self.has_no_conversions(from.ty),
+                (Shape::Index, Shape::Name, TyKind::Class(Owner::Library(k), args)) => {
+                    self.library.type_name(k) == "std::optional"
+                        && self.types.args(args).first().is_some_and(|&of| self.number_of(of) == Some(Number::Int64))
+                }
+                _ => false,
+            };
+            if refused {
+                return Fit::bad(at, Problem::Convert { how: Init::Assign, from: from.ty, to: target }, *from);
+            }
+        }
         let unsigned = matches!(self.number_of(from.ty), Some(Number::Uint32 | Number::Uint64));
         if unsigned && from.shape != Shape::Literal && self.is_of(target, "json_value") {
             return Fit::other(at, &UNSIGNED_JSON, from.ty);
@@ -2669,7 +2708,9 @@ impl Typer {
             _ => return self.one(target, value, Init::Assign),
         }
         let fit = self.one(target, value, Init::Assign);
-        if !matches!(fit, Fit::Fits(_)) && self.refuses_container_assignment(to, from) {
+        if !matches!(fit, Fit::Fits(_))
+            && (self.refuses_container_assignment(to, from) || self.refuses_handle_assignment(to, from))
+        {
             return Fit::bad(at, Problem::Convert { how: Init::Assign, from: from.ty, to: target }, *from);
         }
         let pointers = self.is_owner(target) && self.is_owner(from.ty) && from.place != Place::Object;

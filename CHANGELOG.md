@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.2 (2026-12-28)
+
+### Changed
+
+- Update checks now use GitHub's latest stable release instead of `main`. On Windows and Linux x64, `em_lint --update` downloads the binary and `SHA256SUMS.txt` from that release tag, verifies the digest and checks the version and `--self-test` before replacing the executable. Cargo is no longer required. Use `em_lint --update --source` to build the same tag with Cargo instead.
+- **Upgrading from 0.4.1:** [Install 0.4.2 manually](README.md#manual-install) once, replacing the executable on `PATH`. Alternatively, 0.4.1's `em_lint --update` can build from `main` with Cargo. Binary updates start with 0.4.2.
+
+### Added
+
+- Standalone `em_lint-windows-x64.exe` and `em_lint-linux-x64` alongside the ZIP and tar.gz archives.
+- A [Windows x64 PowerShell installer](README.md#windows-x64-installer) for new per-user installations. It changes the user `PATH` only with confirmation.
+
+### New lint checks
+
+- `stmt` catches anonymous namespaces inside functions, missing separators in enums and switch labels such as `case 0 ... 3:`. `return` catches more paths that reach the end of a function with an inferred or trailing return type.
+- `class` and `declaration` catch more errors in local classes, including a constructor that initializes the same field twice in a discarded `if constexpr` branch.
+- `constant` reports negative or fractional `std::array` sizes and more false `static_assert` tests involving `std::is_convertible_v` or the type of a conditional expression.
+- `undeclared` catches calls to an undefined overload even when another overload has a body. `member` catches `buffer->items[0]` when binding a reference and `buffer` is an object rather than a pointer.
+- `operand` and `const` catch incompatible algorithms and iterators, such as sorting a `std::list` or using `std::fill` to overwrite set keys. `convert` catches assignments such as a `color` to a `json_value`.
+- `call-type` catches more functions, function pointers and delegates passed instead of values, such as `log_base(8.0, radix)` instead of `log_base(8.0, radix())`.
+
 ## 0.4.1 (2026-12-28)
 
 ### Breaking changes

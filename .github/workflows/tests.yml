@@ -16,8 +16,10 @@ jobs:
         include:
           - os: ubuntu-latest
             archive: em_lint-linux-x64.tar.gz
+            binary: em_lint-linux-x64
           - os: windows-latest
             archive: em_lint-windows-x64.zip
+            binary: em_lint-windows-x64.exe
     steps:
       - uses: actions/checkout@v7
         with:
@@ -55,28 +57,38 @@ jobs:
         shell: pwsh
         env:
           ARCHIVE: ${{ matrix.archive }}
+          BINARY: ${{ matrix.binary }}
         run: |
           if ($env:RUNNER_ARCH -ne 'X64') { throw "Unexpected architecture: $env:RUNNER_ARCH" }
           $archive = $env:ARCHIVE
+          $binary = $env:BINARY
           $check = Join-Path $env:RUNNER_TEMP 'em-lint-portable'
           if ($env:RUNNER_OS -eq 'Windows') {
             Compress-Archive -LiteralPath 'rust/target/release/em_lint.exe', 'LICENSE' -DestinationPath $archive
             Expand-Archive -LiteralPath $archive -DestinationPath $check
-            $exe = './em_lint.exe'
+            $exe = 'em_lint.exe'
           } else {
             tar -czf $archive LICENSE -C rust/target/release em_lint
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             New-Item -ItemType Directory -Path $check | Out-Null
             tar -xzf $archive -C $check
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            $exe = './em_lint'
+            $exe = 'em_lint'
           }
-          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
-          Set-Content -LiteralPath "$archive.sha256" -Value "$hash  $archive`n" -Encoding ascii -NoNewline
+          $release = "rust/target/release/$exe"
+          Copy-Item -LiteralPath $release -Destination $binary
+          $expected = (Get-FileHash -Algorithm SHA256 -LiteralPath $release).Hash
+          foreach ($copy in $binary, (Join-Path $check $exe)) {
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $copy).Hash -ne $expected) { throw "Binary mismatch: $copy" }
+          }
+          foreach ($asset in $archive, $binary) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $asset).Hash.ToLowerInvariant()
+            Set-Content -LiteralPath "$asset.sha256" -Value "$hash  $asset`n" -Encoding ascii -NoNewline
+          }
           Set-Location $check
-          & $exe --version
+          & "./$exe" --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $exe --self-test
+          & "./$exe" --self-test
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with:
@@ -84,4 +96,6 @@ jobs:
           path: |
             ${{ matrix.archive }}
             ${{ matrix.archive }}.sha256
+            ${{ matrix.binary }}
+            ${{ matrix.binary }}.sha256
           if-no-files-found: error

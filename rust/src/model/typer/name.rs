@@ -105,6 +105,8 @@ impl Typer {
         let ExprKind::Name { scope, .. } = self.program.expr_kind(expr) else { return Value::UNKNOWN };
         let found = self.program.found(expr, &self.library);
         if self.names_an_instance(path) {
+            #[cfg(all(feature = "names", feature = "decl"))]
+            self.check_limit_member(path, usage);
             return match found {
                 Found::Decl(id) => self.value_in_instance(id),
                 Found::Functions(list) => self.function_in_instance(expr, path, scope, &list),
@@ -175,6 +177,38 @@ impl Typer {
                 Value::UNKNOWN
             }
             _ => Value::UNKNOWN,
+        }
+    }
+
+    #[cfg(all(feature = "names", feature = "decl"))]
+    fn check_limit_member(&mut self, path: Path, usage: Use) {
+        static MISSING: Kind = Kind {
+            rule: "undeclared",
+            text: "`std::numeric_limits` has no member `{name}` for {type}",
+            live: &[Live::Always],
+            silent: None,
+        };
+        let &[space, owner, member] = self.program.path(path) else { return };
+        if space.name != Symbol::STD
+            || self.program.tokens.names.text(owner.name) != "numeric_limits"
+            || self.program.extent != Extent::Whole
+            || self.context.live != Live::Always
+            || self.context.arguments.is_none()
+                && !self.context.function.is_some_and(|id| self.program.decl(id).kind == DeclKind::Constructor)
+            || self.program.scope_of(Program::FILE).named(Symbol::STD).next().is_some()
+            || member.args.is_some()
+        {
+            return;
+        }
+        let Some(args) = owner.args.filter(|args| args.len() == 1) else { return };
+        let Some(node) = self.program.list(args).next() else { return };
+        let ty = self.resolve(node);
+        let TyKind::Number(number) = self.types.kind(ty.id) else { return };
+        let name = self.program.tokens.names.text(member.name);
+        let called = usage.called.then(|| format!("{name}()"));
+        if !ty.constant && crate::names::is_absent("numeric_limits", called.as_deref().unwrap_or(name), number.text()) {
+            let parts = Parts { names: [member.name; 2], types: [Some(ty), None], ..Parts::default() };
+            self.report(member.at, Problem::Other { kind: &MISSING, parts }, &[]);
         }
     }
 

@@ -41,5 +41,6 @@ pub use returns::{nested_bodies, rule_return};
 #[cfg(all(feature = "names", feature = "members"))]
 pub use scope::rule_scope;
 pub use statement::{close_of, parse_flow_statement, statement_tail, Statement};
+pub(crate) use statement::{constexpr_literal, unwrapped};
 pub use tables::{head_params, tables, Body, Tables};
 pub use words::{word_index, WordIndex};

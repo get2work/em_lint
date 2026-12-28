@@ -62,6 +62,71 @@ impl Answers {
                 || self.refused.contains(&(places & COMBINED))
                 || self.parsed != 0 && places & COMBINED & !self.parsed == 0)
     }
+
+    fn proves_local_member(&self, places: u64, finding: &Finding, key: &str) -> bool {
+        if places & LOCAL_MEMBER == 0
+            || places & self.accepted != 0
+            || finding.offsets.len() != 1
+            || finding.in_instance
+            || !self.refused.contains(&LOCAL_MEMBER)
+        {
+            return false;
+        }
+        let outer = places & !LOCAL_MEMBER;
+        if self.parsed != 0 {
+            return outer & ACCESSORS == 0
+                && outer & COMBINED & !self.parsed == 0
+                && finding.rule == "class"
+                && matches!(
+                    key,
+                    "_ is _ and cannot be _"
+                        | "_ cannot be both _ and _"
+                        | "_ cannot be _: it is static, const or a reference"
+                        | "_ is a field; _ needs _ here"
+                        | "_ is the name of a constructor, which has no return type"
+                        | "_ is no constructor and cannot initialize members before its body"
+                        | "a constructor cannot be _, _ or _"
+                        | "a destructor takes no parameters"
+                );
+        }
+        // A local type is checked before discarding statements, but not in an accessor or another local type's field.
+        let in_function =
+            outer & FREE != 0 && matches!(outer & !FREE, DEAD_ARM | OPEN_ARM | FULL_FUNCTION | GENERIC_LAMBDA_UNUSED);
+        if !in_function && outer != (CLASS_BODY | FIELD_LAMBDA | LAMBDA) {
+            return false;
+        }
+        match finding.rule {
+            "class" => matches!(
+                key,
+                "_ is a bit-field and needs an integer type, not _"
+                    | "_ has # bits, but its type has only #"
+                    | "_ is a reference and cannot be in a union"
+                    | "_ cannot be _; only special members and comparisons can"
+                    | "_ is declared static and not static with the same parameters"
+                    | "_ is initialized twice"
+                    | "a constructor that calls another one can initialize nothing else"
+                    | "the constructor leaves the constant _ without a value"
+                    | "the constructor leaves the reference _ without a target"
+                    | "_ is marked _, but no base of _ has a virtual function like it"
+                    | "_ cannot be overridden in _: it is _ in a base class"
+                    | "_ must be _, like the function it overrides"
+                    | "_ overrides a virtual function, so it cannot be deleted"
+                    | "_ returns _, but the virtual function it overrides returns _"
+            ),
+            "declaration" => matches!(
+                key,
+                "_ cannot have the type _"
+                    | "_ cannot be a parameter of type _"
+                    | "_ needs a default value, because the parameter before it has one"
+                    | "the default value of _ cannot use the parameter _"
+                    | "a defaulted _ must return _, not _"
+                    | "a defaulted _ must be _ and take a constant reference to _"
+                    | "_ at offset # overlaps the field _"
+                    | "_ needs a value in parentheses"
+            ),
+            _ => false,
+        }
+    }
 }
 
 fn proven() -> &'static HashMap<&'static str, Answers> {
@@ -124,7 +189,9 @@ pub fn is_proven(unit: &Unit, finding: &Finding) -> bool {
                 .iter()
                 .any(|&(rule, text, silent)| rule == finding.rule && key.starts_with(text) && places & silent != 0)
     };
-    let mut proofs = places.iter().map(|&places| is_asked(places) && answers.prove(places));
+    let mut proofs = places.iter().map(|&places| {
+        is_asked(places) && (answers.prove(places) || answers.proves_local_member(places, finding, &key))
+    });
     let is_kept = if finding.offsets.is_empty() { proofs.all(|proof| proof) } else { proofs.any(|proof| proof) };
     #[cfg(feature = "trace")]
     {
@@ -1131,6 +1198,30 @@ mod tests {
         let parsed = Answers { accepted: LAMBDA, refused: Vec::new(), parsed: DEAD_ARM | GETTER | NESTED };
         assert!(parsed.prove(DEAD_ARM | FREE) && parsed.prove(DEAD_ARM | GETTER | NESTED));
         assert!(!parsed.prove(DEAD_ARM | LAMBDA) && !parsed.prove(DEAD_ARM | SETTER));
+    }
+
+    #[test]
+    fn local_qualifiers_need_separate_accessor_evidence() {
+        let finding = Finding::new("class", "x.em", 1, "`f` is `static` and cannot be `const`").with_offsets(vec![0]);
+        let key = key(&finding.message);
+        let answers = &proven()[key.as_str()];
+        assert!(answers.proves_local_member(LOCAL_MEMBER | FREE | FULL_FUNCTION, &finding, &key));
+        for accessor in [GETTER, SETTER] {
+            let places = LOCAL_MEMBER | ACCESSOR_TYPE | accessor | CLASS_BODY;
+            assert!(!answers.proves_local_member(places, &finding, &key));
+        }
+    }
+
+    #[test]
+    fn minimum_bit_width_needs_its_own_answer() {
+        let finding = Finding::new("class", "x.em", 1, "`b` needs at least 1 bit").with_offsets(vec![0]);
+        let key = key(&finding.message);
+        let answers = &proven()[key.as_str()];
+        assert!(answers.prove(LOCAL_MEMBER | FREE));
+        for arm in [DEAD_ARM, OPEN_ARM, FULL_FUNCTION, GENERIC_LAMBDA_UNUSED] {
+            assert!(!answers.proves_local_member(LOCAL_MEMBER | FREE | arm, &finding, &key));
+        }
+        assert!(!answers.proves_local_member(LOCAL_MEMBER | CLASS_BODY | FIELD_LAMBDA | LAMBDA, &finding, &key));
     }
 
     #[test]

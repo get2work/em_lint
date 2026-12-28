@@ -258,9 +258,14 @@ fn at_name(forms: &Forms, i: usize) -> Found {
     };
     let starts = |k: usize| forms.starts_statement(k) && !behind_type(k) || label;
     let listed = tokens.parent(i).is_some_and(|up| tokens.block(up) == Some(Block::Enum));
-    if listed && tokens.is(i + 1, Op::Equal) && matches!(tokens.op(i.wrapping_sub(1)), Some(Op::OpenBrace | Op::Comma))
-    {
-        return Some((i + 1, "an enumerator takes its value with `=`, not `==`".to_string()));
+    if listed && matches!(tokens.op(i.wrapping_sub(1)), Some(Op::OpenBrace | Op::Comma)) {
+        if tokens.is(i + 1, Op::Equal) {
+            return Some((i + 1, "an enumerator takes its value with `=`, not `==`".to_string()));
+        }
+        let keyword = tokens.has_class(i + 1, WordClass::KEYWORD) || tokens.has_class(i + 1, WordClass::VALUE);
+        if keyword && tokens.is_name(i + 2) {
+            return Some((i + 1, format!("expected `,` or `}}` before `{}`", forms.text(i + 1))));
+        }
     }
     let object = forms.is_in_code(i)
         && forms.is_checked(i)

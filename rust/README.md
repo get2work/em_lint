@@ -39,7 +39,7 @@ The program is `target/release/em_lint` (`em_lint.exe` on Windows). Format with 
 | `tests/rejected.txt` | programs that must keep a finding, with its line and rule in the heading |
 | `tests/plain/cases.txt` | programs marked `accepts` or `rejects`, with the compiler message and the expected findings |
 
-`tests/verdicts.rs` runs the first two and `tests/plain.rs` the third. Unit tests are beside the code. `tests/cli.rs`, `tests/command.rs`, `tests/include_order.rs` and `tests/update.rs` exercise the CLI and include handling. Normal tests run without a live compiler or update service. Updater unit tests supply the manifest and simulate Cargo; they do not install a release.
+`tests/verdicts.rs` runs the first two and `tests/plain.rs` the third. Unit tests are beside the code. `tests/cli.rs`, `tests/command.rs`, `tests/include_order.rs` and `tests/update.rs` exercise the CLI and include handling. Normal tests run without a live compiler or update service. Updater unit tests supply release metadata and simulate downloads and Cargo; they do not install a release.
 
 `tests/readme.rs` checks the main README against the built program's `--help` and `--list-rules --json`. The first command checks without writing. The second updates the generated sections:
 

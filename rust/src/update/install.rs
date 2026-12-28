@@ -10,10 +10,10 @@ fn binary(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
 }
 
-pub(super) fn run(version: &str) -> Result<(), String> {
+pub(super) fn run(version: &str, source: bool) -> Result<(), String> {
     let target = env::current_exe().map_err(|e| format!("cannot locate the running em_lint: {e}"))?;
-    let path = env::var_os("PATH").ok_or("cannot find Cargo: PATH is unset")?;
-    install(&target, version, &path, execute)
+    let path = if source { Some(env::var_os("PATH").ok_or("cannot find Cargo: PATH is unset")?) } else { None };
+    install(&target, version, path.as_deref(), super::download_binary, execute)
 }
 
 struct Stage(PathBuf);
@@ -64,24 +64,19 @@ fn unchanged(before: &fs::Metadata, after: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if before.dev() != after.dev() || before.ino() != after.ino() {
+        if before.dev() != after.dev() || before.ino() != after.ino() || before.mode() != after.mode() {
             return false;
         }
     }
     before.len() == after.len() && before.modified().is_ok_and(|time| Some(time) == after.modified().ok())
 }
 
-fn install(
-    target: &Path,
+fn build(
+    root: &Path,
     version: &str,
     path: &OsStr,
-    mut run: impl FnMut(&mut Command) -> Result<Vec<u8>, String>,
+    run: impl FnOnce(&mut Command) -> Result<Vec<u8>, String>,
 ) -> Result<(), String> {
-    let name = binary("em_lint");
-    if target.file_name() != Some(OsStr::new(&name)) || !target.is_absolute() {
-        return Err(format!("refusing to replace {}; expected {name}", target.display()));
-    }
-    let original = regular(target)?;
     let dirs: Vec<_> = env::split_paths(path).filter(|dir| dir.is_absolute()).collect();
     let cargo = dirs
         .iter()
@@ -89,17 +84,41 @@ fn install(
         .find(|p| p.is_file())
         .ok_or("cannot find Cargo in absolute PATH directories; install Rust and Cargo to update")?;
     let path = env::join_paths(&dirs).map_err(|e| format!("invalid PATH: {e}"))?;
-    let stage = Stage::create(target.with_file_name(".em_lint.update"))?;
-    let root = &stage.0;
     run(Command::new(cargo)
         .current_dir(root)
         .env("PATH", path)
-        .args(["install", "--git", REPO, "--branch", "main", "--locked", "--root"])
+        .args(["install", "--git", REPO, "--tag", &format!("v{version}"), "--locked", "--root"])
         .arg(root)
         .arg("em_lint"))
     .map_err(|e| format!("cargo install failed: {e}"))?;
+    Ok(())
+}
 
-    let candidate = root.join("bin").join(name);
+fn install(
+    target: &Path,
+    version: &str,
+    cargo_path: Option<&OsStr>,
+    download: impl FnOnce(&str, &Path) -> Result<(), String>,
+    mut run: impl FnMut(&mut Command) -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    if super::version(version).is_none() {
+        return Err("invalid em_lint release version".to_owned());
+    }
+    let name = binary("em_lint");
+    if target.file_name() != Some(OsStr::new(&name)) || !target.is_absolute() {
+        return Err(format!("refusing to replace {}; expected {name}", target.display()));
+    }
+    let original = regular(target)?;
+    let stage = Stage::create(target.with_file_name(".em_lint.update"))?;
+    let root = &stage.0;
+    let candidate = if let Some(path) = cargo_path {
+        build(root, version, path, &mut run)?;
+        root.join("bin").join(name)
+    } else {
+        let candidate = root.join(name);
+        download(version, &candidate)?;
+        candidate
+    };
     let built = regular(&candidate)?;
     let mut check = |arg: &str| {
         run(Command::new(&candidate).current_dir(root).arg(arg)).map_err(|e| format!("new em_lint {arg} failed: {e}"))
@@ -115,6 +134,13 @@ fn install(
     }
     if !unchanged(&original, &regular(target)?) {
         return Err(format!("{} changed during the update; refusing to replace it", target.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = original.permissions().mode() & 0o777;
+        fs::set_permissions(&candidate, fs::Permissions::from_mode(mode))
+            .map_err(|e| format!("cannot set permissions on {}: {e}", candidate.display()))?;
     }
     replace(target, &candidate)
 }
@@ -161,31 +187,42 @@ mod tests {
         temp
     }
 
-    #[test]
-    fn only_publish_a_verified_build() {
-        let temp = fixture("verify");
+    fn verify_install(source: bool) {
+        let temp = fixture(if source { "source" } else { "binary" });
         let target = temp.0.join(binary("em_lint"));
         let root = temp.0.join(".em_lint.update");
-        let candidate = root.join("bin").join(binary("em_lint"));
+        let candidate = if source { root.join("bin") } else { root.clone() }.join(binary("em_lint"));
         let path = env::join_paths([Path::new("."), &temp.0]).unwrap();
+        let failure = if source { "cargo install failed" } else { "download failed" };
         for (case, expected, steps) in [
-            ("build", "cargo install failed", 1),
+            ("prepare", failure, 1),
             ("version", "expected em_lint 1.2.3", 2),
             ("test", "--self-test failed", 3),
             ("changed", "changed during verification", 3),
             ("ok", "", 3),
         ] {
-            let mut step = 0;
-            let result = install(&target, "1.2.3", &path, |cmd| {
+            let download = |version: &str, dest: &Path| {
+                assert!(!source);
+                assert_eq!(version, "1.2.3");
+                assert_eq!(dest, candidate);
+                assert!(!dest.exists());
+                fs::write(dest, "new").unwrap();
+                if case == "prepare" {
+                    return Err("download failed".into());
+                }
+                Ok(())
+            };
+            let mut step = usize::from(!source);
+            let run = |cmd: &mut Command| {
                 assert_eq!(cmd.get_current_dir(), Some(root.as_path()));
                 assert_eq!(fs::read_to_string(&target).unwrap(), "previous");
                 let args: Vec<_> = cmd.get_args().collect();
                 step += 1;
                 if step == 1 {
                     assert_eq!(Path::new(cmd.get_program()), temp.0.join(binary("cargo")));
-                    assert_eq!(args[..7], ["install", "--git", REPO, "--branch", "main", "--locked", "--root"]);
+                    assert_eq!(args[..7], ["install", "--git", REPO, "--tag", "v1.2.3", "--locked", "--root"]);
                     assert_eq!(args[7..], [root.as_os_str(), OsStr::new("em_lint")]);
-                    if case == "build" {
+                    if case == "prepare" {
                         return Err("failed".into());
                     }
                     fs::create_dir(root.join("bin")).unwrap();
@@ -206,7 +243,8 @@ mod tests {
                     fs::write(&candidate, "different").unwrap();
                 }
                 Ok(Vec::new())
-            });
+            };
+            let result = install(&target, "1.2.3", source.then_some(path.as_os_str()), download, run);
             assert_eq!(step, steps);
             if case == "ok" {
                 result.unwrap();
@@ -221,14 +259,76 @@ mod tests {
     }
 
     #[test]
+    fn only_publish_a_verified_build() {
+        verify_install(true);
+    }
+
+    #[test]
+    fn only_publish_a_verified_download_without_cargo() {
+        verify_install(false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserve_only_ordinary_permissions_after_verification() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = fixture("permissions");
+        let target = temp.0.join(binary("em_lint"));
+        let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o7777;
+        for (before, expected) in [(0o755, 0o755), (0o7755, 0o755), (0o750, 0o750)] {
+            fs::set_permissions(&target, fs::Permissions::from_mode(before)).unwrap();
+            assert_eq!(mode(&target), before);
+            let download = |_: &str, dest: &Path| {
+                fs::write(dest, "new").unwrap();
+                fs::set_permissions(dest, fs::Permissions::from_mode(0o700)).unwrap();
+                Ok(())
+            };
+            let run = |cmd: &mut Command| {
+                assert_eq!(mode(Path::new(cmd.get_program())), 0o700);
+                assert_eq!(mode(&target), before);
+                Ok(b"em_lint 1.2.3\n".to_vec())
+            };
+            install(&target, "1.2.3", None, download, run).unwrap();
+            assert_eq!(mode(&target), expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reject_target_permission_change_during_verification() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = fixture("chmod");
+        let target = temp.0.join(binary("em_lint"));
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        let download = |_: &str, dest: &Path| {
+            fs::write(dest, "new").unwrap();
+            Ok(())
+        };
+        let run = |_: &mut Command| {
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+            Ok(b"em_lint 1.2.3\n".to_vec())
+        };
+        let error = install(&target, "1.2.3", None, download, run).unwrap_err();
+        assert!(error.contains("changed during the update"), "{error}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "previous");
+    }
+
+    #[test]
     fn reject_renamed_binary_relative_cargo_and_concurrent_update() {
         let temp = fixture("busy");
         let target = temp.0.join(binary("em_lint"));
-        let attempt = |exe: &Path, path: &OsStr| install(exe, "1.2.3", path, |_| panic!()).unwrap_err();
-        assert!(attempt(&temp.0.join(binary("cargo")), temp.0.as_os_str()).contains("refusing"));
-        assert!(attempt(&target, OsStr::new(".")).contains("Cargo"));
+        let attempt = |exe: &Path, version: &str, path: Option<&OsStr>| {
+            install(exe, version, path, |_, _| panic!(), |_| panic!()).unwrap_err()
+        };
+        assert!(attempt(&target, "1.2.3", Some(OsStr::new("."))).contains("Cargo"));
         let busy = Stage::create(temp.0.join(".em_lint.update")).unwrap();
-        assert!(attempt(&target, temp.0.as_os_str()).contains("another update"));
+        for path in [None, Some(temp.0.as_os_str())] {
+            assert!(attempt(&target, "1.2.3-beta", path).contains("invalid"));
+            assert!(attempt(&temp.0.join(binary("cargo")), "1.2.3", path).contains("refusing"));
+            assert!(attempt(&target, "1.2.3", path).contains("another update"));
+        }
         assert!(busy.0.exists());
         assert_eq!(fs::read_to_string(&target).unwrap(), "previous");
     }

@@ -996,6 +996,9 @@ fn at_word(forms: &Forms, i: usize, word: Symbol) -> Found {
     let tokens = forms.tokens;
     let last = i.wrapping_sub(1);
     let next = i + 1;
+    if word == Symbol::NAMESPACE && tokens.is(next, Op::OpenBrace) && forms.is_in_code(i) {
+        return Some((i, "the namespace `(anonymous)` cannot be defined inside a function".to_string()));
+    }
     if is_word_operator(forms, i) {
         if tokens.is_word(last, Symbol::NAMESPACE) {
             return got(forms, i, "a name that is no keyword");
@@ -1021,7 +1024,24 @@ fn at_word(forms: &Forms, i: usize, word: Symbol) -> Found {
         return at_type(forms, i);
     }
     let started = starts(forms, i);
+    let statement = || {
+        forms.is_in_code(i)
+            && (started || word_before_paren(forms, last).is_some_and(|head| tokens.is_word(head, Symbol::IF)))
+    };
     match word {
+        Symbol::DELEGATE if started && outside(forms, i) && tokens.is(next, Op::OpenParen) => {
+            let close = tokens.partner(next)?;
+            let declaration = forms.is_number_type(i + 2) && tokens.is_name(close + 1);
+            declaration.then(|| got(forms, next, "a name")).flatten()
+        }
+        Symbol::CONST | Symbol::VOLATILE
+            if tokens.is(next, Op::CloseParen)
+                && tokens.is_name(last)
+                && tokens.is(i.wrapping_sub(2), Op::OpenParen)
+                && tokens.is_word(i.wrapping_sub(3), Symbol::IF) =>
+        {
+            got(forms, i, "`)`")
+        }
         Symbol::CONST | Symbol::AUTO if is_changed_binding(forms, i) => {
             Some((i, "`const` and `&` cannot stand at `auto (a, b)`".to_string()))
         }
@@ -1056,17 +1076,53 @@ fn at_word(forms: &Forms, i: usize, word: Symbol) -> Found {
             Some((i, format!("`{}` can stand only inside a function", forms.text(i))))
         }
         Symbol::FOR | Symbol::RETURN if tokens.is_word(last, Symbol::RETURN) => got(forms, i, "`;`"),
+        Symbol::FOR if tokens.is(next, Op::OpenBrace) && statement() => got(forms, next, "`(`"),
+        Symbol::BREAK | Symbol::CONTINUE if tokens.is(next, Op::OpenBrace) && statement() => got(forms, next, "`;`"),
+        Symbol::THROW if tokens.is(next, Op::OpenBrace) && statement() => unexpected(forms, next),
+        Symbol::RETURN if tokens.is(next, Op::OpenBrace) && statement() => {
+            let after = tokens.partner(next)? + 1;
+            tokens.is_word(after, Symbol::RETURN).then(|| got(forms, after, "`;`")).flatten()
+        }
+        Symbol::TEMPLATE
+            if statement()
+                && (tokens.is(next, Op::OpenBrace) || tokens.is_name(next) && tokens.is(i + 2, Op::Semicolon)) =>
+        {
+            unexpected(forms, i)
+        }
+        Symbol::CASE
+            if tokens.is_number(next)
+                && tokens.is(i + 2, Op::Ellipsis)
+                && tokens.is_number(i + 3)
+                && tokens.is(i + 4, Op::Colon)
+                && body_of(forms, i, Symbol::SWITCH) =>
+        {
+            got(forms, i + 2, "`:`")
+        }
         Symbol::IF | Symbol::WHILE if is_plain(forms, next) => got(forms, next, "`(`"),
         Symbol::ELSE if tokens.is(last, Op::Semicolon) => {
             lone_else(forms, i).then(|| (i, "`else` without `if`".to_string()))
         }
         Symbol::DO => {
+            let plain = tokens.is_name(next) && tokens.is(i + 2, Op::Semicolon);
+            if plain && tokens.is_word(i + 3, Symbol::RETURN) && statement() {
+                return got(forms, i + 3, "`while`");
+            }
             let close = tokens.partner(next).filter(|_| tokens.is(next, Op::OpenBrace))?;
+            if tokens.is_word(close + 1, Symbol::RETURN) && statement() {
+                return got(forms, close + 1, "`while`");
+            }
             if !tokens.is_word(close + 1, Symbol::WHILE) {
                 return is_plain(forms, close + 1).then(|| got(forms, close + 1, "`while`")).flatten();
             }
             let end = tokens.partner(close + 2).filter(|_| tokens.is(close + 2, Op::OpenParen))? + 1;
             (end < tokens.len() && !tokens.is(end, Op::Semicolon)).then(|| got(forms, end, "`;`")).flatten()
+        }
+        Symbol::STATIC if tokens.is(next, Op::OpenBrace) => {
+            let capture = word_before_paren(forms, last).unwrap_or(last);
+            let lambda = tokens.is(capture, Op::CloseBracket)
+                && tokens.is(capture.wrapping_sub(1), Op::OpenBracket)
+                && is_assign(forms, capture.wrapping_sub(2));
+            lambda.then(|| got(forms, i, "`{`")).flatten()
         }
         Symbol::STATIC => {
             let named = tokens.is_name(next) && tokens.is(i + 2, Op::OpenParen) && started && outside(forms, i);
@@ -1107,7 +1163,7 @@ fn at_word(forms: &Forms, i: usize, word: Symbol) -> Found {
                 got(forms, next, "`(`")
             }
         }
-        Symbol::PROPERTY if started => property(forms, i),
+        Symbol::PROPERTY if started || forms.is_in_class(i) && forms.starts_statement(i) => property(forms, i),
         _ if CASTS.contains(&word) => {
             let end = tokens.angle(next).filter(|_| tokens.is(next, Op::Less))? + 1;
             is_plain(forms, end).then(|| got(forms, end, "`(`")).flatten()
@@ -1171,6 +1227,18 @@ fn at_name(forms: &Forms, i: usize) -> Found {
 fn at_type(forms: &Forms, i: usize) -> Found {
     let tokens = forms.tokens;
     let last = i.wrapping_sub(1);
+    if tokens.is(last, Op::OpenParen)
+        && tokens.is(i.wrapping_sub(2), Op::Arrow)
+        && tokens.is(i + 1, Op::Comma)
+        && forms.is_number_type(i + 2)
+        && tokens.is(i + 3, Op::CloseParen)
+        && tokens.is(i + 4, Op::OpenBrace)
+    {
+        let name = word_before_paren(forms, i.wrapping_sub(3))?;
+        if tokens.is_word(name.wrapping_sub(1), Symbol::AUTO) && tokens.is_name(name) {
+            return got(forms, i, "`{`");
+        }
+    }
     if forms.is_number_type(i) && forms.is_number_type(last) {
         return got(forms, i, "a name");
     }
@@ -1249,15 +1317,22 @@ fn property(forms: &Forms, i: usize) -> Found {
         return got(forms, open + 1, "`get` or `set`");
     }
     let close = tokens.partner(open)?;
-    let accessor = |&k: &usize| {
+    let accessor = |k: usize| {
         tokens.parent(k) == Some(open)
             && tokens.is_name(k)
             && matches!(forms.text(k), "get" | "set")
             && (k == open + 1 || tokens.is(k - 1, Op::CloseBrace))
             && matches!(tokens.op(k + 1), Some(Op::Semicolon | Op::OpenParen | Op::FatArrow))
     };
-    let wrong = (open + 1..close).find(accessor)?;
-    got(forms, wrong + 1, "`{`")
+    for k in open + 1..close {
+        if accessor(k) {
+            return got(forms, k + 1, "`{`");
+        }
+        if tokens.is(k, Op::Semicolon) && tokens.is(k - 1, Op::CloseBrace) && tokens.parent(k) == Some(open) {
+            return got(forms, k, "`get` or `set`");
+        }
+    }
+    None
 }
 
 fn at_value(forms: &Forms, i: usize) -> Found {

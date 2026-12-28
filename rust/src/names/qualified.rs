@@ -37,7 +37,7 @@ fn is_refused(name: &str) -> bool {
     listed().is_refused(name) || name.strip_prefix("std::").is_some_and(|name| REFUSED.contains(name))
 }
 
-fn is_absent(owner: &str, member: &str, argument: &str) -> bool {
+pub(crate) fn is_absent(owner: &str, member: &str, argument: &str) -> bool {
     let is_refused = |only: &[&str]| only.is_empty() || only.contains(&argument);
     ABSENT.iter().any(|&(of, name, only)| (of, name) == (owner, member) && is_refused(only))
 }

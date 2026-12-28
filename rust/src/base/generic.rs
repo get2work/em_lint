@@ -5,11 +5,9 @@ use super::pattern::Pattern;
 use super::patterns::*;
 use super::scopes::{back_token, body_after, is_word, opens_body, outside_functions, word_before, word_sites};
 use super::statements::word_end;
-use super::text::{
-    byte_at, char_before, chars_back, slice, trim_space, trim_space_end, trim_space_start, Text, TextIndex,
-};
+use super::text::{byte_at, char_before, chars_back, slice, trim_space_end, trim_space_start, Text, TextIndex};
 use super::unit::{State, Unit};
-use crate::flow::{lambda_definitions, matching_bracket, parse_flow_statement, skip_space};
+use crate::flow::{constexpr_literal, lambda_definitions, parse_flow_statement, skip_space, unwrapped};
 use crate::patterns;
 
 patterns! {
@@ -254,10 +252,17 @@ pub struct ConstexprArm {
     pub live: Option<bool>,
 }
 
-struct ConstexprArms(Vec<ConstexprArm>);
+struct ConstexprArms {
+    arms: Vec<ConstexprArm>,
+    negated: SpanIndex,
+}
 
 pub fn constexpr_arms(text: &Text) -> &[ConstexprArm] {
-    &text.index::<ConstexprArms>().0
+    &text.index::<ConstexprArms>().arms
+}
+
+pub(crate) fn in_discarded_return_arm(text: &Text, at: usize) -> bool {
+    in_discarded_arm(text, at) || in_span(&text.index::<ConstexprArms>().negated, at)
 }
 
 type Constants<'t> = HashMap<&'t str, bool>;
@@ -266,6 +271,7 @@ struct ArmReader<'t> {
     text: &'t Text,
     constants: Constants<'t>,
     ends: HashMap<usize, usize>,
+    negated: Vec<(usize, usize)>,
 }
 
 impl ArmReader<'_> {
@@ -303,30 +309,28 @@ impl ArmReader<'_> {
         }
     }
 
-    fn live(&self, inside: usize, close: usize) -> Option<bool> {
-        let mut condition = trim_space(slice(self.text, inside, close));
-        while condition.starts_with('(')
-            && matching_bracket(condition, 0, b'(', b')', condition.len()) == condition.len() - 1
-        {
-            condition = trim_space(&condition[1..condition.len() - 1]);
-        }
-        match condition {
-            "true" => Some(true),
-            "false" => Some(false),
-            name => self.constants.get(name).copied(),
-        }
-    }
-
     fn add(&mut self, at: usize, arms: &mut Vec<ConstexprArm>) {
         let Some((inside, close)) = self.condition(at) else {
             return;
         };
-        let live = self.live(inside, close);
+        let condition = unwrapped(slice(self.text, inside, close));
+        let literal = constexpr_literal(condition);
+        let (live, negated) = if condition.starts_with('!') {
+            (None, literal)
+        } else {
+            (literal.or_else(|| self.constants.get(condition).copied()), None)
+        };
         let end = self.statement_end(close + 1);
         arms.push(ConstexprArm { start: close + 1, end, live });
+        if negated == Some(false) {
+            self.negated.push((close + 1, end));
+        }
         if let Some(start) = self.else_arm(end) {
             let end = self.statement_end(start);
             arms.push(ConstexprArm { start, end, live: live.map(|live| !live) });
+            if negated == Some(true) {
+                self.negated.push((start, end));
+            }
         }
     }
 }
@@ -352,11 +356,11 @@ impl TextIndex for ConstexprArms {
             .filter(|(name, _, at)| names[name] == 1 && outside.contains(at) && !parameters.contains(name))
             .map(|(name, value, _)| (name, value))
             .collect();
-        let mut reader = ArmReader { text, constants, ends: HashMap::default() };
+        let mut reader = ArmReader { text, constants, ends: HashMap::default(), negated: Vec::new() };
         for m in IF_CONSTEXPR.find_iter(text) {
             reader.add(m.start(), &mut arms);
         }
-        ConstexprArms(arms)
+        ConstexprArms { arms, negated: span_index(merge_spans(reader.negated)) }
     }
 }
 

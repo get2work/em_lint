@@ -1,7 +1,7 @@
 use crate::model::problem::Problem;
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeKind};
 use crate::model::syntax::{ExprId, ExprKind, StmtId, StmtKind, TypeNode};
-use crate::model::typer::{Place, Typer, Value};
+use crate::model::typer::{Answer, Place, Typer, Value};
 use crate::model::types::{Owner, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -88,6 +88,7 @@ fn object(typer: &mut Typer, expr: ExprId) -> Option<(Value, Option<u16>)> {
     let value = typer.quiet(expr);
     let k = match typer.types.kind(value.ty.id) {
         TyKind::Class(Owner::Library(k), _) => Some(k),
+        TyKind::Class(Owner::Script(_), _) if typer.plain_class(value.ty).is_some() => None,
         TyKind::Pointer(to) if matches!(typer.types.kind(to.id), TyKind::Class(Owner::Script(_), _)) => None,
         _ => return None,
     };
@@ -105,7 +106,8 @@ fn refused_pair(op: Op, first: &str, second: &str) -> bool {
         let sequence = view_or_point || matches!(second, "std::string" | "std::vector");
         let owned = sequence || matches!(second, "std::shared_ptr" | "std::unique_ptr");
         return match first {
-            "std::vector" | "std::shared_ptr" => sequence,
+            "std::vector" => sequence,
+            "std::shared_ptr" => sequence || second == "std::unique_ptr",
             "std::unique_ptr" => view_or_point || second == "std::vector",
             "std::set" => owned,
             "std::pair" => owned || second == "std::set",
@@ -145,6 +147,29 @@ fn check_sum(typer: &mut Typer, op: Op, left: ExprId, right: ExprId) {
                 return;
             }
         }
+        (None, Some(k)) if matches!(typer.types.kind(a.ty.id), TyKind::Class(..)) => {
+            let name = typer.library.type_name(k);
+            if !matches!((op, name), (Op::Plus, "std::set" | "std::map") | (Op::Equal, "std::set"))
+                || !typer.program.unread.is_empty()
+                || a.ty.constant
+                || b.ty.constant
+            {
+                return;
+            }
+            let conversions = typer.conversions(a.ty);
+            let constructors = typer.constructors(a.ty);
+            if !conversions.complete
+                || !conversions.list.is_empty()
+                || !constructors.complete
+                || !constructors.list.is_empty()
+                || !matches!(typer.bases(a.ty), Answer::Yes(bases) if bases.is_empty())
+                || typer.decls_named(Symbol::operator(op)).next().is_some()
+                || op == Op::Equal && typer.decls_named(Symbol::operator(Op::Spaceship)).next().is_some()
+            {
+                return;
+            }
+        }
+        (Some(_), None) if matches!(typer.types.kind(b.ty.id), TyKind::Class(..)) => return,
         (Some(k), None) | (None, Some(k)) => {
             let name = typer.library.type_name(k);
             let refused = match op {

@@ -156,6 +156,23 @@ fn operator_bodies(unit: &Unit, state: &State) -> Vec<Body> {
         let tail = BODY_TAIL.match_at(text, closing_paren(&unit.text, open) + 1).map_or(text.len(), |m| m.end());
         add(ret, name, head, tail);
     }
+    for at in word_index(&unit.text).sites("auto") {
+        let skip = |at| skip_space(text, at, text.len());
+        let head = skip(at + "auto".len());
+        let Some(end) = ident_end(text, head, text.len()) else { continue };
+        let open = skip(end);
+        if byte_at(text, open) != b'(' {
+            continue;
+        }
+        let arrow = skip(closing_paren(&unit.text, open) + 1);
+        if !text.get(arrow..).is_some_and(|tail| tail.starts_with("->")) {
+            continue;
+        }
+        let result = skip(arrow + 2);
+        if let Some(stop) = ident_end(text, result, text.len()) {
+            add(&text[result..stop], &text[head..end], head, skip(stop));
+        }
+    }
     for head in word_index(&unit.text).sites("property") {
         let Some(open) = text[head..].find(['{', ';', '(']).map(|k| head + k) else { continue };
         let words = text[head + "property".len()..open].trim();
@@ -178,7 +195,13 @@ pub fn rule_return(unit: &Unit, state: &State) -> Vec<Finding> {
     let mut out = Vec::new();
     for body in tables(unit, state).bodies.iter().chain(&operator_bodies(unit, state)) {
         let (ret, name) = (body.ret.as_str(), &body.name);
-        if matches!(ret.trim_end_matches(['*', '&']), "auto" | "default" | "delete")
+        if ret == "auto" {
+            if !Opinion::of(unit).is_some_and(|known| known.gives_a_value(body.head))
+                || word_index(&unit.text).sites_between("constexpr", body.start, body.end).next().is_some()
+            {
+                continue;
+            }
+        } else if matches!(ret.trim_end_matches(['*', '&']), "auto" | "default" | "delete")
             || ret.is_empty()
             || !(is_qualified_name(ret)
                 || ret.ends_with([')', '*', '&'])
@@ -258,6 +281,44 @@ mod tests {
     fn return_statements() {
         let text = "return a; xreturn; return\n;return return c; return ;return d";
         assert_eq!(return_values(text, 0, text.len()), [(0, "a"), (19, ""), (27, "return c"), (44, "")]);
+    }
+
+    #[cfg(feature = "model")]
+    #[test]
+    fn inferred_return_checks_only_the_constexpr_keyword() {
+        for (prefix, count) in [
+            ("int32 regular_count = 0;", 1),
+            ("int32 constexpr_count = 0;", 1),
+            ("int32 is_constexpr = 0;", 1),
+            ("/* constexpr */ auto s = \"constexpr\";", 1),
+            ("constexpr int32 k = 0;", 0),
+        ] {
+            let text = format!("auto f(bool b) {{ {prefix} if (b) {{ return 1; }} }} int64 main() {{ return 0; }}");
+            let unit = Unit::new(&text, "x.em").unwrap();
+            assert_eq!(rule_return(&unit, &State::default()).len(), count, "{prefix}");
+        }
+    }
+
+    #[test]
+    fn lambda_return_evidence() {
+        for (head, body, count) in [
+            ("[]()", "if constexpr (! true) { return 1; }", 0),
+            ("[]()", "if constexpr (!true) return 1;", 0),
+            ("[]()", "if constexpr ((!/* gap */true)) { return 1; }", 0),
+            ("[]()", "if constexpr (! false) {} else { return 1; }", 0),
+            ("[]()", "if constexpr (!true) { if constexpr (true) return 1; }", 0),
+            ("[]()", "if constexpr (true) { if constexpr (!false) {} else return 1; }", 0),
+            ("[]()", "if constexpr (! true && false) return 1;", 0),
+            ("[]() -> int32", "if constexpr (! true) { return 1; }", 1),
+            ("[]() -> int32", "if constexpr (! false) {} else return 1;", 1),
+            ("[](bool b)", "if constexpr (!false) { if (b) return 1; }", 1),
+            ("[](bool b)", "if constexpr (!true) {} else if (b) return 1;", 1),
+            ("[](bool b)", "if constexpr (!true) return 1; if (b) return 2;", 1),
+        ] {
+            let text = format!("int64 main() {{ auto f = {head} {{ {body} }}; return 0; }}");
+            let unit = Unit::new(&text, "x.em").unwrap();
+            assert_eq!(rule_return(&unit, &State::default()).len(), count, "{text}");
+        }
     }
 
     #[test]

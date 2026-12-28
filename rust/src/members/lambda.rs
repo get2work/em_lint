@@ -1,7 +1,7 @@
 use super::patterns::{BOUND_LAMBDA, LOCAL_TYPE};
 use crate::base::{
-    chars_back, in_discarded_arm, in_span, slice, trim_space, unchecked_spans, word_sites, HashMap, HashSet, State,
-    Text, Unit, BRACE, RETURN_STMT,
+    chars_back, in_discarded_return_arm, in_span, slice, trim_space, unchecked_spans, word_sites, HashMap, HashSet,
+    State, Text, Unit, BRACE, RETURN_STMT,
 };
 use crate::calls::is_calls_numeric;
 use crate::decl::{const_first, type_definition_counts, type_tokens};
@@ -28,7 +28,7 @@ pub fn returns_value(unit: &Unit, lambda: &LambdaDefinition) -> bool {
         !trim_space(&m[1]).is_empty()
             && !m[1].contains(['(', '{'])
             && !in_span(&nested, at)
-            && !in_discarded_arm(&unit.text, at)
+            && !in_discarded_return_arm(&unit.text, at)
     });
     found
 }

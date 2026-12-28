@@ -221,7 +221,8 @@ impl<'a> Parser<'a> {
         };
         let Some(mut known) = known else {
             match self.strings[start].as_str() {
-                "--update" => return Err(Stop::Error("use --update alone".to_owned())),
+                "--update" => return Err(Stop::Error("use --update alone or with --source".to_owned())),
+                "--source" => return Err(Stop::Error("use --source only after --update".to_owned())),
                 "--check-update" => return Err(Stop::Error("use --check-update alone or with --json".to_owned())),
                 _ => (),
             }
@@ -315,7 +316,7 @@ const HELP: &str = "\
 usage: {prog} [OPTIONS] [ENTRY.em | --bundle FILE | -]
        {prog} --list-rules [--json] | --list-api [--json]
        {prog} --version [--json] | --self-test
-       {prog} --check-update [--json] | --update
+       {prog} --check-update [--json] | --update [--source]
 
 {summary}
 
@@ -344,8 +345,9 @@ info:
   -h, --help       show this help message and exit
 
 updates:
-  --check-update   check GitHub for a newer version without installing
-  --update         build and install a newer version with Cargo
+  --check-update   check GitHub for a newer stable release without installing
+  --update         verify and install a newer prebuilt binary (Windows and Linux x64)
+  --source         with --update, build the release with Cargo instead
   Interactive disk checks can notify once a day. Set EM_LINT_NO_UPDATE=1 to opt out.
   Manual downloads: https://github.com/get2work/em_lint/releases/latest
 

@@ -32,6 +32,8 @@ mod unknown;
 pub use later::reads_type_early;
 pub use order::{rule_const_order, rule_order};
 #[cfg(all(feature = "model", feature = "decl"))]
+pub(crate) use qualified::is_absent;
+#[cfg(all(feature = "model", feature = "decl"))]
 pub use qualified::rule_qualified_name;
 pub use roles::{bracket_opener, declares, enclosing, is_declared_inside, name_role, name_sites, Role};
 pub(crate) use text::last_word;

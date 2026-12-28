@@ -104,6 +104,120 @@ impl Typer {
         Some(problem)
     }
 
+    pub(super) fn misplaced_callable(&self, expr: ExprId, set: &Overloads, call: Call) -> Option<(u32, Problem)> {
+        let target = set.list.first()?.library?;
+        if !set.complete || !call.explicit.is_empty() || self.context.behind_return {
+            return None;
+        }
+        let index = call.args.iter().position(|arg| self.function_argument(arg))?;
+        let arg = call.args[index];
+        let source = arg.expr?;
+        if !matches!(self.program.expr_kind(source), ExprKind::Name { .. } | ExprKind::Lambda { .. })
+            || call.args.iter().any(|arg| self.is_open(arg.ty))
+            || !set.list.iter().all(|one| {
+                let sig = self.types.signature(one.signature);
+                one.library == Some(target)
+                    && one.templates == 0
+                    && !sig.variadic
+                    && !self.is_open(sig.result)
+                    && sig.params.iter().all(|&param| !self.is_open(param))
+            })
+        {
+            return None;
+        }
+        let callee = Callee::Library(target);
+        match (target, self.program.expr_kind(expr), call.object) {
+            (LibraryName::Function(k), ExprKind::Name { path, scope }, None) => {
+                let [one] = set.list[..] else { return None };
+                let sig = self.types.signature(one.signature);
+                let parts = self.program.path(path);
+                let name = parts.last()?.name;
+                if sig.params.len() != call.args.len()
+                    || path.global
+                    || parts.iter().any(|part| {
+                        part.args.is_some() || self.program.scope_of(Program::FILE).named(part.name).next().is_some()
+                    })
+                    || self.program.may_find_by_argument(name, None)
+                    || self.program.found(expr, &self.library) != Found::Library(target)
+                    || !self.checked_caller(scope, self.start(expr))
+                {
+                    return None;
+                }
+                let to = sig.params[index];
+                if !self.refuses_callable(k, index, &sig.params) {
+                    return None;
+                }
+                let problem = Problem::Argument {
+                    callee,
+                    member: Symbol::NONE,
+                    index: index as u16,
+                    param: Symbol::NONE,
+                    from: arg.ty,
+                    to,
+                };
+                Some((self.start(source), problem))
+            }
+            (LibraryName::Type(k), ExprKind::Member { base, path, arrow: false }, Some(object)) => {
+                let [part] = self.program.path(path) else { return None };
+                if self.library.type_name(k) != "std::string"
+                    || !self.is_of(object.ty, "std::string")
+                    || call.args.len() != 1
+                    || part.args.is_some()
+                    || !self.checked_call(base)
+                {
+                    return None;
+                }
+                let mut text = false;
+                let mut character = false;
+                for one in set.list.iter() {
+                    let sig = self.types.signature(one.signature);
+                    if sig.required > 1 {
+                        continue;
+                    }
+                    if !one.on_object || !sig.constant || sig.result != QTy::number(Number::Int64) {
+                        return None;
+                    }
+                    let to = self.types.referred(*sig.params.first()?).0;
+                    if self.is_of(to, "std::string") {
+                        text = true;
+                    } else if self.number_of(to) == Some(Number::Char) {
+                        character = true;
+                    } else if !self.is_of(to, "std::string_view") && self.letter_of(to) != Some(Number::Char) {
+                        return None;
+                    }
+                }
+                (text && character).then_some((part.at, Problem::NoOverload { callee, member: part.name, given: 1 }))
+            }
+            _ => None,
+        }
+    }
+
+    fn refuses_callable(&self, function: u16, index: usize, params: &[QTy]) -> bool {
+        let to = params[index];
+        if let TyKind::Number(n) = self.types.kind(to.id) {
+            return n != Number::Bool
+                && (self.library.refuses_delegate(function, index)
+                    || self.library.is_strict(function, "enum", index == 0));
+        }
+        if index != 0 || !params.iter().all(|&param| param == to) {
+            return false;
+        }
+        let (value, binding) = self.types.referred(to);
+        if binding.is_some() && !value.constant {
+            return false;
+        }
+        match self.types.kind(value.id) {
+            TyKind::Enum(owner @ Owner::Library(_)) => self.is_scoped(owner) == Some(true),
+            TyKind::Class(Owner::Library(class), args) if self.library.is_answered(class, "convert") => {
+                self.is_value_of_host(value)
+                    || self.is_of(value, "std::string")
+                    || self.is_of(value, "std::vector")
+                        && matches!(self.types.args(args)[..], [element] if self.number_of(element).is_some())
+            }
+            _ => false,
+        }
+    }
+
     fn integer_to_float(&self, set: &Overloads) -> bool {
         let result = |number| {
             set.list.iter().find_map(|one| {

@@ -100,7 +100,11 @@ pub(super) fn check(typer: &mut Typer) {
                     if decl.kind == DeclKind::Variable {
                         pack_arguments(typer, ty);
                     }
-                    delegates(typer, ty, false);
+                    let container = match (decl.kind, typer.program.node(ty)) {
+                        (DeclKind::Parameter | DeclKind::Function, TypeNode::Pointer(inner)) => inner,
+                        _ => ty,
+                    };
+                    delegates(typer, container, false);
                 }
             }
             DeclKind::Alias if decl.live == Live::Always && decl.templates.is_empty() => {
@@ -233,6 +237,7 @@ const HOLDERS: &[&str] = &[
     "std::unordered_map",
     "std::variant",
     "std::vector",
+    "std::weak_ptr",
 ];
 
 /// The library looks for the type of its elements from the file and does not find a delegate of the class around it.
@@ -253,10 +258,34 @@ fn delegates(typer: &mut Typer, node: TypeNodeId, held: bool) {
     match found {
         Found::Decl(id) if held => {
             let decl = *typer.program.decl(id);
+            let (decl, written) = if decl.kind == DeclKind::Alias && decl.templates.is_empty() {
+                let Some(TypeNode::Named { path, scope }) = decl.ty.map(|ty| typer.program.node(ty)) else { return };
+                let Found::Decl(target) = typer.program.find_path(path, scope, &typer.library) else { return };
+                (*typer.program.decl(target), typer.program.path(path))
+            } else {
+                (decl, parts.as_slice())
+            };
+            if decl.kind != DeclKind::Delegate || typer.program.scope_of(decl.scope).kind != ScopeKind::Class {
+                return;
+            }
+            let Some(first) = written.first() else { return };
             let above = std::iter::successors(Some(decl.scope), |&scope| typer.program.scope_of(scope).parent);
-            let classes = above.filter(|&scope| typer.program.scope_of(scope).kind == ScopeKind::Class).count();
-            let is_short = parts.len() <= classes && !typer.is_named_outside(parts[0].name);
-            if decl.kind == DeclKind::Delegate && is_short {
+            let mut classes = 0;
+            let mut namespaces = 0;
+            for scope in above {
+                let here = typer.program.scope_of(scope);
+                match here.kind {
+                    ScopeKind::Class => classes += 1,
+                    ScopeKind::Namespace if here.owner.is_some() => namespaces += 1,
+                    _ => {}
+                }
+            }
+            let short = written.len() <= classes && !typer.is_named_outside(first.name);
+            let partial = written.len() > classes
+                && written.len() <= classes + namespaces
+                && typer.program.extent == Extent::Whole
+                && typer.program.scope_of(Program::FILE).named(first.name).next().is_none();
+            if short || partial {
                 typer.refuse_name(parts[0].at, &DELEGATE_ELEMENT, decl.name);
             }
         }
@@ -521,6 +550,7 @@ pub(super) fn made(typer: &mut Typer, node: TypeNodeId) {
     {
         return;
     }
+    delegates(typer, of, false);
     let ty = typer.resolve(of);
     if of == node && ty == QTy::UNKNOWN {
         pack_arguments(typer, node);
@@ -653,11 +683,36 @@ fn pack_arguments(typer: &mut Typer, node: TypeNodeId) {
                     return typer.refuse(part.at, &TYPE_FOR_VALUE, typed(QTy::number(number), pack.name));
                 }
             }
-            TypeNode::Value(value) if invalid_pack_constant(typer, value) => {
+            TypeNode::Value(value)
+                if invalid_pack_constant(typer, value)
+                    || ty == QTy::number(Number::Int64) && runtime_pack_argument(typer, value) =>
+            {
                 return typer.refuse(typer.start(value), &PACK_CONSTANT, typed(ty, pack.name));
             }
             _ => {}
         }
+    }
+}
+
+fn runtime_pack_argument(typer: &Typer, expr: ExprId) -> bool {
+    if typer.program.extent != Extent::Whole {
+        return false;
+    }
+    match typer.program.expr_kind(expr) {
+        ExprKind::Literal(Literal::Number(_, Some(Constant::Float(_)))) => true,
+        ExprKind::Call { callee, args } if args.is_empty() => {
+            let Found::Functions(list) = typer.program.found(callee, &typer.library) else { return false };
+            let &[id] = list.as_slice() else { return false };
+            let decl = typer.program.decl(id);
+            decl.scope == Program::FILE
+                && !decl.flags.has(Flags::CONSTEXPR)
+                && decl.body.is_some()
+                && decl.templates.is_empty()
+                && decl.params.is_empty()
+                && decl.live == Live::Always
+                && typer.program.scope_of(decl.scope).named(decl.name).count() == 1
+        }
+        _ => false,
     }
 }
 

@@ -385,6 +385,18 @@ impl Typer {
 
     /// The key in the table of refused operators: operator and kind of the other operand, `r` when the class is on the right.
     fn operator_form(&self, op: Op, left: &Value, right: Option<&Value>) -> Option<(u16, String)> {
+        if op == Op::PlusAssign && self.is_of(left.ty, "std::string") {
+            let named = right.filter(|value| value.shape == Shape::Name);
+            if let Some(TyKind::Pointer(to)) = named.map(|right| self.types.kind(right.ty.id)) {
+                if matches!(
+                    self.types.kind(to.id),
+                    TyKind::Void | TyKind::Function(_) | TyKind::Pointer(_) | TyKind::Class(Owner::Library(_), _)
+                ) && !self.is_open(to)
+                {
+                    return Some((self.library_class(left)?, "+=:p".to_string()));
+                }
+            }
+        }
         let op = op.text();
         let Some(right) = right else { return self.library_class(left).map(|k| (k, format!("{op}:1"))) };
         match (self.library_class(left), self.library_class(right)) {

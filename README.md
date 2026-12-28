@@ -4,22 +4,34 @@ A Rust command-line linter for EnmaScript (`.em`). Catch syntax errors, unknown 
 
 ## Quick start
 
-To build from `main`, install [current stable Rust and Cargo](https://rustup.rs/) and run:
+Windows and Linux x64 builds run without Rust or Cargo. Already have `em_lint`? See [Updates](#updates).
 
-```console
-cargo install --git https://github.com/get2work/em_lint --branch main --locked em_lint
+### Windows x64 installer
+
+For a new installation, download [install.ps1 from GitHub](https://github.com/get2work/em_lint/blob/main/install.ps1) using **Download raw file**. Review the saved script, then run it from its directory in PowerShell 5.1 or later:
+
+```powershell
+.\install.ps1
 ```
 
-**Prefer a manual download?** The [latest release](https://github.com/get2work/em_lint/releases/latest) has two x64 builds. Neither needs Rust or Cargo to run.
+The script needs a stable release with a standalone `.exe` (0.4.2 or later). It verifies the SHA-256 digest and installs `em_lint.exe` in `%LOCALAPPDATA%\Programs\em_lint\bin` without replacing an existing installation. Answer **y** to add that directory to your user `PATH`, then sign out and back in. Pressing Enter leaves `PATH` unchanged.
 
-| Archive | Check the archive's SHA-256 digest | Executable |
-| --- | --- | --- |
-| [Windows x64](https://github.com/get2work/em_lint/releases/latest/download/em_lint-windows-x64.zip) | PowerShell: `Get-FileHash -Algorithm SHA256 em_lint-windows-x64.zip` | `em_lint.exe` |
-| [Linux x64](https://github.com/get2work/em_lint/releases/latest/download/em_lint-linux-x64.tar.gz) | `sha256sum em_lint-linux-x64.tar.gz` | `em_lint` |
+If the release has only archives or your PowerShell policy blocks scripts, install manually.
 
-Compare the digest with the line for your archive in [SHA256SUMS.txt](https://github.com/get2work/em_lint/releases/latest/download/SHA256SUMS.txt) from the same release. Extract only if they match. On Linux, run `chmod +x em_lint` if needed.
+### Manual install
 
-Make sure the executable's directory is on `PATH`. Cargo normally uses `~/.cargo/bin` on Linux or `%USERPROFILE%\.cargo\bin` on Windows. After changing `PATH`, restart your terminal and any editor or agent that runs the linter.
+Open the [latest stable release](https://github.com/get2work/em_lint/releases/latest). Download `SHA256SUMS.txt` and **one** file from the same release:
+
+| Platform | Standalone binary (0.4.2+) | Archive | Installed name |
+| --- | --- | --- | --- |
+| Windows x64 | `em_lint-windows-x64.exe` | `em_lint-windows-x64.zip` | `em_lint.exe` |
+| Linux x64 | `em_lint-linux-x64` | `em_lint-linux-x64.tar.gz` | `em_lint` |
+
+1. Run `Get-FileHash -Algorithm SHA256 em_lint-windows-x64.exe` in PowerShell or `sha256sum em_lint-linux-x64` on Linux. Substitute the archive name if you downloaded one.
+2. Compare the digest with the line for that exact filename in `SHA256SUMS.txt`. **Stop if they differ or the line is missing.**
+3. Rename the standalone binary to the installed name above, or extract the archive. On Linux, run `chmod +x em_lint`. Put the executable in a directory on `PATH`, such as `~/.local/bin` on Linux.
+
+### Check the installation
 
 From your script's project directory, check the installation and lint your entry file:
 
@@ -80,19 +92,23 @@ Check the exit code or `status`, not `complete` alone. With `--json` (schema `1`
 
 ## Updates
 
-Linting works offline. **Set `EM_LINT_NO_UPDATE=1` to disable automatic checks** (`$env:EM_LINT_NO_UPDATE='1'` in PowerShell or `export EM_LINT_NO_UPDATE=1` in a Linux shell). This does not disable explicit update commands.
+**Upgrading from 0.4.1?** Run `em_lint --version` to check locally. To switch to binary updates, [install 0.4.2 or later manually](#manual-install) once it is available, replacing the executable on `PATH`. Alternatively, with Cargo installed, use 0.4.1's `em_lint --update` to build a newer version from `main`. The installer is for new installations only.
 
-- `em_lint --version` or `em_lint --version --json` reports the installed version locally.
-- `em_lint --check-update` compares it with the package version in `rust/Cargo.toml` on GitHub's `main` branch, which can be ahead of the latest release. A successful check exits 0 whether or not an update exists. With `--json`, read `current`, `latest` and `update_available`. On failure the command exits 2; `latest` and `update_available` are `null` and `problems` explains why.
-- `em_lint --update` runs the same check and, only for a newer version, builds from `main` with Cargo, checks the version and runs `--self-test` before replacing the running executable. Use this command alone, without `--json`. It needs a writable installation directory and current stable Rust with Cargo in an absolute directory on `PATH`. Windows also requires hard links and keeps the previous executable at the path printed on stderr until you remove it after all old processes exit.
+Starting with 0.4.2, checks use GitHub's **latest stable release** (`vX.Y.Z`), not `main`.
 
-Version checks use system `curl` (`C:\Windows\System32\curl.exe` or `/usr/bin/curl`) over HTTPS. They request only the public manifest, not your scripts or paths. Interactive disk linting can check once every 24 hours and print a notice on stderr. It never installs anything automatically. A failed automatic check is silent and doesn't change the lint result. Stdin, redirected streams, `--quiet`, `--json` linting, `--expand` and recognized CI environments skip automatic checks.
+| Command | What it does |
+| --- | --- |
+| `em_lint --check-update` | Check without installing. Add `--json` for `current`, `latest` and `update_available`. |
+| `em_lint --update` | On Windows and Linux x64, download the binary and `SHA256SUMS.txt` from the same release tag and verify the digest. No Cargo required. |
+| `em_lint --update --source` | Build that release tag instead, using [stable Rust and Cargo](https://rustup.rs/). Cargo must be in an absolute directory on `PATH`. |
 
-**Manual updates:** Follow the [download and checksum steps](#quick-start), replace the executable on `PATH`, then run `em_lint --self-test`. To reinstall from source without the updater, run:
+If no binary is available for your platform, use `--update --source`; the updater never switches to Cargo automatically. Both install commands act only on a newer release. They check its version and run `--self-test` before replacing the running executable. The installation directory must be writable. Windows also requires hard links and keeps a backup at the path printed on stderr. Remove it after all old processes exit.
 
-```console
-cargo install --git https://github.com/get2work/em_lint --branch main --locked --force em_lint
-```
+A successful check exits 0 whether or not an update exists. A failed check exits 2; in JSON, `latest` and `update_available` are `null` and `problems` explains why. Only the check supports `--json`, not the install commands.
+
+**Offline use:** Linting works offline and never installs updates automatically. Interactive disk linting can check once every 24 hours and print a notice on stderr. Automatic checks fail silently and never change the lint result. Stdin, redirected streams, `--quiet`, `--json` linting, `--expand` and recognized CI environments skip them.
+
+Set `EM_LINT_NO_UPDATE=1` to disable automatic checks (`$env:EM_LINT_NO_UPDATE='1'` in PowerShell or `export EM_LINT_NO_UPDATE=1` on Linux). Explicit update commands still work. CLI update checks use system `curl` (`C:\Windows\System32\curl.exe` or `/usr/bin/curl`) over HTTPS to request release metadata without sending scripts or paths.
 
 ## Reference
 
@@ -105,7 +121,7 @@ cargo install --git https://github.com/get2work/em_lint --branch main --locked -
 usage: em_lint [OPTIONS] [ENTRY.em | --bundle FILE | -]
        em_lint --list-rules [--json] | --list-api [--json]
        em_lint --version [--json] | --self-test
-       em_lint --check-update [--json] | --update
+       em_lint --check-update [--json] | --update [--source]
 
 Offline EnmaScript checks. Certain errors block; other semantic checks run as warnings.
 
@@ -135,8 +151,9 @@ info:
   -h, --help       show this help message and exit
 
 updates:
-  --check-update   check GitHub for a newer version without installing
-  --update         build and install a newer version with Cargo
+  --check-update   check GitHub for a newer stable release without installing
+  --update         verify and install a newer prebuilt binary (Windows and Linux x64)
+  --source         with --update, build the release with Cargo instead
   Interactive disk checks can notify once a day. Set EM_LINT_NO_UPDATE=1 to opt out.
   Manual downloads: https://github.com/get2work/em_lint/releases/latest
 
@@ -211,9 +228,15 @@ Run `em_lint --list-rules --json` for this table as data, or `em_lint --list-api
 <details>
 <summary>Build from a checkout or try a CI build</summary>
 
-From the repository root, run `cargo install --path rust --locked`. See the [developer guide](rust/README.md) for tests and project layout.
+With [stable Rust and Cargo](https://rustup.rs/), run `cargo install --path rust --locked` from the repository root. To install a published tag without a checkout, replace `vX.Y.Z` with the release tag:
 
-For a build from a specific commit, sign in to GitHub and open a successful [tests run](https://github.com/get2work/em_lint/actions/workflows/tests.yml) on `main`. Download `portable-windows-latest` or `portable-ubuntu-latest` if still available. Inside the artifact, compare the archive's digest with its accompanying `.sha256` file, then extract the executable as for a manual install.
+```console
+cargo install --git https://github.com/get2work/em_lint --tag vX.Y.Z --locked em_lint
+```
+
+Cargo normally installs to `~/.cargo/bin` on Linux or `%USERPROFILE%\.cargo\bin` on Windows. See the [developer guide](rust/README.md) for tests and project layout.
+
+For a build from a specific commit, sign in to GitHub and open a successful [tests run](https://github.com/get2work/em_lint/actions/workflows/tests.yml) on `main`. Download `portable-windows-latest` or `portable-ubuntu-latest` if still available. Inside the artifact, compare the binary or archive digest with its accompanying `.sha256` file, then follow the [manual install](#manual-install) steps to rename or extract the executable.
 
 </details>
 

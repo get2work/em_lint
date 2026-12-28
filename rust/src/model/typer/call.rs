@@ -80,6 +80,12 @@ static PROPERTY_CALLED: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
+static CONSTANT_KEY: Kind = Kind {
+    rule: "const",
+    text: "`std::{name}` cannot assign to a constant map key",
+    live: &[Live::Always],
+    silent: None,
+};
 static CONSTANT_RANGE: Kind = Kind {
     rule: "const",
     text: "`std::{name}` writes to the elements, but they are constant here; copy them first",
@@ -319,6 +325,16 @@ impl Typer {
         let count = self.reports.len();
         let values = self.arguments(args, self.is_library_template(&set, args.len()));
         self.drop_nested_reports(count, callee, args);
+        if let [one] = &set.list[..] {
+            if set.complete && one.library.is_none() {
+                for (k, value) in values.iter().enumerate() {
+                    let Some(&param) = self.types.signature(one.signature).params.get(k) else { break };
+                    if let Some(expr) = value.expr.filter(|_| self.types.referred(param).1.is_some()) {
+                        self.check_bound_element(expr);
+                    }
+                }
+            }
+        }
         if self.reports.len() > count {
             let args: Vec<ExprId> = self.program.list(args).collect();
             self.drop_bound_reads(count, &set, &args);
@@ -383,7 +399,8 @@ impl Typer {
             self.report(value.expr.map_or(at, |expr| self.start(expr)), Problem::VoidValue, &[value]);
             return Value::UNKNOWN;
         }
-        if self.writes_constant_range(&set, &values, at)
+        if self.refuses_range_operation(callee, &set, &values, at)
+            || self.writes_constant_range(&set, &values, at)
             || self.has_wrong_comparison(&set, &values)
             || self.has_wrong_text(&set, &values)
         {
@@ -461,6 +478,8 @@ impl Typer {
                 self.report(at, problem, &[called]);
             } else if let Some((at, problem)) = self.implicit_argument(callee, &set, call) {
                 self.report(at, problem, &[]);
+            } else if let Some((at, problem)) = self.misplaced_callable(callee, &set, call) {
+                self.report(at, problem, &[called]);
             } else if let Some(problem) =
                 self.library_mismatch(callee, &set, call).or_else(|| self.property_operand(callee, &set, call))
             {
@@ -1034,7 +1053,9 @@ impl Typer {
             return false;
         }
         let Some(ty) = self.property_type(callee) else { return false };
-        if self.number_of(ty).is_none() && !self.is_of(ty, "std::string") {
+        if self.is_open(ty)
+            || !matches!(self.types.kind(ty.id), TyKind::Number(_) | TyKind::Delegate(_) | TyKind::Class(..))
+        {
             return false;
         }
         let parts = Parts { names: [part.name; 2], types: [Some(ty), None], ..Parts::default() };
@@ -1162,7 +1183,7 @@ impl Typer {
             && self.checked_caller(scope, self.start(callee))
     }
 
-    fn checked_caller(&self, scope: ScopeId, at: u32) -> bool {
+    pub(super) fn checked_caller(&self, scope: ScopeId, at: u32) -> bool {
         let Some(id) = self.context.function else { return false };
         let caller = self.program.decl(id);
         self.program.extent == Extent::Whole
@@ -1282,6 +1303,72 @@ impl Typer {
             }
             _ => false,
         }
+    }
+
+    fn refuses_range_operation(&mut self, callee: ExprId, set: &Overloads, values: &[Value], at: u32) -> bool {
+        let Some(LibraryName::Function(k)) = set.list.first().and_then(|one| one.library) else { return false };
+        let name = self.library.function_name(k);
+        if !matches!(name, "std::sort" | "std::reverse" | "std::fill" | "std::accumulate")
+            || !self.checked_call(callee)
+            || self.is_open_name(callee)
+            || !set.complete
+            || set.list.iter().any(|one| one.library != Some(LibraryName::Function(k)))
+        {
+            return false;
+        }
+        let Some(first) = values.first() else { return false };
+        let TyKind::Class(Owner::Library(class), args) = self.types.kind(first.ty.id) else { return false };
+        let kind = self.library.type_name(class);
+        if self.is_open(first.ty) || !self.brings_no_functions(first.ty) {
+            return false;
+        }
+        if name == "std::sort" && values.len() == 1 {
+            return matches!(kind, "std::list" | "std::set" | "std::unordered_set")
+                && self.library.is_answered(class, "index")
+                && self.report(at, Problem::NoSubscript { base: first.ty }, values);
+        }
+        let [first, last, extra @ ..] = values else { return false };
+        if first.ty.id != last.ty.id || !kind.ends_with("_iterator") {
+            return false;
+        }
+        let map = matches!(
+            kind,
+            "std::map_iterator"
+                | "std::map_const_iterator"
+                | "std::unordered_map_iterator"
+                | "std::unordered_map_const_iterator"
+        );
+        let (op, right) = match (name, extra) {
+            ("std::sort", [] | [_]) if self.library.refuses(class, "-:s") => (Op::Minus, Some(first)),
+            ("std::reverse", []) if self.library.refuses(class, "--:1") => (Op::Decrement, None),
+            ("std::reverse", []) | ("std::fill", [_]) => {
+                let constant = matches!(kind, "std::set_iterator" | "std::unordered_set_iterator")
+                    || kind == "std::list_const_iterator"
+                    || map && name == "std::fill" && kind.ends_with("_const_iterator");
+                if !constant && !map {
+                    return false;
+                }
+                let Some(name) = self.program.tokens.names.find(name.trim_start_matches("std::")) else { return false };
+                let parts = Parts { types: [Some(first.ty), None], names: [name; 2], ..Parts::default() };
+                let kind = if constant { &CONSTANT_RANGE } else { &CONSTANT_KEY };
+                return self.report(at, Problem::Other { kind, parts }, &[]);
+            }
+            ("std::accumulate", [initial]) if map && self.number_of(initial.ty) == Some(Number::Int32) => {
+                let Some(LibraryName::Type(pair)) = self.library.find("std::pair") else { return false };
+                let &[key, value] = &self.types.args(args)[..] else { return false };
+                if !self.free_operator_decls(Symbol::operator(Op::Plus)).is_empty() {
+                    return false;
+                }
+                let ty = self.types.class(Owner::Library(pair), &[key.with_const(true), value]).plain();
+                return self.has_wrong_operand(Op::Plus, Value::object(ty, Shape::Computed), initial);
+            }
+            _ => return false,
+        };
+        if !self.free_operator_decls(Symbol::operator(op)).is_empty() || !self.operator(op, last, right).is_no() {
+            return false;
+        }
+        let problem = Problem::Operand { op, left: last.ty, right: right.map(|one| one.ty) };
+        self.report(at, problem, &values[..2])
     }
 
     /// `std::sort(v.begin(), v.end())` for a constant `v`
@@ -2472,7 +2559,7 @@ impl Typer {
     }
 
     /// `vec2`, `layer_t`: nothing but another such value is one.
-    fn is_value_of_host(&self, ty: QTy) -> bool {
+    pub(super) fn is_value_of_host(&self, ty: QTy) -> bool {
         matches!(self.types.kind(ty.id), TyKind::Class(Owner::Library(k), _)
             if !self.library.type_name(k).starts_with("std::") && self.library.type_name(k) != "json_value")
     }

@@ -2,7 +2,7 @@ use super::constant::{is_true, Typed};
 use super::{Context, Place, Shape, Typer, Use, Value};
 use crate::model::library::LibraryName;
 use crate::model::parse::Parser;
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, ScopeId, ScopeKind};
+use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{
     Constant, ExprId, ExprKind, List, Literal, Part, Path, StmtId, StmtKind, TypeNode, TypeNodeId,
 };
@@ -424,7 +424,6 @@ impl Typer {
             || decl.live != Live::Always
             || self.context.arguments.is_some()
             || decl.flags != Flags::default()
-            || self.program.node(node) != TypeNode::Auto
             || self.program.constrained.contains_key(&node)
         {
             return None;
@@ -434,6 +433,19 @@ impl Typer {
             return None;
         }
         let wanted = self.resolve(right);
+        if self.program.node(node) != TypeNode::Auto {
+            if self.program.extent != Extent::Whole
+                || !matches!(self.program.node(node), TypeNode::Named { .. })
+                || !matches!(self.program.expr_kind(value), ExprKind::Conditional { .. })
+            {
+                return None;
+            }
+            let written = self.resolve(node);
+            if !matches!(self.types.kind(written.id), TyKind::Number(_)) {
+                return None;
+            }
+            return self.is_same_type(written, wanted);
+        }
         match self.program.expr_kind(value) {
             ExprKind::Conditional { yes, no, .. } => {
                 let ty = self.conditional_decltype(yes, no, scope)?;
@@ -462,17 +474,41 @@ impl Typer {
 
     fn conditional_decltype(&mut self, yes: ExprId, no: ExprId, scope: ScopeId) -> Option<QTy> {
         use Number::*;
+        let integer = |typer: &Typer, id| {
+            matches!(typer.program.expr_kind(id), ExprKind::Literal(Literal::Number(Int32, Some(_))))
+        };
+        if self.program.extent == Extent::Whole {
+            if let Some(first) = self.local_operand(yes, scope) {
+                let TyKind::Number(first) = self.types.kind(first.id) else { return None };
+                let second = if integer(self, no) {
+                    Int32
+                } else {
+                    let other = self.local_operand(no, scope)?;
+                    let TyKind::Number(second) = self.types.kind(other.id) else { return None };
+                    second
+                };
+                let known = matches!(
+                    (first, second),
+                    (Int8 | Int64 | Uint32 | Uint64 | Float32 | Float64, Int32) | (Int32, Int64 | Float64)
+                );
+                return known.then(|| QTy::number(super::convert::common_number(first, second)));
+            }
+            if integer(self, yes)
+                && matches!(self.program.expr_kind(no), ExprKind::Literal(Literal::Number(Float64, Some(_))))
+            {
+                return Some(QTy::number(Float64));
+            }
+        }
         let other = self.local_operand(no, scope)?;
-        let integer = |id| matches!(self.program.expr_kind(id), ExprKind::Literal(Literal::Number(Int32, Some(_))));
         let kind = self.program.expr_kind(yes);
         let ExprKind::Literal(Literal::Number(first, Some(value))) = kind else {
             if self.number_of(other) != Some(Int64) {
                 return None;
             }
             let simple = match kind {
-                ExprKind::Binary { op: Op::Plus, left, right } => integer(left) && integer(right),
+                ExprKind::Binary { op: Op::Plus, left, right } => integer(self, left) && integer(self, right),
                 ExprKind::Construct { args, braces: false, .. } => {
-                    args.len() == 1 && integer(self.program.list(args).next()?)
+                    args.len() == 1 && integer(self, self.program.list(args).next()?)
                 }
                 _ => false,
             };
@@ -522,7 +558,23 @@ impl Typer {
     }
 
     fn type_of_expression(&mut self, expr: ExprId) -> QTy {
-        if matches!(self.program.expr_kind(expr), ExprKind::Name { .. } | ExprKind::Member { .. }) {
+        if let ExprKind::Name { scope, path } = self.program.expr_kind(expr) {
+            let tokens = &self.program.tokens;
+            let at = tokens.at_offset(self.start(expr));
+            let grouped = at >= 3
+                && tokens.name(at - 3) == Some(Symbol::DECLTYPE)
+                && tokens.is(at - 2, Op::OpenParen)
+                && tokens.is(at - 1, Op::OpenParen)
+                && tokens.partner(at - 1) == Some(at + 1)
+                && tokens.partner(at - 2) == Some(at + 2);
+            if grouped && self.program.extent == Extent::Whole && !path.global && self.context.arguments.is_none() {
+                if let Some(ty) = self.local_operand(expr, scope).filter(|&ty| self.number_of(ty).is_some()) {
+                    return self.types.reference(ty, Binding::Lvalue);
+                }
+            }
+            return QTy::UNKNOWN;
+        }
+        if matches!(self.program.expr_kind(expr), ExprKind::Member { .. }) {
             return QTy::UNKNOWN;
         }
         let value = self.silent_value(expr);
@@ -656,7 +708,8 @@ impl Typer {
     fn standard(&mut self, name: &str, args: &[QTy]) -> Option<bool> {
         match (name, args) {
             ("is_same" | "same_as", &[a, b]) => self.is_same_type(a, b),
-            ("is_convertible" | "convertible_to", &[from, to]) => self.converts(from, to),
+            ("is_convertible", &[from, to]) => self.converts(from, to).or_else(|| self.value_conversion(from, to)),
+            ("convertible_to", &[from, to]) => self.converts(from, to),
             (_, &[ty]) => self.trait_of(name, ty),
             _ => None,
         }
@@ -698,6 +751,49 @@ impl Typer {
             (TyKind::Number(_), TyKind::Class(..)) if is_text(to) => false,
             (TyKind::Class(..), TyKind::Class(..)) if is_text(from) && is_text(to) => true,
             (TyKind::Pointer(of), TyKind::Class(..)) if is_text(to) && of.id == QTy::number(Number::Char).id => true,
+            _ => return None,
+        })
+    }
+
+    fn value_conversion(&self, from: QTy, to: QTy) -> Option<bool> {
+        if self.program.extent != Extent::Whole || from.constant || to.constant {
+            return None;
+        }
+        let record = |id| {
+            let decl = self.program.decl(id);
+            let field = |id| self.program.decl(id).kind == DeclKind::Field;
+            decl.scope == Program::FILE
+                && decl.templates.is_empty()
+                && decl.arguments.is_none()
+                && !decl.flags.has(Flags::UNION)
+                && self.gives_nothing(id)
+                && decl.inner.is_some_and(|scope| self.program.scope_of(scope).decls().all(field))
+        };
+        Some(match (self.types.kind(from.id), self.types.kind(to.id)) {
+            (TyKind::Null, TyKind::Pointer(_)) => true,
+            (TyKind::Null, TyKind::Number(number)) if number != Number::Bool => false,
+            (TyKind::Class(Owner::Script(a), _), TyKind::Class(Owner::Script(b), _))
+                if a != b && record(a) && record(b) && self.program.decl(a).name != self.program.decl(b).name =>
+            {
+                false
+            }
+            (TyKind::Number(_), TyKind::Class(Owner::Script(id), _)) if record(id) => false,
+            (TyKind::Class(Owner::Library(k), _), TyKind::Number(number)) => match self.library.type_name(k) {
+                "std::string" | "std::string_view" => false,
+                "std::vector" | "std::optional" if number != Number::Bool => false,
+                _ => return None,
+            },
+            (TyKind::Number(_), TyKind::Class(Owner::Library(k), args)) => match self.library.type_name(k) {
+                "std::vector" => false,
+                "std::optional" if self.types.args(args).as_ref() == [from] => true,
+                _ => return None,
+            },
+            (TyKind::Pointer(of), _)
+                if self.is_of(to, "std::string_view") && of.constant && of.id == QTy::number(Number::Char).id =>
+            {
+                true
+            }
+            _ if self.is_of(from, "std::wstring") && self.is_of(to, "std::string") => false,
             _ => return None,
         })
     }

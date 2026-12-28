@@ -14,7 +14,7 @@ fn statement(next: usize, completes: Option<bool>, breaks: Option<bool>) -> Stat
     Statement { next, completes, breaks }
 }
 
-fn unwrapped(text: &str) -> &str {
+pub(crate) fn unwrapped(text: &str) -> &str {
     let mut value = trim_space(text);
     while value.starts_with('(') && matching_bracket(value, 0, b'(', b')', value.len()) + 1 == value.len() {
         value = trim_space(&value[1..value.len() - 1]);
@@ -125,6 +125,15 @@ enum Condition {
     False,
     Unknown,
     Open,
+}
+
+pub(crate) fn constexpr_literal(value: &str) -> Option<bool> {
+    let (negated, value) = value.strip_prefix('!').map_or((false, value), |rest| (true, trim_space(rest)));
+    match value {
+        "true" => Some(!negated),
+        "false" => Some(negated),
+        _ => None,
+    }
 }
 
 fn flow_condition(condition: &str) -> Condition {
@@ -423,7 +432,12 @@ impl<'t> Flow<'t> {
         if !flow {
             return statement(next, None, None);
         }
-        let value = flow_condition(condition);
+        let literal = if folded { constexpr_literal(unwrapped(condition)) } else { None };
+        let value = match literal {
+            Some(true) => Condition::True,
+            Some(false) => Condition::False,
+            None => flow_condition(condition),
+        };
         match value {
             Condition::True => other = (completes, breaks),
             Condition::False => (completes, breaks) = other,
@@ -431,7 +445,7 @@ impl<'t> Flow<'t> {
         }
         completes = either(completes, other.0);
         breaks = either(breaks, other.1);
-        if value == Condition::Unknown || folded {
+        if value == Condition::Unknown || folded && literal.is_none() {
             completes = completes.filter(|&known| !known);
             breaks = breaks.filter(|&known| !known);
         }
@@ -602,6 +616,23 @@ mod tests {
             assert_eq!(block(&format!("{goes_on};")).0, Some(true), "{goes_on}");
         }
         assert_eq!(block("if constexpr (N > 1) x();").0, None);
+    }
+
+    #[test]
+    fn constexpr_negated_literals() {
+        for (condition, completes) in [
+            ("!true", Some(true)),
+            ("! true", Some(true)),
+            ("!/* gap */true", Some(true)),
+            ("(!\n false)", Some(false)),
+            ("! flag", None),
+            ("! true && false", None),
+            ("! \"true\"", None),
+        ] {
+            let text = format!("if constexpr ({condition}) {{ return 1; }}");
+            let unit = crate::base::Unit::new(&text, "x.em").unwrap();
+            assert_eq!(block(&unit.text).0, completes, "{condition}");
+        }
     }
 
     #[test]

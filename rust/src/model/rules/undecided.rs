@@ -1,9 +1,9 @@
 use super::{kinds, named};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, List, Literal, StmtKind, TypeNode, TypeNodeId};
+use crate::model::syntax::{Constant, ExprId, ExprKind, List, Literal, StmtKind, TypeNode, TypeNodeId};
 use crate::model::typer::{Init::Argument, Rank, Typer};
-use crate::model::types::{Number, TyKind};
-use crate::model::words::Symbol;
+use crate::model::types::{Binding, Number, TyKind};
+use crate::model::words::{Op, Symbol};
 
 kinds! {
     CALL_REQUIRED "call-type", "`{name}` cannot be called: the compiler cannot decide the requirement `{name2}(...)` for a lambda";
@@ -17,7 +17,15 @@ pub(super) fn call(typer: &mut Typer, callee: ExprId, args: List) {
     let Found::Functions(list) = typer.program.found(callee, &typer.library) else { return };
     let Some((&id, rest)) = list.split_first() else { return };
     let decl = *typer.program.decl(id);
-    let Some(test) = decl.constraint else { return };
+    let Some(test) = decl.constraint.or_else(|| {
+        if typer.program.extent != Extent::Whole || decl.templates.len() != 1 {
+            return None;
+        }
+        let param = typer.program.list(decl.templates).next()?;
+        typer.program.decl(param).constraint
+    }) else {
+        return;
+    };
     let around = typer.program.scope_of(decl.scope);
     let complete =
         around.named(decl.name).count() == list.len() && !typer.program.may_find_by_argument(part.name, None);
@@ -164,7 +172,18 @@ fn required_member(typer: &mut Typer, id: DeclId, overloaded: bool) -> Option<De
     }
     if !overloaded {
         let items: Vec<ExprId> = typer.program.list(items).collect();
-        return items.into_iter().find_map(|item| member_of_parameter(typer, &decl, item));
+        return items.into_iter().find_map(|item| {
+            let item = match typer.program.expr_kind(item) {
+                ExprKind::Binary { op: Op::Plus, left, right }
+                    if typer.program.extent == Extent::Whole
+                        && matches!(typer.program.expr_kind(right), ExprKind::Literal(Literal::Number(..))) =>
+                {
+                    left
+                }
+                _ => item,
+            };
+            member_of_parameter(typer, &decl, item)
+        });
     }
     if decl.scope != Program::FILE
         || decl.kind != DeclKind::Function
@@ -207,10 +226,25 @@ fn is_named(typer: &Typer, node: TypeNodeId, name: Symbol) -> bool {
 fn requires_lambda_call(typer: &mut Typer, decl: &Decl, test: ExprId, args: List) -> Option<Symbol> {
     let program = &typer.program;
     let own = type_parameter(typer, decl)?;
+    let test = match program.expr_kind(test) {
+        ExprKind::Binary { op: Op::And, left, right }
+            if program.extent == Extent::Whole
+                && matches!(
+                    program.expr_kind(right),
+                    ExprKind::Literal(Literal::Number(Number::Bool, Some(Constant::Int(1))))
+                ) =>
+        {
+            left
+        }
+        _ => test,
+    };
     let (test, ty) = if let ExprKind::Name { path, .. } = program.expr_kind(test) {
         let &[part] = program.path(path) else { return None };
-        let written = part.args?;
-        if written.len() != 1 || !is_named(typer, program.list(written).next()?, own) {
+        if let Some(written) = part.args {
+            if written.len() != 1 || !is_named(typer, program.list(written).next()?, own) {
+                return None;
+            }
+        } else if decl.constraint.is_some() {
             return None;
         }
         let Found::Decl(id) = program.found(test, &typer.library) else { return None };
@@ -238,9 +272,13 @@ fn requires_lambda_call(typer: &mut Typer, decl: &Decl, test: ExprId, args: List
     if id != param || !is_named(typer, called.ty?, ty) {
         return None;
     }
-    let index = program
-        .list::<DeclId>(decl.params)
-        .position(|id| program.decl(id).ty.is_some_and(|node| is_named(typer, node, own)))?;
+    let matches_type = |node| match program.node(node) {
+        TypeNode::Reference(to, Binding::Lvalue) if program.extent == Extent::Whole => {
+            matches!(program.node(to), TypeNode::Const(inner) if is_named(typer, inner, own))
+        }
+        _ => is_named(typer, node, own),
+    };
+    let index = program.list::<DeclId>(decl.params).position(|id| program.decl(id).ty.is_some_and(matches_type))?;
     let arg = program.list::<ExprId>(args).nth(index)?;
     let name = called.name;
     let value = typer.quiet(arg);

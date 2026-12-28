@@ -16,6 +16,7 @@ kinds! {
     OPERATOR RULE, "`{name}` for {type} is declared but never defined";
     CONVERSION RULE, "the conversion of {type} to another type is declared but never defined";
     VIRTUAL RULE, "the virtual method `{name}` of {type} is declared but never defined";
+    CALL RULE, "`{name}` is declared but never defined for these argument types";
     ADDRESS RULE, "`{name}` has no address, because it is declared but never defined";
 }
 
@@ -23,6 +24,7 @@ struct Function {
     start: u32,
     end: u32,
     is_free: bool,
+    instantiated: bool,
     outer: Option<usize>,
 }
 
@@ -48,7 +50,7 @@ impl Bodies {
     }
 
     fn is_live(&self, at: u32) -> bool {
-        self.around(at).is_some() && !self.is_in_template(at)
+        self.around(at).is_some_and(|body| body.instantiated || !self.is_in_template(at))
     }
 
     fn is_in_template(&self, at: u32) -> bool {
@@ -73,10 +75,15 @@ pub(super) fn check(typer: &mut Typer) {
     if open.is_empty() {
         return;
     }
-    let functions =
-        typer.program.decls.iter().filter(|decl| decl.live == Live::Always && decl.kind != DeclKind::Lambda);
-    let functions = functions.filter_map(|decl| {
-        let span = typer.program.stmts[decl.body?.0 as usize].1;
+    let instances = typer.instantiated();
+    let functions = typer.all_decls().filter_map(|id| {
+        let decl = typer.program.decl(id);
+        let body = decl.body?;
+        let instantiated = instances.binary_search(&id).is_ok() && plain_template(typer, decl, body);
+        if decl.kind == DeclKind::Lambda || decl.live != Live::Always && !instantiated {
+            return None;
+        }
+        let span = typer.program.stmts[body.0 as usize].1;
         let scope = typer.program.scope_of(decl.scope);
         let is_free = scope.kind != ScopeKind::Class;
         let is_special = |class: DeclId| typer.program.decl(class).arguments.is_some();
@@ -84,6 +91,7 @@ pub(super) fn check(typer: &mut Typer) {
             start: decl.at,
             end: span.end,
             is_free,
+            instantiated,
             outer: None,
         })
     });
@@ -97,6 +105,16 @@ pub(super) fn check(typer: &mut Typer) {
         }
     }
     addresses(typer, &bodies);
+}
+
+fn plain_template(typer: &Typer, decl: &Decl, body: crate::model::syntax::StmtId) -> bool {
+    let StmtKind::Block(list) = typer.program.stmt_kind(body) else { return false };
+    decl.scope == Program::FILE
+        && decl.kind == DeclKind::Function
+        && !decl.templates.is_empty()
+        && decl.constraint.is_none()
+        && typer.program.scope_of(Program::FILE).named(decl.name).count() == 1
+        && typer.program.list(list).all(|stmt| matches!(typer.program.stmt_kind(stmt), StmtKind::Local(_)))
 }
 
 fn without_body(typer: &mut Typer) -> HashSet<DeclId> {
@@ -421,11 +439,19 @@ fn expression(typer: &mut Typer, bodies: &Bodies, expr: ExprId) {
             refuse(typer, at, &CONSTRUCTOR, Symbol::NONE, ty);
         } else if !is_new {
             object(typer, bodies, at, class, ty);
+        } else if bodies.around(at).is_some_and(|function| function.is_free) {
+            if let Some(name) = without_method(typer, bodies, class) {
+                refuse(typer, at, &VIRTUAL, name, ty);
+            }
         }
         return;
     }
     if let ExprKind::Call { callee, args } = typer.program.expr_kind(expr) {
         let ExprKind::Name { .. } = typer.program.expr_kind(callee) else { return };
+        if let Found::Functions(list) = typer.program.found(callee, &typer.library) {
+            overload(typer, bodies, callee, args, &list);
+            return;
+        }
         let called = typer.quiet(callee);
         let Some((_, ty)) = class_of(typer, called.ty) else { return };
         let Some(args) = plain_values(typer, args) else { return };
@@ -464,6 +490,39 @@ fn expression(typer: &mut Typer, bodies: &Bodies, expr: ExprId) {
     if let Some(id) = found {
         let name = typer.program.decl(id).name;
         refuse(typer, at, &OPERATOR, name, left.ty.without_const());
+    }
+}
+
+fn overload(typer: &mut Typer, bodies: &Bodies, callee: ExprId, args: List, list: &[DeclId]) {
+    let Some(&first) = list.iter().find(|id| bodies.open.contains(id)) else { return };
+    let decl = *typer.program.decl(first);
+    let at = typer.start(callee);
+    if decl.scope != Program::FILE || decl.at >= at || decl.kind != DeclKind::Function || args.len() != 1 {
+        return;
+    }
+    let Some(arg) = typer.program.list(args).next() else { return };
+    if !matches!(typer.program.expr_kind(arg), ExprKind::Literal(_) | ExprKind::Unary { op: Op::Amp, .. }) {
+        return;
+    }
+    let other = {
+        let mut others = typer.program.scope_of(decl.scope).named(decl.name).filter(|&id| id != first);
+        let (Some(other), None) = (others.next(), others.next()) else { return };
+        typer.program.decl(other)
+    };
+    if other.kind != DeclKind::Function
+        || other.body.is_none()
+        || other.params.len() != 1
+        || !other.templates.is_empty()
+        || other.constraint.is_some()
+        || typer.program.may_find_by_argument(decl.name, None)
+    {
+        return;
+    }
+    let called = typer.quiet(callee);
+    let Some(set) = typer.callable(&called).yes() else { return };
+    let value = typer.quiet(arg);
+    if set.complete && chosen(typer, &set, &[value], bodies) == Some(first) {
+        typer.refuse_name(at, &CALL, decl.name);
     }
 }
 

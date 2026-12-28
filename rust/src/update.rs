@@ -1,30 +1,31 @@
+mod download;
 mod install;
+
+pub(super) use download::download_binary;
 
 use std::env;
 use std::fs::{self, File};
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use em_lint::cli::Console;
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
-const MANIFEST: &str = "https://raw.githubusercontent.com/get2work/em_lint/main/rust/Cargo.toml";
 const DOWNLOAD: &str = "https://github.com/get2work/em_lint/releases/latest";
-const LIMIT: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
     Check,
     Json,
     Install,
+    Source,
 }
 
 fn requested(args: &[String]) -> Option<Mode> {
     match args {
         [flag] if flag == "--update" => Some(Mode::Install),
+        [a, b] if a == "--update" && b == "--source" => Some(Mode::Source),
         [flag] if flag == "--check-update" => Some(Mode::Check),
         [a, b] if (a == "--check-update" && b == "--json") || (b == "--check-update" && a == "--json") => {
             Some(Mode::Json)
@@ -46,89 +47,24 @@ fn version(text: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(numbers)
 }
 
-fn package_version(manifest: &str) -> Option<&str> {
-    let mut lines = manifest.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#'));
-    if lines.next()? != "[package]" {
-        return None;
-    }
-    let mut name = None;
-    let mut latest = None;
-    for line in lines.take_while(|line| !line.starts_with('[')) {
-        let (key, value) = line.split_once('=')?;
-        let value = value.trim();
-        if value.contains("\"\"\"") || value.contains("'''") {
-            return None;
-        }
-        match key.trim() {
-            "name" if name.is_none() => name = Some(value),
-            "version" if latest.is_none() => latest = Some(value.strip_prefix('"')?.strip_suffix('"')?),
-            "name" | "version" => return None,
-            _ => (),
-        }
-    }
-    (name? == "\"em_lint\"").then_some(latest?)
+#[derive(serde::Deserialize)]
+struct Release<'a> {
+    tag_name: &'a str,
+    draft: bool,
+    prerelease: bool,
 }
 
 fn discover(response: &str) -> Result<(&str, bool), &'static str> {
-    let invalid = "invalid em_lint package version";
-    let latest = package_version(response).ok_or(invalid)?;
+    let invalid = "invalid stable em_lint release on GitHub";
+    if !response.trim_start().starts_with('{') {
+        return Err(invalid);
+    }
+    let release: Release = serde_json::from_str(response).map_err(|_| invalid)?;
+    if release.draft || release.prerelease {
+        return Err(invalid);
+    }
+    let latest = release.tag_name.strip_prefix('v').ok_or(invalid)?;
     Ok((latest, version(latest).ok_or(invalid)? > version(CURRENT).ok_or(invalid)?))
-}
-
-fn curl(timeout: Duration) -> Command {
-    #[cfg(windows)]
-    let program = Path::new(r"C:\Windows\System32\curl.exe");
-    #[cfg(not(windows))]
-    let program = Path::new("/usr/bin/curl");
-    let mut cmd = Command::new(program);
-    cmd.current_dir(program.parent().unwrap()).env_clear();
-    #[cfg(windows)]
-    cmd.env("SystemRoot", r"C:\Windows");
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .args(["--disable", "--silent", "--fail", "--proto", "=https", "--tlsv1.2"])
-        .arg("--max-time")
-        .arg(timeout.as_secs_f64().to_string())
-        .arg("--max-filesize")
-        .arg(LIMIT.to_string())
-        .args(["--write-out", r"\n%{http_code}", MANIFEST]);
-    cmd
-}
-
-fn body(mut text: String) -> Option<String> {
-    if text.len() > LIMIT + 4 || !text.ends_with("\n200") {
-        return None;
-    }
-    text.truncate(text.len() - 4);
-    Some(text)
-}
-
-fn download(timeout: Duration) -> Result<String, &'static str> {
-    let failed = "cannot fetch the em_lint manifest from GitHub";
-    let start = Instant::now();
-    let mut child = curl(timeout).spawn().map_err(|_| "cannot start system curl")?;
-    let pipe = child.stdout.take().unwrap();
-    let reader = thread::Builder::new().spawn(move || {
-        let mut text = String::new();
-        pipe.take(LIMIT as u64 + 5).read_to_string(&mut text)?;
-        Ok::<_, io::Error>(text)
-    });
-    if let Ok(reader) = reader {
-        while start.elapsed() < timeout {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => {
-                    return reader.join().ok().and_then(Result::ok).and_then(body).ok_or(failed);
-                }
-                Ok(Some(_)) => return Err(failed),
-                Ok(None) => thread::sleep(Duration::from_millis(10)),
-                Err(_) => break,
-            }
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    Err(failed)
 }
 
 fn notice(latest: &str) -> String {
@@ -142,11 +78,11 @@ fn failure(console: &mut Console, error: &str) {
 
 fn report(
     mode: Mode,
-    manifest: Result<&str, &'static str>,
-    install: impl FnOnce(&str) -> Result<(), String>,
+    response: Result<&str, &'static str>,
+    install: impl FnOnce(&str, bool) -> Result<(), String>,
     console: &mut Console,
 ) -> i32 {
-    let result = manifest.and_then(discover);
+    let result = response.and_then(discover);
     if mode == Mode::Json {
         let fields = match result {
             Ok((latest, available)) => format!(
@@ -161,8 +97,8 @@ fn report(
         ));
     } else {
         match result {
-            Ok((latest, true)) if mode == Mode::Install => {
-                if let Err(error) = install(latest) {
+            Ok((latest, true)) if matches!(mode, Mode::Install | Mode::Source) => {
+                if let Err(error) = install(latest, mode == Mode::Source) {
                     failure(console, &error);
                     return 2;
                 }
@@ -182,7 +118,7 @@ fn report(
 
 pub fn explicit(args: &[String], console: &mut Console) -> Option<i32> {
     let mode = requested(args)?;
-    let response = download(Duration::from_secs(8));
+    let response = download::release(Duration::from_secs(8));
     Some(report(mode, response.as_deref().map_err(|&e| e), install::run, console))
 }
 
@@ -278,7 +214,7 @@ pub fn notify(args: &[String], console: &mut Console) {
     let Some(root) = cache_root() else { return };
     let Ok(cwd) = Path::new(".").canonicalize() else { return };
     if let Some(dir) = cache_dir(&root, &cwd) {
-        check_once(&dir, console, download);
+        check_once(&dir, console, download::release);
     }
 }
 
@@ -298,13 +234,37 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
 
-    fn manifest(version: &str) -> String {
-        format!("[package]\nname = \"em_lint\"\nversion = \"{version}\"\n")
+    fn release(version: &str) -> String {
+        json!({"tag_name": format!("v{version}"), "prerelease": false, "draft": false}).to_string()
     }
 
     #[test]
-    fn only_stable_package_versions() {
-        assert_eq!(discover(include_str!("../Cargo.toml")), Ok((CURRENT, false)));
+    fn stable_release_required() {
+        let valid = r#"{"tag_name":"v99.0.0","prerelease":false,"draft":false,"name":"other"}"#;
+        for invalid in [
+            include_str!("../Cargo.toml").to_owned(),
+            valid.replace("v99", "99"),
+            valid.replace("v99", "vv99"),
+            valid.replace("tag_name", "tag"),
+            valid.replace("draft", "other_flag"),
+            valid.replace("prerelease", "other_flag"),
+            valid.replace("\"draft\":false", "\"draft\":true"),
+            valid.replace("\"prerelease\":false", "\"prerelease\":true"),
+            valid.replace("false", "\"false\""),
+            valid.replace("false", "0"),
+            valid.replace("\"name\":\"other\"", "\"tag_name\":\"v1.2.3\""),
+            valid.replace("\"draft\":false", "\"draft\":true,\"draft\":false"),
+            format!("{valid} trailing"),
+            r#"["v99.0.0",false,false]"#.to_owned(),
+        ] {
+            assert!(discover(&invalid).is_err(), "{invalid}");
+        }
+        assert_eq!(discover(valid), Ok(("99.0.0", true)));
+    }
+
+    #[test]
+    fn only_stable_release_versions() {
+        assert_eq!(discover(&release(CURRENT)), Ok((CURRENT, false)));
         assert!(version("1.10.0") > version("1.9.99"));
         assert!(version("2.0.0") > version("1.20.30"));
         for invalid in [
@@ -323,35 +283,8 @@ mod tests {
             "1.2.18446744073709551616",
             "1.2.3\";echo",
         ] {
-            assert!(discover(&manifest(invalid)).is_err(), "{invalid}");
+            assert!(discover(&release(invalid)).is_err(), "{invalid}");
         }
-        let valid = manifest("9.9.9");
-        for broken in [
-            valid.replace("[package]", "[dependencies]"),
-            valid.replace("em_lint", "other"),
-            valid.replace("version", "[dependencies]\nversion"),
-            valid.replace("version", "# version"),
-            valid + "version = \"1.2.3\"",
-        ] {
-            assert!(discover(&broken).is_err(), "{broken}");
-        }
-    }
-
-    #[test]
-    fn fixed_system_request_and_bounded_response() {
-        let cmd = curl(Duration::from_millis(900));
-        let path = Path::new(cmd.get_program());
-        assert!(path.is_absolute());
-        assert_eq!(cmd.get_current_dir(), path.parent());
-        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
-        assert_eq!(args[0], "--disable");
-        assert_eq!(args.last(), Some(&MANIFEST));
-        assert!(args.windows(2).any(|a| a == ["--proto", "=https"]));
-        assert!(args.windows(2).any(|a| a == ["--max-time", "0.9"]));
-        assert!(body("text\n301".into()).is_none());
-        assert!(body("text\n404".into()).is_none());
-        assert!(body("x".repeat(LIMIT + 1) + "\n200").is_none());
-        assert_eq!(body("text\n200".into()).as_deref(), Some("text"));
     }
 
     #[test]
@@ -361,23 +294,37 @@ mod tests {
         assert_eq!(mode("--check-update --json"), Some(Mode::Json));
         assert_eq!(mode("--json --check-update"), Some(Mode::Json));
         assert_eq!(mode("--update"), Some(Mode::Install));
-        for args in ["--update --json", "-- --update", "--update main.em", "--check-update -", "--update --help"] {
+        assert_eq!(mode("--update --source"), Some(Mode::Source));
+        for args in [
+            "--update --json",
+            "-- --update",
+            "--update main.em",
+            "--check-update -",
+            "--update --help",
+            "--source",
+            "--source --update",
+            "--check-update --source",
+            "--update --source --json",
+            "--update --source main.em",
+        ] {
             assert_eq!(mode(args), None);
         }
     }
 
     #[test]
     fn json_check_reports_availability_or_failure_without_installing() {
-        let latest = manifest("99.0.0");
-        let current = manifest(CURRENT);
-        for (response, code, expected) in [
-            (Ok(latest.as_str()), 0, json!(true)),
-            (Ok(current.as_str()), 0, json!(false)),
-            (Err("offline"), 2, Value::Null),
-            (Ok("invalid"), 2, Value::Null),
+        let latest = release("99.0.0");
+        let current = release(CURRENT);
+        let old = release("0.0.0");
+        for (response, code, expected, reported) in [
+            (Ok(latest.as_str()), 0, json!(true), json!("99.0.0")),
+            (Ok(current.as_str()), 0, json!(false), json!(CURRENT)),
+            (Ok(old.as_str()), 0, json!(false), json!("0.0.0")),
+            (Err("offline"), 2, Value::Null, Value::Null),
+            (Ok("invalid"), 2, Value::Null, Value::Null),
         ] {
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            assert_eq!(report(Mode::Json, response, |_| panic!(), &mut Console::new(&mut out, &mut err)), code);
+            assert_eq!(report(Mode::Json, response, |_, _| panic!(), &mut Console::new(&mut out, &mut err)), code);
             assert!(err.is_empty());
             let result: Value = serde_json::from_slice(&out).unwrap();
             assert_eq!(result["schema"], 1);
@@ -388,7 +335,7 @@ mod tests {
             assert_eq!(result["complete"], code == 0);
             assert_eq!(result["status"], if code == 0 { "complete" } else { "incomplete" });
             assert_eq!(result["problems"].as_array().unwrap().len(), usize::from(code == 2));
-            assert_eq!(result["latest"].as_str(), response.ok().and_then(package_version));
+            assert_eq!(result["latest"], reported);
         }
     }
 
@@ -397,19 +344,21 @@ mod tests {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let mut console = Console::new(&mut out, &mut err);
-        let latest = manifest("99.0.0");
-        assert_eq!(report(Mode::Check, Ok(&latest), |_| panic!(), &mut console), 0);
-        for (response, code) in [(Ok(manifest("0.0.0")), 0), (Ok(manifest(CURRENT)), 0), (Err("offline"), 2)] {
-            assert_eq!(report(Mode::Install, response.as_deref().map_err(|&e| e), |_| panic!(), &mut console), code);
+        let latest = release("99.0.0");
+        assert_eq!(report(Mode::Check, Ok(&latest), |_, _| panic!(), &mut console), 0);
+        for (mode, source) in [(Mode::Install, false), (Mode::Source, true)] {
+            for (response, code) in [(Ok(release("0.0.0")), 0), (Ok(release(CURRENT)), 0), (Err("offline"), 2)] {
+                assert_eq!(report(mode, response.as_deref().map_err(|&e| e), |_, _| panic!(), &mut console), code);
+            }
+            let mut installed = None;
+            let install = |v: &str, from_source| {
+                installed = Some((v.to_owned(), from_source));
+                Ok(())
+            };
+            assert_eq!(report(mode, Ok(&latest), install, &mut console), 0);
+            assert_eq!(installed, Some(("99.0.0".to_owned(), source)));
         }
-        let mut installed = String::new();
-        let install = |v: &str| {
-            installed = v.into();
-            Ok(())
-        };
-        assert_eq!(report(Mode::Install, Ok(&latest), install, &mut console), 0);
-        assert_eq!(installed, "99.0.0");
-        assert_eq!(report(Mode::Install, Ok(&latest), |_| Err("no Cargo".to_owned()), &mut console), 2);
+        assert_eq!(report(Mode::Source, Ok(&latest), |_, _| Err("no Cargo".to_owned()), &mut console), 2);
         drop(console);
         assert!(String::from_utf8(out).unwrap().contains(DOWNLOAD));
         assert!(String::from_utf8(err).unwrap().contains(&format!("no Cargo\nManual download: {DOWNLOAD}")));
@@ -457,7 +406,10 @@ mod tests {
         let marker = File::options().write(true).open(cache.join("update-check")).unwrap();
         marker.set_modified(SystemTime::UNIX_EPOCH).unwrap();
         drop(marker);
-        check_once(&cache, &mut console, |_| Ok(manifest("99.0.0")));
+        check_once(&cache, &mut console, |timeout| {
+            assert_eq!(timeout, Duration::from_millis(900));
+            Ok(release("99.0.0"))
+        });
         check_once(&cache, &mut console, |_| panic!());
         drop(console);
         assert!(out.is_empty());

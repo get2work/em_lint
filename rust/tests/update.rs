@@ -14,7 +14,10 @@ fn help_describes_update_controls() {
     assert!(run.status.success() && run.stderr.is_empty(), "{run:?}");
     let text = String::from_utf8(run.stdout).unwrap();
     for expected in [
-        "em_lint --check-update [--json] | --update",
+        "em_lint --check-update [--json] | --update [--source]",
+        "stable release",
+        "prebuilt",
+        "Cargo",
         "EM_LINT_NO_UPDATE=1",
         "https://github.com/get2work/em_lint/releases/latest",
     ] {
@@ -40,12 +43,26 @@ fn mixed_update_commands_are_usage_errors() {
         assert_eq!(result["diagnostics"], json!([]));
         assert!(result["problems"][0].as_str().unwrap().contains(flag));
     }
-    let run = command().args(["--update", "--json"]).output().unwrap();
-    assert_eq!(run.status.code(), Some(2), "{run:?}");
-    assert!(run.stderr.is_empty(), "{run:?}");
-    let result: Value = serde_json::from_slice(&run.stdout).unwrap();
-    assert_eq!(result["status"], "incomplete");
-    assert!(result["problems"][0].as_str().unwrap().contains("use --update alone"));
+    for args in [
+        "--source",
+        "--source main.em",
+        "--check-update --source",
+        "--update --source --source",
+        "--update --source --deep",
+        "--update --source main.em",
+    ] {
+        let run = command().args(args.split_whitespace()).output().unwrap();
+        assert_eq!(run.status.code(), Some(2), "{args}: {run:?}");
+        assert!(run.stdout.is_empty() && !run.stderr.is_empty(), "{args}: {run:?}");
+    }
+    for args in ["--update --json", "--update --source --json", "--json --update --source"] {
+        let run = command().args(args.split_whitespace()).output().unwrap();
+        assert_eq!(run.status.code(), Some(2), "{args}: {run:?}");
+        assert!(run.stderr.is_empty(), "{args}: {run:?}");
+        let result: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(result["status"], "incomplete");
+        assert!(result["problems"][0].as_str().unwrap().contains("use --update alone or with --source"));
+    }
 }
 
 #[test]

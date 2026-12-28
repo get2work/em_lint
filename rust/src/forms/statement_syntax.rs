@@ -16,6 +16,7 @@ pub fn rule_statement_syntax(unit: &Unit, state: &State) -> Vec<Finding> {
         let place = Place::of(&forms, &ways, i);
         let found = match (place, forms.tokens.op(i), forms.tokens.word(i)) {
             (_, _, Some(Symbol::TEMPLATE)) => template_in_code(&forms, i),
+            (None, _, Some(_)) if forms.tokens.is_name(i) && forms.is_in_code(i) => joined_brackets(&forms, i),
             (Some(Place::Code), Some(op), _) => operator_in_code(&forms, i, op),
             (Some(Place::Code), _, Some(word)) => word_in_code(&forms, i, word),
             (Some(Place::File), _, Some(word)) if is_outside(&forms, i) => at_file_level(&forms, i, word)
@@ -306,15 +307,20 @@ fn type_in_code(forms: &Forms, i: usize) -> Found {
     as_value.then(|| (i, format!("`{}` is a type, not a value", forms.text(i))))
 }
 
-fn name_in_code(forms: &Forms, i: usize) -> Found {
+fn joined_brackets(forms: &Forms, i: usize) -> Found {
     let tokens = forms.tokens;
-    let text = forms.text(i);
     let joined = tokens.is(i + 1, Op::OpenBracket)
         && tokens.is(i + 2, Op::OpenBracket)
         && tokens.is(i + 3, Op::CloseBracket)
         && tokens.at(i + 2) == tokens.at(i + 1) + 1;
-    if joined {
-        return Some((i + 1, "`[[` starts an attribute; put a blank between the two `[`".to_string()));
+    joined.then(|| (i + 1, "`[[` starts an attribute; put a blank between the two `[`".to_string()))
+}
+
+fn name_in_code(forms: &Forms, i: usize) -> Found {
+    let tokens = forms.tokens;
+    let text = forms.text(i);
+    if let Some(found) = joined_brackets(forms, i) {
+        return Some(found);
     }
     if text == "finally" && tokens.is(i.wrapping_sub(1), Op::CloseBrace) && tokens.is(i + 1, Op::OpenBrace) {
         return Some((i, "there is no `finally`".to_string()));

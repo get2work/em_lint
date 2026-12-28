@@ -143,6 +143,21 @@ impl Typer {
         self.field_behind(class, name).is_some_and(|ty| matches!(self.types.kind(ty.id), TyKind::Array(..)))
     }
 
+    pub(super) fn check_bound_element(&mut self, expr: ExprId) {
+        let ExprKind::Index { base: member, .. } = self.program.expr_kind(expr) else { return };
+        let ExprKind::Member { base, path, arrow: true } = self.program.expr_kind(member) else { return };
+        let &[part] = self.program.path(path) else { return };
+        let object = self.value(base, Use::default());
+        if matches!(self.target(&object, true), Target::WrongArrow)
+            && self.is_array_behind(object.ty, part.name)
+            && !self.is_captured_by_reference(&object)
+            && !self.is_behind_class_arrow(base)
+        {
+            let problem = Problem::Arrow { base: object.ty, arrow: true, called: false, library_argument: false };
+            self.report(part.at, problem, &[object]);
+        }
+    }
+
     /// In a template nobody uses, the compiler knows the types of `int32 n`, `auto n = 1` and of the fields, but not of globals.
     fn has_known_type(&self, name: ExprId) -> bool {
         let Meaning::Decl(id) = self.program.found(name, &self.library) else { return false };
@@ -368,7 +383,13 @@ impl Typer {
             Target::NoClass if name == Symbol::DESTRUCTOR => return Value::UNKNOWN,
             Target::NoClass => {
                 let known = self.context.live != Live::Discarded || self.is_block_local(whole);
-                if known && (!arrow || matches!(object.shape, Shape::Name | Shape::Field)) {
+                let numeric_result = matches!(self.types.kind(object.ty.id), TyKind::Number(_))
+                    && !usage.called
+                    && matches!(
+                        self.program.expr_kind(base),
+                        ExprKind::Call { .. } | ExprKind::Cast { .. } | ExprKind::Binary { .. }
+                    );
+                if known && (!arrow || numeric_result || matches!(object.shape, Shape::Name | Shape::Field)) {
                     self.report(at, Problem::NotAClass { base: object.ty, name }, &[object]);
                     let number = self.number_of(object.ty).is_some() && self.has_known_type(base);
                     if number && !arrow && self.context.arguments.is_none() {

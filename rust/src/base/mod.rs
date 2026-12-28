@@ -34,6 +34,8 @@ pub use declared::{
 };
 pub use entry::has_entry_point;
 pub use finding::{Finding, LintError, LintInputError, StripError};
+#[cfg(all(feature = "flow", feature = "members"))]
+pub(crate) use generic::in_discarded_return_arm;
 #[cfg(all(feature = "flow", feature = "names"))]
 pub use generic::unchecked_spans;
 #[cfg(feature = "flow")]
