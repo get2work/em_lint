@@ -325,6 +325,48 @@ impl Typer {
         (completed, fit)
     }
 
+    pub(super) fn tied_constructors(&mut self, set: &Overloads, arg: &Value) -> bool {
+        let [by_value, by_ref] = set.list[..] else { return false };
+        if !set.complete {
+            return false;
+        }
+        let args = &[*arg];
+        let call = Call { object: None, explicit: &[], args, how: Init::Argument };
+        let mut sequences = Vec::new();
+        for (one, reference) in [(by_value, false), (by_ref, true)] {
+            let Some(id) = one.decl else { return false };
+            let decl = self.program.decl(id);
+            let sig = Rc::clone(self.types.signature(one.signature));
+            let [param] = sig.params[..] else { return false };
+            if one.first != 0
+                || one.templates != 1
+                || one.explicit
+                || sig.variadic
+                || sig.required != 1
+                || decl.body.is_none()
+                || decl.constraint.is_some()
+                || self.has_follower(&one)
+            {
+                return false;
+            }
+            let Some(template) = self.program.list::<DeclId>(decl.templates).next() else { return false };
+            let (of, binding) = self.types.referred(param);
+            if self.types.kind(of.id) != TyKind::Parameter(0)
+                || of.constant != reference
+                || binding != reference.then_some(Binding::Lvalue)
+                || self.program.decl(template).constraint.is_some() == reference
+            {
+                return false;
+            }
+            if self.try_candidate(&one, &sig, args, call, 0, &mut sequences).1 != Fit::Yes
+                || self.constraint_refuses(&one, args, call) != Some(None)
+            {
+                return false;
+            }
+        }
+        matches!(sequences[..], [a, b] if a.is_exact() && b.is_exact() && a.compare(&b) == Some(Ordering::Equal))
+    }
+
     pub(super) fn refused_by_lambda(&mut self, lambda: DeclId, args: &[Value]) -> Option<QTy> {
         let set = self.candidates(&[lambda], &[]);
         let one = set.list.first().filter(|one| one.templates > 0 && self.is_constrained(one)).copied()?;

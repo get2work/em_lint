@@ -5662,3 +5662,182 @@ int64 main() { return 0; }
 enum class K { a, b };
 void q0() { std::optional<std::string> t(K::a); }
 int64 main() { return 0; }
+== self_as_base_argument 5: call-type: no overload of `read` takes arguments of these types
+template<typename T> struct Base { int32 value = 1; };
+struct Row; using Parent = Base<Row>;
+struct Row : Parent {};
+template<typename T> int32 read(Base<T>& a) { return a.value; }
+int64 main() { Row row; return read(row); }
+== parameter_only_in_decltype 2: call-type: no overload of `put` takes arguments of these types
+template<typename T> void put(decltype(T()) a) { }
+int64 main() { put(0.5); return 0; }
+== follow_string_literal 2: call-type: no overload of `nudge` takes arguments of these types
+template<typename T> T nudge(T a, decltype(a) b) { return a + b; }
+int64 main() { std::string s = nudge(std::string("a"), "b"); return 0; }
+== follow_string_name 2: call-type: no overload of `first_of` takes arguments of these types
+template<typename T> T first_of(T a, decltype(a) b) { return a; }
+int64 main() { std::string a = "a"; std::string b = "b"; std::string r = first_of(a, b); return 0; }
+== follow_string_reference 2: call-type: no overload of `copy_into` takes arguments of these types
+template<typename T> void copy_into(T& to, decltype(to) from) { to = from; }
+int64 main() { std::string a = "a"; std::string b = "b"; copy_into(a, b); return 0; }
+== follow_typed_vector 2: call-type: no overload of `total` takes arguments of these types
+template<typename T> int64 total(std::vector<T> all, decltype(all) more) { return all.size() + more.size(); }
+int64 main() { std::vector<int64> a = {1}; return total(a, a); }
+== follow_pointer_address 2: call-type: no overload of `put` takes arguments of these types
+template<typename T> void put(T* a, decltype(a) b) { }
+int64 main() { int64 one = 1; put(&one, &one); return 0; }
+== follow_pointers_to_related_classes 4: call-type: no overload of `either` takes arguments of these types
+struct A { int64 v = 0; };
+struct B : A { };
+template<typename T> T either(T a, decltype(a) b) { return a ? a : b; }
+int64 main() { A a; B b; A* r = either(&a, &b); return 0; }
+== follow_string_const_reference 2: call-type: no overload of `same` takes arguments of these types
+template<typename T> bool same(const T& a, const decltype(a)& b) { return a == b; }
+int64 main() { std::string name = "a"; return same(name, name) ? 0 : 1; }
+== follow_object_conversion 3: call-type: no overload of `sum2` takes arguments of these types
+struct Meters { float64 v = 0.0; Meters(float64 x) : v(x) { } operator float64() const { return v; } };
+template<typename T> T sum2(T a, decltype(a) b) { return a + b; }
+int64 main() { Meters m(2.0); float64 r = sum2(1.5, m); return 0; }
+== dependent_member_type_text 3: call-type: no overload of `put` takes arguments of these types
+struct Row { using item = float64; };
+template<typename C> void put(const C& c, typename C::item v) { }
+int64 main() { Row v; put(v, "a"); return 0; }
+== formatted_field_of_several_results 3: call-type: `format` cannot deduce the type of argument 2
+struct Dot { int64 value; };
+(bool, Dot) sample() { return (true, Dot{}); }
+int64 main() { auto (ok, d) = sample(); std::format("{}", d.value); return 0; }
+== pair_method_of_several_results 3: call-type: `make_pair` cannot deduce the type of argument 1
+struct Dot { int64 count() const { return 1; } };
+(bool, Dot) sample() { return (true, Dot{}); }
+int64 main() { auto (ok, d) = sample(); auto v = std::make_pair(d.count(), 0); return 0; }
+== deduced_size_of_several_results 3: call-type: `use_item` cannot deduce the type of argument 1
+template<class T> void use_item(T x) { }
+(int64, std::string) sample() { return (0, "a"); }
+int64 main() { auto (n, text) = sample(); use_item(text.size()); return 0; }
+== formatted_position_from_method_results 2: call-type: `format` cannot deduce the type of argument 2
+struct Point { (bool, vec2) pos() const { return (true, vec2(0.0, 0.0)); } };
+int64 main() { Point p; auto (ok, pt) = p.pos(); std::format("{} {}", pt.x, pt.y); return 0; }
+== pair_of_mouse_coordinate 1: call-type: `make_pair` cannot deduce the type of argument 2
+int64 main() { auto m = get_mouse_pos_desktop(); auto v = std::make_pair(1, m.x); return 0; }
+== formatted_size_of_property 2: call-type: `format` cannot deduce the type of argument 2
+struct Text { std::string s; property std::string label { get { return s; } } };
+int64 main() { Text t; std::format("{}", t.label.size()); return 0; }
+== formatted_copy_of_overloaded_call 2: call-type: `format` cannot deduce the type of argument 2
+struct Scale { float64 operator()(int64 i) { return 0.0; } float64 operator()(int64 i) const { return 1.0; } };
+int64 main() { Scale s; auto n = s(1); std::format("{}", n); return 0; }
+== pair_of_field_from_overloaded_call 3: call-type: `make_pair` cannot deduce the type of argument 1
+struct Item { int64 n; };
+struct Box { Item item; Item& operator()(int64 i) { return item; } const Item& operator()(int64 i) const { return item; } };
+int64 main() { Box box; auto v = std::make_pair(box(1).n, 1); return 0; }
+== empty_list_in_pair 1: call-type: `make_pair` cannot deduce the type of argument 1
+int64 main() { auto v = std::make_pair({}, 1); return 0; }
+== singleton_list_in_tuple 1: call-type: `make_tuple` cannot deduce the type of argument 1
+int64 main() { auto v = std::make_tuple({1}); return 0; }
+== member_of_an_aliased_map_binding 3: call-type: `use_item` cannot deduce the type of argument 1
+struct Note { int64 key; }; typedef std::map<int64, Note> Notes;
+template<class T> void use_item(T x) { }
+void list_items(Notes& m) { for (auto& [k, v] : m) { use_item(v.key); } }
+int64 main() { return 0; }
+== method_of_an_aliased_map_binding 2: call-type: `format` cannot deduce the type of argument 2
+struct Note { int64 count() const { return 1; } }; using Notes = std::map<int64, Note>;
+int64 main() { Notes m; for (const auto& [k, v] : m) { std::format("{}", v.count()); } return 0; }
+== member_of_an_aliased_vector_element 2: call-type: `format` cannot deduce the type of argument 2
+struct Note { int64 key; }; using Notes = std::vector<Note>;
+int64 main() { Notes m; for (const auto& note : m) { std::format("{}", note.key); } return 0; }
+== first_size_of_an_aliased_map_entry 2: call-type: `format` cannot deduce the type of argument 2
+using Tags = std::map<std::string, int64>;
+int64 main() { Tags tags; for (const auto& entry : tags) { std::format("{}", entry.first.size()); } return 0; }
+== second_of_an_aliased_map_entry 2: call-type: `make_pair` cannot deduce the type of argument 1
+using Tags = std::map<std::string, int64>;
+int64 main() { Tags tags; for (const auto& entry : tags) { auto p = std::make_pair(entry.second, 1); } return 0; }
+== negated_overloaded_call 2: call-type: `format` cannot deduce the type of argument 2
+struct Scale { float64 operator()(int64 i) { return 0.0; } float64 operator()(int64 i) const { return 1.0; } };
+int64 main() { Scale s; std::format("{}", -s(1)); return 0; }
+== formatted_mouse_position_with_namespace 2: call-type: `format` cannot deduce the type of argument 2
+using namespace render;
+int64 main() { std::format("{} {}", get_mouse_pos_desktop().x, get_mouse_pos_desktop().y); return 0; }
+== const_copy_beside_a_mutable_overload 2: class: `A` cannot be copied
+struct A { int32 v = 1; A() { } A(const A&) = delete; A(A& o) { v = o.v; } };
+int64 main() { const A a; A b = a; return b.v; }
+== passed_by_value_beside_a_mutable_overload 3: class: `A` cannot be copied
+struct A { int32 v = 1; A() { } A(const A&) = delete; A(A& o) { v = o.v; } };
+int32 f(A a) { return a.v; }
+int64 main() { A a; return f(a); }
+== captured_beside_a_mutable_overload 2: class: `a` cannot be captured by copy: `A` cannot be copied
+struct A { int32 v = 1; A() { } A(const A&) = delete; A(A& o) { v = o.v; } };
+int64 main() { A a; auto f = [a] { return a.v; }; return f(); }
+== passed_to_method_beside_a_constructor_template 3: class: `Open` cannot be copied
+struct Open { int64 n = 0; Open() { } Open(const Open& o) = delete; template<typename T> Open(T& o) : n(1) { } };
+struct W { void g(Open a) { } };
+void f(W& w, Open& s) { w.g(s); }
+int64 main() { return 0; }
+== inherited_constructor_missing_an_argument 2: convert: `A` needs constructor arguments
+struct B { int64 v; B(int64 a) : v(a) { } }; struct A : B { using B::B; };
+void q() { A a; }
+int64 main() { return 0; }
+== member_with_an_inherited_constructor 3: convert: `D` needs constructor arguments
+struct B { int64 v; B(int64 a, int64 b) : v(a - b) { } }; struct D : B { using B::B; };
+struct H { D d; };
+int64 main() { H h; return h.d.v; }
+== private_default_of_an_implicit_base 2: access: the constructor of `S` for these values is private
+class S { S() { } public: int64 a = 1; }; struct D : S { };
+void q() { D d; }
+int64 main() { return 0; }
+== constrained_constructor_beside_a_reference_template 4: call-type: call to `P` is ambiguous
+struct S { int64 v = 0; };
+template<typename T> concept Number = std::is_arithmetic_v<T>;
+struct P { float64 k = 0.0; template<Number T> P(T v) { k = static_cast<float64>(v); } template<typename T> P(const T& v) { } };
+int64 main() { S s; P p(s); P q(1); return 0; }
+== bool_array_with_a_text_element 1: convert: cannot convert a string literal to `bool`
+void f() { bool flags[2] = {"x"}; }
+int64 main() { return 0; }
+== map_key_needs_an_enumerator 2: convert: cannot convert `int32` to `K`
+enum class K : uint8 { a };
+void f() { std::map<K, int32> m = {{1, 2}}; }
+int64 main() { return 0; }
+== map_value_needs_an_enumerator 2: convert: cannot convert `int32` to `K`
+enum class K : uint8 { a };
+void f() { std::map<int32, K> m = {{1, 2}}; }
+int64 main() { return 0; }
+== vector_size_must_not_narrow 2: convert: `float64` does not fit `int64` in braces without loss
+struct Point { int32 x; };
+void f() { std::vector<Point> v{1.5}; }
+int64 main() { return 0; }
+== vector_with_two_string_objects_as_numbers 2: call-type: no overload of `std::vector<int32>` takes arguments of these types
+std::string s;
+void f() { std::vector<int32> items = {s, s}; }
+int64 main() { return 0; }
+== vector_with_an_owner_as_a_number 1: call-type: no overload of `std::vector<int16>` takes arguments of these types
+void f() { std::vector<int16> v = {std::make_shared<int64>(1)}; }
+int64 main() { return 0; }
+== vector_with_an_owner_and_a_number 1: call-type: no overload of `std::vector<int32>` takes arguments of these types
+void f() { std::vector<int32> v = {std::make_shared<int64>(1), 1}; }
+int64 main() { return 0; }
+== vector_with_a_sequence_instead_of_an_optional_number 2: call-type: no overload of `std::vector<std::optional<int64>>` takes arguments of these types
+std::vector<int32> values;
+void f() { std::vector<std::optional<int64>> v = {values}; }
+int64 main() { return 0; }
+== temporary_vector_with_an_owner_as_a_number 1: call-type: no overload of `std::vector<int64>` takes arguments of these types
+int64 main() { std::vector<int64> v = std::vector<int64>{std::make_shared<int16>((int16)42)}; return 0; }
+== temporary_vector_with_a_sequence_instead_of_an_optional_number 1: call-type: no overload of `std::vector<std::optional<int64>>` takes arguments of these types
+int64 main() { auto x = std::vector<std::optional<int64>>{std::vector<uint32>{(uint32)0}}[0]; return 0; }
+== nested_initializer_list_without_inner_storage 3: call-type: no overload of `Rows<int64, 2, 2>` takes arguments of these types
+template<typename T, int64 R, int64 C> struct Rows { Rows() = default; Rows(std::initializer_list<std::initializer_list<T>> values) { } };
+int64 main() {
+    Rows<int64, 2, 2> a = {{1, 2}, {3, 4}};
+    return 0;
+}
+== narrowing_rectangle_size 3: convert: `int32` does not fit `float64` in braces without loss
+void f() {
+    int32 side = 5;
+    render::draw_rect({0, 0}, {side, side}, color(255, 0, 0, 255), 1, 0, 0xF);
+}
+int64 main() { return 0; }
+== narrowing_in_explicit_max_list 4: convert: `int32` does not fit `float64` in braces without loss
+int64 main() {
+    struct Sides { float32 x; float64 y; int32 z; };
+    for (const Sides& s : {Sides{1, 2, 3}, Sides{2, 3, 4}}) {
+        float64 top = std::max<float64>({s.x, s.y, s.z});
+    }
+    return 0;
+}

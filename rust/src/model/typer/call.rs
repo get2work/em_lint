@@ -459,6 +459,12 @@ impl Typer {
         if !expanded && !is_refused && self.reports.len() == count {
             if let Some((at, problem)) = self.implicit_argument(callee, &set, call) {
                 self.report(at, problem, &[]);
+            } else if matches!(&set.list[..], [one] if one.templates == 1 && one.decl.is_some())
+                && !self.is_unused_default(at)
+            {
+                if let Some(problem) = self.deduction_failure(callee, &set, call) {
+                    self.report(at, problem, &[called]);
+                }
             }
         }
         if is_refused && set.list.iter().any(|one| one.templates > 0) && self.has_unseen(&values) {
@@ -1520,7 +1526,7 @@ impl Typer {
         let inner = decl.inner.filter(|_| is_plain)?;
         let operator = |&id: &DeclId| self.program.decl(id).kind == DeclKind::Operator(Op::Call);
         let (first, second) = {
-            let mut calls = self.program.scope_of(inner).decls().filter(operator);
+            let mut calls = self.program.scope_of(inner).named(Symbol::operator(Op::Call)).filter(operator);
             let pair = (calls.next()?, calls.next()?);
             calls.next().is_none().then_some(pair)?
         };
@@ -1547,8 +1553,7 @@ impl Typer {
                 }
             }
         }
-        (name == Symbol::NONE || !self.library.has_function_somewhere(self.program.tokens.names.text(name)))
-            .then_some(name)
+        (name == Symbol::NONE || !self.has_library_function(name)).then_some(name)
     }
 
     fn element_text(&mut self, set: &Overloads, call: Call, name: Symbol) -> Option<(u32, Symbol)> {

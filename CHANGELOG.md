@@ -55,6 +55,11 @@
 - `constant` checks more `static_assert` tests on the type of a local `auto` variable initialized with `?:` or a call to `std::pow`, `std::fmin` or `std::fmod` with mixed integer and `float32` arguments.
 - `call-type` reports more failures to deduce argument types in `std::format`, `std::make_pair`, `std::make_tuple` and single-argument function templates. For example, pass `ec.value()` from a `std::error_code` to `std::format` through an `int32` variable instead of directly.
 - `call-type` reports `std::string s(3, "a");` instead of `std::string s(3, 'a');` and a local `std::optional<std::string>` constructed from a scoped enumerator. `convert` and `call-type` also catch some initializers that set several fields by name in a class with an inherited constructor.
+- `call-type` catches more deduction failures in calls from `main` to free function templates, such as `put(0.5)` when the only parameter is `decltype(T())`, or two `std::string` variables passed to `f(T a, decltype(a) b)`.
+- `call-type` reports `std::make_pair({}, 1)`, `std::make_tuple({1})` and some calls to `std::format` with a field of an object bound to one of several return values.
+- `class` catches more copies that need a deleted `A(const A&)` even when `A(A&)` exists, including some arguments and lambda captures by value.
+- Constructor checks catch more missing arguments after `using Base::Base;`, private default constructors of base classes and ambiguous calls such as `P p(1);` when a constrained `P(T)` and an unconstrained `P(const T&)` match equally well.
+- `convert` and `call-type` check more braced initializers, including a number instead of a scoped enum in a map entry, two strings in a vector of integers and a fractional vector size.
 
 ### Fixed
 

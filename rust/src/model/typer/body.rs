@@ -1002,6 +1002,10 @@ impl Typer {
             }
             Init::Value(expr) => {
                 let fits = self.initialise(to, &[expr], How::Copy, self.start(expr));
+                if fits && decl.kind == DeclKind::Variable && self.program.scope_of(decl.scope).kind == ScopeKind::Block
+                {
+                    self.check_local_list(to, expr);
+                }
                 self.refuse_bound_arms(to, expr);
                 let from = self.value(expr, Use::default());
                 if fits && decl.kind == DeclKind::Variable && self.is_open(from.ty) {
@@ -1037,7 +1041,12 @@ impl Typer {
             Init::Braces(expr) => {
                 let ExprKind::Braces { items, .. } = self.program.expr_kind(expr) else { return };
                 let items: Vec<ExprId> = self.program.list(items).collect();
-                self.initialise(to, &items, How::Braces, self.start(expr));
+                if self.initialise(to, &items, How::Braces, self.start(expr))
+                    && decl.kind == DeclKind::Variable
+                    && self.program.scope_of(decl.scope).kind == ScopeKind::Block
+                {
+                    self.check_vector_size(to, &items);
+                }
             }
         }
     }
@@ -1253,6 +1262,11 @@ impl Typer {
             Answer::Unknown => Value::UNKNOWN,
         };
         self.check_steps(&value, range);
+        if !self.is_open(element.ty) && self.alias_range(range, value.ty, bindings) {
+            if let Some(id) = self.program.list::<DeclId>(locals).nth(usize::from(bindings)) {
+                self.alias_elements.insert(id);
+            }
+        }
         if bindings {
             self.loop_parts.extend(self.program.list::<DeclId>(locals));
             return self.bind(locals, element);
@@ -1270,6 +1284,36 @@ impl Typer {
             }
             None => {}
         }
+    }
+
+    fn alias_range(&self, range: ExprId, ty: QTy, bindings: bool) -> bool {
+        if self.context.live != Live::Always
+            || self.context.arguments.is_some()
+            || self.context.lambda.is_some()
+            || !(self.is_of(ty, "std::map") || !bindings && self.is_of(ty, "std::vector"))
+        {
+            return false;
+        }
+        if !bindings && self.is_of(ty, "std::vector") {
+            let TyKind::Class(_, args) = self.types.kind(ty.id) else { return false };
+            let [item] = self.types.args(args)[..] else { return false };
+            if !matches!(self.types.kind(item.id), TyKind::Class(Owner::Script(_), _)) {
+                return false;
+            }
+        }
+        let Found::Decl(id) = self.program.found(range, &self.library) else { return false };
+        let object = self.program.decl(id);
+        let Some(mut node) = object.ty else { return false };
+        if let TypeNode::Reference(inner, Binding::Lvalue) = self.program.node(node) {
+            node = inner;
+        }
+        let TypeNode::Named { path, scope } = self.program.node(node) else { return false };
+        let Found::Decl(id) = self.program.find_path(path, scope, &self.library) else { return false };
+        let alias = self.program.decl(id);
+        matches!(object.kind, DeclKind::Variable | DeclKind::Parameter)
+            && matches!(self.program.scope_of(object.scope).kind, ScopeKind::Block | ScopeKind::Function)
+            && alias.kind == DeclKind::Alias
+            && alias.templates.is_empty()
     }
 
     pub(super) fn range_element(&mut self, range: &Value) -> Answer<QTy> {

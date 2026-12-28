@@ -10708,3 +10708,179 @@ int64 main() { return 0; }
 enum class K { a, b };
 void q0() { std::optional<std::string> t("a"); }
 int64 main() { return 0; }
+== follows_number
+template<typename T> T first_of(T a, decltype(a) b) { return a; }
+int64 main() { int64 n = 4; float64 v = first_of(0.5, n); return 0; }
+== follows_pointer_with_null
+template<typename T> void put(T* a, decltype(a) b) { }
+int64 main() { int64 one = 1; put(&one, nullptr); return 0; }
+== follows_vector_with_braces
+template<typename T> void put(std::vector<T> a, decltype(a) b) { }
+int64 main() { std::vector<int64> v; put(v, {}); put(v, {1, 2}); return 0; }
+== follows_member_string
+struct Mixer { template<typename T> T blend(T a, decltype(a) b) { return a + b; } };
+int64 main() { Mixer m; std::string s = m.blend(std::string("a"), "b"); return 0; }
+== deduced_after_decltype
+template<typename T> void put(decltype(T()) a, T b) { }
+int64 main() { int64 two = 2; put(two, 0.5); return 0; }
+== deduced_with_explicit_type
+template<typename T> T nudge(T a, decltype(a) b) { return a + b; }
+int64 main() { int64 two = 2; float64 r = nudge<float64>(1, two); return 0; }
+== defaulted_template_and_parameter
+template<typename T = int64> void put(T a = 1) { }
+int64 main() { put(); return 0; }
+== deduced_from_exact_base
+template<typename T> struct Base { int32 value = 1; };
+template<typename T> int32 read(Base<T>& a) { return a.value; }
+int64 main() { Base<int64> row; return read(row); }
+== dependent_member_type_number
+struct Row { using item = float64; };
+template<typename C> void put(const C& c, typename C::item v) { }
+int64 main() { Row v; int64 two = 2; put(v, two); return 0; }
+== follows_number_const_reference
+template<typename T> void put(const T& a, const decltype(a)& b) { }
+int64 main() { put(0.5, 1.5); return 0; }
+== follow_or_other_template
+template<typename T> void put(T a, decltype(a) b) { }
+template<typename T, typename U> void put(T a, U b) { }
+int64 main() { int64 two = 2; put(0.5, two); return 0; }
+== formatted_field_of_an_ordinary_pair
+struct Dot { int64 value; };
+std::pair<bool, Dot> sample() { return {true, Dot{}}; }
+int64 main() { auto [ok, d] = sample(); std::format("{}", d.value); return 0; }
+== written_field_from_several_results
+struct Dot { int64 value; };
+(bool, Dot) sample() { return (true, Dot{}); }
+int64 main() { auto (ok, d) = sample(); int64 n = d.value; std::format("{}", n); return 0; }
+== field_of_a_shadowing_local
+struct Dot { int64 value; };
+(bool, Dot) sample() { return (true, Dot{}); }
+int64 main() { auto (ok, d) = sample(); { Dot d; std::format("{}", d.value); } return 0; }
+== overloaded_receiver_with_one_matching_arity
+struct Scale { float64 operator()(int64 i) const { return 0.0; } float64 operator()(int64 i, int64 j) const { return 1.0; } };
+int64 main() { Scale s; auto n = s(1, 2); std::format("{}", n); return 0; }
+== format_typed_copy_of_overloaded_call
+struct Scale { float64 operator()(int64 i) { return 0.0; } float64 operator()(int64 i) const { return 1.0; } };
+int64 main() { Scale s; float64 n = s(1); std::format("{}", n); return 0; }
+== field_of_single_call_operator
+struct Item { int64 n; };
+struct Box { Item item; Item& operator()(int64 i) { return item; } };
+int64 main() { Box box; auto v = std::make_pair(box(1).n, 1); return 0; }
+== size_of_a_plain_field
+struct Text { std::string label; };
+int64 main() { Text t; std::format("{}", t.label.size()); return 0; }
+== explicit_position_type
+int64 main() { vec2 m = get_mouse_pos_desktop(); auto v = std::make_pair(1, m.x); return 0; }
+== made_point_field
+int64 main() { std::format("{}", vec2(1.0, 2.0).x); return 0; }
+== tuple_of_typed_objects
+struct Item { int64 n; };
+int64 main() { auto v = std::make_tuple(Item{1}); auto w = std::make_pair(Item{}, 1); return 0; }
+== explicitly_written_map_element
+struct Note { int64 key; };
+int64 main() { std::map<int64, Note> m; for (const auto& [k, v] : m) { std::format("{}", v.key); } return 0; }
+== alias_through_an_auto_initializer
+struct Note { int64 key; }; using Notes = std::map<int64, Note>;
+int64 main() { auto m = Notes{}; for (const auto& [k, v] : m) { std::format("{}", v.key); } return 0; }
+== alias_element_shadowed_in_loop
+struct Note { int64 key; }; using Notes = std::vector<Note>;
+int64 main() { Notes m; for (const auto& note : m) { { Note note; std::format("{}", note.key); } } return 0; }
+== alias_vector_index
+struct Note { int64 key; }; using Notes = std::vector<Note>;
+int64 main() { Notes m; std::format("{}", m[0].key); return 0; }
+== alias_map_typed_copy
+using Tags = std::map<std::string, int64>;
+int64 main() { Tags tags; for (const auto& entry : tags) { int64 v = entry.second; auto p = std::make_pair(v, 1); } return 0; }
+== negated_call_with_one_operator
+struct Scale { float64 operator()(int64 i) { return 1.0; } };
+int64 main() { Scale s; std::format("{}", -s(1)); return 0; }
+== namespace_with_an_explicit_position
+using namespace render;
+int64 main() { vec2 p = get_mouse_pos_desktop(); std::format("{} {}", p.x, p.y); return 0; }
+== mutable_copy_overload
+struct A { int32 v = 1; A() { } A(const A&) = delete; A(A& o) { v = o.v; } };
+int64 main() { A a; A b = a; return b.v; }
+== direct_mutable_copy_overload
+struct A { int32 v = 1; A() { } A(const A&) = delete; A(A& o) { v = o.v; } };
+int64 main() { A a; A b(a); A c{a}; return b.v; }
+== copy_via_constructor_template
+struct A { int32 v = 1; A() { } A(const A&) = delete; template<typename T> A(T& o) { v = 2; } };
+int64 main() { A a; A b = a; return b.v; }
+== direct_copy_via_forwarding_constructor
+struct A { int32 v = 1; A() { } A(const A&) = delete; template<typename T> A(T&& o) { v = 2; } };
+int64 main() { A a; A b(a); return b.v; }
+== inherited_constructor_with_an_argument
+struct B { int64 v; B(int64 a) : v(a) { } }; struct A : B { using B::B; };
+void q() { A a(1); }
+int64 main() { return 0; }
+== base_constructor_with_a_default_argument
+struct B { int64 v; B(int64 a = 1) : v(a) { } }; struct A : B { int64 w = 1; };
+void q() { A a; }
+int64 main() { return 0; }
+== initialized_member_with_an_inherited_constructor
+struct B { int64 v; B(int64 a, int64 b) : v(a - b) { } }; struct D : B { using B::B; };
+struct H { D d{50, 8}; };
+int64 main() { H h; return h.d.v; }
+== protected_default_of_a_base
+class S { protected: S() { } public: int64 a = 1; }; struct D : S { D() { } };
+void q() { D d; }
+int64 main() { return 0; }
+== constrained_constructor_beside_a_concrete_reference
+struct S { int64 v = 0; };
+template<typename T> concept Number = std::is_arithmetic_v<T>;
+struct P { float64 k = 0.0; template<Number T> P(T v) { k = static_cast<float64>(v); } P(const S& v) { } };
+int64 main() { S s; P p(s); P q(1); return 0; }
+== inherited_overloads_with_a_default_constructor
+struct B { int64 v; B() : v(1) { } B(int64 a, int64 b) : v(a - b) { } B(const B& o) : v(o.v) { } };
+struct D : B { using B::B; int64 extra; };
+int64 main() { D a{50, 8}; D e{}; return a.v + e.v + e.extra; }
+== variadic_base_constructor_with_no_arguments
+struct Base { int64 n = 0; template<typename... A> Base(A... all) { n = sizeof...(all); } };
+struct Child : Base { };
+int64 main() { Child c; Child d{}; return c.n + d.n; }
+== mutable_reference_for_a_constructor_template
+struct Open { int64 n = 0; Open() { } Open(const Open& o) = delete; template<typename T> Open(T& o) : n(1) { } };
+void f(Open& s) { auto p = new Open(s); delete p; }
+int64 main() { return 0; }
+== passed_to_a_method_by_reference
+struct S { int64 n = 0; std::unique_ptr<int64> p; };
+struct W { void g(const S& a) { } };
+void f(W& w, S& s) { w.g(s); }
+int64 main() { return 0; }
+== bool_array_with_a_null_element
+void f() { bool flags[2] = {nullptr}; }
+int64 main() { return 0; }
+== map_with_an_enumerator_in_each_position
+enum class K : uint8 { a };
+void f() { std::map<K, int32> keys = {{K::a, 2}}; std::map<int32, K> values = {{1, K::a}}; }
+int64 main() { return 0; }
+== vector_size_or_nested_element
+struct Point { int32 x; };
+void f() { std::vector<Point> a{1}; std::vector<Point> b{{1}, {2}}; std::vector<float64> c{1.5}; }
+int64 main() { return 0; }
+== vector_with_two_string_elements
+std::string s;
+void f() { std::vector<std::string> items = {s, s}; }
+int64 main() { return 0; }
+== vector_with_an_owner_as_an_owner
+void f() { std::vector<std::shared_ptr<int64>> v = {std::make_shared<int64>(1)}; }
+int64 main() { return 0; }
+== vector_with_inner_sequences
+std::vector<int32> values;
+void f() { std::vector<std::vector<int32>> v = {values}; }
+int64 main() { return 0; }
+== temporary_vector_with_numbers
+int64 main() { auto a = std::vector<int64>{(int64)42}; auto b = std::vector<std::vector<uint32>>{std::vector<uint32>{(uint32)0}}[0]; return 0; }
+== nested_container_has_inner_storage
+int64 main() { std::vector<std::vector<int64>> a = {{1, 2}, {3, 4}}; return 0; }
+== constant_rectangle_size
+void f() { render::draw_rect({0, 0}, {5, 5}, color(255, 0, 0, 255), 1, 0, 0xF); }
+int64 main() { return 0; }
+== explicit_max_list_of_floating_values
+int64 main() {
+    struct Sides { float32 x; float64 y; float64 z; };
+    for (const Sides& s : {Sides{1, 2, 3}, Sides{2, 3, 4}}) {
+        float64 top = std::max<float64>({s.x, s.y, s.z});
+    }
+    return 0;
+}

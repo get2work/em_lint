@@ -1,9 +1,9 @@
 use super::{handed, kinds, operators, typed, CLASS};
 use crate::base::HashSet;
 use crate::model::library::LibraryName;
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, ScopeKind};
+use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{ExprId, ExprKind, List, Path};
-use crate::model::typer::{Answer, Place, Typer};
+use crate::model::typer::{Answer, Call, Choice, Init as HowGiven, Place, Shape, Typer, Value};
 use crate::model::types::{Binding, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -216,6 +216,105 @@ impl Typer {
         value.place == Place::Object && value.ty.id == to.id
     }
 
+    fn local_copy(&self, scope: ScopeId) -> bool {
+        let mut scope = self.program.scope_of(scope);
+        if scope.kind == ScopeKind::Block {
+            let Some(parent) = scope.parent else { return false };
+            scope = self.program.scope_of(parent);
+        }
+        let Some(id) = scope.owner.filter(|_| scope.kind == ScopeKind::Function) else { return false };
+        let decl = self.program.decl(id);
+        decl.kind == DeclKind::Function
+            && decl.scope == Program::FILE
+            && decl.live == Live::Always
+            && decl.templates.is_empty()
+    }
+
+    fn deleted_const_copy(&mut self, ty: QTy, method: bool) -> bool {
+        let Some(class) = self.plain_class(ty) else { return false };
+        if !self.is_plain_class(class) || !self.program.bases_of(class).is_empty() {
+            return false;
+        }
+        let set = self.constructors(ty);
+        if !set.complete || !(2..=3).contains(&set.list.len()) {
+            return false;
+        }
+        let mut deleted = None;
+        let mut other = false;
+        for one in set.list.iter() {
+            let sig = self.types.signature(one.signature);
+            let Some(id) = one.decl else { return false };
+            let decl = self.program.decl(id);
+            if sig.variadic || one.explicit || decl.constraint.is_some() {
+                return false;
+            }
+            if sig.params.is_empty() && one.templates == 0 {
+                continue;
+            }
+            let [param] = sig.params[..] else { return false };
+            let (of, binding) = self.types.referred(param);
+            if binding != Some(Binding::Lvalue) || sig.required != 1 {
+                return false;
+            }
+            if of.constant && of.id == ty.id && one.templates == 0 && decl.flags.has(Flags::DELETED) {
+                if deleted.replace(id).is_some() {
+                    return false;
+                }
+                continue;
+            }
+            if other || of.constant || decl.body.is_none() {
+                return false;
+            }
+            other = if method {
+                one.templates == 1
+                    && self.types.kind(of.id) == TyKind::Parameter(0)
+                    && self.program.list::<DeclId>(decl.templates).all(|param| {
+                        let param = self.program.decl(param);
+                        !param.flags.has(Flags::PACK) && param.constraint.is_none()
+                    })
+            } else {
+                one.templates == 0 && of.id == ty.id
+            };
+            if !other {
+                return false;
+            }
+        }
+        if !other || deleted.is_none() {
+            return false;
+        }
+        let source = Value::object(ty.with_const(true), Shape::Name);
+        let call = Call { object: None, explicit: &[], args: &[source], how: HowGiven::Argument };
+        let Choice::One { candidate, .. } = self.choose(&set, call) else { return false };
+        candidate.decl == deleted
+    }
+
+    fn check_const_copy(&mut self, expr: ExprId, to: QTy, function: Option<&Decl>) {
+        let ExprKind::Name { scope, path } = self.program.expr_kind(expr) else { return };
+        if self.plain_class(to).is_none() || !self.local_copy(scope) || self.program.path(path).len() != 1 {
+            return;
+        }
+        let Found::Decl(id) = self.program.found(expr, &self.library) else { return };
+        let source = self.program.decl(id);
+        let method = function.is_some_and(|f| self.program.scope_of(f.scope).kind == ScopeKind::Class);
+        let wanted = if method { DeclKind::Parameter } else { DeclKind::Variable };
+        if source.kind != wanted
+            || !self.local_copy(source.scope)
+            || function.is_some_and(|f| f.body.is_none() || f.params.len() != 1 || f.flags.has(Flags::VARIADIC))
+        {
+            return;
+        }
+        let span = self.program.expr_span(expr);
+        let value = self.quiet(expr);
+        if value.ty.id == to.id
+            && value.place == Place::Object
+            && (function.is_some() || value.ty.constant)
+            && self.deleted_const_copy(to, method)
+            && !self.reported_in(span.start, span.end)
+        {
+            self.refuse(span.start, &COPIED, typed(to.without_const(), Symbol::NONE));
+        }
+    }
+
     /// The copy constructor is deleted and nothing moves the object instead.
     pub(super) fn is_immovable(&mut self, ty: QTy) -> bool {
         let Some(class) = self.plain_class(ty).filter(|&class| self.is_plain_class(class)) else { return false };
@@ -353,6 +452,9 @@ pub(super) fn variable(typer: &mut Typer, id: DeclId) {
         typer.refuse(typer.start(value), &COPIED, typed(ty.without_const(), Symbol::NONE));
     }
     typer.check_copy(value, ty);
+    if matches!(decl.init, Init::Value(_)) && decl.kind == DeclKind::Variable {
+        typer.check_const_copy(value, ty, None);
+    }
 }
 
 fn only_constructor(typer: &mut Typer, ty: QTy) -> Option<DeclId> {
@@ -380,6 +482,7 @@ pub(super) fn arguments(typer: &mut Typer, function: DeclId, args: List) {
         let at = typer.program.decl(param).at;
         if !typer.reported_in(at, at) {
             typer.check_copy(arg, ty);
+            typer.check_const_copy(arg, ty, Some(&decl));
         }
     }
 }
@@ -395,6 +498,7 @@ pub(super) fn method_arguments(typer: &mut Typer, method: DeclId, args: List) {
         operators::bound(typer, arg, ty);
         if typer.is_library(ty, &[OWNER]) || typer.plain_class(ty).is_some() {
             typer.check_copy(arg, ty);
+            typer.check_const_copy(arg, ty, Some(&decl));
         }
     }
 }
@@ -622,7 +726,13 @@ pub(super) fn captures(typer: &mut Typer, lambda: &Decl) {
         let Found::Decl(id) = typer.program.find(&[name], false, lambda.scope, at, &typer.library) else { continue };
         let ty = typer.declared(id);
         let ty = typer.types.referred(ty).0;
-        if !typer.is_open(ty) && matches!(typer.no_copy(ty, How::Copy), Answer::Yes(_)) {
+        if !typer.is_open(ty)
+            && (matches!(typer.no_copy(ty, How::Copy), Answer::Yes(_))
+                || typer.program.decl(id).kind == DeclKind::Variable
+                    && typer.local_copy(lambda.scope)
+                    && typer.local_copy(typer.program.decl(id).scope)
+                    && typer.deleted_const_copy(ty, false))
+        {
             typer.refuse(at, &CAPTURED, typed(ty.without_const(), name));
         }
     }

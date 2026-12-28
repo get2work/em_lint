@@ -31,9 +31,17 @@ impl Typer {
         if self.context.function.is_none() && self.context.lambda.is_none() {
             return false;
         }
-        match self.library.function_name(k) {
-            "std::join" => self.joins_list(call.args),
-            "std::swap" => self.swaps_constant(call.args),
+        let known = || set.complete && set.list.iter().all(|one| one.library == Some(LibraryName::Function(k)));
+        match (self.library.function_name(k), call.explicit, call.args) {
+            ("std::join", _, _) => self.joins_list(call.args),
+            ("std::swap", _, _) => self.swaps_constant(call.args),
+            ("render::draw_rect", [], [_, size, _, _, _, _]) if known() && set.list.len() == 1 => {
+                let sig = self.types.signature(set.list[0].signature);
+                sig.params.get(1).is_some_and(|&ty| self.is_of(ty, "vec2")) && self.narrows_float_list(size, true)
+            }
+            ("std::max", &[ty], [list]) if known() && ty == QTy::number(Number::Float64) => {
+                self.narrows_float_list(list, false)
+            }
             _ => false,
         }
     }

@@ -197,6 +197,7 @@ pub struct Typer {
     unread_indexes: HashMap<ExprId, (Problem, [Value; 2])>,
     loop_parts: HashSet<DeclId>,
     tuple_parts: HashSet<DeclId>,
+    alias_elements: HashSet<DeclId>,
     candidate_sets: KnownSets,
     function_sets: KnownSets,
     enumerators: HashMap<ScopeId, Counted>,
@@ -275,6 +276,7 @@ impl Typer {
             unread_indexes: HashMap::default(),
             loop_parts: HashSet::default(),
             tuple_parts: HashSet::default(),
+            alias_elements: HashSet::default(),
             candidate_sets: KnownSets::default(),
             function_sets: KnownSets::default(),
             enumerators: HashMap::default(),
@@ -474,6 +476,13 @@ impl Typer {
 
     pub fn spell(&self, ty: QTy) -> String {
         self.types.spell(ty, &self.names())
+    }
+
+    fn has_library_function(&mut self, name: Symbol) -> bool {
+        *self
+            .library_functions
+            .entry(name)
+            .or_insert_with(|| self.library.has_function_somewhere(self.program.tokens.names.text(name)))
     }
 
     pub fn is_open(&self, ty: QTy) -> bool {
