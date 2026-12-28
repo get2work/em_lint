@@ -61,6 +61,12 @@ static HIDDEN_RESULTS: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
+static RESULTS_BY_VALUE: Kind = Kind {
+    rule: "const",
+    text: "cannot bind multiple return values by reference; use `auto` with one name per result",
+    live: &[Live::Always],
+    silent: None,
+};
 static NO_PARTS: Kind = Kind {
     rule: "convert",
     text: "{type} has no fields or elements to bind names to",
@@ -469,8 +475,19 @@ impl Typer {
     }
 
     pub fn statement(&mut self, stmt: StmtId) {
+        self.statement_after(stmt, None);
+    }
+
+    fn statement_after(&mut self, stmt: StmtId, guard: Option<u32>) {
         match self.program.stmt_kind(stmt) {
-            StmtKind::Local(locals) => self.each(locals, |typer, local| typer.local(DeclId(local))),
+            StmtKind::Local(locals) => self.each(locals, |typer, local| {
+                if typer.context.behind_return || typer.context.live == Live::Discarded {
+                    typer.inactive_locals.insert(DeclId(local));
+                } else if let Some(at) = guard {
+                    typer.local_guards.insert(DeclId(local), at);
+                }
+                typer.local(DeclId(local));
+            }),
             StmtKind::Bindings { locals, value } => {
                 let value = self.value(value, Use::default());
                 self.bind(locals, value);
@@ -484,21 +501,40 @@ impl Typer {
             StmtKind::Block(list) => {
                 // The compiler never reads a `defer` behind the `return` of its block.
                 let mut returned = false;
+                let outside = self.context.behind_return;
+                let mut guard = guard;
                 for k in list.start..list.end {
                     let inner = StmtId(self.program.lists[k as usize]);
                     let kind = self.program.stmt_kind(inner);
-                    if !(returned && matches!(kind, StmtKind::Defer(_))) {
-                        self.statement(inner);
+                    if returned && matches!(kind, StmtKind::Defer(_)) {
+                        continue;
                     }
-                    returned |= matches!(kind, StmtKind::Return(_));
+                    if returned && self.starts_path(inner) {
+                        self.context.behind_return = outside;
+                    }
+                    self.statement_after(inner, guard);
+                    guard = match kind {
+                        StmtKind::If { test, yes, no: None, constant: false, .. } => self.guarded_return(test, yes),
+                        StmtKind::Local(_) | StmtKind::Expr(_) => guard,
+                        _ => None,
+                    };
+                    if matches!(kind, StmtKind::Return(_)) {
+                        returned = true;
+                        self.context.behind_return = true;
+                    }
                 }
+                self.context.behind_return = outside;
             }
             StmtKind::If { first, test, yes, no, constant } => {
                 self.condition(first, test, true);
                 let chosen = if constant { test.and_then(|test| self.known_truth(test)) } else { None };
                 self.arm(yes, constant && chosen != Some(true), chosen.is_none());
                 if let Some(no) = no {
-                    self.arm(no, constant && chosen != Some(false), chosen.is_none());
+                    if constant {
+                        self.arm(no, chosen != Some(false), chosen.is_none());
+                    } else {
+                        self.statement_after(no, self.guarded_return(test, yes));
+                    }
                 }
             }
             StmtKind::While { first, test, body } => {
@@ -547,6 +583,35 @@ impl Typer {
             StmtKind::Defer(inner) => self.statement(inner),
             StmtKind::Opaque => self.returned.push((0, Value::UNKNOWN)),
             StmtKind::Case(None) | StmtKind::Throw(None) | StmtKind::Quiet => {}
+        }
+    }
+
+    fn guarded_return(&self, test: Option<ExprId>, yes: StmtId) -> Option<u32> {
+        if self.context.live != Live::Always || self.context.behind_return {
+            return None;
+        }
+        let last = match self.program.stmt_kind(yes) {
+            StmtKind::Block(list) if !list.is_empty() => StmtId(self.program.lists[list.end as usize - 1]),
+            _ => yes,
+        };
+        if !matches!(self.program.stmt_kind(last), StmtKind::Return(_)) {
+            return None;
+        }
+        let test = test?;
+        self.number_of(self.values[test.0 as usize]?.ty)?;
+        let Found::Decl(id) = self.program.found(test, &self.library) else { return None };
+        (self.program.decl(id).kind == DeclKind::Parameter).then_some(self.program.stmts[last.0 as usize].1.start)
+    }
+
+    fn starts_path(&self, stmt: StmtId) -> bool {
+        match self.program.stmt_kind(stmt) {
+            StmtKind::Case(_) => true,
+            StmtKind::Quiet => {
+                let tokens = &self.program.tokens;
+                let k = tokens.at_offset(self.program.stmts[stmt.0 as usize].1.start);
+                tokens.name(k).is_some() && tokens.is(k + 1, Op::Colon)
+            }
+            _ => false,
         }
     }
 
@@ -1099,24 +1164,37 @@ impl Typer {
     /// `int32& r = std::move(i);`
     fn refuses_moved(&mut self, to: QTy, expr: ExprId) -> bool {
         let (target, Some(Binding::Lvalue)) = self.types.referred(to) else { return false };
-        !target.constant && !self.is_open(target) && self.moved_value(expr).is_some_and(|ty| ty == target)
+        !target.constant && !self.is_open(target) && self.moved_value(expr, false).is_some_and(|ty| ty == target)
     }
 
     /// The type of `x` in `= std::move(x)`
     fn moved_object(&mut self, init: Init) -> Option<QTy> {
         let Init::Value(expr) = init else { return None };
-        self.moved_value(expr)
+        self.moved_value(expr, true)
     }
 
-    fn moved_value(&mut self, expr: ExprId) -> Option<QTy> {
+    fn moved_value(&mut self, expr: ExprId, deduced: bool) -> Option<QTy> {
         let ExprKind::Call { callee, args } = self.program.expr_kind(expr) else { return None };
         let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
         let named = matches!(self.program.path(path), [space, name]
             if space.name == Symbol::STD && self.program.tokens.names.text(name.name) == "move");
         let arg = self.program.list::<ExprId>(args).next().filter(|_| named && args.len() == 1)?;
         let value = self.value(arg, Use::default());
-        (matches!(value.shape, Shape::Name | Shape::Field) && value.place == Place::Object && !self.is_open(value.ty))
-            .then_some(value.ty)
+        if value.place != Place::Object || self.is_open(value.ty) {
+            return None;
+        }
+        if deduced && value.shape == Shape::Index && self.number_of(value.ty).is_some() {
+            let Found::Library(LibraryName::Function(k)) = self.program.found(callee, &self.library) else {
+                return None;
+            };
+            if self.library.function_name(k) != "std::move" || self.program.path(path)[1].args.is_some() {
+                return None;
+            }
+            let ExprKind::Index { base, .. } = self.program.expr_kind(arg) else { return None };
+            let vector = self.value(base, Use::default());
+            return (vector.shape == Shape::Name && self.is_of(vector.ty, "std::vector")).then_some(value.ty);
+        }
+        matches!(value.shape, Shape::Name | Shape::Field).then_some(value.ty)
     }
 
     fn auto_problem(
@@ -1461,7 +1539,7 @@ impl Typer {
         Some((decl.name, *self.program.several.get(&decl.ty?)?))
     }
 
-    fn several_call(&mut self, call: ExprId) -> Option<(Several, Vec<TypeNodeId>)> {
+    fn several_call(&mut self, call: ExprId, reference: bool) -> Option<(Several, Vec<TypeNodeId>)> {
         let ExprKind::Call { callee, .. } = self.program.expr_kind(call) else { return None };
         let qualified = match self.program.expr_kind(callee) {
             ExprKind::Member { .. } => false,
@@ -1473,6 +1551,9 @@ impl Typer {
         let [Candidate { decl: Some(id), .. }] = self.types.set(set).list[..] else { return None };
         let decl = *self.program.decl(id);
         let results = *self.program.results.get(&decl.ty?)?;
+        if reference && (decl.body.is_none() || decl.scope != Program::FILE || !decl.templates.is_empty()) {
+            return None;
+        }
         let in_namespace = qualified && self.program.scope_of(decl.scope).kind == ScopeKind::Namespace;
         let several = if in_namespace { Several::InNamespace } else { Several::Other };
         (self.context.live == Live::Always && self.context.arguments.is_none())
@@ -1567,8 +1648,21 @@ impl Typer {
         if value.expr.is_some_and(|call| self.is_hidden_call(call)) {
             self.report(at, Problem::Other { kind: &HIDDEN_RESULTS, parts: Parts::default() }, &[value]);
         }
-        let plain = self.program.decl(first).ty.is_some_and(|node| matches!(self.program.node(node), TypeNode::Auto));
-        let several = value.expr.filter(|_| plain).and_then(|call| self.several_call(call));
+        let written = self.program.decl(first).ty.map(|node| self.program.node(node));
+        let plain = matches!(written, Some(TypeNode::Auto));
+        let reference = match written {
+            Some(TypeNode::Reference(inner, Binding::Lvalue)) => match self.program.node(inner) {
+                TypeNode::Auto => true,
+                TypeNode::Const(of) => matches!(self.program.node(of), TypeNode::Auto),
+                _ => false,
+            },
+            _ => false,
+        };
+        let several = value.expr.filter(|_| plain || reference).and_then(|call| self.several_call(call, reference));
+        if reference && several.as_ref().is_some_and(|(_, nodes)| nodes.len() == names.len()) {
+            self.report(at, Problem::Other { kind: &RESULTS_BY_VALUE, parts: Parts::default() }, &[value]);
+        }
+        let several = several.filter(|_| plain);
         if tuple && plain && several.is_none() && value.expr.is_some() && self.context.live == Live::Always {
             self.tuple_parts.extend(names.iter().copied());
         }

@@ -60,6 +60,10 @@
 - `class` catches more copies that need a deleted `A(const A&)` even when `A(A&)` exists, including some arguments and lambda captures by value.
 - Constructor checks catch more missing arguments after `using Base::Base;`, private default constructors of base classes and ambiguous calls such as `P p(1);` when a constrained `P(T)` and an unconstrained `P(const T&)` match equally well.
 - `convert` and `call-type` check more braced initializers, including a number instead of a scoped enum in a map entry, two strings in a vector of integers and a fractional vector size.
+- `operand` catches more invalid indices, such as `items[1]++` when `operator[]` expects a string, and some comparisons where the only operator is a friend defined in a template base class.
+- `call-type` reports ambiguous calls such as `std::sin(c)` and `std::pow(c, 2)` for an unscoped enum `c`, and mistakes such as `println(read_value)` instead of `println(read_value())`. `class` catches more calls that select a deleted overload.
+- New declaration checks include `enum Color;` without an underlying type, a file-level `using` declaration for a class declared later, and more duplicate method definitions. `class` reports `new F()` and `catch (F e)` when `F` has only a forward declaration.
+- `const` reports `const auto& [a, b] = f();` when `f` returns two separate values, and `auto& r = std::move(v[0]);` for a vector of numbers. `convert` catches more invalid casts, such as `static_cast<int64>(&callback)` for a function.
 
 ### Fixed
 

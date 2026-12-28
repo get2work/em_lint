@@ -4,7 +4,9 @@ use super::operator::Outcome;
 use super::{Answer, Call, Choice, Init, Place, Rank, Several, Shape, Typer, Use, Value};
 use crate::base::HashSet;
 use crate::model::problem::{Callee, Kind, Parts, Problem};
-use crate::model::program::{Access, DeclId, DeclKind, Flags, Found, Init as Written, Live, ScopeId, ScopeKind};
+use crate::model::program::{
+    Access, DeclId, DeclKind, Extent, Flags, Found, Init as Written, Live, ScopeId, ScopeKind,
+};
 use crate::model::quirks;
 use crate::model::syntax::{CastKind, Constant, ExprId, ExprKind, List, Literal, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, Candidate, Number, Overloads, Owner, QTy, TyId, TyKind};
@@ -512,7 +514,11 @@ impl Typer {
                 let foreign = matches!(self.types.kind(value.ty.id), TyKind::Class(Owner::Library(k), _)
                 if match self.library.type_name(k) {
                     "std::string" => matches!(how, Init::Direct | Init::Copy | Init::Assign),
-                    "std::vector" => how == Init::Direct || how == Init::Copy,
+                    "std::vector" if matches!(how, Init::Direct | Init::Copy) => true,
+                    "std::vector" | "json_value" if matches!(how, Init::Copy | Init::Assign) => {
+                        self.number_of(element) == Some(Number::Int64)
+                            && value.shape == Shape::Name && value.expr.is_some_and(|expr| self.is_local(expr))
+                    }
                     "std::pair" | "std::shared_ptr" => how == Init::Copy,
                     _ => false,
                 });
@@ -877,6 +883,22 @@ impl Typer {
         }
         let &(field, of) = self.fields(ty)?.first()?;
         (self.program.decl(field).access == Access::Public).then_some((field, of))
+    }
+
+    pub(super) fn refuses_record_cast(&mut self, from: &Value, to: QTy) -> bool {
+        if !self.is_script_class(to) || !self.in_plain_function() {
+            return false;
+        }
+        let source = match self.types.kind(from.ty.id) {
+            TyKind::Pointer(of) => from.shape == Shape::Name && of.id == to.id,
+            TyKind::Array(..) => from.shape == Shape::Literal,
+            TyKind::Class(Owner::Library(k), _) => {
+                from.shape == Shape::Name
+                    && matches!(self.library.type_name(k), "std::string" | "std::vector" | "json_value")
+            }
+            _ => false,
+        };
+        source && self.single_field(to).is_some_and(|(_, ty)| self.number_of(ty) == Some(Number::Int64))
     }
 
     pub(super) fn check_vector_size(&mut self, to: QTy, items: &[ExprId]) {
@@ -2344,11 +2366,31 @@ impl Typer {
             if own.list.iter().any(|one| one.decl.is_some()) {
                 return match self.declared_operator(op, &to, Some(&from)) {
                     Outcome::Yes(ty) => self.value_of(ty, Shape::Computed),
+                    Outcome::No if op == Op::Assign && self.program.extent == Extent::Whole => {
+                        if let Some(param) = self.unbound_copy(&own, &to, &from) {
+                            self.report(at, Problem::BindTemporary { to: param }, &[from]);
+                        }
+                        Value::UNKNOWN
+                    }
                     _ => Value::UNKNOWN,
                 };
             }
         }
         Value::object(to.ty, Shape::Computed)
+    }
+
+    fn unbound_copy(&self, set: &Overloads, to: &Value, from: &Value) -> Option<QTy> {
+        let [one] = &set.list[..] else { return None };
+        if !one.on_object || one.templates != 0 || to.ty.id != from.ty.id || from.place == Place::Object {
+            return None;
+        }
+        let made = matches!(self.program.expr_kind(from.expr?), ExprKind::Construct { .. } | ExprKind::Call { .. });
+        if !made || self.is_open(to.ty) {
+            return None;
+        }
+        let [param] = self.types.signature(one.signature).params[..] else { return None };
+        let (class, binding) = self.types.referred(param);
+        (binding == Some(Binding::Lvalue) && !class.constant && class.id == to.ty.id).then_some(param)
     }
 
     pub(super) fn refuse_target(&mut self, target: &Value, at: u32) {

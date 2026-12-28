@@ -5841,3 +5841,292 @@ int64 main() {
     }
     return 0;
 }
+== enum_argument_of_sine 2: call-type: call to `sin` is ambiguous: more than one overload fits equally well
+enum Channel { red, green };
+int64 main() { Channel c = green; std::sin(c); return 0; }
+== enum_and_integer_power 2: call-type: call to `pow` is ambiguous: more than one overload fits equally well
+enum Channel { red, green };
+int64 main() { Channel c = red; std::pow(c, 2); return 0; }
+== integer_and_enum_angle 2: call-type: call to `atan2` is ambiguous: more than one overload fits equally well
+enum Channel { red, green };
+int64 main() { Channel c = green; std::atan2(1, c); return 0; }
+== two_unsigned_and_floating_bound 1: call-type: call to `clamp` is ambiguous: more than one overload fits equally well
+int64 main() { uint64 n = 3; float64 f = 0.0; clamp(n, n, f); return 0; }
+== uncalled_delegate_for_sine 2: call-type: call to `sin` is ambiguous: more than one overload fits equally well
+delegate int64 Getter();
+void test(Getter read_value) { sin(read_value); }
+int64 main() { return 0; }
+== text_from_function_pointer 1: call-type: no overload of `std::to_string` takes arguments of these types
+void test(int64 (*fn)()) { std::to_string(fn); }
+int64 main() { return 0; }
+== lambda_as_exponent 1: call-type: call to `pow` is ambiguous: more than one overload fits equally well
+int64 main() { std::pow(2.0, []() { return 3; }); return 0; }
+== print_function_not_result 2: call-type: no overload of `println` takes arguments of these types
+int64 read_value() { return 1; }
+int64 main() { println(read_value); return 0; }
+== deleted_const_reference_and_default 4: class: `update` is deleted for arguments of these types and cannot be called
+struct Part { int64 x = 0; };
+void update(const Part& p) = delete;
+void update(Part& p, int64 amount = 1) { p.x += amount; }
+int64 main() { const Part p; update(p); return 0; }
+== deleted_rvalue_and_temporary 4: class: `inspect` is deleted for arguments of these types and cannot be called
+struct Part { int64 x = 0; };
+void inspect(Part&& p) = delete;
+void inspect(const Part& p) { }
+int64 main() { inspect(Part()); return 0; }
+== deleted_value_and_generic_value 4: class: `consume` is deleted for arguments of these types and cannot be called
+struct Part { int64 x = 0; };
+void consume(Part p) = delete;
+template<typename T> void consume(T p) { }
+int64 main() { Part p; consume(p); return 0; }
+== property_product_with_integer_operand 2: call-type: no overload of `std::format` takes arguments of these types
+struct Dial { float64 hz = 10; property float64 rate { get { return hz; } } };
+int64 main() { Dial d; auto value = d.rate * 2; auto text = std::format("{}", value); return 0; }
+== first_arm_loses_property_type 3: call-type: no overload of `collect` takes arguments of these types
+struct Item { int64 n = 1; property int64 count { get { return n; } } };
+template<typename T> void collect(T x) { }
+int64 main() { Item a; bool b = true; collect(b ? a.count : 1); return 0; }
+== negated_property_for_template 3: call-type: no overload of `collect` takes arguments of these types
+struct Item { int64 n = 1; property int64 count { get { return n; } } };
+template<typename T> void collect(T x) { }
+int64 main() { Item a; collect(-a.count); return 0; }
+== template_with_property_product 3: call-type: no overload of `collect` takes arguments of these types
+struct Item { int64 n = 1; property int64 count { get { return n; } } };
+template<typename T> void collect(T x) { }
+int64 main() { Item a; collect(a.count * 2); return 0; }
+== deleted_writable_reference_and_mutable_object 4: class: `inspect` is deleted for arguments of these types and cannot be called
+struct Part { int64 x = 0; };
+void inspect(Part& p) = delete;
+void inspect(const Part& p) { }
+int64 main() { Part p; inspect(p); return 0; }
+== writable_copy_assignment_from_temporary 2: const: `Buf_t&` needs an object with a name, not a temporary value
+struct Buf_t { int32 v = 0; Buf_t(int32 x) : v(x) { } Buf_t& operator=(Buf_t& o) { v = o.v; return *this; } };
+void q0() { Buf_t b(2); b = Buf_t(3); }
+int64 main() { return 0; }
+== writable_copy_assignment_from_move 2: const: `Buf_t&` needs an object with a name, not a temporary value
+struct Buf_t { int32 v = 0; Buf_t(int32 x) : v(x) { } Buf_t& operator=(Buf_t& o) { v = o.v; return *this; } };
+void q0() { Buf_t a(1); Buf_t b(2); b = std::move(a); }
+int64 main() { return 0; }
+== comparison_only_in_a_template_base_friend 4: operand: no `>` for `Own_t` and `Own_t`
+template<typename D> struct Ordered { int32 z = 0;
+friend bool operator>(const D& a, const D& b) { return true; } };
+struct Own_t : Ordered<Own_t> { int32 k = 0; };
+void f() { Own_t a; Own_t b; bool c = a > b; }
+int64 main() { return 0; }
+== compound_only_in_a_template_base_friend 4: operand: no `+=` for `Own_t` and `Own_t`
+template<typename D> struct Ordered { int32 z = 0;
+friend D& operator+=(D& a, const D& b) { return a; } };
+struct Own_t : Ordered<Own_t> { int32 k = 0; };
+void f() { Own_t a; Own_t b; a += b; }
+int64 main() { return 0; }
+== vector_times_single_precision_in_place 1: operand: no `*=` for `vec2` and `float32`
+void go(vec2 a, float32 k) { a *= k; }
+int64 main() { return 0; }
+== pointer_index_converting_to_float 2: operand: `S` cannot be an index into `float64*`
+struct S { int32 x; operator float64() const { return 1.0; } };
+void go(float64* a, float64 e) { S i; a[i] += e; }
+int64 main() { return 0; }
+== pointer_index_converting_to_scoped_enum 2: operand: `S` cannot be an index into `float64*`
+enum class K { a, b, c }; struct S { int32 x; operator K() const { return K::a; } };
+void go(float64* a, float64 e) { S i; a[i] += e; }
+int64 main() { return 0; }
+== null_index_for_integer_subscript 2: operand: `nullptr` cannot be an index into `S`
+struct S { int64 a; int64 operator[](int64 i) { return a; } };
+void g() { S s; s[nullptr]; }
+int64 main() { return 0; }
+== integer_index_for_text_subscript 2: operand: `int32` cannot be an index into `K`
+struct K { int64 a; int64 operator[](std::string key) { return a; } };
+void g() { K s; s[5]; }
+int64 main() { return 0; }
+== text_subscript_read_by_increment 2: operand: `int32` cannot be an index into `OT`
+struct OT { int32 cell; int32& operator[](const std::string& k) { return cell; } };
+void go() { OT c; c[1]++; }
+int64 main() { return 0; }
+== same_line_reference_before_class 1: type-order: `A` is used before its declaration
+void f(A& a) { } struct A { };
+int64 main() { return 0; }
+== global_list_typedef 1: redeclared: `list_t` is a function or type of the host
+typedef std::vector<int32> list_t;
+int64 main() { return 0; }
+== global_table_typedef 1: redeclared: `table_t` is a function or type of the host
+typedef struct table { int64 used; } table_t;
+int64 main() { return 0; }
+== global_nullptr_struct 1: redeclared: `nullptr_t` is already a global type alias
+struct nullptr_t { int32 x; };
+void main() {}
+== plain_forward_without_width 1: declaration: `n1` has no enumerators to determine its width
+enum n1; int64 main() { return 0; }
+== plain_forward_member_without_width 1: declaration: `n1` has no enumerators to determine its width
+struct S { enum n1; }; int64 main() { return 0; }
+== own_enumerator_after_forward 1: redeclared: `Color` is also a function or type here
+enum Color : int32; enum Color : int32 { Color, Red };
+int64 main() { return 0; }
+== using_class_from_later_reopening 1: order: `x` is declared below this `using` declaration
+namespace n { } using n::x; namespace n { struct x { int64 a; }; }
+int64 main() { return 0; }
+== using_variable_before_global 1: redeclared: `using` brings in `X_Y`
+namespace n { int32 X_Y = 1; } using n::X_Y;
+template<typename T> void h(T x) { int32 r = X_Y; }
+int64 main() { return 0; }
+int32 X_Y = 2;
+== allocate_forward_only 1: class: `new` cannot allocate `F` before its definition
+struct F; int64 main() { F* f = new F(); return 0; }
+== catch_forward_only 1: class: a handler cannot catch `F` by value before its definition
+struct F; int64 main() { try { } catch (F e) { } return 0; }
+== throw_forward_only 1: class: cannot throw an object of `F` before its definition
+struct F; void f(F& x) { throw x; } int64 main() { return 0; }
+== unnamed_struct_without_member_name 1: class: an unnamed `struct` needs a member name
+struct S { struct { int64 a; int64 b; }; }; int64 main() { S s; s.a = 0; return s.a; }
+== method_body_after_inner_prototype 3: class: the class has two methods `go` with the same parameters
+struct A {
+    int64 go();
+    int64 go() { return 1; }
+};
+int64 main() { return 0; }
+== method_two_inner_prototypes 3: class: the class has two methods `go` with the same parameters
+struct A {
+    int64 go();
+    int64 go();
+};
+int64 main() { return 0; }
+== constructor_repeated_body 3: redeclared: `A` has two definitions with the same signature
+struct A {
+    A(int64 a) { }
+    A(int64 b) { }
+};
+int64 main() { return 0; }
+== class_operator_repeated_body 3: redeclared: `operator==` has two definitions with the same signature
+struct A {
+    bool operator==(const A& o) const { return true; }
+    bool operator==(const A& o) const { return false; }
+};
+int64 main() { return 0; }
+== outside_method_repeated_body 5: redeclared: `go` has two definitions with the same signature
+struct A {
+    int64 go();
+};
+int64 A::go() { return 1; }
+int64 A::go() { return 2; }
+int64 main() { return 0; }
+== outside_destructor_repeated_body 3: redeclared: the destructor of `A` is defined twice
+struct A { int32 n = 0; ~A(); };
+A::~A() { }
+A::~A() { }
+int64 main() { return 0; }
+== outside_destructor_after_inner_body 2: redeclared: the destructor of `A` is defined twice
+struct A { int32 n = 0; ~A() { } };
+A::~A() { }
+int64 main() { return 0; }
+== bind_multiple_results_by_const_reference 2: const: cannot bind multiple return values by reference
+(int64, bool) many() { return (1, true); }
+void f() { const auto& [a, b] = many(); }
+int64 main() { return 0; }
+== bind_three_results_by_reference 2: const: cannot bind multiple return values by reference; use `auto` with one name per result
+(int64, bool, int64) three() { return (1, true, 2); }
+void f() { auto& [a, b, c] = three(); }
+int64 main() { return 0; }
+== bind_moved_vector_element_by_reference 2: const: `int32&` needs an object
+std::vector<int32> items;
+void f() { auto& r = std::move(items[0]); }
+int64 main() { return 0; }
+== return_cast_zero_as_pointer 1: return: returns `int64`, but the result is `int64*`
+int64* f() { return (int64)0; }
+int64 main() { return 0; }
+== return_named_zero_as_pointer 2: return: returns `const int64`, but the result is `int64*`
+const int64 zero = 0;
+int64* f() { return zero; }
+int64 main() { return 0; }
+== static_cast_function_to_integer 2: convert: cannot cast
+void callback(int64 n) { }
+int64 main() { int64 a = static_cast<int64>(callback); return 0; }
+== static_cast_function_address_to_integer 2: convert: cannot cast
+void callback(int64 n) { }
+int64 main() { int64 a = static_cast<int64>(&callback); return 0; }
+== cast_plus_lambda_to_integer 1: convert: `reinterpret_cast` cannot turn a lambda with unary `+` into `int64`
+int64 main() { int64 a = reinterpret_cast<int64>(+[](int64 n) { }); return 0; }
+== reinterpret_floating_call_result 2: convert: `reinterpret_cast` cannot turn `float64` into `int64`
+float64 real(int64 a) { return 1.0; }
+int64 main() { int64 h = reinterpret_cast<int64>(real(5)); return 0; }
+== reinterpret_string_call_result 2: convert: cannot cast `std::string` to `int64`
+std::string text(int64 a) { return "a"; }
+int64 main() { int64 h = reinterpret_cast<int64>(text(5)); return 0; }
+== static_cast_pointer_to_record 2: convert: cannot cast `P*` to `P`
+struct P { int64 n = 1; };
+void f() { P p; P* ptr = &p; auto x = static_cast<P>(ptr); }
+int64 main() { return 0; }
+== static_cast_string_to_record 2: convert: cannot cast `std::string` to `P`
+struct P { int64 n = 1; };
+void f() { std::string s = "y"; auto x = static_cast<P>(s); }
+int64 main() { return 0; }
+== optional_integer_from_json 1: convert: cannot convert `json_value` to `std::optional<int64>`
+void f() { json_value j; std::optional<int64> x = j; }
+int64 main() { return 0; }
+== assign_vector_to_optional_integer 1: convert: cannot convert `std::vector<int64>` to `std::optional<int64>`
+void f() { std::vector<int64> v; std::optional<int64> x; x = v; }
+int64 main() { return 0; }
+== constructed_function_address_field 2: convert: cannot cast a function to `int64`
+void cb() { }
+struct X { int64 n = static_cast<int64>(&cb); };
+int64 main() { X x; return 0; }
+== enum_sine_after_conditional_return 2: call-type: call to `sin` is ambiguous
+enum E { a, b };
+void check(bool b) { E e = a; if (b) { return; } std::sin(e); }
+int64 main() { return 0; }
+== floating_call_cast_in_return 2: convert: `reinterpret_cast` cannot turn `float64` into `int64`
+float64 g() { return 2.0; }
+int64 main() { return reinterpret_cast<int64>(g()); }
+== text_subscript_step_after_nested_return 2: operand: `int32` cannot be an index into `S`
+struct S { int32 cell; int32& operator[](std::string k) { return cell; } };
+void check(S s, bool b) { if (b) { return; } s[1]++; }
+int64 main() { return 0; }
+== established_ambiguity_behind_return 1: call-type: call to `abs` is ambiguous
+void my_at() { return; int64 n; uint64 u; int8 b; auto r = abs(u); } int64 main() { my_at(); return 0; }
+== established_float_cast_behind_return 1: convert: `reinterpret_cast` cannot turn `float32` into `int64`
+int64 my_at() { return 1; float32 f = 1.0f; return reinterpret_cast<int64>(f); } int64 main() { my_at(); return 0; }
+== established_subscript_behind_return 1: operand: `float64` cannot be an index into a string literal
+void check() { return; float64 x = 1.5; int32 z = "abc"[x]; } int64 main() { check(); return 0; }
+== enum_sine_in_later_case 2: call-type: call to `sin` is ambiguous
+enum E { a, b };
+int64 main() { E e = a; switch (1) { case 0: return 0; default: std::sin(e); } return 0; }
+== enum_sine_at_label 2: call-type: call to `sin` is ambiguous
+enum E { a, b };
+int64 main() { E e = a; goto end; return 0; end: std::sin(e); return 0; }
+== constructed_floating_call_field 2: convert: `reinterpret_cast` cannot turn `float64` into `int64`
+float64 g() { return 2.0; }
+struct X { int64 n = reinterpret_cast<int64>(g()); };
+int64 main() { X x; return 0; }
+== constructed_index_step_field 2: operand: `int32` cannot be an index into `S`
+struct S { int32 cell; int32& operator[](std::string k) { return cell; } };
+struct X { S s; int32 n = s[1]++; };
+int64 main() { X x; return 0; }
+== established_index_in_unused_field 3: operand: `Lane` cannot be an index into `const int64[2]`
+enum class Lane { left, right };
+const int64 cars[2] = {3, 5};
+struct Never { int64 extra = cars[Lane::right]; int64 n = 0; };
+int64 size_of(Never* at) { return at == nullptr ? 0 : 1; }
+int64 main() { return size_of(nullptr); }
+== overloads_requiring_members_of_function_parameters 3: call-type: `f` cannot be called: the compiler does not check `a.` in a `requires` without parameters
+template<typename T> int32 f(T a) requires requires { a.size(); } { return 1; }
+template<typename T> int32 f(T a) requires requires { a.value; } { return 2; }
+struct V { int32 value = 1; }; int64 main() { return f(std::string("a")) + f(V{}); }
+== function_address_field_after_conditional_return 2: convert: cannot cast a function to `int64`
+void cb() { }
+struct X { int64 n = static_cast<int64>(&cb); };
+void f(bool b) { if (b) { return; } X x; }
+int64 main() { f(false); return 0; }
+== function_address_field_in_other_arm 2: convert: cannot cast a function to `int64`
+void cb() { }
+struct X { int64 n = static_cast<int64>(&cb); };
+void f(bool b) { if (b) { return; } else { X x; } }
+int64 main() { f(false); return 0; }
+== floating_call_field_after_early_exit 2: convert: `reinterpret_cast` cannot turn `float64` into `int64`; use `std::bit_cast` for its bits or `static_cast` for its value
+float64 g() { return 2.0; }
+struct X { int64 n = reinterpret_cast<int64>(g()); };
+void f(bool b) { if (b) return; X x{}; }
+int64 main() { f(false); return 0; }
+== function_address_field_in_member_after_guard 2: convert: cannot cast a function to `int64`
+void cb() { }
+struct X { int64 n = static_cast<int64>(&cb); };
+struct Outer { X value; };
+void f(bool b) { if (b) { return; } Outer outer; }
+int64 main() { f(false); return 0; }

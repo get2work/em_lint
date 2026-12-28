@@ -12,7 +12,7 @@ use crate::model::problem::{Callee, Kind, Parts, Problem};
 use crate::model::program::{
     Decl, DeclId, DeclKind, Extent, Flags, Found, Init as Start, Live, Program, ScopeId, ScopeKind,
 };
-use crate::model::syntax::{ExprId, ExprKind, List, Part, TypeNode, TypeNodeId};
+use crate::model::syntax::{ExprId, ExprKind, List, Literal, Part, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, Candidate, Number, Overloads, Owner, QTy, Signature, SignatureId, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -459,6 +459,10 @@ impl Typer {
         if !expanded && !is_refused && self.reports.len() == count {
             if let Some((at, problem)) = self.implicit_argument(callee, &set, call) {
                 self.report(at, problem, &[]);
+            } else if let Some(problem) =
+                self.library_mismatch(callee, &set, call).or_else(|| self.property_operand(callee, &set, call))
+            {
+                self.report(at, problem, &[called]);
             } else if matches!(&set.list[..], [one] if one.templates == 1 && one.decl.is_some())
                 && !self.is_unused_default(at)
             {
@@ -501,7 +505,10 @@ impl Typer {
             Choice::One { .. } | Choice::Unknown if self.is_move(&set) && self.is_moved_class(&values) => {
                 Value { place: Place::Moved, ..Value::temporary(values[0].ty, Shape::Call) }
             }
-            Choice::One { .. } if explicit.is_empty() && self.is_deleted_for(&set, &values) => {
+            Choice::One { candidate, .. }
+                if explicit.is_empty()
+                    && (self.is_deleted_for(&set, &values) || self.deleted_binding(callee, &set, candidate, call)) =>
+            {
                 let parts = Parts { names: [name; 2], ..Parts::default() };
                 self.report(at, Problem::Other { kind: &DELETED_OVERLOAD, parts }, &[]);
                 Value::UNKNOWN
@@ -869,6 +876,82 @@ impl Typer {
         }
     }
 
+    fn property_operand(&mut self, callee: ExprId, set: &Overloads, call: Call) -> Option<Problem> {
+        if !call.explicit.is_empty() || call.object.is_some() {
+            return None;
+        }
+        let first = set.list.first()?;
+        let (target, property, expected) = match (first.library, call.args) {
+            (None, [arg]) if first.templates == 1 && self.deduces_one_type(set, call) => {
+                let expr = arg.expr?;
+                let property = match self.program.expr_kind(expr) {
+                    ExprKind::Unary { op: Op::Minus, value, .. } => value,
+                    ExprKind::Binary { op: Op::Minus | Op::Star, left, right } if self.integer_literal(right) => left,
+                    ExprKind::Conditional { yes, no, .. }
+                        if self.integer_literal(no)
+                            || self.property_type(no).is_some_and(|ty| ty.id == QTy::number(Number::Int64).id) =>
+                    {
+                        yes
+                    }
+                    _ => return None,
+                };
+                let id = first.decl?;
+                let function = self.program.decl(id);
+                let param = self.types.signature(first.signature).params[0];
+                if function.body.is_none()
+                    || self.types.signature(first.signature).required != 1
+                    || !matches!(self.types.kind(param.id), TyKind::Parameter(0))
+                    || self.returns_several(id)
+                    || self.program.may_find_by_argument(function.name, None)
+                    || self.has_library_function(function.name)
+                {
+                    return None;
+                }
+                (Callee::Script(id), property, Number::Int64)
+            }
+            (Some(target @ LibraryName::Function(k)), [format, arg])
+                if self.library.function_name(k) == "std::format"
+                    && format.shape == Shape::Literal
+                    && arg.shape == Shape::Name
+                    && !self.is_open(arg.ty) =>
+            {
+                let Found::Decl(id) = self.program.found(arg.expr?, &self.library) else { return None };
+                let decl = self.program.decl(id);
+                let Start::Value(source) = decl.init else { return None };
+                let ExprKind::Binary { op: Op::Star, left, right } = self.program.expr_kind(source) else {
+                    return None;
+                };
+                if !self.integer_literal(right)
+                    || decl.kind != DeclKind::Variable
+                    || decl.live != Live::Always
+                    || decl.flags.has(Flags::STATIC)
+                    || decl.flags.has(Flags::CONSTEXPR)
+                    || self.program.node(decl.ty?) != TypeNode::Auto
+                    || self.program.scope_of(decl.scope).kind != ScopeKind::Block
+                    || !set.list.iter().all(|one| one.library == Some(target))
+                    || self.program.found(callee, &self.library) != Found::Library(target)
+                {
+                    return None;
+                }
+                (Callee::Library(target), left, Number::Float64)
+            }
+            _ => return None,
+        };
+        if !self.checked_call(callee) {
+            return None;
+        }
+        let ty = self.property_type(property)?;
+        (ty.id == QTy::number(expected).id).then_some(Problem::NoOverload {
+            callee: target,
+            member: Symbol::NONE,
+            given: call.args.len() as u16,
+        })
+    }
+
+    fn integer_literal(&self, expr: ExprId) -> bool {
+        matches!(self.program.expr_kind(expr), ExprKind::Literal(Literal::Number(Number::Int32, _)))
+    }
+
     fn has_unseen(&mut self, values: &[Value]) -> bool {
         values.iter().filter_map(|value| value.expr).any(|expr| self.unseen(expr, 0).is_some())
     }
@@ -1065,6 +1148,42 @@ impl Typer {
                 _ => false,
             }
             && !text.starts_with("__")
+    }
+
+    pub(super) fn checked_call(&self, callee: ExprId) -> bool {
+        let Some(id) = self.context.function else { return false };
+        let caller = self.program.decl(id);
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return false };
+        let parts = self.program.path(path);
+        let ordinary = matches!(parts, [_]) || matches!(parts, [space, _] if space.name == Symbol::STD);
+        ordinary
+            && !path.global
+            && parts.iter().all(|part| part.args.is_none())
+            && self.program.extent == Extent::Whole
+            && self.program.tokens.names.find("main").is_some_and(|name| {
+                self.program.scope_of(Program::FILE).named(name).any(|id| {
+                    let entry = self.program.decl(id);
+                    entry.kind == DeclKind::Function && entry.body.is_some() && entry.templates.is_empty()
+                })
+            })
+            && self.program.unread.is_empty()
+            && self.context.live == Live::Always
+            && self.context.arguments.is_none()
+            && self.context.class.is_none()
+            && self.context.lambda.is_none()
+            && caller.kind == DeclKind::Function
+            && caller.scope == Program::FILE
+            && caller.live == Live::Always
+            && caller.templates.is_empty()
+            && caller.body.is_some()
+            && !caller.flags.has(Flags::SPECIALIZED)
+            && !self.is_unused_default(self.start(callee))
+            && !self.program.reaches(scope, |id| {
+                let scope = self.program.scope_of(id);
+                scope.unsure
+                    || scope.named(Symbol::STD).next().is_some()
+                    || scope.opened.iter().any(|&(_, at)| at != ARGUMENT_DEPENDENT)
+            })
     }
 
     // The compiler reads default arguments only when a call needs them, and friends see names of their class.

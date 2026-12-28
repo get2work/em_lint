@@ -34,6 +34,7 @@ kinds! {
     ENUM_TYPE DECLARATION, "the type of `{name}` must be an integer, not {type}";
     VOID_PARAMETER DECLARATION, "`{name}` cannot be a parameter of type `void`";
     HOST_NAMESPACE "redeclared", "`{name}` is a namespace of the host, so nothing else can have this global name";
+    HOST_ALIAS "redeclared", "`{name}` is already a global type alias";
     HOST_NAME "redeclared", "`{name}` is a function or type of the host, so this cannot have the same global name";
     OWN_NAMESPACE "redeclared", "`{name}` is already a namespace here, so nothing else can have this name";
     NAMESPACE_LATE "redeclared", "`{name}` is already a variable or function here, so no namespace can have this name";
@@ -45,9 +46,12 @@ kinds! {
     NOEXCEPT_ADDED "redeclared", "`{name}` is declared above without `noexcept`";
     CONSTEXPR_AND_CONSTEVAL DECLARATION, "`constexpr` and `consteval` cannot stand in one declaration";
     TEMPLATE_DEFAULT_AGAIN DECLARATION, "a template parameter of `{name}` already has a default in the declaration above";
+    DESTRUCTOR_DEFINED_TWICE "redeclared", "the destructor of `{name}` is defined twice";
+    DEFINED_TWICE "redeclared", "`{name}` has two definitions with the same signature";
     TEMPLATE_TWICE "redeclared", "the template `{name}` is defined twice";
     NAMESPACE_LOCAL DECLARATION, "the namespace `{name}` cannot be defined inside a function";
     NAMESPACE_IN_CLASS DECLARATION, "the namespace `{name}` cannot be defined inside a class";
+    ENUM_WIDTH DECLARATION, "`{name}` has no enumerators to determine its width; specify an underlying integer type";
     ENUM_POINTER DECLARATION, "the type of `{name}` must be an integer, not a pointer";
     ENUM_DIFFERS "redeclared", "`{name}` is declared above with the type {type2}, not {type}";
     ALIAS_DIFFERS "redeclared", "`{name}` is declared above as {type2}, not {type}";
@@ -104,6 +108,7 @@ type Twins = HashMap<(usize, bool, Rc<[QTy]>), Vec<DeclId>>;
 struct Earlier {
     twins: HashMap<(ScopeId, Symbol), Option<Twins>>,
     spaces: HashSet<Symbol>,
+    definitions: HashMap<(ScopeId, Symbol), Vec<DeclId>>,
 }
 
 pub(super) fn check(typer: &mut Typer) {
@@ -111,10 +116,14 @@ pub(super) fn check(typer: &mut Typer) {
     template_defaults(typer);
     let spaces = typer.program.decls.iter().filter(|decl| decl.kind == DeclKind::Namespace).map(|decl| decl.name);
     let mut earlier = Earlier { spaces: spaces.collect(), ..Earlier::default() };
+    let mut whole = None;
     for id in typer.all_decls() {
         let decl = *typer.program.decl(id);
         host_enumerator(typer, &decl);
         taken(typer, &decl, &earlier.spaces);
+        if decl.body.is_some() && decl.live == Live::Always {
+            defined_twice(typer, id, &decl, &mut earlier);
+        }
         match decl.kind {
             DeclKind::Function => {
                 default_order(typer, id, &decl);
@@ -155,7 +164,7 @@ pub(super) fn check(typer: &mut Typer) {
                     typer.refuse_name(decl.at, &VOID_FIELD, decl.name);
                 }
             }
-            DeclKind::Enum if decl.live == Live::Always => enum_type(typer, &decl),
+            DeclKind::Enum if decl.live == Live::Always => enum_type(typer, &decl, &mut whole),
             DeclKind::Namespace => {
                 let around = typer.program.scope_of(decl.scope);
                 if around.kind == ScopeKind::Block {
@@ -404,6 +413,48 @@ fn defaults_outside(typer: &mut Typer, decl: &Decl) {
     }
 }
 
+fn defined_twice(typer: &mut Typer, id: DeclId, decl: &Decl, earlier: &mut Earlier) {
+    if !decl.templates.is_empty()
+        || decl.constraint.is_some()
+        || decl.flags.has(Flags::SPECIALIZED)
+        || decl.flags.has(Flags::FRIEND)
+    {
+        return;
+    }
+    let scope = typer.program.scope_of(decl.scope);
+    let Some(owner) = scope.owner.filter(|_| scope.kind == ScopeKind::Class) else { return };
+    if !typer.is_plain_class(owner) || typer.program.decl(owner).scope != Program::FILE {
+        return;
+    }
+    let name = match decl.kind {
+        DeclKind::Constructor if !decl.params.is_empty() => typer.program.decl(owner).name,
+        DeclKind::Destructor => typer.program.decl(owner).name,
+        DeclKind::Function if typer.is_qualified(decl) => decl.name,
+        DeclKind::Operator(_) => decl.name,
+        _ => return,
+    };
+    let group = earlier.definitions.entry((decl.scope, decl.name)).or_default();
+    for &other in group.iter() {
+        let before = *typer.program.decl(other);
+        if before.kind != decl.kind || before.at >= decl.at {
+            continue;
+        }
+        if decl.kind == DeclKind::Destructor {
+            if typer.is_qualified(decl) {
+                typer.refuse_name(decl.at, &DESTRUCTOR_DEFINED_TWICE, name);
+            }
+            return;
+        }
+        if same_head(typer, &before, decl) && typer.same_parameters(id, other) == Some(true) {
+            typer.refuse_name(decl.at, &DEFINED_TWICE, name);
+            return;
+        }
+    }
+    if group.len() < FEW {
+        group.push(id);
+    }
+}
+
 fn template_twice(typer: &mut Typer, id: DeclId, decl: &Decl) {
     let is_defined = |decl: &Decl| match decl.kind {
         DeclKind::Class => decl.inner.is_some() && !decl.flags.has(Flags::INCOMPLETE),
@@ -445,6 +496,9 @@ fn same_head(typer: &Typer, left: &Decl, right: &Decl) -> bool {
     if !is_whole(left, a) || !is_whole(right, b) {
         return false;
     }
+    let opens_body = |decl: &Decl, k| {
+        decl.kind == DeclKind::Class || decl.tokens.is_some_and(|(_, close)| tokens.partner(k) == Some(close))
+    };
     loop {
         let (one, two) = (tokens.get(a).kind, tokens.get(b).kind);
         let equal = match (one, two) {
@@ -458,7 +512,10 @@ fn same_head(typer: &Typer, left: &Decl, right: &Decl) -> bool {
             return false;
         }
         if matches!(one, TokenKind::Op(Op::OpenBrace)) {
-            return true;
+            let (body_a, body_b) = (opens_body(left, a), opens_body(right, b));
+            if body_a || body_b {
+                return body_a && body_b;
+            }
         }
         (a, b) = (a + 1, b + 1);
     }
@@ -582,6 +639,7 @@ fn taken(typer: &mut Typer, decl: &Decl, spaces: &HashSet<Symbol>) {
     let text = typer.program.tokens.names.text(decl.name);
     let function = HOST_FUNCTIONS.contains(&text);
     let of_host = function || HOST_TYPES.contains(&text);
+    let gui_type = matches!(text, "list_t" | "table_t");
     let own_enum = typer.program.scope_of(decl.scope).owner;
     let same = |fits: fn(&Decl) -> bool, before: bool| {
         typer.program.scope_of(Program::FILE).named(decl.name).any(|id| {
@@ -593,11 +651,22 @@ fn taken(typer: &mut Typer, decl: &Decl, spaces: &HashSet<Symbol>) {
         DeclKind::Enumerator if HOST_ENUMERATORS.contains(&text) => &HOST_ENUMERATOR,
         DeclKind::Enumerator | DeclKind::Namespace if of_host => &HOST_NAME,
         DeclKind::Enumerator if same(collides_with_enumerator, false) => &ENUMERATOR_NAME,
+        DeclKind::Enumerator
+            if owner.is_some_and(|defined| {
+                let k = typer.token_of(&defined);
+                defined.name == decl.name
+                    && typer.program.tokens.is(k + 1, Op::Colon)
+                    && typer.program.tokens.is(k + 3, Op::Semicolon)
+            }) =>
+        {
+            &ENUMERATOR_NAME
+        }
         DeclKind::Namespace if same(|other| other.kind == DeclKind::Variable || is_plain_function(other), true) => {
             &NAMESPACE_LATE
         }
-        DeclKind::Alias if of_host => &HOST_NAME,
-        DeclKind::Class if is_global_definition(decl) && HOST_TYPES.contains(&text) => &HOST_NAME,
+        DeclKind::Alias if of_host || gui_type => &HOST_NAME,
+        DeclKind::Class if is_global_definition(decl) && text == "nullptr_t" => &HOST_ALIAS,
+        DeclKind::Class if is_global_definition(decl) && (HOST_TYPES.contains(&text) || gui_type) => &HOST_NAME,
         DeclKind::Alias if HOST_NAMESPACES.contains(&text) => &HOST_NAMESPACE,
         DeclKind::Function if HOST_NAMESPACES.contains(&text) => &HOST_NAMESPACE,
         DeclKind::Enum if decl.flags.has(Flags::SCOPED) && HOST_NAMESPACES.contains(&text) => &HOST_NAMESPACE,
@@ -850,8 +919,22 @@ fn defined_after(typer: &mut Typer, (earlier, forward): (Symbol, u32), (word, at
     }
 }
 
-fn enum_type(typer: &mut Typer, decl: &Decl) {
-    let Some(ty) = decl.ty.map(|ty| typer.resolve(ty)) else { return };
+fn enum_type(typer: &mut Typer, decl: &Decl, whole: &mut Option<bool>) {
+    let Some(ty) = decl.ty.map(|ty| typer.resolve(ty)) else {
+        let scope = typer.program.scope_of(decl.scope);
+        if decl.flags.has(Flags::INCOMPLETE)
+            && !decl.flags.has(Flags::SCOPED)
+            && decl.name != Symbol::NONE
+            && typer.program.extent == Extent::Whole
+            && !scope.unsure
+            && *whole.get_or_insert_with(|| typer.is_whole())
+            && (decl.scope == Program::FILE
+                || scope.kind == ScopeKind::Class && scope.owner.is_some_and(|owner| typer.is_plain_class(owner)))
+        {
+            typer.refuse_name(decl.at, &ENUM_WIDTH, decl.name);
+        }
+        return;
+    };
     let wrong = match typer.types.kind(ty.id) {
         TyKind::Number(number) => number.is_float(),
         TyKind::Pointer(_) => true,

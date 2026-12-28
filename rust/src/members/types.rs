@@ -349,9 +349,12 @@ pub fn rule_type_order(unit: &Unit, state: &State) -> Vec<Finding> {
                     && (names_a_later_type(&unit.text, unit.starts[i] + column, name)
                         || references_later_type(unit, state, unit.starts[i] + column, name, line))
             };
+            let site = unit.starts[i] + column;
+            let same_line =
+                first.get(name) == Some(&i) && !is_api_type(name) && references_later_type(unit, state, site, name, i);
             let declared = match types.get(&(id, name)) {
+                _ if same_line && !is_template_parameter(unit, name) => (file, at),
                 Some(&declared) if at < declared => {
-                    let site = unit.starts[i] + column;
                     let before = unit.text[..site].trim_end();
                     let is_member = before.ends_with('.') || before.ends_with("->");
                     if is_member
@@ -379,7 +382,7 @@ pub fn rule_type_order(unit: &Unit, state: &State) -> Vec<Finding> {
             };
             let (home, declared) = declared;
             let anywhere = anywhere.get_or_insert_with(|| first_declarations(unit));
-            if anywhere.get(name).is_some_and(|&line| line <= i)
+            if anywhere.get(name).is_some_and(|&line| line < i || line == i && !same_line)
                 || NUMERIC.contains(name)
                 || names_an_object(unit, unit.starts[i] + column)
                 || !reads_type(unit.starts[i] + column)

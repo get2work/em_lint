@@ -39,6 +39,7 @@ kinds! {
     LOCAL_STATIC CLASS, "`{name}` cannot be static: its class is inside a function";
     INIT_UNKNOWN CLASS, "`{name}` is no field and no base of {type}";
     DESTRUCTOR_TWICE CLASS, "`{name}` has two destructors; a class can declare only one";
+    ANONYMOUS_STRUCT CLASS, "an unnamed `struct` needs a member name; only a union can be anonymous here";
     CONSTRUCTOR_TWICE CLASS, "`{name}` has two constructors without parameters; a class can declare only one";
     EXCEPTION_TEXT CLASS, "`std::exception` takes no text; derive `{name}` from `std::runtime_error`";
     COPY_DELEGATES CLASS, "the compiler takes this for a cycle of constructors of `{name}`; set the fields in the copy constructor itself";
@@ -269,6 +270,22 @@ impl Typer {
     }
 }
 
+fn anonymous_struct(typer: &mut Typer, class: DeclId) {
+    let Some((open, end)) = typer.class_body(class) else { return };
+    let tokens = &typer.program.tokens;
+    let mut k = open + 1;
+    while k < end {
+        if tokens.name(k) == Some(Symbol::STRUCT)
+            && tokens.is(k + 1, Op::OpenBrace)
+            && tokens.partner(k + 1).is_some_and(|close| tokens.is(close + 1, Op::Semicolon))
+        {
+            typer.refuse(tokens.get(k).at, &ANONYMOUS_STRUCT, Parts::default());
+            return;
+        }
+        k = tokens.partner(k).filter(|&close| close > k).unwrap_or(k) + 1;
+    }
+}
+
 /// `~A();` and `A();` can each stand only once in a class, whatever stands behind them.
 fn special_twice(typer: &mut Typer, class: DeclId) {
     let (mut first, mut second) = (Vec::new(), None);
@@ -307,17 +324,30 @@ fn method_twice(typer: &mut Typer, class: DeclId) {
         let decl = *typer.program.decl(id);
         for &before in &methods[..k] {
             let other = *typer.program.decl(before);
-            if other.name != decl.name || other.flags.has(Flags::STATIC) != decl.flags.has(Flags::STATIC) {
+            if other.name != decl.name
+                || other.flags.has(Flags::STATIC) != decl.flags.has(Flags::STATIC)
+                || !typer.same_object(id, before)
+            {
                 continue;
             }
             let both = decl.body.is_some()
                 && other.body.is_some()
                 && !is_volatile(typer, &decl)
                 && !is_volatile(typer, &other);
-            if both && typer.same_parameters(id, before) == Some(true) && typer.same_object(id, before) {
-                typer.refuse_name(decl.at, &METHOD_TWICE, decl.name);
-                break;
+            let prototype = other.body.is_none()
+                && other.params.is_empty()
+                && decl.params.is_empty()
+                && typer.program.decl(class).scope == Program::FILE
+                && typer.program.tokens.is(typer.token_of(&other) + 3, Op::Semicolon)
+                && {
+                    let after = typer.token_of(&decl) + 3;
+                    typer.program.tokens.is(after, Op::Semicolon) || typer.program.tokens.is(after, Op::OpenBrace)
+                };
+            if !(both || prototype) || typer.same_parameters(id, before) != Some(true) {
+                continue;
             }
+            typer.refuse_name(decl.at, &METHOD_TWICE, decl.name);
+            break;
         }
     }
 }
@@ -388,6 +418,9 @@ pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
         match decl.kind {
             DeclKind::Class if typer.is_plain_class(id) => {
                 bases(typer, id, &decl);
+                if decl.flags.has(Flags::ANONYMOUS) && decl.scope == Program::FILE {
+                    anonymous_struct(typer, id);
+                }
                 special_twice(typer, id);
                 method_twice(typer, id);
                 for member in typer.members_of(id) {

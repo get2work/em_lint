@@ -1,9 +1,9 @@
-use super::{Call, Typer, Use, Value};
+use super::{Call, Shape, Typer, Use, Value};
 use crate::model::library::LibraryName;
-use crate::model::problem::{Kind, Parts, Problem};
-use crate::model::program::Live;
+use crate::model::problem::{Callee, Kind, Parts, Problem};
+use crate::model::program::{DeclKind, Found, Live, Program};
 use crate::model::syntax::{ExprId, ExprKind, List};
-use crate::model::types::{Candidate, Number, Overloads, QTy, TyKind};
+use crate::model::types::{Candidate, Number, Overloads, Owner, QTy, TyKind};
 use crate::model::words::Symbol;
 
 static JOINED_LIST: Kind = Kind {
@@ -41,6 +41,102 @@ impl Typer {
             }
             ("std::max", &[ty], [list]) if known() && ty == QTy::number(Number::Float64) => {
                 self.narrows_float_list(list, false)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn library_mismatch(&self, expr: ExprId, set: &Overloads, call: Call) -> Option<Problem> {
+        let target @ LibraryName::Function(k) = set.list.first()?.library? else { return None };
+        if !set.complete || !call.explicit.is_empty() || call.object.is_some() || set.list.len() < 2 {
+            return None;
+        }
+        let name = self.library.function_name(k);
+        let is_enum = |arg: &Value| {
+            matches!(self.types.kind(arg.ty.id), TyKind::Enum(owner @ Owner::Script(id))
+                if self.is_scoped(owner) == Some(false) && self.program.decl(id).ty.is_none())
+        };
+        let integer = |arg: &Value| {
+            matches!(
+                self.number_of(arg.ty),
+                Some(Number::Int32 | Number::Int64 | Number::Uint32 | Number::Uint64 | Number::Char | Number::Bool)
+            )
+        };
+        let pair = |a: &Value, b: &Value, c: &Value| {
+            a.ty.id == b.ty.id
+                && matches!(self.number_of(a.ty), Some(Number::Uint32 | Number::Uint64))
+                && self.number_of(c.ty).is_some_and(Number::is_float)
+        };
+        let callee = Callee::Library(target);
+        let member = Symbol::NONE;
+        let problem = match (name, call.args) {
+            ("println" | "std::to_string" | "std::stoi", [arg]) if self.function_argument(arg) => {
+                Problem::NoOverload { callee, member, given: 1 }
+            }
+            ("sin" | "sqrt" | "abs", [arg]) if self.function_argument(arg) => Problem::Ambiguous { callee, member },
+            ("pow", [base, exponent])
+                if self.number_of(base.ty) == Some(Number::Float64) && self.function_argument(exponent) =>
+            {
+                Problem::Ambiguous { callee, member }
+            }
+            ("pow" | "atan2", [a, b]) if is_enum(a) && (integer(b) || is_enum(b)) || is_enum(b) && integer(a) => {
+                Problem::Ambiguous { callee, member }
+            }
+            ("clamp", [a, b, c]) if pair(a, b, c) || pair(c, b, a) => Problem::Ambiguous { callee, member },
+            (_, [arg]) if is_enum(arg) && self.integer_to_float(set) => Problem::Ambiguous { callee, member },
+            _ => return None,
+        };
+        let ExprKind::Name { path, .. } = self.program.expr_kind(expr) else { return None };
+        let part = self.program.path(path).last()?;
+        if self.context.behind_return
+            || !self.checked_call(expr)
+            || self.program.scope_of(Program::FILE).named(part.name).next().is_some()
+            || self.program.may_find_by_argument(part.name, None)
+            || self.program.found(expr, &self.library) != Found::Library(target)
+            || !set.list.iter().all(|one| one.library == Some(target) && one.templates == 0)
+            || call.args.iter().any(|arg| {
+                self.is_open(arg.ty)
+                    || !matches!(arg.shape, Shape::Name | Shape::Literal) && !self.function_argument(arg)
+            })
+        {
+            return None;
+        }
+        Some(problem)
+    }
+
+    fn integer_to_float(&self, set: &Overloads) -> bool {
+        let result = |number| {
+            set.list.iter().find_map(|one| {
+                let sig = self.types.signature(one.signature);
+                (sig.params[..] == [QTy::number(number)]).then_some(sig.result)
+            })
+        };
+        result(Number::Float32) == Some(QTy::number(Number::Float32))
+            && result(Number::Float64) == Some(QTy::number(Number::Float64))
+            && result(Number::Int32) == Some(QTy::number(Number::Float64))
+            && result(Number::Uint64) == Some(QTy::number(Number::Float64))
+    }
+
+    fn function_argument(&self, arg: &Value) -> bool {
+        match self.types.kind(arg.ty.id) {
+            TyKind::Closure(id) => {
+                let decl = self.program.decl(id);
+                decl.templates.is_empty() && decl.params.is_empty()
+            }
+            TyKind::Delegate(_) => arg.expr.is_some_and(|expr| {
+                matches!(self.program.found(expr, &self.library), Found::Decl(id)
+                    if self.program.decl(id).kind == DeclKind::Parameter)
+            }),
+            TyKind::Pointer(to) => arg.shape == Shape::Name && self.is_function(to),
+            TyKind::Functions(id) => {
+                let set = self.types.set(id);
+                let [one] = set.list[..] else { return false };
+                set.complete
+                    && one.templates == 0
+                    && one.decl.is_some_and(|id| {
+                        let decl = self.program.decl(id);
+                        decl.kind == DeclKind::Function && decl.scope == Program::FILE && decl.body.is_some()
+                    })
             }
             _ => false,
         }

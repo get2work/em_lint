@@ -3,10 +3,11 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::convert::Sequence;
-use super::{Answer, Init, Typer, Value};
+use super::{Answer, Init, Place, Typer, Value};
 use crate::base::HashMap;
 use crate::model::library::LibraryName;
-use crate::model::program::{DeclId, DeclKind, Flags, Found, Live, ScopeKind};
+use crate::model::program::{DeclId, DeclKind, Flags, Found, Live, Program, ScopeKind};
+use crate::model::syntax::{ExprId, ExprKind};
 use crate::model::types::{Binding, Candidate, Overloads, Owner, QTy, Signature, TyKind};
 
 pub(super) const LINEAR: usize = 8;
@@ -323,6 +324,86 @@ impl Typer {
             }
         }
         (completed, fit)
+    }
+
+    pub(super) fn deleted_binding(&mut self, callee: ExprId, set: &Overloads, chosen: Candidate, call: Call) -> bool {
+        let ([a, b], [arg], Some(id)) = (&set.list[..], call.args, chosen.decl) else { return false };
+        let deleted = self.program.decl(id);
+        if !deleted.flags.has(Flags::DELETED) || !set.complete || call.object.is_some() || !self.checked_call(callee) {
+            return false;
+        }
+        let (gone, other) = if a.decl == Some(id) { (a, b) } else { (b, a) };
+        let Some(next) = other.decl else { return false };
+        let second = self.program.decl(next);
+        let plain = |one: &Candidate| {
+            let sig = self.types.signature(one.signature);
+            one.decl.is_some_and(|d| {
+                let decl = self.program.decl(d);
+                decl.scope == Program::FILE
+                    && decl.kind == DeclKind::Function
+                    && decl.constraint.is_none()
+                    && !decl.flags.has(Flags::SPECIALIZED)
+                    && !self.returns_several(d)
+                    && !sig.variadic
+                    && sig.required <= 1
+            })
+        };
+        if gone.decl != Some(id)
+            || gone.templates != 0
+            || !plain(gone)
+            || !plain(other)
+            || second.body.is_none()
+            || second.name != deleted.name
+            || self.program.scope_of(Program::FILE).named(deleted.name).nth(2).is_some()
+            || self.program.may_find_by_argument(deleted.name, None)
+            || self.has_library_function(deleted.name)
+        {
+            return false;
+        }
+        let [wanted] = self.types.signature(gone.signature).params[..] else { return false };
+        let (to, binding) = self.types.referred(wanted);
+        if arg.ty.id != to.id || self.is_open(to) || !self.is_script_class(to) {
+            return false;
+        }
+        let Some(expr) = arg.expr else { return false };
+        match self.program.expr_kind(expr) {
+            ExprKind::Name { .. } if arg.place == Place::Object => {
+                if !matches!(self.program.found(expr, &self.library), Found::Decl(d) if self.program.decl(d).kind == DeclKind::Variable)
+                {
+                    return false;
+                }
+            }
+            ExprKind::Construct { .. } if arg.place == Place::Temporary => {}
+            ExprKind::Call { callee, .. } if arg.place == Place::Moved => {
+                if !matches!(self.program.found(callee, &self.library), Found::Library(LibraryName::Function(k))
+                    if self.library.function_name(k) == "std::move")
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        let signature = self.types.signature(other.signature);
+        let Some(&alternative) = signature.params.first() else { return false };
+        if other.templates != 0 {
+            return other.templates == 1
+                && signature.required == 1
+                && signature.params.len() == 1
+                && binding.is_none()
+                && matches!(self.types.kind(alternative.id), TyKind::Parameter(0))
+                && !self.candidate_has_pack(other);
+        }
+        let (to_other, reference) = self.types.referred(alternative);
+        if to_other.id != arg.ty.id || reference.is_none() {
+            return false;
+        }
+        let Answer::Yes(best) = self.sequence(arg, wanted, Init::Argument, false) else { return false };
+        best.is_exact()
+            && match self.sequence(arg, alternative, Init::Argument, false) {
+                Answer::No => true,
+                Answer::Yes(next) => best.compare(&next) == Some(Ordering::Less),
+                Answer::Unknown => false,
+            }
     }
 
     pub(super) fn tied_constructors(&mut self, set: &Overloads, arg: &Value) -> bool {

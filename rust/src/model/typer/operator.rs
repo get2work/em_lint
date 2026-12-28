@@ -122,6 +122,13 @@ impl Typer {
         if set.list.is_empty() {
             return sure(set.complete);
         }
+        if set.complete
+            && matches!(op, Op::Greater | Op::Less | Op::Equal | Op::Plus | Op::PlusAssign)
+            && !self.context.behind_return
+            && right.is_some_and(|right| self.only_base_friend(&set, left, right))
+        {
+            return Outcome::No;
+        }
         let args = [*left, right.copied().unwrap_or(*left)];
         let args = &args[..1 + usize::from(right.is_some())];
         match self.chosen_operator(op, &set, args) {
@@ -130,6 +137,35 @@ impl Typer {
             Chosen::Nothing => sure(set.complete),
             _ => Outcome::Unknown,
         }
+    }
+
+    fn only_base_friend(&mut self, set: &Overloads, left: &Value, right: &Value) -> bool {
+        let [one] = &set.list[..] else { return false };
+        let Some(id) = one.decl else { return false };
+        let friend = *self.program.decl(id);
+        if !friend.flags.has(Flags::FRIEND)
+            || friend.body.is_none()
+            || left.expr.is_none()
+            || right.expr.is_none()
+            || !friend.templates.is_empty()
+            || self.program.extent != Extent::Whole
+            || !self.program.unread.is_empty()
+            || self.context.class.is_some()
+            || self.context.arguments.is_some()
+            || left.ty.id != right.ty.id
+            || !self.is_script_class(left.ty)
+            || !self.has_no_conversions(left.ty)
+        {
+            return false;
+        }
+        let Answer::Yes(bases) = self.bases(left.ty) else { return false };
+        bases.iter().any(|&(base, ..)| {
+            let Some((class, _)) = self.class_of(base) else { return false };
+            let Some(class) = self.definition(class) else { return false };
+            let decl = self.program.decl(class);
+            let Some(inner) = decl.inner.filter(|_| !decl.templates.is_empty()) else { return false };
+            self.program.scope_of(inner).named(friend.name).any(|mark| self.program.decl(mark).at == friend.at)
+        })
     }
 
     fn chosen_operator(&mut self, op: Op, set: &Overloads, args: &[Value]) -> Chosen {
@@ -768,6 +804,9 @@ impl Typer {
             return self.address_of(value, &operand);
         }
         if written {
+            if !self.context.behind_return && operand.ty.is_unknown() && self.unread_indexes.contains_key(&value) {
+                self.refuse_index(value);
+            }
             return self.stepped_value(op, &operand, postfix, at);
         }
         let is_array = matches!(self.types.kind(operand.ty.id), TyKind::Array(..));
@@ -1391,11 +1430,19 @@ impl Typer {
             return;
         }
         let is_vec = ["vec2", "vec3", "vec4"].iter().any(|name| self.is_of(target.ty, name));
-        let number = matches!(self.number_of(value.ty), Some(Number::Int32 | Number::Float64));
+        let single = op == Op::StarAssign
+            && self.program.extent == Extent::Whole
+            && !self.context.behind_return
+            && self.number_of(value.ty) == Some(Number::Float32)
+            && self.is_of(target.ty, "vec2");
+        let number = single || matches!(self.number_of(value.ty), Some(Number::Int32 | Number::Float64));
         if is_vec && (number || op == Op::StarAssign && value.ty.id == target.ty.id) {
             if matches!(op, Op::StarAssign | Op::SlashAssign) {
                 if !self.may_be_declared(op, target, Some(value)) {
                     let problem = Problem::Operand { op, left: target.ty, right: Some(value.ty) };
+                    if single {
+                        self.defer_field_operand(at, problem);
+                    }
                     self.report(at, problem, &[*target, *value]);
                 }
                 return;

@@ -1,6 +1,6 @@
 use super::{kinds, named, DECLARATION};
 use crate::model::library::LibraryName;
-use crate::model::program::{Decl, DeclKind, Extent, Found, Program, ScopeKind};
+use crate::model::program::{Decl, DeclKind, Extent, Flags, Found, Program, ScopeKind};
 use crate::model::syntax::TypeNode;
 use crate::model::typer::Typer;
 use crate::model::words::{Op, Symbol};
@@ -9,6 +9,8 @@ kinds! {
     NO_NAMESPACE "undeclared", "no namespace `{name}` is declared above";
     USING_ENUM DECLARATION, "`using enum` needs an enum declared above, but `{name}` is none";
     USING_NAMESPACE DECLARATION, "`{name}` is a namespace; use `using namespace` or name a declaration inside it";
+    USING_LATER "order", "`{name}` is declared below this `using` declaration; move it above";
+    USING_COLLISION "redeclared", "`using` brings in `{name}`, but a variable with that name is declared in the same scope";
     USING_NOTHING "undeclared", "`{name}` is not declared there, so `using` has nothing to bring in";
 }
 
@@ -55,8 +57,18 @@ pub(super) fn check(typer: &mut Typer) {
                         continue;
                     }
                     Found::Decl(found) => {
-                        let found = typer.program.decl(found);
-                        found.kind == DeclKind::Variable && found.at > decl.at
+                        let other = typer.program.decl(found);
+                        if own && scope == Program::FILE && parts.len() == 2 && typer.program.extent == Extent::Whole {
+                            if other.at > decl.at && typer.is_plain_class(found) {
+                                typer.refuse_name(decl.at, &USING_LATER, decl.name);
+                                continue;
+                            }
+                            if other.kind == DeclKind::Variable && other.at < decl.at && collides(typer, &decl) {
+                                typer.refuse_name(decl.at, &USING_COLLISION, decl.name);
+                                continue;
+                            }
+                        }
+                        other.kind == DeclKind::Variable && other.at > decl.at
                     }
                     _ => false,
                 };
@@ -67,6 +79,20 @@ pub(super) fn check(typer: &mut Typer) {
             _ => {}
         }
     }
+}
+
+fn collides(typer: &Typer, decl: &Decl) -> bool {
+    let scope = typer.program.scope_of(decl.scope);
+    !scope.unsure
+        && scope.named(decl.name).any(|id| {
+            let other = typer.program.decl(id);
+            other.kind == DeclKind::Variable
+                && other.at > decl.at
+                && other.scope == decl.scope
+                && other.templates.is_empty()
+                && !other.flags.has(Flags::EXTERN)
+                && !typer.is_qualified(other)
+        })
 }
 
 fn directives(typer: &mut Typer) {

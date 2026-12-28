@@ -15,6 +15,9 @@ kinds! {
     DELETED_CALLED CLASS, "`{name}` is deleted and cannot be called";
     CONSTEXPR_STATIC DECLARATION, "a `constexpr` function cannot have the static local `{name}`";
     CONSTEXPR_GOTO DECLARATION, "a `constexpr` function cannot use `goto`";
+    NEW_INCOMPLETE CLASS, "`new` cannot allocate `{name}` before its definition";
+    CATCH_INCOMPLETE CLASS, "a handler cannot catch `{name}` by value before its definition";
+    THROW_INCOMPLETE CLASS, "cannot throw an object of `{name}` before its definition";
     THROW_VOID "operand", "`throw` needs a value, but this gives none";
     DELETE_VOID "operand", "a `void*` cannot be deleted, because its type is not known";
     OWN_VALUE "convert", "`{name}` is `auto` and cannot be used in its own initializer";
@@ -32,10 +35,12 @@ struct Code<'c> {
     compile_time: bool,
     within: Option<DeclId>,
     deduced: Option<DeclId>,
+    whole: Option<bool>,
 }
 
 pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
-    let mut code = Code { typer, classes, in_switch: false, compile_time: false, within: None, deduced: None };
+    let mut code =
+        Code { typer, classes, in_switch: false, compile_time: false, within: None, deduced: None, whole: None };
     for id in code.typer.all_decls() {
         let decl = *code.typer.program.decl(id);
         if decl.live != Live::Always {
@@ -57,7 +62,8 @@ pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
 }
 
 pub(super) fn check_instances(typer: &mut Typer, classes: &mut Classes) {
-    let mut code = Code { typer, classes, in_switch: false, compile_time: false, within: None, deduced: None };
+    let mut code =
+        Code { typer, classes, in_switch: false, compile_time: false, within: None, deduced: None, whole: None };
     for id in code.typer.instantiated() {
         let decl = *code.typer.program.decl(id);
         if decl.live == Live::WhenInstantiated {
@@ -67,6 +73,21 @@ pub(super) fn check_instances(typer: &mut Typer, classes: &mut Classes) {
 }
 
 impl Code<'_> {
+    fn incomplete(&mut self, ty: QTy, at: u32, kind: &'static super::Kind) {
+        let Some(id) = self.typer.plain_class(ty) else { return };
+        let class = self.typer.program.decl(id);
+        if class.scope == Program::FILE
+            && class.at < at
+            && class.flags.has(Flags::INCOMPLETE)
+            && !class.flags.has(Flags::FRIEND)
+            && self.typer.is_only_declared(id)
+            && *self.whole.get_or_insert_with(|| self.typer.is_whole())
+            && self.typer.library.find(self.typer.program.tokens.names.text(class.name)).is_none()
+        {
+            self.typer.refuse_name(at, kind, class.name);
+        }
+    }
+
     fn function(&mut self, id: DeclId, decl: &Decl) {
         let in_switch = std::mem::take(&mut self.in_switch);
         let constexpr = decl.flags.has(Flags::CONSTEXPR) || decl.flags.has(Flags::CONSTEVAL);
@@ -191,6 +212,10 @@ impl Code<'_> {
                 if call && self.typer.quiet(value).ty.id == QTy::VOID.id {
                     self.typer.refuse(span.start, &THROW_VOID, Default::default());
                 }
+                if matches!(self.typer.program.expr_kind(value), ExprKind::Name { .. }) {
+                    let ty = self.typer.quiet(value).ty;
+                    self.incomplete(ty, span.start, &THROW_INCOMPLETE);
+                }
                 copies::thrown(self.typer, value);
                 self.expression(value);
             }
@@ -292,6 +317,7 @@ impl Code<'_> {
             caught = true;
             for id in self.typer.program.list::<DeclId>(locals).collect::<Vec<_>>() {
                 let (ty, at) = (self.typer.declared(id), self.typer.program.decl(id).at);
+                self.incomplete(ty, at, &CATCH_INCOMPLETE);
                 self.classes.created(self.typer, ty, at);
             }
         }
@@ -391,6 +417,7 @@ impl Code<'_> {
                 templates::made(self.typer, ty);
                 if size.is_none() {
                     let (made, at) = (self.typer.resolve(ty), self.typer.start(expr));
+                    self.incomplete(made, at, &NEW_INCOMPLETE);
                     self.classes.created(self.typer, made, at);
                     if let (Some([value]), false) =
                         (args.map(|args| self.typer.program.list(args).collect::<Vec<_>>()).as_deref(), braces)

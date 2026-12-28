@@ -133,6 +133,7 @@ pub enum Init {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Context {
     pub live: Live,
+    pub behind_return: bool,
     pub function: Option<DeclId>,
     pub class: Option<DeclId>,
     pub this: Option<QTy>,
@@ -195,6 +196,9 @@ pub struct Typer {
     typeless: HashMap<DeclId, (Several, QTy)>,
     unseen: HashSet<DeclId>,
     unread_indexes: HashMap<ExprId, (Problem, [Value; 2])>,
+    pub(super) late_operands: HashMap<u32, Problem>,
+    pub(super) inactive_locals: HashSet<DeclId>,
+    pub(super) local_guards: HashMap<DeclId, u32>,
     loop_parts: HashSet<DeclId>,
     tuple_parts: HashSet<DeclId>,
     alias_elements: HashSet<DeclId>,
@@ -274,6 +278,9 @@ impl Typer {
             typeless: HashMap::default(),
             unseen: HashSet::default(),
             unread_indexes: HashMap::default(),
+            late_operands: HashMap::default(),
+            inactive_locals: HashSet::default(),
+            local_guards: HashMap::default(),
             loop_parts: HashSet::default(),
             tuple_parts: HashSet::default(),
             alias_elements: HashSet::default(),
@@ -455,6 +462,12 @@ impl Typer {
         let problem = self.conversion_problem(from, to, how);
         self.report(at, problem, &[*from]);
         false
+    }
+
+    fn defer_field_operand(&mut self, at: u32, problem: Problem) {
+        if self.context.this.is_some() && self.context.function.is_none() && self.context.lambda.is_none() {
+            self.late_operands.insert(at, problem);
+        }
     }
 
     pub fn report(&mut self, at: u32, problem: Problem, operands: &[Value]) -> bool {

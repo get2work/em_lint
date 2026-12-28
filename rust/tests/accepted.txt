@@ -10884,3 +10884,236 @@ int64 main() {
     }
     return 0;
 }
+== enum_with_floating_argument
+enum Channel { red, green };
+int64 main() {
+    Channel c = green;
+    std::pow(c, 2.0);
+    std::atan2(1.0, c);
+    std::abs(c);
+    return 0;
+}
+== integral_math_arguments
+int64 main() { uint32 n = 4; std::sqrt(n); std::sin(n); return 0; }
+== two_floats_and_unsigned
+int64 main() { uint64 n = 3; float64 f = 0.0; clamp(n, f, f); return 0; }
+== delegate_with_integer_bound
+delegate int64 Getter();
+void test(Getter read_value) { max(read_value, 2); }
+int64 main() { return 0; }
+== lambda_moved_as_value
+int64 main() { auto read_value = []() { return 2; }; auto other = std::move(read_value); return 0; }
+== deleted_const_reference_and_writable_with_default
+struct Part { int64 x = 0; };
+void update(const Part& p) = delete;
+void update(Part& p, int64 amount = 1) { p.x += amount; }
+int64 main() { Part p; update(p); return 0; }
+== deleted_rvalue_and_named_object
+struct Part { int64 x = 0; };
+void inspect(Part&& p) = delete;
+void inspect(const Part& p) { }
+int64 main() { Part p; inspect(p); return 0; }
+== property_product_with_floating_operand
+struct Dial { float64 hz = 10; property float64 rate { get { return hz; } } };
+int64 main() { Dial d; auto value = d.rate * 2.0; auto text = std::format("{}", value); return 0; }
+== known_first_arm_for_deduction
+struct Item { int64 n = 1; property int64 count { get { return n; } } };
+template<typename T> void collect(T x) { }
+int64 main() { Item a; bool b = true; collect(b ? 1 : a.count); return 0; }
+== comparison_of_property_for_template
+struct Item { int64 n = 1; property int64 count { get { return n; } } };
+template<typename T> void collect(T x) { }
+int64 main() { Item a; collect(a.count < 2); return 0; }
+== deleted_writable_reference_and_const_object
+struct Part { int64 x = 0; };
+void inspect(Part& p) = delete;
+void inspect(const Part& p) { }
+int64 main() { const Part p; inspect(p); return 0; }
+== lvalue_for_writable_copy_assignment
+struct Buf_t { int32 v = 0; Buf_t(int32 x) : v(x) { } Buf_t& operator=(Buf_t& o) { v = o.v; return *this; } };
+void q0() { Buf_t a(1); Buf_t b(2); b = a; }
+int64 main() { return 0; }
+== ordinary_base_with_a_friend_comparison
+struct Base_t { int32 z = 0; friend bool operator>(const Base_t& a, const Base_t& b) { return true; } };
+struct Own_t : Base_t { int32 k = 0; };
+void f() { Own_t a; Own_t b; bool c = a > b; }
+int64 main() { return 0; }
+== free_comparison_beside_template_base_friend
+template<typename D> struct Ordered { int32 z = 0;
+friend bool operator>(const D& a, const D& b) { return true; } };
+struct Own_t : Ordered<Own_t> { int32 k = 0; };
+bool operator>(const Own_t& a, const Own_t& b) { return true; }
+void f() { Own_t a; Own_t b; bool c = a > b; }
+int64 main() { return 0; }
+== integer_conversion_for_a_pointer_index
+struct S { int32 x; operator int32() const { return 1; } };
+void go(float64* a, float64 e) { S i; a[i] += e; }
+int64 main() { return 0; }
+== integer_subscript_with_a_pointer_argument
+struct S { int64 a; int64 operator[](int64 i) { return a; } };
+void g() { S s; int64* p = nullptr; s[p]; }
+int64 main() { return 0; }
+== text_subscript_on_a_compound_assignment
+struct OT { int32 cell; int32& operator[](const std::string& k) { return cell; } };
+void go() { OT c; c[1] += 1; }
+int64 main() { return 0; }
+== text_subscript_bound_to_a_reference
+struct OT { int32 cell; int32& operator[](const std::string& k) { return cell; } };
+void go() { OT c; int32& r = c[1]; }
+int64 main() { return 0; }
+== same_line_forward_reference
+struct A; void f(A& a) { } struct A { };
+int64 main() { return 0; }
+== alias_of_list_inside_namespace
+namespace items { using list_t = std::vector<int32>; }
+int64 main() { items::list_t l; return 0; }
+== table_alias_inside_namespace
+namespace items { typedef int64 table_t; }
+int64 main() { return 0; }
+== scoped_forward_without_width
+enum class M; enum class M : int32 { x };
+int64 main() { return 0; }
+== plain_forward_with_width
+enum Plain : int32;
+int64 main() { return 0; }
+== own_enumerator_without_forward
+enum Color : int32 { Red, Color };
+int64 main() { return Color; }
+== earlier_overload_before_using
+namespace n { int64 f(int64 a) { return 1; } } using n::f; namespace n { int64 f(float64 a) { return 2; } }
+int64 main() { return f(1.5); }
+== using_directive_before_global
+namespace n { int32 X_Y = 1; } using namespace n;
+template<typename T> void h(T x) { int32 r = X_Y; }
+int64 main() { return 0; }
+int32 X_Y = 2;
+== allocated_complete_class
+struct A { }; void f() { std::shared_ptr<A> a(new A()); }
+int64 main() { return 0; }
+== catch_complete_object
+struct Fault { const int32 code; std::string why; };
+int64 main() { try { throw Fault{2, "x"}; } catch (Fault f) { return f.code; } return 0; }
+== reference_to_forward_class
+struct Later; struct Now { Later& other; Now(Later& o) : other(o) { } };
+struct Later { int32 n = 0; }; int64 main() { return 0; }
+== unnamed_struct_with_member_name
+struct S { struct { int64 a = 0; } in; }; int64 main() { S s; return s.in.a; }
+== method_prototype_different_arity
+struct S { int32 m(); int32 m(int32 a) { return a; } int32 v; }; void g() { S s; s.m(1); }
+int64 main() { return 0; }
+== method_pair_const_outside
+struct S { int64 n = 0; int64 f(); int64 f() const; };
+int64 S::f() { return 1; } int64 S::f() const { return 2; }
+int64 main() { S s; return s.f() - 1; }
+== duplicate_constructor_unused_template
+template<typename T> struct A {
+    A(int64 a) { }
+    A(int64 b) { }
+};
+int64 main() { return 0; }
+== different_constructor_parameters
+struct S { S(int64 a) { } S() { } }; int64 main() { return 0; }
+== operator_abstract_and_overridden
+struct T { virtual bool operator==(const T& o) const = 0; };
+struct B : T { bool operator==(const T& o) const override { return true; } };
+int64 main() { B b; return 0; }
+== single_outside_destructor_body
+struct A { virtual int64 f() = 0; virtual ~A() = 0; };
+int64 A::f() { return 40; } A::~A() {}
+struct B : A { int64 f() override { return A::f() + 2; } };
+int64 main() { B b; A& a = b; return a.f(); }
+== bind_pair_result_by_const_reference
+std::pair<int64, std::string> both() { return {1, "a"}; }
+void f() { const auto& [a, b] = both(); }
+int64 main() { return 0; }
+== bind_vector_element_by_reference
+std::vector<int32> items;
+void f() { auto& r = items[0]; }
+int64 main() { return 0; }
+== return_literal_zero_as_pointer
+int64* f() { return 0ll; }
+int64 main() { return 0; }
+== cast_function_address_to_integer
+void callback(int64 n) { }
+int64 main() { int64 a = reinterpret_cast<int64>(callback); int64 b = reinterpret_cast<int64>(&callback); return 0; }
+== reinterpret_same_call_result
+int64 num(int64 a) { return a; }
+int64 main() { int64 h = reinterpret_cast<int64>(num(5)); return 0; }
+== static_cast_integer_to_record
+struct P { int64 n = 1; };
+void f() { auto x = static_cast<P>(5); }
+int64 main() { return 0; }
+== optional_integer_values
+void f() { std::optional<int64> x = 5; x = 5; }
+int64 main() { return 0; }
+== call_operator_const_pair_braced_default
+struct Item { int64 n = 1; };
+struct F {
+    int64 operator()(Item x = Item{}) { return x.n; }
+    int64 operator()(Item x = Item{}) const { return x.n; }
+};
+int64 main() { return 0; }
+== enum_sine_behind_return
+enum E { a, b };
+int64 main() { E e = a; return 0; std::sin(e); return 0; }
+== floating_call_cast_behind_return
+float64 g() { return 2.0; }
+int64 main() { return 0; reinterpret_cast<int64>(g()); return 0; }
+== text_subscript_step_behind_return
+struct S { int32 cell; int32& operator[](std::string k) { return cell; } };
+int64 main() { S s; return 0; s[1]++; return 0; }
+== unused_function_address_field
+void cb() { }
+struct X { int64 n = static_cast<int64>(&cb); };
+int64 main() { return 0; }
+== function_address_field_replaced
+void cb() { }
+struct X { int64 n = static_cast<int64>(&cb); };
+int64 main() { X x{3}; return 0; }
+== function_address_field_constructed_behind_return
+void cb() { }
+struct X { int64 n = static_cast<int64>(&cb); };
+int64 main() { return 0; X x; }
+== enum_sine_nested_behind_return
+enum E { a, b };
+int64 main() { E e = a; return 0; { std::sin(e); } }
+== unused_floating_call_field
+float64 g() { return 2.0; }
+struct X { int64 n = reinterpret_cast<int64>(g()); };
+int64 main() { return 0; }
+== unused_index_step_field
+struct S { int32 cell; int32& operator[](std::string k) { return cell; } };
+struct X { S s; int32 n = s[1]++; };
+int64 main() { return 0; }
+== overloads_with_own_requirement_parameters
+template<typename T> requires requires(T a) { a.size(); } int32 f(T a) { return 1; }
+template<typename T> requires requires(T a) { a.value; } int32 f(T a) { return 2; }
+struct V { int32 value = 1; }; int64 main() { return f(std::string("a")) + f(V{}); }
+== function_address_field_after_nested_exit
+void cb() { }
+struct X { int64 n = static_cast<int64>(&cb); };
+void f(bool b) { if (b) { return; } { return; } X x; }
+int64 main() { f(false); return 0; }
+== function_address_field_after_both_returns
+void cb() { }
+struct X { int64 n = static_cast<int64>(&cb); };
+void f(bool b) { if (b) { return; } else { return; } X x; }
+int64 main() { f(false); return 0; }
+== function_address_field_after_constant_return
+void cb() { }
+struct X { int64 n = static_cast<int64>(&cb); };
+int64 main() { if (true) { return 1; } X x; return 0; }
+== function_address_field_discarded_after_guard
+void cb() { }
+struct X { int64 n = static_cast<int64>(&cb); };
+void f(bool b) { if (b) { return; } if constexpr (false) { X x; } }
+int64 main() { f(false); return 0; }
+== function_address_field_replaced_after_guard
+void cb() { }
+struct X { int64 n = static_cast<int64>(&cb); };
+void f(bool b) { if (b) { return; } else { X x{3}; } }
+int64 main() { f(false); return 0; }
+== function_address_field_discarded
+void cb() { }
+struct X { int64 n = static_cast<int64>(&cb); };
+int64 main() { if constexpr (false) { X x; } return 0; }

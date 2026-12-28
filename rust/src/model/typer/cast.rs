@@ -21,6 +21,12 @@ static BITS_OR_VALUE: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
+static PLUS_LAMBDA: Kind = Kind {
+    rule: "convert",
+    text: "`reinterpret_cast` cannot turn a lambda with unary `+` into `int64`; use a named function",
+    live: &[Live::Always],
+    silent: None,
+};
 static ONLY_VALUE: Kind = Kind {
     rule: "convert",
     text: "`reinterpret_cast` cannot turn {type} into {type2}; use `static_cast` for its value",
@@ -36,12 +42,39 @@ impl Typer {
         if self.refuse_index_for(to, value) {
             return Value::UNKNOWN;
         }
+        if !self.context.behind_return
+            && kind == CastKind::Reinterpret
+            && self.number_of(to) == Some(Number::Int64)
+            && self.is_plus_lambda(value)
+        {
+            let problem = Problem::Other { kind: &PLUS_LAMBDA, parts: Parts::default() };
+            self.defer_field_operand(self.start(expr), problem);
+            self.report(self.start(expr), problem, &[from]);
+            return Value::UNKNOWN;
+        }
         if self.cast(&from, to, kind).is_no() {
             let problem = self.cast_problem(&from, to, kind);
+            let late = match (kind, self.number_of(to)) {
+                (CastKind::Static, Some(Number::Int64)) => matches!(self.types.kind(from.ty.id), TyKind::Functions(_)),
+                (CastKind::Reinterpret, Some(number)) if from.shape == Shape::Call && !number.is_float() => {
+                    self.number_of(from.ty).is_some_and(Number::is_float)
+                        || number == Number::Int64 && self.is_of(from.ty, "std::string")
+                }
+                _ => false,
+            };
+            if late {
+                self.defer_field_operand(self.start(expr), problem);
+            }
             self.report(self.start(expr), problem, &[from]);
             return Value::UNKNOWN;
         }
         self.value_of(to, Shape::Cast)
+    }
+
+    fn is_plus_lambda(&mut self, expr: ExprId) -> bool {
+        let ExprKind::Unary { op: Op::Plus, value, .. } = self.program.expr_kind(expr) else { return false };
+        let ExprKind::Lambda(id) = self.program.expr_kind(value) else { return false };
+        !self.has_captures(id) && self.closure(id).yes().is_some()
     }
 
     pub fn cast(&mut self, from: &Value, to: QTy, kind: CastKind) -> Answer<()> {
@@ -60,6 +93,7 @@ impl Typer {
             return Answer::No;
         }
         match kind {
+            CastKind::Static if !self.context.behind_return && self.refuses_record_cast(from, to) => Answer::No,
             CastKind::Static | CastKind::Plain if self.refuses_value(to, from, Init::Direct) => Answer::No,
             CastKind::Static | CastKind::Plain => match self.convert(from, to, Init::Cast(kind)) {
                 Answer::Yes(_) => Answer::Yes(()),
@@ -105,6 +139,12 @@ impl Typer {
 
     fn static_cast(&mut self, from: &Value, source: QTy, to: QTy, plain: bool) -> Answer<()> {
         match (self.types.kind(source.id), self.types.kind(to.id)) {
+            (TyKind::Functions(set), TyKind::Number(Number::Int64)) if !plain && !self.context.behind_return => {
+                let set = self.types.set(set);
+                let [one] = &set.list[..] else { return Answer::Unknown };
+                let defined = one.decl.is_some_and(|id| self.program.decl(id).body.is_some());
+                sure(set.complete && one.templates == 0 && !one.on_object && defined)
+            }
             (TyKind::Pointer(_), TyKind::Number(Number::Bool)) => Answer::Yes(()),
             (TyKind::Pointer(_), TyKind::Number(Number::Int64 | Number::Uint64)) if plain => Answer::Yes(()),
             (TyKind::Pointer(of), TyKind::Number(_)) if !self.is_function(of) => sure(is_stored_or_called(from)),
@@ -146,7 +186,9 @@ impl Typer {
         match (self.types.kind(source.id), self.types.kind(to.id)) {
             (TyKind::Void, TyKind::Number(_)) if from.shape == super::Shape::Call => Answer::No,
             (TyKind::Number(own), TyKind::Number(wanted)) => {
-                sure(is_stored(from) || own.is_float() && !wanted.is_float() && self.is_negative_literal(from))
+                let floating = own.is_float() && !wanted.is_float();
+                let called = from.shape == Shape::Call && !self.context.behind_return;
+                sure(is_stored(from) || floating && (called || self.is_negative_literal(from)))
             }
             (TyKind::Number(number), TyKind::Pointer(_)) if number.is_float() => sure(proven),
             (TyKind::Pointer(of), TyKind::Number(number)) if !self.is_function(of) => match number {
@@ -155,6 +197,9 @@ impl Typer {
             },
             (TyKind::Pointer(own), TyKind::Pointer(wanted)) if own.constant && !wanted.constant => {
                 sure(is_stored(from) && (own.id == wanted.id || self.are_numbers(own, wanted)))
+            }
+            (TyKind::Class(..), TyKind::Number(Number::Int64)) if from.shape == Shape::Call => {
+                sure(!self.context.behind_return && self.is_of(source, "std::string"))
             }
             (TyKind::Class(..), TyKind::Number(_) | TyKind::Pointer(_) | TyKind::Class(..)) => sure(proven),
             (TyKind::Number(_) | TyKind::Pointer(_), TyKind::Class(..)) => sure(proven),

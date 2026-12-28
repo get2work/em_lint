@@ -264,6 +264,12 @@ impl Typer {
                 taken && self.has_captures(lambda)
             }
             (TyKind::Closure(_), TyKind::Number(_)) => matches!(how, Init::Braces | Init::Element) && binding.is_none(),
+            (TyKind::Number(Number::Int64), TyKind::Pointer(of))
+                if how == Init::Return && binding.is_none() && self.number_of(of) == Some(Number::Int64) =>
+            {
+                matches!(from.shape, Shape::Name | Shape::Cast)
+                    && from.expr.is_some_and(|expr| self.constant(expr) == Some(Constant::Int(0)))
+            }
             (TyKind::Number(_), TyKind::Pointer(of)) => {
                 copied && is_function(self, of) && !self.is_zero_literal(from) && self.is_written_out(from)
             }

@@ -1,7 +1,7 @@
 use super::operator::{is_stored, Converted};
 use super::{Answer, Call, Candidate, Choice, Init, Overloads, Place, Shape, Typer, Use, Value};
 use crate::model::problem::{Kind, Parts, Problem};
-use crate::model::program::Live;
+use crate::model::program::{Extent, Live};
 use crate::model::syntax::{ExprId, ExprKind, List};
 use crate::model::types::{Binding, Number, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -85,6 +85,13 @@ impl Typer {
         }
         if self.is_index(index).is_no() {
             let problem = Problem::Subscript { base: object.ty, index: index.ty, written: usage.assigned };
+            if self.context.this.is_some()
+                && self.context.function.is_none()
+                && self.is_script_class(index.ty)
+                && matches!(self.converted_operand(index), Converted::One(_))
+            {
+                self.defer_field_operand(at, problem);
+            }
             match self.index_check(object, of, index, usage) {
                 Check::Always => {
                     self.report(at, problem, &[*object, *index]);
@@ -167,6 +174,15 @@ impl Typer {
             },
             TyKind::Class(..) => match self.converted_operand(index) {
                 Converted::Nothing => Answer::No,
+                Converted::One(inner)
+                    if !self.context.behind_return
+                        && self.program.extent == Extent::Whole
+                        && self.is_script_class(index.ty)
+                        && self.conversions(index.ty).list.len() == 1
+                        && matches!(self.types.kind(inner.ty.id), TyKind::Number(_) | TyKind::Enum(_)) =>
+                {
+                    self.is_index(&inner)
+                }
                 _ => Answer::Unknown,
             },
             _ => Answer::Unknown,
@@ -259,6 +275,19 @@ impl Typer {
                 {
                     return Value::UNKNOWN;
                 }
+                Choice::Argument { to, .. }
+                    if set.complete
+                        && indexes.len() == 1
+                        && !usage.assigned
+                        && !usage.address
+                        && !self.context.behind_return
+                        && self.refuses_read_key(object, &index, to) =>
+                {
+                    let problem = Problem::Subscript { base: object.ty, index: index.ty, written: false };
+                    self.defer_field_operand(self.start(expr), problem);
+                    self.unread_indexes.insert(expr, (problem, [*object, index]));
+                    return Value::UNKNOWN;
+                }
                 Choice::Argument { .. } | Choice::Nothing if self.takes_any_index(object, &index, &set, usage) => {
                     return Value::UNKNOWN;
                 }
@@ -270,6 +299,23 @@ impl Typer {
         };
         self.report(at, problem, &[*object, index]);
         Value::UNKNOWN
+    }
+
+    fn refuses_read_key(&mut self, object: &Value, index: &Value, to: QTy) -> bool {
+        if self.program.extent != Extent::Whole || !self.is_script_class(object.ty) || !is_stored(index) {
+            return false;
+        }
+        let key = self.types.referred(to).0;
+        let scoped = |ty| matches!(self.types.kind(ty), TyKind::Enum(owner) if self.is_scoped(owner) == Some(true));
+        let refused = match self.types.kind(index.ty.id) {
+            TyKind::Null => matches!(self.number_of(key), Some(Number::Int32 | Number::Int64)) || scoped(key.id),
+            TyKind::Number(Number::Int32 | Number::Int64) => {
+                !self.is_zero_literal(index) && self.is_of(key, "std::string")
+            }
+            TyKind::Enum(_) => scoped(index.ty.id) && self.is_of(key, "std::string"),
+            _ => false,
+        };
+        refused && self.has_no_conversions(object.ty)
     }
 
     /// `v[pointer] = 1`, and for an own `operator[](const std::string&)` also `s[1] = 1`.
