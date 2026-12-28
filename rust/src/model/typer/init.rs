@@ -752,6 +752,48 @@ impl Typer {
         }
     }
 
+    fn in_plain_function(&self) -> bool {
+        self.context.live == Live::Always
+            && self.context.arguments.is_none()
+            && self.context.lambda.is_none()
+            && self.context.class.is_none()
+            && self.context.function.is_some_and(|id| {
+                let decl = self.program.decl(id);
+                self.program.scope_of(decl.scope).kind == ScopeKind::File
+                    && decl.templates.is_empty()
+                    && !decl.flags.has(Flags::SPECIALIZED)
+            })
+    }
+
+    pub(super) fn refuses_local_constructor(&mut self, to: QTy, args: &[ExprId], at: u32) -> bool {
+        let TyKind::Class(Owner::Library(k), parts) = self.types.kind(to.id) else { return false };
+        let wrong = match (self.library.type_name(k), args) {
+            ("std::string", &[count, text]) => {
+                let number = self.program.expr_kind(count);
+                matches!(number, ExprKind::Literal(Literal::Number(Number::Int32, Some(Constant::Int(n)))) if n > 0)
+                    && matches!(self.program.expr_kind(text), ExprKind::Literal(Literal::Text { wide: false, .. }))
+            }
+            ("std::optional", &[one]) => {
+                let &[of] = &self.types.args(parts)[..] else { return false };
+                let ExprKind::Name { path, .. } = self.program.expr_kind(one) else { return false };
+                if self.program.path(path).len() != 2 || !self.is_of(of, "std::string") {
+                    return false;
+                }
+                let Found::Decl(id) = self.program.found(one, &self.library) else { return false };
+                let decl = self.program.decl(id);
+                let owner = self.program.scope_of(decl.scope).owner;
+                decl.kind == DeclKind::Enumerator
+                    && owner.is_some_and(|id| self.is_scoped(Owner::Script(id)) == Some(true))
+            }
+            _ => false,
+        };
+        if !wrong || !self.in_plain_function() {
+            return false;
+        }
+        let fit = self.no_constructor(to, args.len(), at);
+        !self.settle(fit)
+    }
+
     fn direct(&mut self, to: QTy, args: &[ExprId], at: u32) -> Fit {
         if self.is_open(to) || self.lacks_arguments(to) {
             return Fit::Unknown;
@@ -994,6 +1036,14 @@ impl Typer {
         match self.aggregate(to) {
             Answer::Yes(_) if named => self.designated(to, items),
             Answer::Yes(_) => self.whole_list(to, items),
+            Answer::Unknown
+                if named
+                    && matches!(how, Init::Copy | Init::Braces | Init::Argument | Init::Return)
+                    && self.in_plain_function()
+                    && self.exceeds_inherited_constructor(to, items.len(), at) =>
+            {
+                Fit::other(self.start(items[0]), &NAMES_FIELDS, to)
+            }
             Answer::Unknown => Fit::Unknown,
             Answer::No if named => match self.types.kind(to.id) {
                 TyKind::Class(Owner::Script(class), _) if self.declares_constructor(class) => {
@@ -1262,6 +1312,43 @@ impl Typer {
             }
             _ => matches!(given, Given::Class | Given::Object) && self.is_of(field, "std::string"),
         }
+    }
+
+    fn exceeds_inherited_constructor(&mut self, to: QTy, given: usize, at: u32) -> bool {
+        let TyKind::Class(Owner::Script(class), _) = self.types.kind(to.id) else { return false };
+        let tokens = &self.program.tokens;
+        if given < 2 || tokens.name(tokens.at_offset(at)) == Some(Symbol::NEW) {
+            return false;
+        }
+        let decl = self.program.decl(class);
+        let Some(inner) = decl.inner else { return false };
+        let scope = self.program.scope_of(inner);
+        if scope.unsure || !decl.templates.is_empty() || decl.arguments.is_some() || decl.flags.has(Flags::INCOMPLETE) {
+            return false;
+        }
+        let constructors: Vec<_> = scope.named(Symbol::CONSTRUCTOR).collect();
+        let &[id] = &constructors[..] else { return false };
+        let using = self.program.decl(id);
+        if using.kind != DeclKind::Using {
+            return false;
+        }
+        let Some(TypeNode::Named { path, .. }) = using.ty.map(|ty| self.program.node(ty)) else { return false };
+        let &[part, _] = self.program.path(path) else { return false };
+        let Answer::Yes(bases) = self.bases(to) else { return false };
+        let &[(base, Access::Public, false)] = &bases[..] else { return false };
+        let TyKind::Class(Owner::Script(parent), _) = self.types.kind(base.id) else { return false };
+        let decl = self.program.decl(parent);
+        if decl.name != part.name || !decl.templates.is_empty() || decl.arguments.is_some() {
+            return false;
+        }
+        let set = self.constructors(base);
+        let [one] = &set.list[..] else { return false };
+        let signature = self.types.signature(one.signature);
+        set.complete
+            && one.templates == 0
+            && !signature.variadic
+            && signature.params.len() == 1
+            && self.number_of(signature.params[0]).is_some()
     }
 
     fn declares_constructor(&self, class: DeclId) -> bool {

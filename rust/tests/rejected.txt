@@ -5526,3 +5526,139 @@ struct Entry {
     }(3);
 };
 int64 main() { Entry row; return row.capacity; }
+== integer_literal_before_a_float 4: constant: this `static_assert` is false
+int64 main() {
+    float32 scale = 2;
+    auto amount = scale == 1 ? 1 : scale;
+    static_assert(std::is_same_v<decltype(amount), float32>);
+    return 0;
+}
+== zero_before_a_pointer 5: constant: this `static_assert` is false
+int64 main() {
+    int64 value = 1;
+    int64* ptr = &value;
+    auto item = false ? 0 : ptr;
+    static_assert(std::is_same_v<decltype(item), int64*>);
+    return 0;
+}
+== conditional_sum_is_not_wide 1: constant: this `static_assert` is false
+int64 main() { bool flag = false; int64 x = 4; auto item = flag ? 1 + 2 : x; static_assert(std::is_same_v<decltype(item), int64>); return 0; }
+== conditional_cast_is_not_wide 1: constant: this `static_assert` is false
+int64 main() { bool flag = false; int64 x = 4; auto item = flag ? int32(3) : x; static_assert(std::is_same_v<decltype(item), int64>); return 0; }
+== conditional_boolean_is_not_wide 1: constant: this `static_assert` is false
+int64 main() { bool flag = false; int64 x = 1; auto item = flag ? true : x; static_assert(std::is_same_v<decltype(item), int64>); return 0; }
+== mixed_power_precision 4: constant: this `static_assert` is false
+int64 main() {
+    uint8 base = 2;
+    auto power = std::pow(base, 2.0f);
+    static_assert(std::is_same_v<decltype(power), float32>);
+    return 0;
+}
+== mixed_minimum_precision 5: constant: this `static_assert` is false
+int64 main() {
+    int8 count = 1;
+    float32 scale = 1;
+    auto minimum = std::fmin(scale, count);
+    static_assert(std::is_same_v<decltype(minimum), float32>);
+    return 0;
+}
+== value_pack_selected_overflow 3: constant: the template parameter pack `Values` needs a constant of type `int64` here
+template<int64... Values> struct Series { };
+constexpr int32 square(int32 x) { return x * x; }
+int64 main() { auto values = Series<2, (false ? 2 : square(65536))>{}; return 0; }
+== qualified_method_in_static_method 4: class: `go` is a method that needs an object
+struct A {
+    void go() { }
+    static void all() {
+        A::go();
+    }
+};
+int64 main() { return 0; }
+== qualified_method_in_another_static_method 2: class: `score` is a method that needs an object
+struct Team { int32 score() { return 3; } };
+struct Run { static int32 sum() { return Team::score(); } };
+int64 main() { return 0; }
+== two_bit_fields_in_one_declaration 1: class: declare the bit-field `low` on its own
+struct Bits { uint32 low : 5, high : 3; };
+int64 main() { return 0; }
+== named_width_before_another_bit_field 2: class: declare the bit-field `level` on its own
+constexpr int32 width = 3;
+struct Bits { int32 level : width, rank : 3; };
+int64 main() { return 0; }
+== bit_field_before_a_plain_field 1: class: declare the bit-field `level` on its own; the next declaration needs its own type
+struct Bits { int32 level : 4, rank; };
+int64 main() { return 0; }
+== importing_a_library_namespace_as_a_name 1: declaration: `numbers` is a namespace
+using std::numbers;
+int64 main() { return 0; }
+== importing_a_later_namespace_beside_parameters 3: undeclared: no namespace `a` is declared above
+enum class K { a, b };
+void take(int32 a) { }
+using namespace a;
+namespace a { int32 f() { return 1; } }
+int64 main() { return 0; }
+== field_of_a_later_nested_type 1: class: `one` uses the nested type `Detail` before its declaration
+struct Page { Detail one; struct Detail { int32 n; }; };
+int64 main() { return 0; }
+== pointer_to_later_nested_type 1: class: `ptr` uses the nested type `Detail` before its declaration
+struct Page { Detail* ptr; struct Detail { int32 n; }; };
+int64 main() { return 0; }
+== fixed_parameter_of_defaulted_template 2: call-type: argument 1 (`n`) of `amount`
+template<class T = int32> int32 amount(int32 n) { return n; }
+int64 main() { int32 i = 2; amount(&i); return 0; }
+== implicit_type_of_error_message 2: call-type: `pick_one` cannot deduce the type of argument 1
+template<class T> void pick_one(T x) { }
+int64 main() { std::error_code ec; pick_one(ec.message()); return 0; }
+== implicit_type_of_error_value 1: call-type: `format` cannot deduce the type of argument 2
+int64 main() { std::error_code ec; std::format("{}", ec.value()); return 0; }
+== implicit_type_of_optional_array_element 2: call-type: `format` cannot deduce the type of argument 2
+struct Tile { int32 colors[2]; int32 id = 0; };
+int64 main() { std::optional<Tile> t; std::format("{}", t->colors[1]); return 0; }
+== implicit_type_of_copied_array_element 2: call-type: `pick_one` cannot deduce
+struct Tile { int32 colors[2]; int32 id = 0; }; template<class T> void pick_one(T x) { }
+int64 main() { std::optional<Tile> t; auto a = t->colors[1]; pick_one(a); return 0; }
+== implicit_type_of_aliased_callback 3: call-type: `make_tuple` cannot deduce the type of argument 1
+int32 twice(int32 x) { return x + x; }
+using Mapper = int32 (*)(int32); struct Action { Mapper run; };
+int64 main() { Action a{twice}; std::make_tuple(a.run(1), 3); return 0; }
+== implicit_type_of_copied_callback_result 3: call-type: `pick_one` cannot deduce
+int32 twice(int32 x) { return x + x; } using Mapper = int32 (*)(int32); struct Action { Mapper run; };
+template<class T> void pick_one(T x) { }
+int64 main() { Action a{twice}; auto n = a.run(1); pick_one(n); return 0; }
+== implicit_type_of_tuple_sum 2: call-type: `pick_one` cannot deduce
+template<class T> void pick_one(T x) { }
+int64 main() { std::tuple<int64, int64> t{1, 2}; auto [x, y] = t; pick_one(x + 1); return 0; }
+== implicit_type_of_tuple_string_size 2: call-type: `format` cannot deduce
+std::tuple<int64, std::string> two() { return {1, "a"}; }
+int64 main() { auto [a, b] = two(); std::format("{}", b.size()); return 0; }
+== implicit_type_of_tuple_field 3: call-type: `make_pair` cannot deduce
+struct Item { int64 id = 1; };
+std::tuple<int64, std::string, Item> three() { return {1, "a", Item{}}; }
+int64 main() { auto [a, b, c] = three(); std::make_pair(c.id, 1); return 0; }
+== designated_fields_with_an_inherited_constructor 2: convert: `B` has a constructor, so its fields cannot be set by name
+struct A { int64 z; A(int64 q) : z(q) { } }; struct B : A { int64 a; int64 b; using A::A; };
+void q() { B x{.a = 1, .b = 2}; }
+int64 main() { return 0; }
+== copied_designated_fields_with_an_inherited_constructor 2: convert: `B` has a constructor, so its fields cannot be set by name
+struct A { int64 z; A(int64 q) : z(q) { } }; struct B : A { int64 a; int64 b; using A::A; };
+void q() { B x = {.a = 1, .b = 2}; }
+int64 main() { return 0; }
+== designated_temporary_with_an_inherited_constructor 2: convert: `B` has a constructor, so its fields cannot be set by name
+struct A { int64 z; A(int64 q) : z(q) { } }; struct B : A { int64 a; int64 b; using A::A; };
+void g(const B& b) { } void q() { g(B{.a = 1, .b = 2}); }
+int64 main() { return 0; }
+== designated_argument_with_an_inherited_constructor 2: call-type: argument 1 (`b`) of `g` is a list in braces, but `const B&` is wanted
+struct A { int64 z; A(int64 q) : z(q) { } }; struct B : A { int64 a; int64 b; using A::A; };
+void g(const B& b) { } void q() { g({.a = 1, .b = 2}); }
+int64 main() { return 0; }
+== designated_return_with_an_inherited_constructor 2: convert: `B` has a constructor, so its fields cannot be set by name
+struct A { int64 z; A(int64 q) : z(q) { } }; struct B : A { int64 a; int64 b; using A::A; };
+B q() { return {.a = 1, .b = 2}; }
+int64 main() { return 0; }
+== string_filled_with_text_instead_of_a_character 1: call-type: no overload of `std::string` takes arguments of these types
+void q() { std::string x(3, "a"); }
+int64 main() { return 0; }
+== optional_string_from_a_scoped_enumerator 2: call-type: no overload of `std::optional<std::string>` takes arguments of these types
+enum class K { a, b };
+void q0() { std::optional<std::string> t(K::a); }
+int64 main() { return 0; }

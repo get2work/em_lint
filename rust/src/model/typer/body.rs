@@ -1025,7 +1025,10 @@ impl Typer {
                     return;
                 }
                 if decl.kind == DeclKind::Variable
-                    && (self.refuses_member(to, &args, false) || self.refuses_given_arms(to, &args))
+                    && (self.refuses_member(to, &args, false)
+                        || self.refuses_given_arms(to, &args)
+                        || self.program.scope_of(decl.scope).kind == ScopeKind::Block
+                            && self.refuses_local_constructor(to, &args, decl.at))
                 {
                     return;
                 }
@@ -1505,12 +1508,9 @@ impl Typer {
             let parts = Parts { types: [Some(value.ty), None], numbers, ..Parts::default() };
             self.report(at, Problem::Other { kind: &BINDING_COUNT, parts }, &[value]);
         }
-        if parts.len() == names.len()
-            && parts.len() > 1
-            && self.is_of(whole, "std::tuple")
-            && !self.is_open(whole)
-            && value.expr.is_some_and(|expr| self.binds_tuple_alias(first, expr))
-        {
+        let tuple =
+            parts.len() == names.len() && parts.len() > 1 && self.is_of(whole, "std::tuple") && !self.is_open(whole);
+        if tuple && value.expr.is_some_and(|expr| self.binds_tuple_alias(first, expr)) {
             let parts = Parts { types: [Some(value.ty), None], ..Parts::default() };
             self.report(at, Problem::Other { kind: &ALIASED_TUPLE, parts }, &[value]);
         }
@@ -1525,6 +1525,9 @@ impl Typer {
         }
         let plain = self.program.decl(first).ty.is_some_and(|node| matches!(self.program.node(node), TypeNode::Auto));
         let several = value.expr.filter(|_| plain).and_then(|call| self.several_call(call));
+        if tuple && plain && several.is_none() && value.expr.is_some() && self.context.live == Live::Always {
+            self.tuple_parts.extend(names.iter().copied());
+        }
         for (k, &name) in names.iter().enumerate() {
             if let Some((several, node)) =
                 several.as_ref().and_then(|(several, nodes)| Some((*several, *nodes.get(k)?)))

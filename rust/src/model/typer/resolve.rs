@@ -179,18 +179,20 @@ impl Typer {
     }
 
     fn type_of_name(&mut self, expr: ExprId) -> QTy {
+        self.decltype_name(expr).map_or(QTy::UNKNOWN, |id| self.declared(id))
+    }
+
+    pub(super) fn decltype_name(&self, expr: ExprId) -> Option<DeclId> {
         let tokens = &self.program.tokens;
-        let first = tokens.list.partition_point(|token| token.at < self.start(expr)) as u32;
-        let parenthesised = first < 2 || tokens.name(first - 2) != Some(Symbol::DECLTYPE);
-        let Found::Decl(id) = self.program.found(expr, &self.library) else { return QTy::UNKNOWN };
+        let first = tokens.at_offset(self.start(expr));
+        if first < 2 || tokens.name(first - 2) != Some(Symbol::DECLTYPE) {
+            return None;
+        }
+        let Found::Decl(id) = self.program.found(expr, &self.library) else { return None };
         let decl = self.program.decl(id);
         let known = matches!(decl.kind, DeclKind::Variable | DeclKind::Parameter | DeclKind::Field)
             && !decl.flags.has(Flags::OUT);
-        if known && !parenthesised {
-            self.declared(id)
-        } else {
-            QTy::UNKNOWN
-        }
+        known.then_some(id)
     }
 
     fn constant_type(&self, ty: QTy) -> QTy {

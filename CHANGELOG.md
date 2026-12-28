@@ -50,6 +50,11 @@
 - `std::format` checks keys and values from loops over maps declared through an alias, and calculations such as `std::atan2(y, x)` on names bound to several results of a function.
 - `operand` checks more comparisons, sums and indices, such as a map compared to a vector and a fractional array index in `std::to_string`. `convert` and `call-type` catch more wrong values for containers, such as a pointer for `std::array` or a number for `std::optional<std::string>`.
 - `class` reports more invalid declarations in local classes, such as a destructor with parameters in an unused generic lambda or a non-static `constexpr` field in a discarded `if constexpr` branch.
+- `class` reports a bit-field followed by another field in the same declaration, fields that use a nested class before its first declaration, and calls such as `A::go()` from a static method when `go` needs an object.
+- `declaration` reports `using std::numbers;` at file scope. To bring the names of the namespace into scope, write `using namespace std::numbers;`.
+- `constant` checks more `static_assert` tests on the type of a local `auto` variable initialized with `?:` or a call to `std::pow`, `std::fmin` or `std::fmod` with mixed integer and `float32` arguments.
+- `call-type` reports more failures to deduce argument types in `std::format`, `std::make_pair`, `std::make_tuple` and single-argument function templates. For example, pass `ec.value()` from a `std::error_code` to `std::format` through an `int32` variable instead of directly.
+- `call-type` reports `std::string s(3, "a");` instead of `std::string s(3, 'a');` and a local `std::optional<std::string>` constructed from a scoped enumerator. `convert` and `call-type` also catch some initializers that set several fields by name in a class with an inherited constructor.
 
 ### Fixed
 

@@ -1,8 +1,11 @@
 use super::constant::{is_true, Typed};
 use super::{Context, Place, Shape, Typer, Use, Value};
+use crate::model::library::LibraryName;
 use crate::model::parse::Parser;
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, ScopeId};
-use crate::model::syntax::{Constant, ExprId, ExprKind, List, Part, Path, StmtId, StmtKind, TypeNode, TypeNodeId};
+use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, ScopeId, ScopeKind};
+use crate::model::syntax::{
+    Constant, ExprId, ExprKind, List, Literal, Part, Path, StmtId, StmtKind, TypeNode, TypeNodeId,
+};
 use crate::model::tokens::TokenKind;
 use crate::model::types::{ArgsId, Binding, Candidate, Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -342,7 +345,7 @@ impl Typer {
                     _ => None,
                 }
             }
-            Found::Library(_) | Found::Nothing | Found::Unknown => {
+            found @ (Found::Library(_) | Found::Nothing | Found::Unknown) => {
                 let (space, name, is_member) = match parts[..] {
                     [space, name] => (space, name, false),
                     [space, name, value] if self.program.tokens.names.text(value.name) == "value" => {
@@ -360,8 +363,13 @@ impl Typer {
                     (None, false) if !text.starts_with("is_") => &text,
                     _ => return None,
                 };
-                let args = self.condition_arguments(first, name.args)?;
-                self.standard(text, &args).map(of_bool)
+                if let Some(args) = self.condition_arguments(first, name.args) {
+                    return self.standard(text, &args).map(of_bool);
+                }
+                if text == "is_same" && !is_member && first.is_none() && matches!(found, Found::Library(_)) {
+                    return self.asserted_local_type(space.at, scope, name.args?).map(of_bool);
+                }
+                None
             }
             _ => None,
         }
@@ -395,6 +403,122 @@ impl Typer {
         let Init::Value(value) = self.program.decl(id).init else { return false };
         let ExprKind::Conditional { yes, no, .. } = self.program.expr_kind(value) else { return false };
         self.silent_value(yes).ty != self.silent_value(no).ty
+    }
+
+    fn asserted_local_type(&mut self, at: u32, scope: ScopeId, args: List) -> Option<bool> {
+        let tokens = &self.program.tokens;
+        let start = tokens.at_offset(at);
+        if args.len() != 2 || start < 2 || tokens.name(start - 2) != Some(Symbol::STATIC_ASSERT) {
+            return None;
+        }
+        let (left, right) = {
+            let mut nodes = self.program.list::<TypeNodeId>(args);
+            (nodes.next()?, nodes.next()?)
+        };
+        let TypeNode::Decltype(expr) = self.program.node(left) else { return None };
+        let decl = *self.program.decl(self.decltype_name(expr)?);
+        let node = decl.ty?;
+        if decl.kind != DeclKind::Variable
+            || decl.scope != scope
+            || self.program.scope_of(scope).kind != ScopeKind::Block
+            || decl.live != Live::Always
+            || self.context.arguments.is_some()
+            || decl.flags != Flags::default()
+            || self.program.node(node) != TypeNode::Auto
+            || self.program.constrained.contains_key(&node)
+        {
+            return None;
+        }
+        let Init::Value(value) = decl.init else { return None };
+        if !matches!(self.program.node(right), TypeNode::Named { .. } | TypeNode::Pointer(_)) {
+            return None;
+        }
+        let wanted = self.resolve(right);
+        match self.program.expr_kind(value) {
+            ExprKind::Conditional { yes, no, .. } => {
+                let ty = self.conditional_decltype(yes, no, scope)?;
+                self.is_same_type(ty, wanted)
+            }
+            ExprKind::Call { callee, args } if wanted == QTy::number(Number::Float32) => {
+                self.math_is_float32(callee, args, scope)
+            }
+            _ => None,
+        }
+    }
+
+    fn local_operand(&mut self, expr: ExprId, scope: ScopeId) -> Option<QTy> {
+        let Found::Decl(id) = self.program.found(expr, &self.library) else { return None };
+        let decl = self.program.decl(id);
+        if decl.scope != scope || decl.kind != DeclKind::Variable || decl.flags.has(Flags::CONSTEXPR) {
+            return None;
+        }
+        let node = self.program.node(decl.ty?);
+        if !matches!(node, TypeNode::Named { .. } | TypeNode::Pointer(_) | TypeNode::Const(_)) {
+            return None;
+        }
+        let value = self.silent_value(expr);
+        (value.place == Place::Object).then_some(value.ty)
+    }
+
+    fn conditional_decltype(&mut self, yes: ExprId, no: ExprId, scope: ScopeId) -> Option<QTy> {
+        use Number::*;
+        let other = self.local_operand(no, scope)?;
+        let integer = |id| matches!(self.program.expr_kind(id), ExprKind::Literal(Literal::Number(Int32, Some(_))));
+        let kind = self.program.expr_kind(yes);
+        let ExprKind::Literal(Literal::Number(first, Some(value))) = kind else {
+            if self.number_of(other) != Some(Int64) {
+                return None;
+            }
+            let simple = match kind {
+                ExprKind::Binary { op: Op::Plus, left, right } => integer(left) && integer(right),
+                ExprKind::Construct { args, braces: false, .. } => {
+                    args.len() == 1 && integer(self.program.list(args).next()?)
+                }
+                _ => false,
+            };
+            return (simple && self.typed_constant(yes)?.1 == Int32).then_some(QTy::number(Int32));
+        };
+        let known = match self.types.kind(other.id) {
+            TyKind::Number(number) => matches!(
+                (first, number),
+                (Int32, Int64 | Uint32 | Uint64 | Float32 | Float64) | (Bool | Uint32, Int64) | (Float64, Int32)
+            ),
+            TyKind::Pointer(to) => {
+                first == Int32 && value == Constant::Int(0) && matches!(self.number_of(to), Some(Int32 | Int64))
+            }
+            _ => false,
+        };
+        known.then_some(QTy::number(first))
+    }
+
+    fn math_is_float32(&mut self, callee: ExprId, args: List, scope: ScopeId) -> Option<bool> {
+        use Number::*;
+        let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
+        let [space, name] = self.program.path(path) else { return None };
+        if space.name != Symbol::STD || space.args.is_some() || name.args.is_some() || args.len() != 2 {
+            return None;
+        }
+        let Found::Library(LibraryName::Function(k)) = self.program.found(callee, &self.library) else { return None };
+        let (left, right) = {
+            let mut items = self.program.list::<ExprId>(args);
+            (items.next()?, items.next()?)
+        };
+        let function = self.library.function_name(k);
+        let left = self.local_operand(left, scope)?;
+        let right = match self.program.expr_kind(right) {
+            ExprKind::Literal(Literal::Number(Float32, Some(_))) if function == "pow" => QTy::number(Float32),
+            _ => self.local_operand(right, scope)?,
+        };
+        let excluded = matches!(
+            (function, self.number_of(left)?, self.number_of(right)?),
+            ("pow" | "fmod" | "fmin", Float32, Int32 | Int64 | Uint32 | Uint64)
+                | ("pow" | "fmod" | "fmin", Int32 | Int64 | Uint32 | Uint64, Float32)
+                | ("pow", Char | Int8 | Uint8, Float32)
+                | ("pow", Float32, Char | Uint8)
+                | ("fmin", Float32, Int8 | Uint8)
+                | ("fmin", Int8, Float32)
+        );
+        excluded.then_some(false)
     }
 
     fn type_of_expression(&mut self, expr: ExprId) -> QTy {

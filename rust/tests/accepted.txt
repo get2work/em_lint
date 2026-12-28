@@ -10553,3 +10553,158 @@ int64 main() { bool flag = false; int64 x = 4; auto item = flag ? 1 + 2 : x; sta
 int64 main() { bool flag = false; int64 x = 4; auto item = flag ? int32(3) : x; static_assert(std::is_same_v<decltype(item), int32>); return 0; }
 == conditional_bool_before_an_int64_variable
 int64 main() { bool flag = false; int64 x = 1; auto item = flag ? true : x; static_assert(std::is_same_v<decltype(item), bool>); return 0; }
+== conditional_integer_before_a_float
+int64 main() {
+    float32 scale = 2;
+    auto amount = scale == 1 ? 1 : scale;
+    static_assert(std::is_same_v<decltype(amount), int32>);
+    return 0;
+}
+== conditional_zero_before_a_pointer
+int64 main() {
+    int64 value = 1;
+    int64* ptr = &value;
+    auto item = false ? 0 : ptr;
+    static_assert(std::is_same_v<decltype(item), int32>);
+    return 0;
+}
+== conditional_with_two_objects
+int64 main() { bool flag = false; int32 x = 1; int64 y = 4; auto item = flag ? x : y; static_assert(std::is_same_v<decltype(item), int64>); return 0; }
+== conditional_with_two_literals
+int64 main() { bool flag = false; auto item = flag ? 1 : 2.0; static_assert(std::is_same_v<decltype(item), float64>); return 0; }
+== conditional_with_explicit_type
+int64 main() { bool flag = false; int64 x = 4; int64 item = flag ? 9 : x; static_assert(std::is_same_v<decltype(item), int64>); return 0; }
+== conditional_small_object_before_literal
+int64 main() { bool flag = false; int8 x = 5; auto item = flag ? x : 1; static_assert(std::is_same_v<decltype(item), int32>); return 0; }
+== mixed_math_precision
+int64 main() {
+    uint8 base = 2;
+    float32 scale = 1;
+    int32 count = 1;
+    auto power = std::pow(base, 2.0f);
+    auto minimum = std::fmin(scale, count);
+    auto remainder = std::fmod(count, scale);
+    auto same = std::fmin(scale, scale);
+    static_assert(std::is_same_v<decltype(power), float64>);
+    static_assert(std::is_same_v<decltype(minimum), float64>);
+    static_assert(std::is_same_v<decltype(remainder), float64>);
+    static_assert(std::is_same_v<decltype(same), float32>);
+    return 0;
+}
+== value_pack_skips_overflow
+template<int64... Values> struct Series { };
+constexpr int32 square(int32 x) { return x * x; }
+int64 main() { auto values = Series<2, (true ? 2 : square(65536))>{}; return 0; }
+== qualified_method_with_implicit_object
+struct Scale { int32 read() { return 3; } int32 sum() { return Scale::read(); } };
+int64 main() { return 0; }
+== qualified_static_overload
+struct Team { int32 score() { return 3; } static int32 score(int32 i) { return i; } static int32 sum() { return Team::score(1); } };
+int64 main() { return 0; }
+== static_method_through_alias
+struct Scale { static int32 read() { return 3; } };
+using Unit = Scale;
+struct Math { static int32 sum() { return Unit::read(); } };
+int64 main() { return 0; }
+== explicit_object_in_a_static_method
+struct Team { int32 score() { return 3; } };
+struct Run { static int32 sum() { return Team{}.score(); } };
+int64 main() { return 0; }
+== separate_bit_fields
+struct Bits { uint32 low : 5; uint32 high : 3; };
+int64 main() { return 0; }
+== named_width_separate_bit_fields
+constexpr int32 width = 3;
+struct Bits { int32 level : width; int32 rank : 3; };
+int64 main() { return 0; }
+== plain_field_before_a_bit_field
+struct Bits { int32 level, rank : 3; };
+int64 main() { return 0; }
+== importing_a_library_declaration
+using std::min;
+int64 main() { return 0; }
+== namespace_declared_before_directive_beside_parameters
+enum class K { a, b };
+void take(int32 a) { }
+namespace a { int32 f() { return 1; } }
+using namespace a;
+int64 main() { return 0; }
+== nested_type_above_field
+struct Page { struct Detail { int32 n; }; Detail one; };
+int64 main() { return 0; }
+== pointer_to_earlier_nested_type
+struct Page { struct Detail { int32 n; }; Detail* ptr; };
+int64 main() { return 0; }
+== forward_declared_nested_type_in_a_field
+struct Page { struct Detail; Detail one; struct Detail { int32 n; }; };
+int64 main() { return 0; }
+== numeric_conversion_for_fixed_parameter
+template<class T = int32> int32 amount(int32 n) { return n; }
+int64 main() { int32 i = 2; amount(1.5); return 0; }
+== operator_for_fixed_parameter
+template<class T = int32> int32 amount(int32 n) { return n; }
+struct A { operator int32() const { return 1; } };
+int64 main() { A a; amount(a); return 0; }
+== overload_for_fixed_parameter
+template<class T = int32> int32 amount(int32 n) { return n; }
+int32 amount(const char* x) { return 4; }
+int64 main() { amount("a"); return 0; }
+== explicit_type_of_error_message
+template<class T> void pick_one(T x) { }
+int64 main() { std::error_code ec; pick_one<std::string>(ec.message()); return 0; }
+== typed_error_value
+int64 main() { std::error_code ec; int32 n = ec.value(); std::format("{}", n); return 0; }
+== explicit_dereference_before_array_element
+struct Tile { int32 colors[2]; int32 id = 0; }; template<class T> void pick_one(T x) { }
+int64 main() { std::optional<Tile> t; pick_one((*t).colors[1]); return 0; }
+== type_from_another_argument
+struct Tile { int32 colors[2]; int32 id = 0; }; template<class T> void pick_two(T x, T y) { }
+int64 main() { std::optional<Tile> t; pick_two(t->colors[0], 1); return 0; }
+== typed_copy_of_array_element
+struct Tile { int32 colors[2]; int32 id = 0; }; template<class T> void pick_one(T x) { }
+int64 main() { std::optional<Tile> t; int32 a = t->colors[1]; pick_one(a); return 0; }
+== explicit_dereference_of_aliased_callback
+int32 twice(int32 x) { return x + x; }
+using Mapper = int32 (*)(int32); struct Action { Mapper run; };
+int64 main() { Action a{twice}; std::make_tuple((*a.run)(1), 3); return 0; }
+== callback_field_with_overload
+int32 twice(int32 x) { return x + x; } using Mapper = int32 (*)(int32); struct Action { Mapper run; };
+template<class T> void pick_one(T x) { } void pick_one(int32 y) { }
+int64 main() { Action a{twice}; pick_one(a.run(1)); return 0; }
+== typed_copy_of_callback_result
+int32 twice(int32 x) { return x + x; } using Mapper = int32 (*)(int32); struct Action { Mapper run; };
+template<class T> void pick_one(T x) { }
+int64 main() { Action a{twice}; int32 n = a.run(1); pick_one(n); return 0; }
+== typed_sum_of_tuple_part
+template<class T> void pick_one(T x) { }
+int64 main() { std::tuple<int64, int64> t{1, 2}; auto [x, y] = t; int64 n = x + 1; pick_one(n); return 0; }
+== implicit_type_of_pair_string_size
+std::pair<int64, std::string> two() { return {1, "a"}; }
+int64 main() { auto [a, b] = two(); std::format("{}", b.size()); return 0; }
+== designated_fields_with_a_plain_base
+struct A { int64 z = 0; }; struct B : A { int64 a; int64 b; };
+void q() { B x{.a = 1, .b = 2}; }
+int64 main() { return 0; }
+== copied_designated_fields_with_a_plain_base
+struct A { int64 z = 0; }; struct B : A { int64 a; int64 b; };
+void q() { B x = {.a = 1, .b = 2}; }
+int64 main() { return 0; }
+== designated_temporary_with_a_plain_base
+struct A { int64 z = 0; }; struct B : A { int64 a; int64 b; };
+void g(const B& b) { } void q() { g(B{.a = 1, .b = 2}); }
+int64 main() { return 0; }
+== designated_argument_with_a_plain_base
+struct A { int64 z = 0; }; struct B : A { int64 a; int64 b; };
+void g(const B& b) { } void q() { g({.a = 1, .b = 2}); }
+int64 main() { return 0; }
+== designated_return_with_a_plain_base
+struct A { int64 z = 0; }; struct B : A { int64 a; int64 b; };
+B q() { return {.a = 1, .b = 2}; }
+int64 main() { return 0; }
+== string_filled_with_a_character
+void q() { std::string x(3, 'a'); }
+int64 main() { return 0; }
+== optional_string_from_text
+enum class K { a, b };
+void q0() { std::optional<std::string> t("a"); }
+int64 main() { return 0; }

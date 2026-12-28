@@ -3,8 +3,7 @@ use std::rc::Rc;
 use super::{declarations, kinds, named, typed, CLASS};
 use crate::base::{HashMap, HashSet};
 use crate::model::problem::Parts;
-use crate::model::program::ScopeId;
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, ScopeKind};
+use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{ExprId, ExprKind, List, TypeNode};
 use crate::model::typer::{Answer, Typer};
 use crate::model::types::{Binding, Number, Owner, QTy, TyKind};
@@ -30,9 +29,11 @@ kinds! {
     MUTABLE_FIELD CLASS, "`{name}` cannot be `mutable`: it is static, const or a reference";
     CONSTEXPR_FIELD CLASS, "`{name}` is a field; `constexpr` needs `static` here";
     INTERFACE_FIELD CLASS, "`{name}` is data, but an interface has only functions";
+    NESTED_LATER CLASS, "`{name}` uses the nested type `{name2}` before its declaration; move its definition above this field";
     HELD_LATER CLASS, "`{name}` needs the size of {type}, which is not defined above; move its definition up or use a pointer";
     UNION_REFERENCE CLASS, "`{name}` is a reference and cannot be in a union";
     AUTO_FIELD CLASS, "`{name}` is a field and cannot be `auto`";
+    BIT_FIELD_LIST CLASS, "declare the bit-field `{name}` on its own; the next declaration needs its own type";
     BIT_FIELD_WIDE CLASS, "`{name}` has {number} bits, but its type has only {number2}";
     BIT_FIELD_TYPE CLASS, "`{name}` is a bit-field and needs an integer type, not {type}";
     LOCAL_STATIC CLASS, "`{name}` cannot be static: its class is inside a function";
@@ -732,6 +733,9 @@ fn field(typer: &mut Typer, class: &Decl, id: DeclId, decl: &Decl) {
     if class.flags.has(Flags::INTERFACE) {
         typer.refuse_name(decl.at, &INTERFACE_FIELD, decl.name);
     }
+    if let Some(name) = later_nested_type(typer, class, decl, node) {
+        typer.refuse(decl.at, &NESTED_LATER, Parts { names: [decl.name, name], ..Parts::default() });
+    }
     if let Some(ty) = typer.held_later(id, class.inner) {
         typer.refuse(decl.at, &HELD_LATER, typed(ty, decl.name));
     }
@@ -741,11 +745,53 @@ fn field(typer: &mut Typer, class: &Decl, id: DeclId, decl: &Decl) {
     }
 }
 
+fn later_nested_type(typer: &Typer, class: &Decl, field: &Decl, node: TypeNode) -> Option<Symbol> {
+    let program = &typer.program;
+    let node = if let TypeNode::Pointer(to) = node { program.node(to) } else { node };
+    let TypeNode::Named { path, scope } = node else { return None };
+    let [part] = program.path(path) else { return None };
+    if program.extent != Extent::Whole
+        || class.scope != Program::FILE
+        || class.bases.0 != class.bases.1
+        || Some(scope) != class.inner
+        || path.global
+        || part.args.is_some()
+    {
+        return None;
+    }
+    let inner = program.scope_of(scope);
+    let id = inner.named(part.name).next()?;
+    let text = program.tokens.names.text(part.name);
+    let k = program.tokens.at_offset(part.at);
+    let tag = matches!(
+        program.tokens.name(k.saturating_sub(1)),
+        Some(Symbol::STRUCT | Symbol::CLASS | Symbol::UNION | Symbol::INTERFACE)
+    );
+    (program.decl(id).at > field.at
+        && !tag
+        && typer.is_plain_class(id)
+        && inner.opened.is_empty()
+        && text != "nullptr_t"
+        && Number::named(text).is_none()
+        && program.find_path(path, class.scope, &typer.library) == Found::Nothing)
+        .then_some(part.name)
+}
+
 fn bit_field(typer: &mut Typer, decl: &Decl) {
     let k = typer.token_of(decl);
     let tokens = &typer.program.tokens;
     let colon = if tokens.is(k, Op::Colon) { k } else { k + 1 };
-    let ends = tokens.is(colon + 2, Op::Semicolon) || tokens.is(colon + 2, Op::Comma);
+    let comma = tokens.is(colon + 2, Op::Comma);
+    let ends = tokens.is(colon + 2, Op::Semicolon) || comma;
+    if comma
+        && colon != k
+        && tokens.is(colon, Op::Colon)
+        && tokens.name(colon + 3).is_some()
+        && (tokens.is(colon + 4, Op::Colon) || tokens.is(colon + 4, Op::Semicolon))
+        && (tokens.name(colon + 1).is_some() || typer.number_at(colon + 1).is_some())
+    {
+        typer.refuse_name(decl.at, &BIT_FIELD_LIST, decl.name);
+    }
     let Some(ty) = decl.ty.map(|ty| typer.resolve(ty)) else { return };
     let TyKind::Number(number) = typer.types.kind(ty.id) else { return };
     if number.is_float() {

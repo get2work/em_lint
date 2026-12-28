@@ -1,5 +1,6 @@
 use super::{kinds, named, DECLARATION};
-use crate::model::program::{Decl, DeclKind, Found, Program, ScopeKind};
+use crate::model::library::LibraryName;
+use crate::model::program::{Decl, DeclKind, Extent, Found, Program, ScopeKind};
 use crate::model::syntax::TypeNode;
 use crate::model::typer::Typer;
 use crate::model::words::{Op, Symbol};
@@ -7,6 +8,7 @@ use crate::model::words::{Op, Symbol};
 kinds! {
     NO_NAMESPACE "undeclared", "no namespace `{name}` is declared above";
     USING_ENUM DECLARATION, "`using enum` needs an enum declared above, but `{name}` is none";
+    USING_NAMESPACE DECLARATION, "`{name}` is a namespace; use `using namespace` or name a declaration inside it";
     USING_NOTHING "undeclared", "`{name}` is not declared there, so `using` has nothing to bring in";
 }
 
@@ -44,6 +46,14 @@ pub(super) fn check(typer: &mut Typer) {
                 let in_class = typer.program.scope_of(decl.scope).kind == ScopeKind::Class;
                 let missing = match typer.program.find_path(path, scope, &typer.library) {
                     Found::Nothing => true,
+                    Found::Library(LibraryName::Namespace(_))
+                        if scope == Program::FILE
+                            && typer.program.extent == Extent::Whole
+                            && matches!(around, Found::Library(LibraryName::Namespace(_))) =>
+                    {
+                        typer.refuse_name(decl.at, &USING_NAMESPACE, decl.name);
+                        continue;
+                    }
                     Found::Decl(found) => {
                         let found = typer.program.decl(found);
                         found.kind == DeclKind::Variable && found.at > decl.at
@@ -118,7 +128,11 @@ fn is_in_called_argument(typer: &Typer, token: u32) -> bool {
 }
 
 fn is_opened_later(typer: &Typer, name: Symbol, at: u32) -> bool {
-    let mut same = typer.program.decls.iter().filter(|decl| decl.name == name).peekable();
+    let closed = typer.program.scope_of(Program::FILE).opened.is_empty();
+    let relevant = |decl: &&Decl| {
+        decl.name == name && !(closed && matches!(decl.kind, DeclKind::Parameter | DeclKind::Enumerator))
+    };
+    let mut same = typer.program.decls.iter().filter(relevant).peekable();
     same.peek().is_some()
         && typer.library.find(typer.program.tokens.names.text(name)).is_none()
         && same.all(|decl| decl.kind == DeclKind::Namespace && decl.scope == Program::FILE && decl.at > at)

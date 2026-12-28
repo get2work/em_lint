@@ -1,3 +1,5 @@
+mod implicit;
+
 use std::rc::Rc;
 
 use super::operator::Converted;
@@ -7,7 +9,9 @@ use crate::base::HashSet;
 use crate::model::index::ARGUMENT_DEPENDENT;
 use crate::model::library::LibraryName;
 use crate::model::problem::{Callee, Kind, Parts, Problem};
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init as Start, Live, Program, ScopeId, ScopeKind};
+use crate::model::program::{
+    Decl, DeclId, DeclKind, Extent, Flags, Found, Init as Start, Live, Program, ScopeId, ScopeKind,
+};
 use crate::model::syntax::{ExprId, ExprKind, List, Part, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, Candidate, Number, Overloads, Owner, QTy, Signature, SignatureId, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -452,6 +456,11 @@ impl Typer {
         }
         // `std::max(y, 2)` compiles for an unseen `y` of any number type: only the 2 counts.
         let is_refused = !matches!(choice, Choice::One { .. } | Choice::Unknown);
+        if !expanded && !is_refused && self.reports.len() == count {
+            if let Some((at, problem)) = self.implicit_argument(callee, &set, call) {
+                self.report(at, problem, &[]);
+            }
+        }
         if is_refused && set.list.iter().any(|one| one.templates > 0) && self.has_unseen(&values) {
             return Value::UNKNOWN;
         }
@@ -944,9 +953,22 @@ impl Typer {
     /// `go();` in a static method, or in a class inside of the one that has `go`
     fn lacks_object(&mut self, callee: ExprId) -> bool {
         let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return false };
-        let &[part] = self.program.path(path) else { return false };
-        let is_static = |id: DeclId| self.program.decl(id).flags.has(Flags::STATIC);
         let context = self.context;
+        let (part, qualifier) = match self.program.path(path) {
+            &[part] => (part, None),
+            &[class, part] if !path.global && class.args.is_none() && part.args.is_none() => {
+                if context.this.is_some()
+                    || context.class.is_none()
+                    || context.arguments.is_some()
+                    || self.program.extent != Extent::Whole
+                {
+                    return false;
+                }
+                (part, Some(class))
+            }
+            _ => return false,
+        };
+        let is_static = |id: DeclId| self.program.decl(id).flags.has(Flags::STATIC);
         if context.lambda.is_some() || context.this.is_none() && !context.function.is_some_and(is_static) {
             return false;
         }
@@ -975,6 +997,23 @@ impl Typer {
             owner = scope.owner;
         }
         let Some(owner) = owner.filter(|&owner| self.program.decl(owner).templates.is_empty()) else { return false };
+        if let Some(class) = qualifier {
+            let [id] = list[..] else { return false };
+            let method = self.program.decl(id);
+            let scope = self.program.scope_of(method.scope);
+            let decl = self.program.decl(owner);
+            if self.is_unused_default(class.at)
+                || decl.name != class.name
+                || decl.scope != Program::FILE
+                || decl.arguments.is_some()
+                || !self.program.bases_of(owner).is_empty()
+                || scope.unsure
+                || scope.named(part.name).take(2).count() != 1
+                || method.body.is_none()
+            {
+                return false;
+            }
+        }
         let owner = self.class_type(owner);
         if context.this.is_some_and(|this| !self.relation(this.without_const(), owner).is_no()) {
             return false;

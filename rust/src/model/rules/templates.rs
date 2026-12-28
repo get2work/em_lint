@@ -697,7 +697,22 @@ fn invalid_pack_constant(typer: &mut Typer, mut expr: ExprId) -> bool {
         }
         expr = value;
     }
-    match typer.program.expr_kind(expr) {
+    let checked = match typer.program.expr_kind(expr) {
+        ExprKind::Conditional { test, yes, no } => {
+            let ExprKind::Literal(Literal::Number(Number::Bool, Some(value))) = typer.program.expr_kind(test) else {
+                return false;
+            };
+            let (chosen, other) = if is_true(value) { (yes, no) } else { (no, yes) };
+            let ExprKind::Call { args, .. } = typer.program.expr_kind(chosen) else { return false };
+            let literal = |id| matches!(typer.program.expr_kind(id), ExprKind::Literal(Literal::Number(_, Some(_))));
+            if !literal(other) || !typer.program.list(args).all(literal) {
+                return false;
+            }
+            chosen
+        }
+        _ => expr,
+    };
+    match typer.program.expr_kind(checked) {
         ExprKind::Call { callee, args } => {
             let Found::Functions(list) = typer.program.found(callee, &typer.library) else { return false };
             let &[only] = list.as_slice() else { return false };
