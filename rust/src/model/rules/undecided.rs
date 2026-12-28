@@ -1,8 +1,8 @@
 use super::{kinds, named};
-use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Program, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, List, Literal, TypeNode, TypeNodeId};
-use crate::model::typer::Typer;
-use crate::model::types::TyKind;
+use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeKind};
+use crate::model::syntax::{ExprId, ExprKind, List, Literal, StmtKind, TypeNode, TypeNodeId};
+use crate::model::typer::{Init::Argument, Rank, Typer};
+use crate::model::types::{Number, TyKind};
 use crate::model::words::Symbol;
 
 kinds! {
@@ -46,20 +46,114 @@ pub(super) fn call(typer: &mut Typer, callee: ExprId, args: List) {
                 let here = typer.program.scope_of(id);
                 here.unsure || !here.opened.is_empty() || here.kind == ScopeKind::Class
             })
-            || rest.iter().any(|&id| required_member(typer, id, true).is_none())
             || typer.library.has_function_somewhere(typer.program.tokens.names.text(part.name))
         {
             return;
         }
         let Some(arg) = typer.program.list(args).next() else { return };
-        let ty = typer.quiet(arg).ty;
-        if typer.is_open(ty) {
-            return;
+        if rest.iter().any(|&id| required_member(typer, id, true).is_none()) {
+            let [other] = rest else { return };
+            if !mixed_pair(typer, id, *other, callee, arg) {
+                return;
+            }
+        } else {
+            let ty = typer.quiet(arg).ty;
+            if typer.is_open(ty) {
+                return;
+            }
         }
     }
     let mut parts = named(part.name);
     parts.names[1] = param.name;
     typer.refuse(part.at, &UNDECIDED, parts);
+}
+
+fn returned_in_main(program: &Program, callee: ExprId) -> bool {
+    let mut entries = program.scope_of(Program::FILE).named(Symbol::MAIN);
+    let Some(id) = entries.next() else { return false };
+    let entry = program.decl(id);
+    if entries.next().is_some()
+        || entry.kind != DeclKind::Function
+        || entry.live != Live::Always
+        || !entry.templates.is_empty()
+    {
+        return false;
+    }
+    let Some(StmtKind::Block(body)) = entry.body.map(|id| program.stmt_kind(id)) else { return false };
+    let Some(last) = program.list(body).nth(body.len().saturating_sub(1)) else { return false };
+    let StmtKind::Return(Some(expr)) = program.stmt_kind(last) else { return false };
+    matches!(program.expr_kind(expr), ExprKind::Call { callee: name, .. } if name == callee)
+}
+
+fn mixed_pair(typer: &mut Typer, id: DeclId, other: DeclId, callee: ExprId, arg: ExprId) -> bool {
+    let program = &typer.program;
+    let first = *program.decl(id);
+    let second = *program.decl(other);
+    if second.kind != DeclKind::Function
+        || second.scope != Program::FILE
+        || second.constraint.is_some()
+        || second.params.len() != 1
+        || second.body.is_none()
+        || first.flags != Flags::default()
+        || second.flags != Flags::default()
+        || first.at >= second.at
+        || second.at >= typer.start(callee)
+        || typer.returns_several(other)
+        || !returned_in_main(program, callee)
+        || !typer.is_whole()
+    {
+        return false;
+    }
+    let Some(ExprKind::Requires { items, .. }) = first.constraint.map(|test| program.expr_kind(test)) else {
+        return false;
+    };
+    let Some(item) = program.list(items).next() else { return false };
+    let ExprKind::Call { callee: member, args } = program.expr_kind(item) else { return false };
+    let ExprKind::Member { path, .. } = program.expr_kind(member) else { return false };
+    if !args.is_empty() || !matches!(program.path(path), [part] if part.args.is_none()) {
+        return false;
+    }
+    let ExprKind::Name { scope, .. } = program.expr_kind(arg) else { return false };
+    let Found::Decl(local) = program.found(arg, &typer.library) else { return false };
+    let local = program.decl(local);
+    if local.kind != DeclKind::Variable
+        || local.scope != scope
+        || !matches!(local.ty.map(|ty| program.node(ty)), Some(TypeNode::Named { .. }))
+    {
+        return false;
+    }
+    let Some(param) = program.list(second.params).next() else { return false };
+    let param = *program.decl(param);
+    if !matches!(param.ty.map(|ty| program.node(ty)), Some(TypeNode::Named { .. })) {
+        return false;
+    }
+    let set = typer.candidates(&[id, other], &[]);
+    let [constrained, alternative] = set.list[..] else { return false };
+    let value = typer.quiet(arg);
+    if typer.is_open(value.ty) {
+        return false;
+    }
+    let mut rank = |one| {
+        let sig = typer.deduce(&one, &[], &[value]).yes()?;
+        let sig = typer.types.signature(sig);
+        let [to] = sig.params[..] else { return None };
+        if sig.required != 1 || sig.variadic || !matches!(typer.types.kind(sig.result.id), TyKind::Number(_)) {
+            return None;
+        }
+        Some((typer.convert(&value, to, Argument).yes()?, to))
+    };
+    let Some((Rank::Exact, _)) = rank(constrained) else { return false };
+    match rank(alternative) {
+        Some((Rank::Exact, _)) => {
+            plain_parameter(typer, &second, &param)
+                && typer.plain_class(value.ty).is_some_and(|class| typer.is_plain_class(class))
+        }
+        Some((Rank::Standard, to)) if alternative.templates == 0 => {
+            typer.types.kind(value.ty.id) == TyKind::Number(Number::Int64)
+                && typer.types.kind(to.id) == TyKind::Number(Number::Float64)
+        }
+        _ => false,
+    }
 }
 
 fn required_member(typer: &mut Typer, id: DeclId, overloaded: bool) -> Option<Decl> {
@@ -82,12 +176,21 @@ fn required_member(typer: &mut Typer, id: DeclId, overloaded: bool) -> Option<De
     {
         return None;
     }
-    let own = type_parameter(typer, &decl)?;
     let item = typer.program.list(items).next()?;
     let param = member_of_parameter(typer, &decl, item)?;
-    let plain = !param.flags.has(Flags::PACK) && param.init == Init::None && is_named(typer, param.ty?, own);
-    let template = typer.program.decl(typer.program.list(decl.templates).next()?);
-    (plain && template.constraint.is_none() && template.ty.is_none() && template.init == Init::None).then_some(param)
+    plain_parameter(typer, &decl, &param).then_some(param)
+}
+
+fn plain_parameter(typer: &Typer, decl: &Decl, param: &Decl) -> bool {
+    let Some(own) = type_parameter(typer, decl) else { return false };
+    let Some(id) = typer.program.list(decl.templates).next() else { return false };
+    let template = typer.program.decl(id);
+    !param.flags.has(Flags::PACK)
+        && param.init == Init::None
+        && param.ty.is_some_and(|ty| is_named(typer, ty, own))
+        && template.constraint.is_none()
+        && template.ty.is_none()
+        && template.init == Init::None
 }
 
 fn type_parameter(typer: &Typer, decl: &Decl) -> Option<Symbol> {

@@ -1,20 +1,26 @@
 # Changelog
 
-## 0.4.0 (Unreleased)
+## 0.4.1 (2026-12-28)
 
 ### Breaking changes
 
-- The linter is now a Rust program. `em_lint.py` only starts it and does not work on its own: build or install the program first (see the README). The earlier Python version was removed.
-- Python code that imports `em_lint` for more than `main` has to run the program and read its `--json` output.
+- `em_lint` is now a standalone Rust command. [Install it on `PATH`](README.md#quick-start) and run `em_lint main.em`. For integrations, invoke `em_lint --json main.em` as a subprocess, read stdout and check the exit code.
 - A normal run reports more errors: wrong types, unknown names in a file with `main`, and the findings of the new rules. A script that passed 0.3.0 can now exit with 1.
 - `--rules inference` and `--rules overload` alone report less: `convert` and `call-type` now report wrong types in assignments and calls. Leave `--rules` out, or name these rules too.
-- In a file with `main`, a function or method that is called but has no body is an error, not a warning.
-- Run the linter on the entry file, the one with `main`. In a file without `main`, whatever the including file can change is a warning, not an error, also with `--deep`: unknown names, calls that fit no declaration, unknown base classes, and `#if` conditions and `#error` lines that depend on macros.
+- Lint the entry file that defines `main`. In a whole program, unknown lower-case values and calls to declared but undefined functions, unbound externs or methods can be `undeclared` errors. In a fragment without `main`, findings that depend on the including file may warn or stay silent, even with `--deep`.
 
 ### Added
 
+- [Manual downloads](https://github.com/get2work/em_lint/releases/latest) for Windows and Linux x64, with SHA-256 checksums.
+- `--check-update` checks the package version on `main` using system `curl` and supports `--json`. Only an explicit `em_lint --update` builds a newer version with Cargo and replaces the executable after verification.
+- Interactive checks of files on disk can show an update notice on stderr at most once a day. Set `EM_LINT_NO_UPDATE=1` to disable automatic checks. See [Updates](README.md#updates) for requirements and manual alternatives.
 - A type model and eight rules: `convert`, `operand`, `const`, `access`, `class`, `constant`, `declaration` and `literal`. The linter now reports many more of the mistakes the Enma compiler refuses.
-- Checks run on several threads. A script of 142 files and 116,000 lines takes about 0.6 seconds; the Python version needed about 15.
+- Checks run on several threads.
+- Use `em_lint --version --json` to read the installed version. The CLI tests now run in Rust. CI runs them and checks the installed command on `PATH` on Windows and Linux.
+- `call-type` reports some calls returned from `main` where the compiler cannot check `requires { a.size(); }` even with another overload: an unconstrained template or a function that needs an integer-to-floating-point conversion.
+- Smart pointer checks catch `p.reset(nullptr)` on a `std::shared_ptr`, ambiguous local declarations such as `std::unique_ptr<Item> p(0);` and attempts to fill a vector of unique pointers with `nullptr`.
+- Constructor checks catch more wrong arguments for single-field records, such as `std::make_unique<Row>(1.5)` for a `std::string` field, and some string literals forwarded to constructor templates by `std::make_unique` or `emplace_back`.
+- `call-type` catches more template deduction failures involving delegate results or members of `operator()` results. It also checks calls such as `f(std::move(n))` when `n` is a local `int32` and `f` expects `T*`, `std::vector<T>` or `std::pair<T, U>`.
 - `stmt` reports syntax of other languages: `name: std::string;` in a class, `std::vector<(int64, bool)>`, `goto case 1;` in methods and lambdas, `= [1.0, 2.0]` and `t[::-1]`, and `defer { … }` outside a function.
 - `call-type` checks more calls of the host and of `std`: `true` or a number for a host enum (`keybind_t.bind`, `cpu_t.reg_write64`), text for the font of `get_text_size`, `std::get<T>` of a type the variant does not hold, `std::get<3>` of three parts, and an own function called `get`, whose results the compiler counts as those of `std::get`.
 - `operand` and `convert` know the iterators of `std::find` and of constant maps (`it == -1`, `"found " + it`), that `v[1, 2]` is `v[2]`, and that `vec3 + vec2` is no vector.
@@ -67,7 +73,7 @@
 
 ### Fixed
 
-These errors of the first Rust version were wrong, because the compiler accepts the code:
+The linter no longer reports these false errors:
 
 - `--deep` no longer guesses a common numeric type for `flag ? 1 + 2 : x` when `x` is an `int64` variable. That guess could make `inference` reject a valid `static_assert` on the type of an `auto` variable.
 - `call-type`: calls of an own function with a reference parameter and the name of a host function, such as `void log(int64& counter)`, were ambiguous; `std::format` refused a pair or an optional that has its own `to_string`.
@@ -142,7 +148,7 @@ Changes since `70c02bc` (0.2.0). Language facts come from compile-only probes of
 - `call-type` accepts a string literal for a `bool` parameter, as the compiler does. A literal integer `0` (`0x0`, `0L`) is accepted for a `std::string` in `call-type`, `type-literal` and `inference`: `text(0)`, `std::string s = 0;` and `return 0;` compile. Any other number is still reported. `type-order` no longer reports a type that a namespace or type above declares too.
 - Fixed a hang on short malformed input: eight words separated by runs of spaces before a `;` could run for minutes. Deep diamond inheritance, long runs of small functions and many calls of inherited methods no longer take exponential or quadratic time.
 
-## 0.2.0 (Unreleased)
+## 0.2.0
 
 Changes since `5da1ca3`:
 
@@ -171,5 +177,5 @@ Changes since `5da1ca3`:
 - `member` follows public inheritance through several levels and multiple public bases, including a base such as `A<int32>` when the class template `A` is defined in the closure. Private or protected bases, and templates it can't find, still don't contribute members.
 - `api-arity` and `--list-api` cover `register_routine` (two arguments) and `unregister_routine` (one).
 - `api-arity` recognizes `auto` receivers initialized by direct standard-library constructors such as `std::vector<int32>()`.
-- Optional standard-library CLI tests in `tests/` run in CI. Only `em_lint.py` is needed at runtime.
+- CI now runs the command-line tests.
 - Added the [MIT license](LICENSE) for `em_lint`.

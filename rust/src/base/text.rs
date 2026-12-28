@@ -167,24 +167,24 @@ pub fn word_start(text: &str, end: usize) -> usize {
     at
 }
 
-pub fn py_strip(text: &str) -> &str {
+pub fn trim_space(text: &str) -> &str {
     text.trim_matches(is_space)
 }
 
-pub fn py_lstrip(text: &str) -> &str {
+pub fn trim_space_start(text: &str) -> &str {
     text.trim_start_matches(is_space)
 }
 
-pub fn py_rstrip(text: &str) -> &str {
+pub fn trim_space_end(text: &str) -> &str {
     text.trim_end_matches(is_space)
 }
 
-pub fn py_split(text: &str) -> impl Iterator<Item = &str> {
+pub fn split_space(text: &str) -> impl Iterator<Item = &str> {
     text.split(is_space).filter(|part| !part.is_empty())
 }
 
 pub fn without_spaces(text: &str) -> String {
-    py_split(text).collect()
+    split_space(text).collect()
 }
 
 pub fn push_escape(out: &mut String, c: char) {

@@ -1,7 +1,7 @@
 use memchr::memmem;
 
 use super::offsets::{ident_end, matching_bracket, next_char, skip_space, word_here};
-use crate::base::{py_strip, slice, BracketPairs, Text, TextIndex, FLOW_DEPTH_MAX, KEYWORDS, SYNTAX_NUMBER};
+use crate::base::{slice, trim_space, BracketPairs, Text, TextIndex, FLOW_DEPTH_MAX, KEYWORDS, SYNTAX_NUMBER};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Statement {
@@ -15,9 +15,9 @@ fn statement(next: usize, completes: Option<bool>, breaks: Option<bool>) -> Stat
 }
 
 fn unwrapped(text: &str) -> &str {
-    let mut value = py_strip(text);
+    let mut value = trim_space(text);
     while value.starts_with('(') && matching_bracket(value, 0, b'(', b')', value.len()) + 1 == value.len() {
-        value = py_strip(&value[1..value.len() - 1]);
+        value = trim_space(&value[1..value.len() - 1]);
     }
     value
 }
@@ -158,7 +158,7 @@ fn loop_completes(keyword: &str, condition: &str, breaks: Option<bool>) -> Optio
     } else {
         condition
     };
-    if keyword == "for" && py_strip(cond).is_empty() || is_always_true(unwrapped(cond))? {
+    if keyword == "for" && trim_space(cond).is_empty() || is_always_true(unwrapped(cond))? {
         breaks
     } else {
         Some(true)
@@ -448,7 +448,7 @@ impl<'t> Flow<'t> {
         }
         let cond = skip_space(text, tail + "while".len(), end);
         let never = body.completes == Some(false)
-            || py_strip(slice(text, next_char(text, cond), self.close(cond, end))) == "true";
+            || trim_space(slice(text, next_char(text, cond), self.close(cond, end))) == "true";
         statement(stop, if never { Some(false) } else { None }, Some(false))
     }
 

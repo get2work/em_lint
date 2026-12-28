@@ -8,10 +8,16 @@ permissions:
 jobs:
   build:
     runs-on: ${{ matrix.os }}
+    env:
+      EM_LINT_NO_UPDATE: '1'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            archive: em_lint-linux-x64.tar.gz
+          - os: windows-latest
+            archive: em_lint-windows-x64.zip
     steps:
       - uses: actions/checkout@v7
         with:
@@ -20,6 +26,24 @@ jobs:
         working-directory: rust
       - run: cargo build --release --locked
         working-directory: rust
+      - name: Install the command
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'em-lint-install'
+          cargo install --locked --path rust --root $root
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Join-Path $root 'bin' >> $env:GITHUB_PATH
+      - name: Check the installed command on PATH
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/em-lint-install
+        run: |
+          $exe = (Get-Command em_lint -CommandType Application).Source
+          if ((Split-Path $exe) -ne (Resolve-Path bin).Path) { throw "Unexpected command: $exe" }
+          em_lint --self-test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = em_lint --version --json | ConvertFrom-Json
+          if ($LASTEXITCODE -or $version.schema -ne 1 -or !$version.version) { throw 'Invalid version result' }
+          em_lint --version
       - uses: actions/upload-artifact@v7
         with:
           name: em_lint-${{ matrix.os }}
@@ -27,26 +51,37 @@ jobs:
             rust/target/release/em_lint
             rust/target/release/em_lint.exe
           if-no-files-found: error
-  test:
-    needs: build
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
-    steps:
-      - uses: actions/checkout@v7
+      - name: Package and check the portable command
+        shell: pwsh
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          if ($env:RUNNER_ARCH -ne 'X64') { throw "Unexpected architecture: $env:RUNNER_ARCH" }
+          $archive = $env:ARCHIVE
+          $check = Join-Path $env:RUNNER_TEMP 'em-lint-portable'
+          if ($env:RUNNER_OS -eq 'Windows') {
+            Compress-Archive -LiteralPath 'rust/target/release/em_lint.exe', 'LICENSE' -DestinationPath $archive
+            Expand-Archive -LiteralPath $archive -DestinationPath $check
+            $exe = './em_lint.exe'
+          } else {
+            tar -czf $archive LICENSE -C rust/target/release em_lint
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            New-Item -ItemType Directory -Path $check | Out-Null
+            tar -xzf $archive -C $check
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $exe = './em_lint'
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$archive.sha256" -Value "$hash  $archive`n" -Encoding ascii -NoNewline
+          Set-Location $check
+          & $exe --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $exe --self-test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
         with:
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python }}
-      - uses: actions/download-artifact@v8
-        with:
-          name: em_lint-${{ matrix.os }}
-          path: bin
-      - if: runner.os == 'Linux'
-        run: chmod +x bin/em_lint
-      - run: python -B -m unittest discover -s tests -p "test_*.py"
-      - run: python -I -S -B em_lint.py --self-test
+          name: portable-${{ matrix.os }}
+          path: |
+            ${{ matrix.archive }}
+            ${{ matrix.archive }}.sha256
+          if-no-files-found: error

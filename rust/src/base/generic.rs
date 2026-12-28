@@ -5,7 +5,9 @@ use super::pattern::Pattern;
 use super::patterns::*;
 use super::scopes::{back_token, body_after, is_word, opens_body, outside_functions, word_before, word_sites};
 use super::statements::word_end;
-use super::text::{byte_at, char_before, chars_back, py_lstrip, py_rstrip, py_strip, slice, Text, TextIndex};
+use super::text::{
+    byte_at, char_before, chars_back, slice, trim_space, trim_space_end, trim_space_start, Text, TextIndex,
+};
 use super::unit::{State, Unit};
 use crate::flow::{lambda_definitions, matching_bracket, parse_flow_statement, skip_space};
 use crate::patterns;
@@ -302,11 +304,11 @@ impl ArmReader<'_> {
     }
 
     fn live(&self, inside: usize, close: usize) -> Option<bool> {
-        let mut condition = py_strip(slice(self.text, inside, close));
+        let mut condition = trim_space(slice(self.text, inside, close));
         while condition.starts_with('(')
             && matching_bracket(condition, 0, b'(', b')', condition.len()) == condition.len() - 1
         {
-            condition = py_strip(&condition[1..condition.len() - 1]);
+            condition = trim_space(&condition[1..condition.len() - 1]);
         }
         match condition {
             "true" => Some(true),
@@ -457,8 +459,8 @@ pub fn unchecked_lines(unit: &Unit) -> UncheckedLines {
         };
         for i in unit.line_of(start)..=unit.line_of(last) {
             let line = unit.line(i);
-            let first = unit.starts[i] + line.len() - py_lstrip(line).len();
-            let size = py_rstrip(line).len();
+            let first = unit.starts[i] + line.len() - trim_space_start(line).len();
+            let size = trim_space_end(line).len();
             if size > 0 && start <= first && unit.starts[i] + size <= end {
                 inside.insert(i);
             }

@@ -80,7 +80,7 @@ pub fn inner_spans(spans: impl IntoIterator<Item = (usize, usize)>) -> SpanIndex
     span_index(merge_spans(spans.into_iter().map(|(open, close)| (open + 1, close))))
 }
 
-/// Python's own steps: on a list that is not sorted, `partition_point` can end elsewhere.
+// On unsorted spans, `partition_point` can return a different index.
 pub fn bisect<T>(items: &[T], before: impl Fn(&T) -> bool) -> usize {
     let (mut low, mut high) = (0, items.len());
     while low < high {

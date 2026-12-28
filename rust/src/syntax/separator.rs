@@ -1,6 +1,7 @@
 use crate::base::{
-    byte_at, char_at, char_before, is_space, is_word_char, py_lstrip, word_end, word_start, Finding, State, Unit,
-    BLOCK_DECL_WORDS, BLOCK_HEAD_WORDS, BLOCK_TAIL_WORDS, SEPARATOR_NUMBER_CANDIDATE, SYNTAX_NUMBER, SYNTAX_TOKEN,
+    byte_at, char_at, char_before, is_space, is_word_char, trim_space_start, word_end, word_start, Finding, State,
+    Unit, BLOCK_DECL_WORDS, BLOCK_HEAD_WORDS, BLOCK_TAIL_WORDS, SEPARATOR_NUMBER_CANDIDATE, SYNTAX_NUMBER,
+    SYNTAX_TOKEN,
 };
 
 use crate::flow::skip_space;
@@ -170,7 +171,7 @@ fn has_adjacent_numbers(unit: &Unit) -> bool {
         };
         let row = memchr::memrchr(b'\n', &text.as_bytes()[read..start]).map(|i| read + i + 1);
         if row.is_some() || directive.is_none() {
-            directive = Some(py_lstrip(&text[row.unwrap_or(0)..start]).starts_with('#'));
+            directive = Some(trim_space_start(&text[row.unwrap_or(0)..start]).starts_with('#'));
         }
         read = start;
         let source = |group| m.name_span(group).is_some_and(|(start, end)| is_source_number(unit, start, end));

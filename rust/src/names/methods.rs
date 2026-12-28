@@ -2,8 +2,9 @@ use super::text::{in_directive, last_word, shown, starts_name};
 use super::undeclared::unevaluated_spans;
 use crate::base::{
     byte_at, char_at, char_before, chars_back, discardable_spans, generic_bodies, in_span, is_space, is_word_char,
-    merge_spans, py_lstrip, py_rstrip, py_split, py_strip, slice, span_index, split_statements, word_end, Flags,
-    HashMap, HashSet, OrderedMap, Pattern, State, Text, Unit, ACCESS_LABEL, BODY_AFTER, TEMPLATE_HEAD, TYPE_BODY,
+    merge_spans, slice, span_index, split_space, split_statements, trim_space, trim_space_end, trim_space_start,
+    word_end, Flags, HashMap, HashSet, OrderedMap, Pattern, State, Text, Unit, ACCESS_LABEL, BODY_AFTER, TEMPLATE_HEAD,
+    TYPE_BODY,
 };
 use crate::decl::type_definition_counts;
 use crate::flow::{
@@ -99,7 +100,7 @@ pub fn method_prototype_calls(unit: &Unit, state: &State) -> Vec<MethodCall> {
                     if lambda_shadows(text, receiver, at, true) {
                         continue;
                     }
-                    let kind: String = py_split(kind).collect();
+                    let kind: String = split_space(kind).collect();
                     let fits = if *template { is_instance(&kind, owner) } else { kind == *owner };
                     if fits {
                         report(&kind);
@@ -117,9 +118,9 @@ fn method_prototypes<'u>(unit: &'u Unit, state: &State) -> Vec<Method<'u>> {
     let mut specialised: Option<HashSet<&str>> = None;
     let mut out = Vec::new();
     for (offset, statement) in unit.statements() {
-        let head = py_lstrip(statement);
+        let head = trim_space_start(statement);
         let template = TEMPLATE_HEAD.match_(head);
-        let rest = template.as_ref().map_or(head, |m| py_lstrip(&head[m.end()..]));
+        let rest = template.as_ref().map_or(head, |m| trim_space_start(&head[m.end()..]));
         let Some(kind) = TYPE_BODY.match_(rest) else { continue };
         let owner = kind.get(1).unwrap_or("");
         if counts.get(owner) != Some(&1) {
@@ -128,7 +129,7 @@ fn method_prototypes<'u>(unit: &'u Unit, state: &State) -> Vec<Method<'u>> {
         if let Some(m) = &template {
             let specialised =
                 specialised.get_or_insert_with(|| SPECIALISED.find_iter(text).filter_map(|m| m.get(1)).collect());
-            if py_strip(&m[1]).is_empty() || specialised.contains(owner) {
+            if trim_space(&m[1]).is_empty() || specialised.contains(owner) {
                 continue;
             }
         }
@@ -156,8 +157,8 @@ fn undefined_prototypes(body: &str, owner: &str) -> Vec<(String, usize)> {
     let mut found: OrderedMap<String, Vec<usize>> = OrderedMap::new();
     let mut defined: HashSet<String> = HashSet::default();
     for (at, part) in split_statements(body) {
-        let declared = at + part.len() - py_lstrip(part).len();
-        let part = ACCESS_LABEL.sub(py_strip(part), |_, _| {});
+        let declared = at + part.len() - trim_space_start(part).len();
+        let part = ACCESS_LABEL.sub(trim_space(part), |_, _| {});
         let Some((name, params)) = head_params(&part) else { continue };
         let tail = part.find('(').map_or("", |open| slice(&part, open + params.len() + 1, part.len()));
         if part.ends_with('}') || tail.contains('=') {
@@ -192,7 +193,7 @@ fn target(text: &str, at: usize) -> Option<Target<'_>> {
     let end = text[..at].trim_end_matches([' ', '\t', '\n']).len();
     let before = &text[..end];
     let named = |window_start: usize, end: usize, not_after: &[char]| {
-        let window = py_rstrip(slice(text, window_start, end));
+        let window = trim_space_end(slice(text, window_start, end));
         let name = last_word(window);
         let start = window.len() - name.len();
         (starts_name(name) && !window[..start].ends_with(not_after)).then_some(name)
@@ -266,7 +267,7 @@ fn defined_out_of_line(text: &str, sites: &[usize], owner: &str, name: &str) -> 
         if BODY_AFTER.match_at(text, close).is_some() || starts_initializers(text, close) {
             return true;
         }
-        let before = py_rstrip(&text[chars_back(text, at, 64)..at]);
+        let before = trim_space_end(&text[chars_back(text, at, 64)..at]);
         let declares = before.chars().next_back().is_some_and(|c| is_word_char(c) || matches!(c, '>' | '*' | '&'));
         if declares && !matches!(last_word(before), "return" | "else" | "case" | "throw") {
             return true;

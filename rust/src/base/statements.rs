@@ -1,7 +1,7 @@
 use super::brackets::{is_bracket, pairs_with, BracketPairs};
 use super::pattern::Match;
 use super::patterns::{DELEGATE_DECL, NEXT_DECL, NOT_A_TYPE, NUMERIC, STMT_DECL, TYPE_DECL, USING_DECL};
-use super::text::{byte_at, char_at, py_strip, Text, TextIndex};
+use super::text::{byte_at, char_at, trim_space, Text, TextIndex};
 use super::unicode::{is_space, is_word_char};
 
 #[derive(Clone, Copy)]
@@ -55,7 +55,7 @@ pub fn split_statements(text: &str) -> impl Iterator<Item = (usize, &str)> {
 
 pub fn trim(mut start: usize, mut text: &str) -> (usize, &str) {
     while let Some(line) = memchr::memchr(b'\n', text.as_bytes()) {
-        if !text.starts_with('#') && !py_strip(&text[..line]).is_empty() {
+        if !text.starts_with('#') && !trim_space(&text[..line]).is_empty() {
             break;
         }
         start += line + 1;

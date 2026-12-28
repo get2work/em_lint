@@ -1,9 +1,9 @@
 use std::panic::resume_unwind;
 
 use crate::base::{
-    byte_at, char_count, is_decimal, py_lstrip, py_rstrip, py_split, py_strip, slice, split_statements, word_end,
-    HashMap, LintError, Unit, DECL, DELEGATE_DECL, FUNCTION_MODIFIERS, FUNC_DEF, KEYWORDS, TUPLE_DECL, TYPE_DECL,
-    USING_DECL,
+    byte_at, char_count, is_decimal, slice, split_space, split_statements, trim_space, trim_space_end,
+    trim_space_start, word_end, HashMap, LintError, Unit, DECL, DELEGATE_DECL, FUNCTION_MODIFIERS, FUNC_DEF, KEYWORDS,
+    TUPLE_DECL, TYPE_DECL, USING_DECL,
 };
 use crate::flow::{first_word, paren_end};
 use crate::members::pointer_field;
@@ -34,7 +34,7 @@ pub fn declaration_kind(head: &str) -> Option<Declaration<'_>> {
             break;
         }
         if let Some(m) = pattern.match_(head) {
-            let next = first_word(py_lstrip(&head[m.end()..]));
+            let next = first_word(trim_space_start(&head[m.end()..]));
             if kind == Kind::Type && !matches!(next, "" | "final") {
                 break;
             }
@@ -82,15 +82,15 @@ fn interface_name(head: &str) -> Option<&str> {
 }
 
 fn trailing_return(tail: &str) -> Option<&str> {
-    let mut tail = py_lstrip(tail);
+    let mut tail = trim_space_start(tail);
     if tail.starts_with("noexcept") && !before_word(tail, 8) {
         let open = skip_spaces(tail, 8);
         let end = if byte_at(tail, open) == b'(' { paren_end(tail, open + 1) + 1 } else { open };
         tail = slice(tail, end, tail.len());
     }
-    match py_strip(tail) {
+    match trim_space(tail) {
         "" => Some(""),
-        tail => tail.strip_prefix("->").map(py_strip),
+        tail => tail.strip_prefix("->").map(trim_space),
     }
 }
 
@@ -108,17 +108,17 @@ pub fn function_head<'t>(head: &'t str, name: &str) -> (Option<String>, &'t str)
         if !returns.is_empty() {
             return returns.to_string();
         }
-        let named = py_rstrip(&head[..at - 1]);
+        let named = trim_space_end(&head[..at - 1]);
         let written = named.char_indices().rev().nth(char_count(name).max(1) - 1).map_or("", |(i, _)| &named[..i]);
         let words: Vec<&str> =
-            py_split(written).filter(|word| !FUNCTION_MODIFIERS.contains(word) && *word != "extern").collect();
+            split_space(written).filter(|word| !FUNCTION_MODIFIERS.contains(word) && *word != "extern").collect();
         words.join(" ")
     });
     (returns, slice(head, at, close))
 }
 
 pub fn constructor_arg(arg: &str) -> bool {
-    let arg = py_lstrip(arg);
+    let arg = trim_space_start(arg);
     let mut chars = arg.chars();
     match chars.next() {
         Some('-' | '+' | '!' | '~' | '&' | '"' | '\'') => true,
@@ -129,7 +129,7 @@ pub fn constructor_arg(arg: &str) -> bool {
 }
 
 pub fn uninitialized_variable(head: &str) -> Option<&str> {
-    let end = py_rstrip(head);
+    let end = trim_space_end(head);
     if end.ends_with(['}', ')']) {
         return None;
     }
@@ -143,7 +143,7 @@ pub fn uninitialized_variable(head: &str) -> Option<&str> {
 
 fn callable_variable(head: &str) -> Option<&str> {
     let (open, close) = (head.find('<')?, head.rfind('>')?);
-    let name = py_lstrip(&head[close + 1..]);
+    let name = trim_space_start(&head[close + 1..]);
     let plain = open < close && !head[open + 1..close].contains([';', '{', '}', '=']);
     (plain && qualified_end(head, 0) == Some(open) && is_ident(name)).then_some(name)
 }
@@ -166,7 +166,7 @@ fn namespace_body(head: &str) -> Option<(&str, usize)> {
 
 pub fn is_namespace(head: &str) -> bool {
     let named = |text: &str| text.starts_with("namespace") && !before_word(text, 9);
-    named(head) || head.strip_prefix("inline").is_some_and(|rest| named(py_lstrip(rest)) && !named(rest))
+    named(head) || head.strip_prefix("inline").is_some_and(|rest| named(trim_space_start(rest)) && !named(rest))
 }
 
 pub fn defined_type(head: &str) -> Option<&str> {
@@ -214,7 +214,7 @@ pub fn namespace_statements(unit: &Unit) -> (Vec<Statement<'_>>, Vec<Vec<&str>>)
             open.pop();
             continue;
         };
-        let head = py_lstrip(statement);
+        let head = trim_space_start(statement);
         let (start, path) = (*base + offset + statement.len() - head.len(), *path);
         if let Some((name, body)) = namespace_body(head).filter(|_| head.ends_with('}')) {
             let mut inner = paths[path].clone();

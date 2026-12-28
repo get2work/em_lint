@@ -6130,3 +6130,215 @@ struct X { int64 n = static_cast<int64>(&cb); };
 struct Outer { X value; };
 void f(bool b) { if (b) { return; } Outer outer; }
 int64 main() { f(false); return 0; }
+== unique_from_numeric_zero 2: call-type: call to `std::unique_ptr<Item>` is ambiguous
+struct Item { int32 n; };
+void f() { std::unique_ptr<Item> p(0); }
+int64 main() { return 0; }
+== unique_from_listed_zero 2: call-type: call to `std::unique_ptr<Item>` is ambiguous
+struct Item { int32 n; };
+void f() { std::unique_ptr<Item> p{0}; }
+int64 main() { return 0; }
+== null_owner_vector_fill 2: call-type: no overload of `std::vector<std::unique_ptr<Item>>`
+struct Item { int32 n; };
+void f() { std::vector<std::unique_ptr<Item>> v(3, nullptr); }
+int64 main() { return 0; }
+== shared_reset_with_null 2: call-type: no overload of `std::shared_ptr.reset`
+struct Item { int32 n; };
+void f() { std::shared_ptr<Item> p; p.reset(nullptr); }
+int64 main() { return 0; }
+== new_for_unique_method 3: call-type: argument 1 (`p`) of `Box::put` is `Item*`
+struct Item { int32 n; };
+struct Box { void put(std::unique_ptr<Item> p) { } };
+void f() { Box b; b.put(new Item()); }
+int64 main() { return 0; }
+== new_for_shared_method 3: call-type: argument 1 (`p`) of `Box::put` is `Item*`
+struct Item { int32 n; };
+struct Box { void put(std::shared_ptr<Item> p) { } };
+void f() { Box b; b.put(new Item()); }
+int64 main() { return 0; }
+== function_for_unique_default 3: convert: cannot convert a function
+struct Item { int32 n; };
+float64 scale(float64 t) { return t; }
+int64 pick(int64 n, std::unique_ptr<Item> p = scale) { return n; }
+int64 main() { return 0; }
+== lambda_for_unique_default 2: convert: cannot convert a lambda
+struct Item { int32 n; };
+int64 pick(int64 n, std::unique_ptr<Item> p = [](float64 a, float64 b) { return a; }) { return n; }
+int64 main() { return 0; }
+== weak_from_const_owner 4: call-type: argument 1 (`p`) of `watch` is `std::shared_ptr<const Item>`
+struct Item;
+void watch(std::weak_ptr<Item> p) { }
+struct Base { virtual ~Base() { } };
+struct Item : Base, std::enable_shared_from_this<Item> { void f() const { watch(this->shared_from_this()); } };
+int64 main() { return 0; }
+== shared_map_null_entry 3: call-type: no overload of `std::pair<int32, std::shared_ptr<Item>>`
+struct Item { int64 n; };
+using Items = std::map<int32, std::shared_ptr<Item>>;
+void f() { Items m = {{1, nullptr}}; }
+int64 main() { return 0; }
+== shared_map_null_assignment 3: call-type: no overload of `std::pair<int32, std::shared_ptr<Item>>`
+struct Item { int64 n; };
+using Items = std::map<int32, std::shared_ptr<Item>>;
+void f(Items& m) { m = {{1, nullptr}}; }
+int64 main() { return 0; }
+== shared_reset_parameter_with_null 1: call-type: no overload of `std::shared_ptr.reset`
+void f(std::shared_ptr<int64>& p) { p.reset(nullptr); }
+int64 main() { return 0; }
+== shared_map_typed_null_entry 3: call-type: no overload of `std::pair<int32, std::shared_ptr<Item>>`
+struct Item { int64 n; };
+using Items = std::map<int32, std::shared_ptr<Item>>;
+void f() { Items m = {std::pair<int32, std::shared_ptr<Item>>(1, nullptr)}; }
+int64 main() { return 0; }
+== unique_numbers_null_fill 1: call-type: no overload of `std::vector<std::unique_ptr<int32>>`
+void f() { std::vector<std::unique_ptr<int32>> v(3, nullptr); }
+int64 main() { return 0; }
+== requires_without_parameters_beside_an_unconstrained_template 4: call-type: `pick` cannot be called: the compiler does not check `a.` in a `requires` without parameters
+struct Box { int64 n = 1; int64 size() { return n; } };
+template<typename T> int64 pick(T a) requires requires { a.size(); } { return 1; }
+template<typename T> int64 pick(T a) { return 2; }
+int64 main() { Box b; return pick(b); }
+== requires_without_parameters_beside_a_numeric_conversion 3: call-type: `pick` cannot be called: the compiler does not check `a.` in a `requires` without parameters
+template<typename T> int64 pick(T a) requires requires { a.size(); } { return 1; }
+int64 pick(float64 a) { return 2; }
+int64 main() { int64 b = 1; return pick(b); }
+== direct_record_text_from_integer 2: convert: cannot convert `int32` to `std::string`
+struct Label { std::string text; };
+void f() { Label item(5); }
+int64 main() { return 0; }
+== direct_record_text_from_object 2: convert: cannot convert `Key` to `std::string`
+struct Key { int32 id; }; Key key; struct Label { std::string text; };
+void f() { Label item(key); }
+int64 main() { return 0; }
+== direct_record_pointer_from_text 2: convert: cannot convert `std::string` to `int32*`
+std::string text; struct Slot { int32* address; };
+void f() { Slot item(text); }
+int64 main() { return 0; }
+== direct_record_pointer_from_object 2: convert: cannot convert `Key` to `int32*`
+struct Key { int32 id; }; Key key; struct Slot { int32* address; };
+void f() { Slot item(key); }
+int64 main() { return 0; }
+== direct_record_scoped_enum_from_text 2: convert: cannot convert `std::string` to `Mode`
+std::string text; enum class Mode : uint8 { a }; struct Slot { Mode mode; };
+void f() { Slot item(text); }
+int64 main() { return 0; }
+== direct_record_scoped_enum_from_object 2: convert: cannot convert `Key` to `Mode`
+struct Key { int32 id; }; Key key; enum class Mode : uint8 { a }; struct Slot { Mode mode; };
+void f() { Slot item(key); }
+int64 main() { return 0; }
+== unique_record_text_from_real 2: convert: cannot convert `float64` to `std::string`
+struct Label { std::string text; };
+void f() { auto item = std::make_unique<Label>(1.5); }
+int64 main() { return 0; }
+== record_vector_copy_list_real_count 2: convert: the constructor of `std::vector<Id>` for this value is `explicit`
+struct Id { int32 n; };
+void f() { std::vector<Id> ids = {1.5}; }
+int64 main() { return 0; }
+== text_vector_copy_list_real_count 1: convert: the constructor of `std::vector<std::string>` for this value is `explicit`
+void f() { std::vector<std::string> names = {1.5}; }
+int64 main() { return 0; }
+== nested_vector_copy_list_real_count 1: convert: the constructor of `std::vector<std::vector<int32>>` for this value is `explicit`
+void f() { std::vector<std::vector<int32>> rows = {1.5}; }
+int64 main() { return 0; }
+== unique_forwards_text_to_by_value_constructor 2: call-type: no overload of `Entry` takes arguments of these types
+struct Entry { int32 n = 0; template<typename T> Entry(T value) { n = 1; } };
+int64 main() { auto item = std::make_unique<Entry>("name"); return item->n; }
+== emplace_forwards_text_to_by_value_constructor 4: call-type: no overload of `Entry` takes arguments of these types
+struct Entry { int64 n = 0; template<typename T> Entry(T value, int64 id) : n(id) { } };
+int64 main() {
+    std::vector<Entry> items; items.emplace_back(1.5, 2);
+    items.emplace_back("name", 3);
+    return items[1].n;
+}
+== literal_followed_by_string_data 2: call-type: no overload of `choose_one` takes arguments of these types
+template<class T> T choose_one(bool flag, T a, decltype(a) b) { return flag ? a : b; }
+int64 main() { std::string text = "sample"; auto p = choose_one(true, "x", text.c_str()); return 0; }
+== constructed_vector_follower 2: call-type: no overload of `choose_one` takes arguments of these types
+template<class T> T choose_one(T a, decltype(a) b) { return a; }
+int64 main() { vec2 p(1.0, 1.0); vec2 q = choose_one(p, vec2(2.0, 3.0)); return 0; }
+== repeated_parameter_from_template_sum 3: call-type: no overload of `compare_two` takes arguments of these types
+template<class T, class U> U sum(T a, U b) { return b; }
+template<class T> T compare_two(T a, T b) { return a; }
+int64 main() { int64 n = 1; float64 r = 1.0; compare_two(n, sum(n, r)); return 0; }
+== repeated_parameter_from_ordinary_second 3: call-type: no overload of `compare_two` takes arguments of these types
+float64 second(int64 a, float64 b) { return b; }
+template<class T> T compare_two(T a, T b) { return a; }
+int64 main() { int64 n = 1; float64 r = 1.0; compare_two(n, second(n, r)); return 0; }
+== repeated_parameter_after_negated_sum 3: call-type: no overload of `compare_two` takes arguments of these types
+template<class T, class U> U sum(T a, U b) { return b; }
+template<class T> T compare_two(T a, T b) { return a; }
+int64 main() { int64 n = 1; float64 r = 1.0; compare_two(n, -sum(n, r)); return 0; }
+== maximum_of_template_sum 2: call-type: no overload of `std::max` takes arguments of these types
+template<class T, class U> U sum(T a, U b) { return b; }
+int64 main() { int64 n = 1; float64 r = 1.0; std::max(n, sum(n, r)); return 0; }
+== moved_scalar_as_deduced_pointer 2: call-type: no overload of `take_one` takes arguments of these types
+template<class T> int32 take_one(const T* p) { return 1; }
+int64 main() { int32 i = 1; return take_one(std::move(i)); }
+== moved_scalar_as_deduced_sequence 2: call-type: no overload of `take_one` takes arguments of these types
+template<class T> int32 take_one(const std::vector<T>& v) { return 1; }
+int64 main() { int32 i = 1; return take_one(std::move(i)); }
+== moved_scalar_as_deduced_pair 2: call-type: no overload of `take_one` takes arguments of these types
+template<class T, class U> int32 take_one(std::pair<T, U> v) { return 1; }
+int64 main() { int32 i = 1; return take_one(std::move(i)); }
+== both_fields_of_overloaded_results 4: call-type: no overload of `compare_two` takes arguments of these types
+struct Row { int64 id = 1; };
+struct Table { Row row; Row& operator()(int64 k) { return row; } const Row& operator()(int64 k) const { return row; } };
+template<class T> bool compare_two(const T& a, const T& b) { return true; }
+void check(Table& table) { compare_two(table(1).id, table(1).id); }
+int64 main() { return 0; }
+== both_text_delegates 3: call-type: no overload of `compare_two` takes arguments of these types
+delegate std::string Lookup(int64 n);
+template<class T> bool compare_two(T a, T b) { return true; }
+void check(Lookup lookup) { compare_two(lookup(1), lookup(2)); }
+int64 main() { return 0; }
+== maximum_of_text_delegates 2: call-type: no overload of `std::max` takes arguments of these types
+delegate std::string Lookup(int64 n);
+void check(Lookup lookup) { std::string out = std::max(lookup(1), lookup(2)); }
+int64 main() { return 0; }
+== formatted_overloaded_result_reference 2: call-type: `format` cannot deduce the type of argument 2 here; copy it to a variable with a written type first
+struct Table { float64 row; float64& operator()(int64 k) { return row; } const float64& operator()(int64 k) const { return row; } };
+void check(Table& table) { const auto& n = table(1); std::format("{}", n); }
+int64 main() { return 0; }
+== formatted_overloaded_result_choice 2: call-type: `format` cannot deduce the type of argument 2 here; copy it to a variable with a written type first
+struct Table { float64 row; float64& operator()(int64 k) { return row; } const float64& operator()(int64 k) const { return row; } };
+void check(Table& table) { std::format("{}", true ? table(1) : 1.0); }
+int64 main() { return 0; }
+== parameter_delegate_pointer_result 4: call-type: `collect` cannot deduce the type of argument 1 here; copy it to a variable with a written type first
+struct Row { int64 id; };
+delegate Row* Lookup(int64 n);
+template<class T> void collect(T x) { }
+void check(Lookup lookup) { collect(lookup(1)); }
+int64 main() { return 0; }
+== inferred_reference_to_property 3: call-type: `collect` cannot deduce the type of argument 1 here; copy it to a variable with a written type first
+struct Row { property int64 id { get { return 1; } } };
+template<class T> void collect(T x) { }
+void check(Row& row) { const auto& n = row.id; collect(n); }
+int64 main() { return 0; }
+== inferred_reference_to_delegate_result 3: call-type: `collect` cannot deduce the type of argument 1 here; copy it to a variable with a written type first
+delegate std::string Lookup(int64 n);
+template<class T> void collect(T x) { }
+void check(Lookup lookup) { const auto& text = lookup(1); collect(text); }
+int64 main() { return 0; }
+== inferred_position_component 2: call-type: `collect` cannot deduce the type of argument 1 here; copy it to a variable with a written type first
+template<class T> void collect(T x) { }
+void check() { auto n = get_mouse_pos_desktop().x; collect(n); }
+int64 main() { return 0; }
+== inferred_delegate_text_length 3: call-type: `collect` cannot deduce the type of argument 1 here; copy it to a variable with a written type first
+delegate std::string Lookup(int64 n);
+template<class T> void collect(T x) { }
+void check(Lookup lookup) { auto text = lookup(1); collect(text.size()); }
+int64 main() { return 0; }
+== delegate_text_element 3: call-type: `collect` cannot deduce the type of argument 1 here; copy it to a variable with a written type first
+delegate std::string Lookup(int64 n);
+template<class T> void collect(T x) { }
+void check(Lookup lookup) { collect(lookup(1)[0]); }
+int64 main() { return 0; }
+== property_text_element 3: call-type: `collect` cannot deduce the type of argument 1 here; copy it to a variable with a written type first
+struct Row { std::string data; property std::string label { get { return data; } } };
+template<class T> void collect(T x) { }
+void check(Row& row) { collect(row.label[0]); }
+int64 main() { return 0; }
+== independent_parameter_from_delegate 3: call-type: no overload of `combine_two` takes arguments of these types
+delegate std::string Lookup(int64 n);
+template<class T, class U> int64 combine_two(T a, U b) { return 1; }
+void check(Lookup lookup) { combine_two(lookup(1), 1); }
+int64 main() { return 0; }

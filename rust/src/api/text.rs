@@ -3,8 +3,8 @@ use std::panic::resume_unwind;
 use super::patterns::{EMPTY_ARG, PACK_OR_BRACKET, TEMPLATE_INTEGER, TEMPLATE_NAME};
 use super::table::Arity;
 use crate::base::{
-    byte_at, char_at, is_decimal, is_space, is_word_char, py_lstrip, py_rstrip, py_strip, slice, starts_name, word_end,
-    word_start, BracketPairs, HashSet, LintError, Text, Unit, IDENT, NOT_A_STATEMENT_HEAD,
+    byte_at, char_at, is_decimal, is_space, is_word_char, slice, starts_name, trim_space, trim_space_end,
+    trim_space_start, word_end, word_start, BracketPairs, HashSet, LintError, Text, Unit, IDENT, NOT_A_STATEMENT_HEAD,
 };
 use crate::flow::{arg_counts_at, first_word, skip_space};
 
@@ -26,16 +26,16 @@ pub(super) fn joined_names(text: &str) -> String {
 }
 
 pub(super) fn own_api_name(text: &str, start: usize, end: usize) -> bool {
-    let before = py_rstrip(&text[..start]);
+    let before = trim_space_end(&text[..start]);
     !(before.ends_with(['.', ']', '>']) || before.ends_with("::")) && !text[end..].starts_with("::")
 }
 
 pub(super) fn directive_line(unit: &Unit, mut index: usize) -> bool {
     loop {
-        if py_lstrip(unit.line(index)).starts_with('#') {
+        if trim_space_start(unit.line(index)).starts_with('#') {
             return true;
         }
-        if index == 0 || !py_rstrip(unit.line(index - 1)).ends_with('\\') {
+        if index == 0 || !trim_space_end(unit.line(index - 1)).ends_with('\\') {
             return false;
         }
         index -= 1;
@@ -44,8 +44,8 @@ pub(super) fn directive_line(unit: &Unit, mut index: usize) -> bool {
 
 pub(super) fn qualified_name(text: &str, start: usize, terminal: &str) -> (String, usize) {
     let (mut spelling, mut cursor) = (terminal.to_string(), start);
-    while let Some(rest) = py_rstrip(&text[..cursor]).strip_suffix("::") {
-        let rest = py_rstrip(rest);
+    while let Some(rest) = trim_space_end(&text[..cursor]).strip_suffix("::") {
+        let rest = trim_space_end(rest);
         let begin = word_start(rest, rest.len());
         if !starts_name(byte_at(rest, begin)) {
             break;
@@ -76,16 +76,16 @@ pub fn angle_end(text: &str, opening: usize) -> Option<usize> {
 }
 
 fn without_type_suffix(value: &str) -> Option<&str> {
-    let mut value = py_rstrip(value);
+    let mut value = trim_space_end(value);
     loop {
         if let Some(inside) = value.strip_suffix(']') {
             let opening = inside.rfind('[')?;
-            if !py_strip(&inside[opening + 1..]).chars().all(is_decimal) {
+            if !trim_space(&inside[opening + 1..]).chars().all(is_decimal) {
                 return None;
             }
-            value = py_rstrip(&value[..opening]);
+            value = trim_space_end(&value[..opening]);
         } else if let Some(rest) = value.strip_suffix("&&").or_else(|| value.strip_suffix(['*', '&'])) {
-            value = py_rstrip(rest);
+            value = trim_space_end(rest);
         } else {
             return Some(value);
         }
@@ -120,7 +120,7 @@ fn is_template_builtin(word: &str) -> bool {
 }
 
 fn clear_template_argument(value: &str, depth: usize) -> bool {
-    let value = py_strip(value);
+    let value = trim_space(value);
     if depth > TEMPLATE_DEPTH_MAX {
         resume_unwind(Box::new(LintError::Recursion));
     }
@@ -138,19 +138,19 @@ fn clear_template_argument(value: &str, depth: usize) -> bool {
         if !is_template_qualifier(word) {
             break;
         }
-        value = py_lstrip(&value[word.len()..]);
+        value = trim_space_start(&value[word.len()..]);
     }
     let head = match value.find('<') {
         Some(nested) => {
             let Some(closing) = angle_end(value, nested) else {
                 return false;
             };
-            if !py_strip(&value[closing + 1..]).is_empty()
+            if !trim_space(&value[closing + 1..]).is_empty()
                 || !clear_template_list(&value[nested + 1..closing], depth + 1)
             {
                 return false;
             }
-            py_strip(&value[..nested])
+            trim_space(&value[..nested])
         }
         None => value,
     };
@@ -193,7 +193,7 @@ pub(super) fn clear_template_arguments(body: &str) -> bool {
 
 pub(super) fn clear_receiver_args(args: Option<&str>) -> bool {
     args.is_none_or(|args| {
-        let args = py_strip(args);
+        let args = trim_space(args);
         args.bytes().filter(|&b| b == b'<').count() <= 32 && clear_template_arguments(&args[1..args.len() - 1])
     })
 }
@@ -290,7 +290,7 @@ pub(super) fn message(name: &str, ranges: &[Arity], got: Arity) -> String {
 
 pub(super) fn looks_like_declaration(text: &str, line_start: usize, name_start: usize) -> bool {
     let line = slice(text, line_start, name_start);
-    let mut prefix = py_strip(&line[line.rfind([';', '{', '}']).map_or(0, |at| at + 1)..]);
+    let mut prefix = trim_space(&line[line.rfind([';', '{', '}']).map_or(0, |at| at + 1)..]);
     while first_word(prefix) == "template" {
         let cursor = skip_space(prefix, "template".len(), prefix.len());
         if byte_at(prefix, cursor) != b'<' {
@@ -299,7 +299,7 @@ pub(super) fn looks_like_declaration(text: &str, line_start: usize, name_start: 
         let Some(closing) = angle_end(prefix, cursor) else {
             break;
         };
-        prefix = py_strip(&prefix[closing + 1..]);
+        prefix = trim_space(&prefix[closing + 1..]);
     }
     let first = first_word(prefix);
     !first.is_empty()
@@ -311,7 +311,7 @@ pub(super) fn looks_like_declaration(text: &str, line_start: usize, name_start: 
 
 pub(super) fn call_heads(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     memchr::memchr2_iter(b'(', b'<', text.as_bytes()).filter_map(|opener| {
-        let end = py_rstrip(&text[..opener]).len();
+        let end = trim_space_end(&text[..opener]).len();
         let mut start = word_start(text, end);
         while start < end && !starts_name(byte_at(text, start)) {
             // A name may start behind a letter outside ASCII, never behind an ASCII digit.
@@ -348,7 +348,7 @@ pub(super) fn accesses(text: &str, from: usize, to: usize, called: bool) -> impl
     let mut free = from;
     memchr::memchr_iter(b'.', &text.as_bytes()[from..]).filter_map(move |at| {
         let dot = from + at;
-        let name_end = py_rstrip(&text[..dot]).len();
+        let name_end = trim_space_end(&text[..dot]).len();
         let start = word_start(text, name_end);
         let method = skip_space(text, dot + 1, to);
         if start < free

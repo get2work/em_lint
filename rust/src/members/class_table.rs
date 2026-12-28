@@ -3,8 +3,8 @@ use std::borrow::Cow;
 use super::patterns::{BASE_SPEC, NOT_A_MEMBER, POINTER_FIELD, SPECIALIZATION_BODY, TYPEDEF_ALIAS, TYPE_ALIAS};
 use super::text::find_word;
 use crate::base::{
-    byte_at, further_names, is_space, py_lstrip, py_strip, split_statements, without_spaces, HashMap, HashSet, Unit,
-    ACCESS_LABEL, BLOCK_DECL_WORDS, PARAM_DECL, TEMPLATE_HEAD, TYPE_BODY,
+    byte_at, further_names, is_space, split_statements, trim_space, trim_space_start, without_spaces, HashMap, HashSet,
+    Unit, ACCESS_LABEL, BLOCK_DECL_WORDS, PARAM_DECL, TEMPLATE_HEAD, TYPE_BODY,
 };
 use crate::decl::type_definition_counts;
 use crate::flow::{first_word, head_params, paren_end, split_params};
@@ -69,13 +69,13 @@ pub fn pointer_field(text: &str) -> Option<((usize, usize), usize)> {
 fn is_special(part: &str, name: &str) -> bool {
     let mut at = part;
     loop {
-        let bare = py_lstrip(at.strip_prefix('~').unwrap_or(at));
-        if bare.strip_prefix(name).is_some_and(|rest| py_lstrip(rest).starts_with('(')) {
+        let bare = trim_space_start(at.strip_prefix('~').unwrap_or(at));
+        if bare.strip_prefix(name).is_some_and(|rest| trim_space_start(rest).starts_with('(')) {
             return true;
         }
         let word = ["explicit", "constexpr", "inline", "virtual"].iter().find_map(|word| at.strip_prefix(word));
         match word {
-            Some(rest) if rest.starts_with(is_space) => at = py_lstrip(rest),
+            Some(rest) if rest.starts_with(is_space) => at = trim_space_start(rest),
             _ => break,
         }
     }
@@ -97,14 +97,14 @@ pub fn class_table(unit: &Unit) -> ClassTable<'_> {
     let (mut templates, mut partial) = (HashSet::default(), HashSet::default());
     let mut raw = Vec::new();
     for (offset, statement) in unit.statements() {
-        let mut head = py_lstrip(statement);
+        let mut head = trim_space_start(statement);
         let template = TEMPLATE_HEAD.match_(head);
         if let Some(template) = &template {
-            head = py_lstrip(&head[template.end()..]);
+            head = trim_space_start(&head[template.end()..]);
         }
         let found = if let Some(spec) = SPECIALIZATION_BODY.match_(head) {
             let name = spec.get(1).unwrap_or("");
-            if !template.is_some_and(|template| py_strip(&template[1]).is_empty()) {
+            if !template.is_some_and(|template| trim_space(&template[1]).is_empty()) {
                 partial.insert(name);
                 continue;
             }
@@ -137,11 +137,11 @@ pub fn class_table(unit: &Unit) -> ClassTable<'_> {
     }
     let aliases = class_aliases(text, &table);
     for (id, (public, clause)) in raw.into_iter().enumerate() {
-        if py_strip(clause).is_empty() {
+        if trim_space(clause).is_empty() {
             continue;
         }
         for part in split_params(clause, true, false) {
-            match read_base(py_strip(part), public, &table, &aliases, &templates, &partial) {
+            match read_base(trim_space(part), public, &table, &aliases, &templates, &partial) {
                 Some(base) => table.classes[id].bases.push(base),
                 None => table.classes[id].complete = false,
             }
@@ -154,11 +154,11 @@ fn read_body<'u>(body: &'u str, body_at: usize, class: &str, mut public: bool) -
     let mut members: HashMap<&str, Member> = HashMap::default();
     let mut complete = true;
     for (part_at, statement) in split_statements(body) {
-        let at = body_at + part_at + statement.len() - py_lstrip(statement).len();
-        let mut part = py_strip(statement);
+        let at = body_at + part_at + statement.len() - trim_space_start(statement).len();
+        let mut part = trim_space(statement);
         while let Some(access) = ACCESS_LABEL.match_(part) {
             public = part.starts_with("public");
-            part = py_lstrip(&part[access.end()..]);
+            part = trim_space_start(&part[access.end()..]);
         }
         let word = first_word(part);
         if part.is_empty()
@@ -247,7 +247,7 @@ fn read_base(
         None if args.is_empty() == templates.contains(name) || partial.contains(name) => return None,
         None => table.id(name)?,
     };
-    let access = base.get(2).map(py_strip);
+    let access = base.get(2).map(trim_space);
     Some(Base {
         class,
         is_virtual: base.get(1).is_some() || base.get(3).is_some(),

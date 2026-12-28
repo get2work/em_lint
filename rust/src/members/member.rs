@@ -9,7 +9,7 @@ use crate::api::found_as_method;
 use crate::base::opinion::{is_in_template, is_received_by, takes_anything};
 use crate::base::{
     back_token, brace_scopes, byte_at, char_before, closing_paren, constexpr_arms, has_entry_point, in_span, innermost,
-    is_word_char, member_accesses, py_lstrip, py_rstrip, py_strip, slice, typed_names, unchecked_spans,
+    is_word_char, member_accesses, slice, trim_space, trim_space_end, trim_space_start, typed_names, unchecked_spans,
     uninstantiated_spans, without_spaces, word_end, word_sites, BraceScope, Finding, HashMap, HashSet, State, Text,
     TextIndex, Unit, BODY_AFTER, BRACE, IDENT, NUMERIC, TYPE_BODY,
 };
@@ -171,7 +171,7 @@ fn argument_mismatch(scope: &Bindings, params: &str, start: usize, stop: usize) 
     for (number, ((a, b), want)) in spans.into_iter().zip(signature_types(params)).enumerate() {
         let want = want.strip_suffix('&').unwrap_or(&want);
         let want = want.strip_prefix("const").unwrap_or(want);
-        let value = py_strip(slice(&unit.source_text, a, b));
+        let value = trim_space(slice(&unit.source_text, a, b));
         if !is_converted(want) && want != "std::string" || dexpr_zero_match(value) {
             continue;
         }
@@ -319,7 +319,7 @@ impl<'a> Rule<'a> {
         }
         let mut counts: Vec<Arity> = Vec::new();
         for method in &own.methods {
-            let count = if py_strip(method.params) == "void" { (0, Some(0)) } else { arity_of(method.params) };
+            let count = if trim_space(method.params) == "void" { (0, Some(0)) } else { arity_of(method.params) };
             if !counts.contains(&count) {
                 counts.push(count);
             }
@@ -422,7 +422,7 @@ impl<'a> Rule<'a> {
         let hierarchy = self.hierarchy();
         let mut spans: Vec<(usize, usize, usize, ClassId)> = Vec::new();
         for (offset, statement) in unit.statements() {
-            let head = py_lstrip(statement);
+            let head = trim_space_start(statement);
             let Some(m) = TYPE_BODY.match_(head) else { continue };
             if let Some(id) = hierarchy.table.id(&m[1]).filter(|&id| hierarchy.may_be_ambiguous(id)) {
                 let start = offset + statement.len() - head.len();
@@ -492,7 +492,7 @@ impl<'a> Rule<'a> {
 
 fn behind_this(text: &str, at: usize) -> bool {
     let before = &text[..at];
-    let code = py_rstrip(before);
+    let code = trim_space_end(before);
     // More space than this hides `this->` from the rule: it looks back eight characters.
     code.ends_with("this->") && before[code.len()..].chars().count() <= 2
 }

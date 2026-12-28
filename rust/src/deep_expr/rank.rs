@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use super::kinds::{is_number, NULL_TYPE};
 use super::tokens::{ident_len, longer_than};
-use crate::base::{py_lstrip, py_rstrip, py_strip};
+use crate::base::{trim_space, trim_space_end, trim_space_start};
 use crate::deep_sem::{DMatch, DValue, Ty};
 
 pub enum Ranked {
@@ -95,30 +95,30 @@ fn parse(text: &str) -> Option<Shell<'_>> {
     if text.is_empty() || longer_than(text, 512) {
         return None;
     }
-    let mut text = py_strip(text);
+    let mut text = trim_space(text);
     let mut reference = "";
     for suffix in ["&&", "&"] {
         if let Some(rest) = text.strip_suffix(suffix) {
-            (text, reference) = (py_rstrip(rest), suffix);
+            (text, reference) = (trim_space_end(rest), suffix);
             break;
         }
     }
     if let Some(rest) = text.strip_prefix("out ") {
-        (text, reference) = (py_lstrip(rest), "&");
+        (text, reference) = (trim_space_start(rest), "&");
     }
     let mut konst = text.ends_with(" const") || text.ends_with("*const");
     if konst {
-        text = py_rstrip(&text[..text.len() - 5]);
+        text = trim_space_end(&text[..text.len() - 5]);
     }
     let pointer = text.ends_with('*');
     if pointer {
-        text = py_rstrip(&text[..text.len() - 1]);
+        text = trim_space_end(&text[..text.len() - 1]);
     }
     let mut qualified = true;
     if let Some(rest) = text.strip_prefix("const ") {
-        text = py_lstrip(rest);
+        text = trim_space_start(rest);
     } else if let Some(rest) = text.strip_suffix(" const") {
-        text = py_rstrip(rest);
+        text = trim_space_end(rest);
     } else {
         qualified = false;
     }

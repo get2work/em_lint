@@ -1,11 +1,11 @@
-pub struct PyPath {
+pub struct CliPath {
     drive: String,
     root: String,
     tail: Vec<String>,
     windows: bool,
 }
 
-impl PyPath {
+impl CliPath {
     pub fn new(path: &str) -> Self {
         Self::parse(path, cfg!(windows))
     }
@@ -20,7 +20,7 @@ impl PyPath {
         };
         let separator = if windows { '\\' } else { '/' };
         let tail = rest.split(separator).filter(|part| !part.is_empty() && *part != ".").map(str::to_owned).collect();
-        PyPath { drive, root, tail, windows }
+        CliPath { drive, root, tail, windows }
     }
 
     pub fn text(&self) -> String {
@@ -89,10 +89,10 @@ fn split_windows(path: &str) -> (String, String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::PyPath;
+    use super::CliPath;
 
     #[test]
-    fn text_is_that_of_pathlib() {
+    fn windows_and_posix_path_text() {
         for (path, windows, posix) in [
             ("", ".", "."),
             ("a//b/./c/", "a\\b\\c", "a/b/c"),
@@ -106,17 +106,17 @@ mod tests {
             ("//s/t", "\\\\s\\t\\", "//s/t"),
             ("//?/unc/s/t", "\\\\?\\unc\\s\\t\\", "//?/unc/s/t"),
         ] {
-            assert_eq!(PyPath::parse(path, true).text(), windows, "{path}");
-            assert_eq!(PyPath::parse(path, false).text(), posix, "{path}");
+            assert_eq!(CliPath::parse(path, true).text(), windows, "{path}");
+            assert_eq!(CliPath::parse(path, false).text(), posix, "{path}");
         }
     }
 
     #[test]
-    fn suffix_is_that_of_pathlib() {
+    fn suffix_ignores_leading_dots_and_directories() {
         for (path, suffix) in
             [("a.em", ".em"), ("a.b/c", ""), (".em", ""), ("..em", ""), ("a.", "."), ("x/a.b.EM/", ".EM"), ("..", "")]
         {
-            assert_eq!(PyPath::parse(path, false).suffix(), suffix, "{path}");
+            assert_eq!(CliPath::parse(path, false).suffix(), suffix, "{path}");
         }
     }
 }

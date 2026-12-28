@@ -1,4 +1,4 @@
-use super::pytext::{json_string, prefix, repr};
+use super::text::{json_string, prefix, repr};
 use super::token::{
     check_number, count_newlines, id_end, is_id, is_number, number_end, ppm_end, ppm_render, ppm_scan, Hide, PpmToken,
     Text, PPM_TOKEN_LIMIT,

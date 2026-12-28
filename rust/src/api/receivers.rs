@@ -12,8 +12,8 @@ use super::text::{
     names_in, own_api_name, qualified_name, range_intersects, Access,
 };
 use crate::base::{
-    byte_at, py_lstrip, py_rstrip, word_start, HashMap, HashSet, Match, State, Text, TextIndex, Unit, BRACKET,
-    CALL_HEAD, FUNC_DEF, IDENT, LAMBDA_BODY_TAIL, NOT_A_TYPE, PLAIN_DECLARATORS, SEPARATOR_BRACE_OR_SEMICOLON,
+    byte_at, trim_space_end, trim_space_start, word_start, HashMap, HashSet, Match, State, Text, TextIndex, Unit,
+    BRACKET, CALL_HEAD, FUNC_DEF, IDENT, LAMBDA_BODY_TAIL, NOT_A_TYPE, PLAIN_DECLARATORS, SEPARATOR_BRACE_OR_SEMICOLON,
 };
 use crate::flow::{
     first_word, further_declarations, matching_bracket, param_spans, paren_end, parse_flow_statement, skip_space,
@@ -41,7 +41,7 @@ pub(super) fn defined_macros(text: &str) -> HashSet<&str> {
 
 pub(super) fn control_heads(text: &str, from: usize, to: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
     memchr::memchr_iter(b'(', &text.as_bytes()[from..to]).filter_map(move |at| {
-        let end = py_rstrip(&text[..from + at]).len();
+        let end = trim_space_end(&text[..from + at]).len();
         let start = word_start(text, end);
         let control = matches!(&text[start..end], "for" | "catch" | "if" | "while" | "switch");
         (control && start >= from).then_some((start, from + at + 1))
@@ -100,7 +100,7 @@ impl<'a> ReceiverTypes<'a> {
         }
         let mut count = 0;
         for (_, statement) in unit.statements() {
-            if py_lstrip(statement).starts_with("using") {
+            if trim_space_start(statement).starts_with("using") {
                 if let Some(m) = USING_NAMESPACE.fullmatch(statement) {
                     found.namespaces.insert(joined_names(&m[1]));
                     count += 1;
@@ -120,7 +120,7 @@ impl<'a> ReceiverTypes<'a> {
                     continue;
                 }
             }
-            if py_rstrip(statement).ends_with(')') {
+            if trim_space_end(statement).ends_with(')') {
                 if let Some((start, end)) = call_heads(statement).next() {
                     let name = &statement[start..end];
                     if terminals.contains(name) {
@@ -274,10 +274,10 @@ impl TextIndex for MemberView {
             if i > 0 {
                 view.push('\n');
             }
-            if continued || py_lstrip(line).starts_with('#') {
+            if continued || trim_space_start(line).starts_with('#') {
                 brackets = brackets || BRACKET.is_match(line);
                 view.extend(std::iter::repeat_n(' ', line.len()));
-                continued = py_rstrip(line).ends_with('\\');
+                continued = trim_space_end(line).ends_with('\\');
             } else {
                 view.push_str(line);
                 continued = false;
@@ -518,14 +518,14 @@ fn direct_receiver<'t>(decl: &Match<'t>, text: &'t str, end: usize) -> Option<Co
 
 fn local_member_sites(unit: &Unit, bodies: &[Body]) -> Vec<ReceiverSite> {
     let mut out = Vec::new();
-    if unit.statements().any(|(_, statement)| first_word(py_lstrip(statement)) == "using") {
+    if unit.statements().any(|(_, statement)| first_word(trim_space_start(statement)) == "using") {
         return out;
     }
     let source = member_text(unit);
     let text: &str = source;
     let macros = defined_macros(&unit.text);
     for (offset, statement) in unit.statements() {
-        let head = py_lstrip(statement);
+        let head = trim_space_start(statement);
         let Some((name_start, _)) = FUNC_DEF.match_(head).and_then(|m| m.span(2)) else {
             continue;
         };

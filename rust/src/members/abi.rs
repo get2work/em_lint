@@ -1,4 +1,6 @@
-use crate::base::{py_lstrip, py_strip, Finding, HashSet, State, Unit, CAST_FN, DELEGATE_DECL, FLOAT_REF, TUPLE_ANY};
+use crate::base::{
+    trim_space, trim_space_start, Finding, HashSet, State, Unit, CAST_FN, DELEGATE_DECL, FLOAT_REF, TUPLE_ANY,
+};
 use crate::decl::param_types;
 use crate::flow::{paren_end, split_params, tables};
 
@@ -10,7 +12,7 @@ pub fn rule_delegate_ref(unit: &Unit, state: &State) -> Vec<Finding> {
     let text = unit.text.as_str();
     let mut out = Vec::new();
     for (offset, statement) in unit.statements() {
-        let head = py_lstrip(statement);
+        let head = trim_space_start(statement);
         if !head.starts_with("delegate") {
             continue;
         }
@@ -57,7 +59,7 @@ pub fn rule_tuple_param(unit: &Unit, _: &State) -> Vec<Finding> {
             "`{}` returns a tuple and takes `{}` - a `std::string`, `const&` or `&` parameter of a tuple-returning \
              function reaches the body as garbage; return a struct",
             &head[1],
-            py_strip(bad)
+            trim_space(bad)
         );
         out.push(Finding::new("tuple-param", file, line, message));
     }

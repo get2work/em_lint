@@ -5,8 +5,8 @@ use std::rc::Rc;
 use crate::api::{angle_end, found_as_method, is_host_enumerator, range_intersects};
 use crate::base::opinion::is_received_by;
 use crate::base::{
-    byte_at, char_before, char_count, identifiers, is_word_char, py_lstrip, py_rstrip, py_strip, slice, HashMap,
-    HashSet, KEYWORDS, NOT_A_STATEMENT_HEAD, UNEVALUATED,
+    byte_at, char_before, char_count, identifiers, is_word_char, slice, trim_space, trim_space_end, trim_space_start,
+    HashMap, HashSet, KEYWORDS, NOT_A_STATEMENT_HEAD, UNEVALUATED,
 };
 use crate::deep_expr::{
     deep_infer, deep_instantiate, deep_rank, deep_split, deep_static_assert, deep_validate_instance, dexpr_member,
@@ -467,7 +467,7 @@ impl<'m, 'u> Semantics<'m, 'u> {
                 {
                     return self.log.skip(name_at, "special member");
                 }
-                let before = py_rstrip(&text[..access.at]).bytes().next_back();
+                let before = trim_space_end(&text[..access.at]).bytes().next_back();
                 if access.op == "." && before == Some(b'.') {
                     break;
                 }
@@ -492,7 +492,7 @@ impl<'m, 'u> Semantics<'m, 'u> {
             rendered.push_str(slice(raw, last, end));
             Cow::Owned(rendered)
         };
-        let rendered = py_strip(&rendered);
+        let rendered = trim_space(&rendered);
         if let Some(value) = scope.value(rendered) {
             return match value.decl_ref {
                 Some("") | None => value,
@@ -645,7 +645,7 @@ impl<'m, 'u> Semantics<'m, 'u> {
             returns.push(Some((value, (0, 0))));
             return;
         }
-        let source = py_rstrip(slice(text, start, end));
+        let source = trim_space_end(slice(text, start, end));
         if word_here(text, start, "static_assert") {
             let whole = slice(raw, start, end);
             let constants = if env.is_root() { &self.constants } else { &self.no_constants };
@@ -679,7 +679,7 @@ impl<'m, 'u> Semantics<'m, 'u> {
             return;
         }
         if word_here(text, start, "using") {
-            let name = py_strip(source.rsplit_once("::").map_or(source, |(_, name)| name));
+            let name = trim_space(source.rsplit_once("::").map_or(source, |(_, name)| name));
             env.set(Ty::from(name), self.log.skip(start, "local using declaration"));
             return;
         }
@@ -687,7 +687,7 @@ impl<'m, 'u> Semantics<'m, 'u> {
             let at = skip_space(text, start + 6, end);
             let value = if at < end { self.expr(at, end, env, aliases, 0) } else { DValue::of(Ty::of("void")) };
             if value.kind.is_empty() && model.closed && !self.log.in_template {
-                let name = py_strip(slice(text, at, end));
+                let name = trim_space(slice(text, at, end));
                 if is_lower_name(name)
                     && !env.has(name)
                     && aliases.alias(name).is_none()
@@ -711,7 +711,7 @@ impl<'m, 'u> Semantics<'m, 'u> {
             Vec::new()
         };
         if pieces.len() > 1 {
-            let first = py_strip(before_initializer(pieces[0]));
+            let first = trim_space(before_initializer(pieces[0]));
             let (base, first_name) = ds_decl(first, aliases, &known, false);
             if !first_name.is_empty() && !base.is_empty() {
                 let shared = first[..first.len() - first_name.len()].trim_end_matches([' ', '*', '&', '\t', '\n']);
@@ -730,12 +730,12 @@ impl<'m, 'u> Semantics<'m, 'u> {
             }
         }
         let lhs = before_assignment(source);
-        let declaration = py_rstrip(before_opener(lhs));
+        let declaration = trim_space_end(before_opener(lhs));
         let declared =
             if prefix.is_empty() { Cow::Borrowed(declaration) } else { Cow::Owned(format!("{prefix}{declaration}")) };
         let (kind, name) = ds_decl(&replace_words(&declared, &["constexpr"], "const"), aliases, &known, false);
         if !name.is_empty() && !kind.is_empty() {
-            let rest = py_lstrip(&source[declaration.len()..]);
+            let rest = trim_space_start(&source[declaration.len()..]);
             let value_at = start + source.len() - rest.len();
             self.declaration(start, end, value_at, (kind, name), rest, env, aliases, returns);
             return;
@@ -773,7 +773,7 @@ impl<'m, 'u> Semantics<'m, 'u> {
             let equals = start + lhs.len();
             let dest = self.expr(start, equals, env, aliases, 0);
             self.expr(equals + 1, end, env, aliases, 0);
-            self.assign(start, py_strip(lhs), &dest);
+            self.assign(start, trim_space(lhs), &dest);
         } else {
             self.expr(start, end, env, aliases, 0);
         }
@@ -795,7 +795,7 @@ impl<'m, 'u> Semantics<'m, 'u> {
         let (text, raw) = (model.text, model.raw);
         if env.is_root() {
             self.constants.remove(&name);
-            let number = const_integer(&kind).zip(integer_initializer(py_strip(slice(raw, value_at, end))));
+            let number = const_integer(&kind).zip(integer_initializer(trim_space(slice(raw, value_at, end))));
             if let Some(((unsigned, bits), number)) = number {
                 let limit = 1i128 << (bits - u32::from(!unsigned));
                 let lowest = if unsigned { 0 } else { -limit };
@@ -1095,7 +1095,7 @@ fn is_unusable(arg: &DValue) -> bool {
 }
 
 fn split_list(text: &str) -> Option<Vec<&str>> {
-    if py_strip(text).is_empty() {
+    if trim_space(text).is_empty() {
         Some(Vec::new())
     } else {
         deep_split(text)

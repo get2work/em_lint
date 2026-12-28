@@ -4,8 +4,8 @@ use super::text::{names_in, range_intersects};
 use super::Arity;
 use crate::base::opinion::{is_compiled, takes_anything};
 use crate::base::{
-    further_names, identifiers, py_lstrip, py_strip, slice, split_statements, Finding, HashMap, HashSet, State, Unit,
-    ACCESS_LABEL, CALL_HEAD, PARAM_DECL,
+    further_names, identifiers, slice, split_statements, trim_space, trim_space_start, Finding, HashMap, HashSet,
+    State, Unit, ACCESS_LABEL, CALL_HEAD, PARAM_DECL,
 };
 use crate::calls::is_calls_numeric;
 use crate::decl::type_definition_at_start;
@@ -33,7 +33,7 @@ impl<'u> Inventory<'u> {
         let numeric = |name: &str| is_calls_numeric(name) && !renamed.contains(name);
         let mut found = Inventory::default();
         for (_, statement) in unit.statements() {
-            let head = py_lstrip(statement);
+            let head = trim_space_start(statement);
             let Some(kind) = type_definition_at_start(head) else {
                 continue;
             };
@@ -52,7 +52,7 @@ impl<'u> Inventory<'u> {
     }
 
     fn add(&mut self, owner: &'u str, part: &'u str, numeric: &impl Fn(&str) -> bool) {
-        let mut part = py_lstrip(part);
+        let mut part = trim_space_start(part);
         if let Some(access) = ACCESS_LABEL.match_(part) {
             part = &part[access.end()..];
         }
@@ -79,7 +79,7 @@ impl<'u> Inventory<'u> {
             self.opaque.insert(key);
             return;
         }
-        let count = if py_strip(args) == "void" { (0, Some(0)) } else { arity_of(args) };
+        let count = if trim_space(args) == "void" { (0, Some(0)) } else { arity_of(args) };
         let known = self.methods.entry(key).or_default();
         if !known.contains(&count) {
             known.push(count);

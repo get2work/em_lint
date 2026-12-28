@@ -10,7 +10,7 @@ use super::tables::{return_token, tables, Body, BracePairs};
 use super::words::word_index;
 use crate::base::opinion::{is_undeclared, Opinion};
 use crate::base::{
-    byte_at, closing_brace, closing_paren, has_entry_point, in_span, inner_spans, py_strip, statement_start,
+    byte_at, closing_brace, closing_paren, has_entry_point, in_span, inner_spans, statement_start, trim_space,
     word_sites, word_start, Finding, SpanIndex, State, Text, TextIndex, Unit, BODY_TAIL,
 };
 use crate::members::{lambda_called, returns_value};
@@ -27,7 +27,7 @@ fn return_values(text: &str, start: usize, end: usize) -> Vec<(usize, &str)> {
         let Some(stop) = memchr(b';', &bytes[value..]).map(|i| value + i) else {
             break;
         };
-        out.push((found, py_strip(&text[value..stop])));
+        out.push((found, trim_space(&text[value..stop])));
         at = stop + 1;
     }
     out

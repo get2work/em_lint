@@ -1,94 +1,111 @@
 # em_lint
 
-`em_lint` is an offline static linter for EnmaScript (`.em` files). It finds many mistakes before you compile: syntax errors, unknown names, wrong types, wrong argument counts and more.
+A Rust command-line linter for EnmaScript (`.em`). Catch syntax errors, unknown names, wrong argument counts and type mismatches without running your script or installing the Enma compiler.
 
-It only reads source files. It never runs a script and does not need the Enma compiler. A script of 142 files and 116,000 lines takes about 0.6 seconds. A clean result is no guarantee that a script compiles.
+## Quick start
 
-## Install
-
-The linter is a Rust program. You need a current stable Rust toolchain to build it.
-
-Install it from the repository:
+To build from `main`, install [current stable Rust and Cargo](https://rustup.rs/) and run:
 
 ```console
-cargo install --git https://github.com/get2work/em_lint --locked em_lint
-em_lint main.em
+cargo install --git https://github.com/get2work/em_lint --branch main --locked em_lint
 ```
 
-Or build it in a checkout and start it with `em_lint.py` (Python 3.10 or newer):
+**Prefer a manual download?** The [latest release](https://github.com/get2work/em_lint/releases/latest) has two x64 builds. Neither needs Rust or Cargo to run.
 
-```console
-git clone https://github.com/get2work/em_lint
-cd em_lint/rust
-cargo build --release --locked
-cd ..
-python em_lint.py main.em
-```
-
-`em_lint.py` contains no checks. It starts the program and passes on the arguments, the output and the exit code. It takes the first program it finds:
-
-1. the one named in `EM_LINT_PROGRAM`
-2. `bin/` beside `em_lint.py`
-3. `rust/target/release/` beside `em_lint.py`
-4. `PATH`
-
-If there is none, it says so and exits with 2. A copy of `em_lint.py` alone does not work without an installed program.
-
-The examples below use `em_lint`. In a checkout, `python em_lint.py` takes the same arguments.
-
-## Run
-
-```console
-em_lint main.em
-em_lint --deep main.em
-em_lint --deep --json main.em
-```
-
-Without an entry file, `main.em` in the current directory is checked. Included files are read and checked with it.
-
-| Exit | `status` | `complete` | Meaning |
-| --- | --- | --- | --- |
-| 0 | `complete` | `true` | No errors. There may be warnings. |
-| 1 | `findings` | `true` | The checks finished and found errors. |
-| 2 | `incomplete` | `false` | Invalid input or an incomplete check. |
-
-## Errors and warnings
-
-An **error** makes the exit code 1. A **warning** never does. In text output, errors go to stdout and warnings go to stderr.
-
-A normal run already reports certain type errors and similar mistakes as errors. Less certain findings are warnings. `--deep` turns the findings of `inference`, `template` and `overload` into errors and shows a severity and a confidence for each finding.
-
-`pragma`, `const-order`, `delegate-ref` and `tuple-param` are always warnings.
-
-## Files with and without `main`
-
-**Run `em_lint` on the entry file**, the one that defines `main`. It is checked as a whole program, together with everything it includes.
-
-A file without `main` is treated as a part of a program. What the including file can change is only a warning there: names, overloads, base classes and macros.
-
-| Finding | With `main` | Without `main` |
+| Archive | Check the archive's SHA-256 digest | Executable |
 | --- | --- | --- |
-| Unknown function, value or type | error | warning |
-| A call that fits no declaration of a function outside a class, by count or type | error | warning |
-| Wrong argument count of a host function | error | warning |
-| Unknown base class, or a missing member of a class with such a base | error | warning |
-| `#if` condition that cannot be evaluated, or an `#error` that a macro can switch off | incomplete (exit 2) | warning |
-| A value of the wrong type, such as `int32 v = text;` | error | error |
+| [Windows x64](https://github.com/get2work/em_lint/releases/latest/download/em_lint-windows-x64.zip) | PowerShell: `Get-FileHash -Algorithm SHA256 em_lint-windows-x64.zip` | `em_lint.exe` |
+| [Linux x64](https://github.com/get2work/em_lint/releases/latest/download/em_lint-linux-x64.tar.gz) | `sha256sum em_lint-linux-x64.tar.gz` | `em_lint` |
 
-This also holds with `--deep`. An `#error` that is always reached and an include that is not found end with exit 2 in both.
+Compare the digest with the line for your archive in [SHA256SUMS.txt](https://github.com/get2work/em_lint/releases/latest/download/SHA256SUMS.txt) from the same release. Extract only if they match. On Linux, run `chmod +x em_lint` if needed.
 
-Unknown names can also be warnings, or stay unreported, when a file uses `import` or `using namespace`, because the linter does not read imported modules.
+Make sure the executable's directory is on `PATH`. Cargo normally uses `~/.cargo/bin` on Linux or `%USERPROFILE%\.cargo\bin` on Windows. After changing `PATH`, restart your terminal and any editor or agent that runs the linter.
 
-In a file with `main`, a function or method that is declared and called but has no body is an error.
+From your script's project directory, check the installation and lint your entry file:
 
-## Command reference
+```console
+em_lint --version
+em_lint --self-test
+em_lint main.em
+```
+
+Use the file that defines `main`. The linter follows `#include` for you. Checking an included file alone can miss errors because names and macros may come from the rest of the program.
+
+## Reading a finding
+
+Save this as `main.em` in an empty directory:
+
+```cpp
+const std::map<std::string, std::string> labels = {
+    { "play", "Play" },
+    { "settings", "Settings" }
+    { "quit", "Quit" },
+};
+
+int64 main() { return 0; }
+```
+
+Run `em_lint --quiet main.em`. The command exits with 1 and prints:
+
+```text
+main.em:4: separator: expected `,` before `{` - this sibling braced initializer entry starts here
+  hint: add a comma between the entries
+```
+
+Line 4 is where the next entry starts. Add a comma **after the closing brace on line 3**, then rerun `em_lint --quiet main.em`. It should exit with 0 and print nothing.
+
+## Common commands
+
+| Command | When to use it |
+| --- | --- |
+| `em_lint --root . src/main.em` | Search the project root as a fallback for quoted includes. |
+| `em_lint --bundle flattened.em` | Check a single, already flattened file with no `#include` directives. |
+| `em_lint --deep main.em` | Treat `inference`, `template` and `overload` findings as errors and show confidence. |
+| `em_lint --deep --json main.em` | Get one JSON object on stdout for an editor, agent or CI job. |
+| `em_lint --help` | Show command-line help. |
+
+## Lint exit codes and JSON
+
+| Exit | `status` | `complete` | What to do |
+| --- | --- | --- | --- |
+| 0 | `complete` | `true` | No blocking errors. Review any warnings. |
+| 1 | `findings` | `true` | Fix the errors and run again. |
+| 2 | `incomplete` | `false` | **Not a pass.** Read `problems` and resolve the input or check failure. |
+
+Check the exit code or `status`, not `complete` alone. With `--json` (schema `1`), `diagnostics` includes errors and warnings with `severity`, `rule`, `file`, `line` and `message`. `file` and `line` can be `null` when the location is unknown. Some entries also include a `hint`.
+
+**For a coding agent**, adapt the entry path in this instruction:
+
+> After editing `.em` files, run `em_lint --json --root . main.em` from the project root. Fix errors and rerun on exit 1. If the command is missing or exits 2, report the check as incomplete. Report warnings separately.
+
+## Updates
+
+Linting works offline. **Set `EM_LINT_NO_UPDATE=1` to disable automatic checks** (`$env:EM_LINT_NO_UPDATE='1'` in PowerShell or `export EM_LINT_NO_UPDATE=1` in a Linux shell). This does not disable explicit update commands.
+
+- `em_lint --version` or `em_lint --version --json` reports the installed version locally.
+- `em_lint --check-update` compares it with the package version in `rust/Cargo.toml` on GitHub's `main` branch, which can be ahead of the latest release. A successful check exits 0 whether or not an update exists. With `--json`, read `current`, `latest` and `update_available`. On failure the command exits 2; `latest` and `update_available` are `null` and `problems` explains why.
+- `em_lint --update` runs the same check and, only for a newer version, builds from `main` with Cargo, checks the version and runs `--self-test` before replacing the running executable. Use this command alone, without `--json`. It needs a writable installation directory and current stable Rust with Cargo in an absolute directory on `PATH`. Windows also requires hard links and keeps the previous executable at the path printed on stderr until you remove it after all old processes exit.
+
+Version checks use system `curl` (`C:\Windows\System32\curl.exe` or `/usr/bin/curl`) over HTTPS. They request only the public manifest, not your scripts or paths. Interactive disk linting can check once every 24 hours and print a notice on stderr. It never installs anything automatically. A failed automatic check is silent and doesn't change the lint result. Stdin, redirected streams, `--quiet`, `--json` linting, `--expand` and recognized CI environments skip automatic checks.
+
+**Manual updates:** Follow the [download and checksum steps](#quick-start), replace the executable on `PATH`, then run `em_lint --self-test`. To reinstall from source without the updater, run:
+
+```console
+cargo install --git https://github.com/get2work/em_lint --branch main --locked --force em_lint
+```
+
+## Reference
+
+<details>
+<summary>Command-line help</summary>
 
 <!-- generated: help -->
 
 ```text
-usage: em_lint.py [OPTIONS] [ENTRY.em | --bundle FILE | -]
-       em_lint.py --list-rules [--json] | --list-api [--json]
-       em_lint.py --version [--json] | --self-test
+usage: em_lint [OPTIONS] [ENTRY.em | --bundle FILE | -]
+       em_lint --list-rules [--json] | --list-api [--json]
+       em_lint --version [--json] | --self-test
+       em_lint --check-update [--json] | --update
 
 Offline EnmaScript checks. Certain errors block; other semantic checks run as warnings.
 
@@ -117,9 +134,15 @@ info:
   --self-test      run built-in smoke tests
   -h, --help       show this help message and exit
 
+updates:
+  --check-update   check GitHub for a newer version without installing
+  --update         build and install a newer version with Cargo
+  Interactive disk checks can notify once a day. Set EM_LINT_NO_UPDATE=1 to opt out.
+  Manual downloads: https://github.com/get2work/em_lint/releases/latest
+
 Examples:
-  python em_lint.py main.em
-  python em_lint.py --deep --json main.em
+  em_lint main.em
+  em_lint --deep --json main.em
 
 Exit: 0 no blocking findings, 1 blocking findings, 2 invalid or incomplete.
 Warnings never block. Possible imports always warn.
@@ -127,41 +150,12 @@ Warnings never block. Possible imports always warn.
 
 <!-- /generated: help -->
 
-`--diagnostics` shows severity and confidence without changing which findings are errors.
+</details>
 
-## Input options
+<details>
+<summary>Rules and severities</summary>
 
-- A relative `ENTRY` is looked up in the current directory first. With `--root DIR`, a missing relative entry is then looked up in `DIR`.
-- A quoted include is looked up beside the including file first, then in the entry directory, or in `DIR` if you give `--root DIR`. Put `#pragma once` in included files.
-- `--root` only changes where files are looked up. It does not restrict which files are read.
-- `--bundle FILE` and `-` (stdin) check source that is already flattened into one text. They reject `#include` and skip the rules `pragma` and `cycle`.
-- `-D NAME[=VALUE]` defines a macro. `-E` prints the preprocessed source with `#line` markers and runs no checks.
-- `--rules LIST` runs only the named rules (one mistake can fit several rules, and only one of them may report it) and `--skip LIST` leaves rules out. Both take names separated by commas. Naming `inference`, `template` or `overload` in `--rules` implies `--deep` for them.
-- `--allow NAME` (repeatable) tells the linter that the host provides `NAME`. It also lets your script declare a type with the name of a host type. It does not add an argument count check for `NAME`.
-
-## JSON output
-
-`--json` writes one JSON object to stdout.
-
-```console
-em_lint --deep --json main.em
-```
-
-`complete: true` includes exit code 1. Use the exit code or `status` to decide whether a file passed.
-
-- `schema`: the integer `1`.
-- `status`, `complete`: see the table under [Run](#run).
-- `findings`: the errors, each with `rule`, `file`, `line` and `message`.
-- `hint`: optional text on an entry of `findings` or `diagnostics`, present only when the repair is certain. Do not rely on it being there.
-- `warnings`, `problems`: arrays of strings. Problems are the reasons a run is incomplete.
-- `diagnostics`: errors and warnings, each with `severity` (`error` or `warning`), `confidence` (`low`, `medium` or `high`), `rule`, `file`, `line` and `message`. `file` and `line` can be `null` for a warning without a known place. Confidence is an estimate made by rules, not a guarantee.
-- `rules`, `skipped_rules`: the rules that ran and the rules that were left out.
-- `files`, `lines`, `ms`: number of files and lines, and the time taken in milliseconds.
-- `analysis`: `performed`, `mode` (`auto` or `deep`), the counts `inferred`, `instantiated`, `resolved` and `unresolved`, a `notice`, and the lists `reasons` and `limits`. It can be `null` for an incomplete run.
-
-## Rules
-
-`--list-rules` lists the rules. `--list-rules --json` adds their severities and whether they apply to stdin and bundles.
+Run `em_lint --list-rules --json` for this table as data, or `em_lint --list-api` for the supported API argument counts. Advisory findings are warnings.
 
 <!-- generated: rules -->
 
@@ -202,66 +196,29 @@ em_lint --deep --json main.em
 
 <!-- /generated: rules -->
 
-## Example
+</details>
 
-This initializer lacks a comma:
+<details>
+<summary>Includes, fragments and limits</summary>
 
-```cpp
-const std::map<std::string, std::string> labels = {
-    { "play", "Play / Jouer" },
-    { "settings", "Settings / Paramètres" }
-    { "quit", "Quit / Quitter" },
-};
-```
+- Quoted includes resolve beside the including file first, then in the entry directory or the supplied `--root`. The root is a fallback, not a sandbox.
+- Stdin (`-`) and `--bundle` reject `#include` and skip `pragma` and `cycle`. Use a disk entry for a multi-file project.
+- With `main`, unknown names and calls to declared but undefined functions or methods can block. Without `main`, context-dependent findings may warn or stay silent, even with `--deep`.
+- The linter doesn't read imported modules, resolve every template or verify host permissions. A clean check doesn't guarantee compilation.
 
-The finding points to the entry after the missing comma:
+</details>
 
-```text
-main.em:4: separator: expected `,` before `{` - this sibling braced initializer entry starts here
-  hint: add a comma between the entries
-```
+<details>
+<summary>Build from a checkout or try a CI build</summary>
 
-## Host API argument counts
+From the repository root, run `cargo install --path rust --locked`. See the [developer guide](rust/README.md) for tests and project layout.
 
-The linter knows the argument counts of many EnmaScript and Perception functions and methods. To check only those:
+For a build from a specific commit, sign in to GitHub and open a successful [tests run](https://github.com/get2work/em_lint/actions/workflows/tests.yml) on `main`. Download `portable-windows-latest` or `portable-ubuntu-latest` if still available. Inside the artifact, compare the archive's digest with its accompanying `.sha256` file, then extract the executable as for a manual install.
 
-```console
-em_lint --rules api-arity main.em
-```
+</details>
 
-Here the declared type of `v` shows that `push_back` needs one argument:
+## Support
 
-```cpp
-void example(std::vector<int32>& v) { v.push_back(); }
-```
+[Report a problem](https://github.com/get2work/em_lint/issues) with `em_lint --version`, the command you ran, a minimal example and the expected and actual results. Remove private code and paths first.
 
-A call that the linter cannot resolve is skipped. The list is not complete; print it with `--list-api` or `--list-api --json`.
-
-## How it was tested
-
-- All rules ran on more than 90,000 programs that the real Enma compiler had accepted or refused (compile runs only). The aim is that the linter reports no error for code the compiler accepts, and reports what the compiler refuses. It does not fully reach that aim: it misses some mistakes, and a wrong error is possible.
-- `rust/tests` holds small programs with their expected results: programs that must give no error, and programs that must keep their finding. Run them with `cargo test --locked` in `rust`.
-- `tests/` holds the Python tests of the command line and of `em_lint.py`. Run them from the repository root, after building the program:
-
-```console
-python -B -m unittest discover -s tests -p "test_*.py"
-python em_lint.py --self-test
-```
-
-The compiler is not part of this repository, so the comparison with it cannot be repeated from here alone.
-
-## Limits
-
-- `em_lint` is not a compiler. It does not cover the whole language. Compile and test your script as well.
-- It analyzes templates only where it can resolve them. What it cannot resolve may go unreported.
-- It does not read imported modules.
-- It checks `[[dll(...)]] extern` declarations for syntax and names only. The compiler also needs FFI permission from the host, which most scripts do not have.
-- If you find an error for code that compiles, please report it with a small example.
-
-## Development
-
-[rust/README.md](rust/README.md) describes the sources. After you change the help text or the rules, run `python tests/sync_readme.py` to update the generated parts of this file. `python tests/sync_readme.py --check` only checks them.
-
-## License
-
-`em_lint` is licensed under the [MIT license](LICENSE).
+[Changelog](CHANGELOG.md) · [MIT license](LICENSE)

@@ -9,9 +9,9 @@ use super::tables::{call_heads, tables, Body, Tables};
 use super::words::word_index;
 use crate::base::opinion::{no_function_takes, takes_anything};
 use crate::base::{
-    byte_at, closing_brace, closing_paren, declaration_type, has_entry_point, innermost, is_space, py_strip, scopes_of,
-    statement_start, type_heads, word_end, BraceScope, Finding, HashMap, HashSet, ScopeKind, Shared, State, Text, Unit,
-    IDENT, PARAM_DECL,
+    byte_at, closing_brace, closing_paren, declaration_type, has_entry_point, innermost, is_space, scopes_of,
+    statement_start, trim_space, type_heads, word_end, BraceScope, Finding, HashMap, HashSet, ScopeKind, Shared, State,
+    Text, Unit, IDENT, PARAM_DECL,
 };
 use crate::names::{declares, enclosing, in_assigned_index, in_unread_initializer, name_role, Role};
 
@@ -309,7 +309,7 @@ pub fn rule_arity(unit: &Unit, state: &State) -> Vec<Finding> {
             || tables.methods.contains(name)
             || state.api.contains(name)
             || !own_name(text, start, end)
-            || (void && py_strip(args) == "void")
+            || (void && trim_space(args) == "void")
             || tables.bodies.binary_search_by_key(&start, |body| body.head).is_ok()
             || lambda_shadows(source, name, start, false)
             || names_a_type(source, paren)

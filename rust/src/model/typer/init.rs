@@ -810,7 +810,7 @@ impl Typer {
         }
     }
 
-    fn in_plain_function(&self) -> bool {
+    pub(super) fn in_plain_function(&self) -> bool {
         self.context.live == Live::Always
             && self.context.arguments.is_none()
             && self.context.lambda.is_none()
@@ -823,11 +823,44 @@ impl Typer {
             })
     }
 
+    pub(super) fn owned_class(&self, ty: QTy) -> Option<QTy> {
+        let TyKind::Class(Owner::Library(k), args) = self.types.kind(ty.id) else { return None };
+        let &[of] = &self.types.args(args)[..] else { return None };
+        let (id, parts) = self.class_of(of)?;
+        let decl = self.program.decl(id);
+        (!ty.constant
+            && !of.constant
+            && !self.is_open(ty)
+            && matches!(self.library.type_name(k), "std::unique_ptr" | "std::shared_ptr" | "std::weak_ptr")
+            && parts.is_empty()
+            && decl.inner.is_some()
+            && decl.arguments.is_none()
+            && decl.templates.is_empty())
+        .then_some(of)
+    }
+
+    pub(super) fn ambiguous_owner(&mut self, to: QTy, args: &[ExprId], at: u32) -> bool {
+        let &[one] = args else { return false };
+        if self.is_unique(to)
+            && matches!(
+                self.program.expr_kind(one),
+                ExprKind::Literal(Literal::Number(Number::Int32, Some(Constant::Int(0))))
+            )
+            && self.owned_class(to).is_some()
+            && self.in_plain_function()
+        {
+            let problem = Problem::Ambiguous { callee: Callee::Type(to), member: Symbol::NONE };
+            return self.report(at, problem, &[]);
+        }
+        false
+    }
+
     pub(super) fn refuses_local_constructor(&mut self, to: QTy, args: &[ExprId], at: u32) -> bool {
+        if self.ambiguous_owner(to, args, at) {
+            return true;
+        }
         if let (TyKind::Class(Owner::Script(class), _), &[one]) = (self.types.kind(to.id), args) {
-            let literal = self.program.expr_kind(one);
-            if !matches!(literal, ExprKind::Literal(Literal::Number(Number::Int32, Some(Constant::Int(n)))) if n > 0)
-                || !self.in_plain_function()
+            if !self.in_plain_function()
                 || !self.program.bases_of(class).is_empty()
                 || !self.program.decl(class).templates.is_empty()
                 || self.program.decl(class).arguments.is_some()
@@ -835,8 +868,20 @@ impl Typer {
             {
                 return false;
             }
-            let set = self.constructors(to);
+            let integer = matches!(self.program.expr_kind(one),
+                ExprKind::Literal(Literal::Number(Number::Int32, Some(Constant::Int(n)))) if n > 0);
+            if !integer && !matches!(self.program.expr_kind(one), ExprKind::Name { .. }) {
+                return false;
+            }
             let value = self.value(one, Use::default());
+            if let Some(field) = self.unfit_record_field(to, &value, integer) {
+                let problem = Problem::Convert { how: Init::Copy, from: value.ty, to: field };
+                return !self.settle(Fit::bad(self.start(one), problem, value));
+            }
+            if !integer {
+                return false;
+            }
+            let set = self.constructors(to);
             if !self.tied_constructors(&set, &value) {
                 return false;
             }
@@ -845,6 +890,13 @@ impl Typer {
         }
         let TyKind::Class(Owner::Library(k), parts) = self.types.kind(to.id) else { return false };
         let wrong = match (self.library.type_name(k), args) {
+            ("std::vector", &[count, null]) if self.is_null(null) && !to.constant => {
+                let &[of] = &self.types.args(parts)[..] else { return false };
+                let TyKind::Class(_, args) = self.types.kind(of.id) else { return false };
+                self.is_unique(of)
+                    && (self.owned_class(of).is_some() || self.types.args(args)[..] == [QTy::INT32])
+                    && matches!(self.program.expr_kind(count), ExprKind::Literal(Literal::Number(Number::Int32, Some(Constant::Int(n)))) if n > 0)
+            }
             ("std::string", &[count, text]) => {
                 let number = self.program.expr_kind(count);
                 matches!(number, ExprKind::Literal(Literal::Number(Number::Int32, Some(Constant::Int(n)))) if n > 0)
@@ -869,6 +921,31 @@ impl Typer {
         }
         let fit = self.no_constructor(to, args.len(), at);
         !self.settle(fit)
+    }
+
+    fn unfit_record_field(&mut self, to: QTy, value: &Value, integer: bool) -> Option<QTy> {
+        let (_, field) = self.single_field(to)?;
+        let text = self.is_of(field, "std::string");
+        if integer {
+            return text.then_some(field);
+        }
+        if value.shape != Shape::Name || value.ty.constant || value.ty.id == to.id || self.is_open(value.ty) {
+            return None;
+        }
+        let Found::Decl(id) = self.program.found(value.expr?, &self.library) else { return None };
+        let decl = self.program.decl(id);
+        if decl.kind != DeclKind::Variable || self.program.scope_of(decl.scope).kind != ScopeKind::File {
+            return None;
+        }
+        let accepts_text = match self.types.kind(field.id) {
+            TyKind::Pointer(QTy::INT32) => false,
+            TyKind::Enum(owner) if self.is_scoped(owner) == Some(true) => false,
+            _ if text => true,
+            _ => return None,
+        };
+        let refused = !accepts_text && self.is_of(value.ty, "std::string")
+            || self.is_script_class(value.ty) && self.has_no_bases_or_conversions(value.ty);
+        refused.then_some(field)
     }
 
     fn single_field(&mut self, ty: QTy) -> Option<(DeclId, QTy)> {
@@ -903,29 +980,35 @@ impl Typer {
 
     pub(super) fn check_vector_size(&mut self, to: QTy, items: &[ExprId]) {
         let &[item] = items else { return };
+        if let Some(count) = self.explicit_vector_count(to, item, false) {
+            let fit = self.one(count, item, Init::Braces);
+            self.settle(fit);
+        }
+    }
+
+    fn explicit_vector_count(&mut self, to: QTy, item: ExprId, copied: bool) -> Option<QTy> {
         if !matches!(self.program.expr_kind(item), ExprKind::Literal(Literal::Number(Number::Float64, _)))
             || !self.is_of(to, "std::vector")
             || self.is_open(to)
             || !self.in_plain_function()
         {
-            return;
+            return None;
         }
-        let Some((element, _)) = self.list_element(to) else { return };
+        let (element, _) = self.list_element(to)?;
         let value = self.value(item, wanting(element));
-        if !matches!(self.single_field(element), Some((_, QTy::INT32)))
+        let nested =
+            self.is_of(element, "std::vector") && self.list_element(element).is_some_and(|(of, _)| of == QTy::INT32);
+        let record = matches!(self.single_field(element), Some((_, QTy::INT32)));
+        if !(record || copied && (nested || self.is_of(element, "std::string")))
             || !self.convert(&value, element, Init::Copy).is_no()
         {
-            return;
+            return None;
         }
         let set = self.constructors(to);
-        let count = set.list.iter().find_map(|one| match &self.types.signature(one.signature).params[..] {
+        set.list.iter().find_map(|one| match &self.types.signature(one.signature).params[..] {
             &[ty] if one.explicit && one.templates == 0 && self.number_of(ty) == Some(Number::Int64) => Some(ty),
             _ => None,
-        });
-        if let Some(count) = count {
-            let fit = self.one(count, item, Init::Braces);
-            self.settle(fit);
-        }
+        })
     }
 
     pub(super) fn check_local_list(&mut self, to: QTy, expr: ExprId) {
@@ -941,7 +1024,8 @@ impl Typer {
             {
                 self.one(QTy::BOOL, one, Init::Element)
             }
-            (_, &[one]) if self.is_of(to, "std::map") => self.map_entry(to, one),
+            (_, &[one]) if self.is_of(to, "std::map") => self.map_entry(to, one, false),
+            (_, &[one]) if self.explicit_vector_count(to, one, true).is_some() => Fit::other(at, &EXPLICIT, to),
             _ if self.refuses_vector_list(to, &items, false)
                 || self.is_script_class(to) && self.needs_inner_storage(to, &items) =>
             {
@@ -952,18 +1036,30 @@ impl Typer {
         self.settle(fit);
     }
 
-    fn map_entry(&mut self, to: QTy, entry: ExprId) -> Fit {
-        let ExprKind::Braces { items, designated: false } = self.program.expr_kind(entry) else { return Fit::Unknown };
+    fn map_entry(&mut self, to: QTy, entry: ExprId, assigning: bool) -> Fit {
+        let (items, typed) = match self.program.expr_kind(entry) {
+            ExprKind::Braces { items, designated: false } => (items, None),
+            ExprKind::Construct { ty, args, braces: false } if !assigning => (args, Some(ty)),
+            _ => return Fit::Unknown,
+        };
         let Some((pair, _)) = self.list_element(to) else { return Fit::Unknown };
         let TyKind::Class(_, parts) = self.types.kind(pair.id) else { return Fit::Unknown };
+        if items.len() != 2 || !self.is_of(pair, "std::pair") || typed.is_some_and(|ty| self.resolve(ty) != pair) {
+            return Fit::Unknown;
+        }
         let parts = self.types.args(parts);
+        let &[key, mapped] = &parts[..] else { return Fit::Unknown };
         let integer =
             |item| matches!(self.program.expr_kind(item), ExprKind::Literal(Literal::Number(Number::Int32, _)));
-        if parts.len() != 2
-            || !self.is_of(pair, "std::pair")
-            || items.len() != 2
-            || !self.program.list(items).all(integer)
+        if key == QTy::INT32
+            && self.is_of(mapped, "std::shared_ptr")
+            && self.owned_class(mapped).is_some()
+            && integer(ExprId(self.program.lists[items.start as usize]))
+            && self.is_null(ExprId(self.program.lists[items.start as usize + 1]))
         {
+            return self.no_constructor(pair, 2, self.start(entry));
+        }
+        if assigning || typed.is_some() || !self.program.list(items).all(integer) {
             return Fit::Unknown;
         }
         for k in 0..2 {
@@ -1477,6 +1573,56 @@ impl Typer {
             };
         }
         self.constructed(to, &set, args, how, at)
+    }
+
+    pub(super) fn forwarded_literal(&mut self, made: QTy, args: &[Value], unique: bool) -> Option<Problem> {
+        let first = match args {
+            [one] if unique => one,
+            [one, second] if !unique && second.shape == Shape::Literal && second.ty == QTy::INT32 => one,
+            _ => return None,
+        };
+        if first.shape != Shape::Literal || made.constant || self.is_open(made) {
+            return None;
+        }
+        let (class, _) = self.class_of(made)?;
+        let decl = self.program.decl(class);
+        if !decl.templates.is_empty() || decl.arguments.is_some() || !self.program.bases_of(class).is_empty() {
+            return None;
+        }
+        if unique && self.number_of(first.ty) == Some(Number::Float64) {
+            let (_, field) = self.single_field(made)?;
+            let problem = Problem::Convert { how: Init::Copy, from: first.ty, to: field };
+            return self.is_of(field, "std::string").then_some(problem);
+        }
+        let ExprKind::Literal(Literal::Text { wide: false, .. }) = self.program.expr_kind(first.expr?) else {
+            return None;
+        };
+        let set = self.constructors(made);
+        let [one] = set.list[..] else { return None };
+        let sig = self.types.signature(one.signature);
+        let decl = self.program.decl(one.decl?);
+        let template = self.program.decl(self.program.list(decl.templates).next()?);
+        let (&param, rest) = sig.params.split_first()?;
+        if !set.complete
+            || one.templates != 1
+            || one.first != 0
+            || one.explicit
+            || sig.variadic
+            || usize::from(sig.required) != args.len()
+            || sig.params.len() != args.len()
+            || decl.body.is_none()
+            || decl.access != Access::Public
+            || template.kind != DeclKind::TypeParameter
+            || template.flags.has(Flags::PACK)
+            || self.is_constrained(&one)
+            || self.has_follower(&one)
+            || self.types.kind(param.id) != TyKind::Parameter(0)
+            || param.constant
+            || !unique && rest != [QTy::INT64]
+        {
+            return None;
+        }
+        Some(Problem::NoOverload { callee: Callee::Type(made), member: Symbol::NONE, given: args.len() as u16 })
     }
 
     /// What `std::make_unique<T>(one)`, `std::make_unique<T>(1, one)` and `v.emplace_back(one)` find wrong with `one`.
@@ -2475,6 +2621,22 @@ impl Typer {
             return Fit::Unknown;
         }
         let target = to.ty.without_const();
+        if let ExprKind::Braces { items, designated: false } = self.program.expr_kind(value) {
+            if items.len() == 1 && to.shape == Shape::Name && self.is_of(target, "std::map") && self.in_plain_function()
+            {
+                if let Some(Found::Decl(id)) = to.expr.map(|expr| self.program.found(expr, &self.library)) {
+                    let declared = self.declared(id);
+                    if self.program.decl(id).kind == DeclKind::Parameter
+                        && self.types.referred(declared) == (target, Some(Binding::Lvalue))
+                    {
+                        let entry = ExprId(self.program.lists[items.start as usize]);
+                        if let bad @ Fit::Bad { .. } = self.map_entry(target, entry, true) {
+                            return bad;
+                        }
+                    }
+                }
+            }
+        }
         if self.listed_map_of_pointers(target, value) {
             return Fit::other(at, &MAP_OF_POINTERS, target);
         }

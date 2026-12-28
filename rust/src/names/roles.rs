@@ -1,6 +1,6 @@
 use super::text::{chars_forward, last_word, names_in, starts_name};
 use crate::base::{
-    back_token, byte_at, char_at, chars_back, is_alnum, is_digit, is_space, is_word, is_word_char, py_rstrip,
+    back_token, byte_at, char_at, chars_back, is_alnum, is_digit, is_space, is_word, is_word_char, trim_space_end,
     word_before, BracketPairs, HashMap, HashSet, Text, TextIndex, Unit, BLOCK_HEAD_WORDS, CONTROL_WORDS,
     EXPRESSION_WORDS, NUMERIC, STMT_DECL,
 };
@@ -389,7 +389,7 @@ pub fn expression_use(text: &str, at: usize, size: usize) -> bool {
             Some(b'>' | b']' | b':' | b'.') => return false,
             Some(b'*' | b'&') => {
                 let window = text[chars_back(text, end, 64)..end].trim_end_matches(['*', '&']);
-                let window = py_rstrip(window);
+                let window = trim_space_end(window);
                 if window.chars().next_back().is_some_and(|c| c == '>' || is_word_char(c)) {
                     return false;
                 }

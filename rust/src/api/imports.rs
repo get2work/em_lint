@@ -5,7 +5,7 @@ use super::catalog::FUNCTIONS;
 use super::patterns::{NAMESPACE_DEF, USING_NAME, USING_NAMESPACE};
 use super::table::{function, is_namespace, Arity};
 use super::text::joined_names;
-use crate::base::{py_strip, HashMap, HashSet, Unit};
+use crate::base::{trim_space, HashMap, HashSet, Unit};
 use crate::flow::Body;
 
 pub struct GlobalImports<'u> {
@@ -16,7 +16,7 @@ pub struct GlobalImports<'u> {
 pub fn global_imports(unit: &Unit) -> GlobalImports<'_> {
     let mut found = GlobalImports { namespaces: BTreeSet::new(), named: BTreeMap::new() };
     for (_, statement) in unit.statements() {
-        let line = py_strip(statement);
+        let line = trim_space(statement);
         if !line.starts_with("using") {
             continue;
         }

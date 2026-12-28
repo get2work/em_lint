@@ -4,8 +4,8 @@ use super::roles::declares;
 use super::text::shown;
 use crate::base::opinion::is_declared_later;
 use crate::base::{
-    has_entry_point, identifiers, py_lstrip, py_split, uses, word_sites, Declared, Finding, HashMap, HashSet, Match,
-    State, Unit, CONST_DEFINITION, CONST_HEAD, DECL, EXTERN_CONST_DECL, KEYWORDS, MORE_DECL, TEMPLATE_HEAD,
+    has_entry_point, identifiers, split_space, trim_space_start, uses, word_sites, Declared, Finding, HashMap, HashSet,
+    Match, State, Unit, CONST_DEFINITION, CONST_HEAD, DECL, EXTERN_CONST_DECL, KEYWORDS, MORE_DECL, TEMPLATE_HEAD,
 };
 use crate::decl::split_declarators;
 use crate::flow::{first_word, matching_bracket, paren_end, skip_space, word_index};
@@ -110,7 +110,7 @@ impl<'u> ConstDeclarations<'u> {
     fn new(unit: &'u Unit) -> ConstDeclarations<'u> {
         let mut out = ConstDeclarations { externs: HashMap::default(), definitions: HashMap::default() };
         for (offset, text) in unit.statements() {
-            let head = py_lstrip(text);
+            let head = trim_space_start(text);
             let (target, m) = if let Some(m) = EXTERN_CONST_DECL.fullmatch(head) {
                 (&mut out.externs, m)
             } else if let Some(m) = CONST_DEFINITION.match_(head) {
@@ -135,14 +135,19 @@ impl<'u> ConstDeclarations<'u> {
 }
 
 fn const_key<'u>(file: u32, m: &Match<'u>) -> ConstKey<'u> {
-    ConstKey { file, name: m.get(2).unwrap_or(""), kind: py_split(&m[1]).collect(), arrays: py_split(&m[3]).collect() }
+    ConstKey {
+        file,
+        name: m.get(2).unwrap_or(""),
+        kind: split_space(&m[1]).collect(),
+        arrays: split_space(&m[3]).collect(),
+    }
 }
 
 pub fn rule_order(unit: &Unit, state: &State) -> Vec<Finding> {
     let (mut out, mut consts) = (Vec::new(), None);
     let reads = Reads::new(unit, state);
     for (offset, text) in unit.statements() {
-        let head = py_lstrip(text);
+        let head = trim_space_start(text);
         if !head.starts_with("template") {
             continue;
         }
@@ -199,7 +204,7 @@ pub fn rule_const_order(unit: &Unit, _state: &State) -> Vec<Finding> {
     let (mut out, mut consts) = (Vec::new(), Vec::new());
     let mut order: HashMap<&str, usize> = HashMap::default();
     for (offset, text) in unit.statements() {
-        let head = py_lstrip(text);
+        let head = trim_space_start(text);
         if CONST_HEAD.match_(head).is_none() || !head.split_once('=').is_some_and(|(before, _)| !before.contains('(')) {
             continue;
         }

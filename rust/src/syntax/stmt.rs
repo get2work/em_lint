@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use crate::base::{
-    back_token, byte_at, char_at, char_before, is_digit, is_space, is_word, is_word_char, py_lstrip, py_rstrip,
-    py_strip, slice, top_level_assign, word_start, Finding, HashSet, State, Unit, CONTINUES, DECL_PAIR, KEYWORDS,
-    NOT_A_STATEMENT_HEAD, NUMERIC, STMT_DECL, UNSUPPORTED_PREFIXES,
+    back_token, byte_at, char_at, char_before, is_digit, is_space, is_word, is_word_char, slice, top_level_assign,
+    trim_space, trim_space_end, trim_space_start, word_start, Finding, HashSet, State, Unit, CONTINUES, DECL_PAIR,
+    KEYWORDS, NOT_A_STATEMENT_HEAD, NUMERIC, STMT_DECL, UNSUPPORTED_PREFIXES,
 };
 use crate::decl::type_definitions;
 use crate::flow::{first_word, line_delta, matching_bracket, param_spans, semantic_types, skip_space};
@@ -113,7 +113,7 @@ impl<'u> Chains<'u> {
             last + char_at(text, last)?.len_utf8()
         };
         self.read(self.places.at(stop).statement, stop);
-        let end = py_rstrip(&self.written).len();
+        let end = trim_space_end(&self.written).len();
         let spaces = self.written.split_off(end);
         if braced {
             self.written.push_str("{}");
@@ -143,7 +143,7 @@ impl<'u> Chains<'u> {
     }
 
     fn takes_member(&mut self, end: usize, in_literal: bool, designator: bool) -> bool {
-        let tail = without_heads(py_lstrip(&self.written));
+        let tail = without_heads(trim_space_start(&self.written));
         let word = &tail[tail.trim_end_matches(|c| is_word_char(c) || matches!(c, '.' | '\'')).len()..];
         let first = first_word(tail);
         if (word.is_empty() && !tail.ends_with([')', ']', '}', '"']))
@@ -170,7 +170,7 @@ impl<'u> Chains<'u> {
         }
         let Some((from, to)) = first else { return true };
         let first = &self.written[from..to];
-        first.contains('.') || first.contains("->") || py_rstrip(first).ends_with(')')
+        first.contains('.') || first.contains("->") || trim_space_end(first).ends_with(')')
     }
 
     fn split_parts(&mut self, begin: usize, end: usize) -> Split {
@@ -182,7 +182,7 @@ impl<'u> Chains<'u> {
         let from = now.end.min(end);
         let spans = param_spans(text, from, end, true, false);
         for &(_, comma) in &spans[..spans.len() - 1] {
-            if now.first.is_none() && !py_strip(&text[now.last..comma]).is_empty() {
+            if now.first.is_none() && !trim_space(&text[now.last..comma]).is_empty() {
                 now.first = Some((now.last, comma));
             }
             (now.last, now.assigned) = (comma + 1, false);
@@ -207,7 +207,7 @@ fn without_heads(statement: &str) -> &str {
     loop {
         if let Some(head) = CONTROL_HEAD.match_(tail) {
             let close = matching_bracket(tail, head.end() - 1, b'(', b')', tail.len());
-            tail = py_lstrip(slice(tail, close + 1, tail.len()));
+            tail = trim_space_start(slice(tail, close + 1, tail.len()));
         } else if let Some(prefix) = STATEMENT_PREFIX.match_(tail) {
             tail = &tail[prefix.end()..];
         } else {
@@ -218,11 +218,11 @@ fn without_heads(statement: &str) -> &str {
 
 fn is_member_chain(text: &str) -> bool {
     let rest = text.strip_prefix('.').or_else(|| text.strip_prefix("->"));
-    rest.is_some_and(|rest| ident_end(py_lstrip(rest), 0).is_some())
+    rest.is_some_and(|rest| ident_end(trim_space_start(rest), 0).is_some())
 }
 
 fn is_designator(text: &str) -> bool {
-    let Some(rest) = text.strip_prefix('.').map(py_lstrip) else { return false };
+    let Some(rest) = text.strip_prefix('.').map(trim_space_start) else { return false };
     let Some(end) = ident_end(rest, 0) else { return false };
     let equals = skip_space(rest, end, rest.len());
     byte_at(rest, equals) == b'=' && byte_at(rest, equals + 1) != b'='
@@ -282,7 +282,7 @@ fn starts_assigned_declaration(line: &str) -> bool {
 
 fn is_brace_statement(here: &str) -> bool {
     let Some(brace) = here.rfind('{') else { return false };
-    let line = py_lstrip(&here[brace + 1..]);
+    let line = trim_space_start(&here[brace + 1..]);
     let last = last_word(line);
     !last.is_empty()
         && !PREFIX_WORDS.contains(last)
@@ -313,7 +313,7 @@ pub fn unsupported_prefixes<'a>(unit: &'a Unit, state: &State) -> BTreeMap<usize
 }
 
 fn starts_with_literal(source: &str) -> bool {
-    let rest = py_lstrip(source);
+    let rest = trim_space_start(source);
     let rest = rest.strip_prefix('L').unwrap_or(rest);
     rest.strip_prefix('R').unwrap_or(rest).starts_with(['"', '\''])
 }
@@ -323,8 +323,8 @@ fn literal_after(unit: &Unit, a: usize, b: usize) -> Option<&'static str> {
     if file != other || last.checked_sub(first) != Some(b - a) {
         return None;
     }
-    let (line, here) = (unit.src(b), py_rstrip(unit.line(a)));
-    let start = unit.starts[b] + line.len() - py_lstrip(line).len();
+    let (line, here) = (unit.src(b), trim_space_end(unit.line(a)));
+    let start = unit.starts[b] + line.len() - trim_space_start(line).len();
     let end = unit.starts[a] + here.len() - 1;
     let ending = here.chars().next_back()?;
     if !starts_with_literal(line)
@@ -350,15 +350,15 @@ fn literal_after(unit: &Unit, a: usize, b: usize) -> Option<&'static str> {
             return None;
         }
     }
-    let quoted = py_lstrip(line).trim_start_matches(['L', 'R']);
+    let quoted = trim_space_start(line).trim_start_matches(['L', 'R']);
     Some(if quoted.starts_with('\'') { "char" } else { "string" })
 }
 
 fn is_scalar_conversion(here: &str) -> bool {
     let parenthesized = || {
-        let inner = py_rstrip(here.strip_suffix(')')?);
+        let inner = trim_space_end(here.strip_suffix(')')?);
         let kind = last_word(inner);
-        let before = py_rstrip(inner[..inner.len() - kind.len()].trim_end_matches(is_space).strip_suffix('(')?);
+        let before = trim_space_end(inner[..inner.len() - kind.len()].trim_end_matches(is_space).strip_suffix('(')?);
         before.ends_with('=').then_some(kind)
     };
     parenthesized().is_some_and(|kind| NUMERIC.contains(kind))
@@ -429,7 +429,7 @@ pub fn rule_stmt(unit: &Unit, state: &State) -> Vec<Finding> {
         let mut before: Option<(usize, &str)> = None;
         for &b in lines {
             let line = unit.line(b);
-            let next = py_strip(line);
+            let next = trim_space(line);
             if next.is_empty() || line.starts_with('#') {
                 continue;
             }

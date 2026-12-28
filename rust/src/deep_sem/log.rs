@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::base::{chars_back, py_strip, word_end, HashSet, Shared, Unit};
+use crate::base::{chars_back, trim_space, word_end, HashSet, Shared, Unit};
 use crate::flow::is_left_of_an_assigned_index;
 use crate::names::in_assigned_index;
 
@@ -79,7 +79,7 @@ fn is_scalar_variable(text: &str, pos: usize) -> bool {
     let Some(dot) = text[..pos].rfind('.') else {
         return false;
     };
-    if !py_strip(&text[dot + 1..pos]).is_empty() {
+    if !trim_space(&text[dot + 1..pos]).is_empty() {
         return false;
     }
     let Some(name) = receiver(&text[chars_back(text, dot, 128)..dot]) else {
@@ -87,5 +87,5 @@ fn is_scalar_variable(text: &str, pos: usize) -> bool {
     };
     let before = &text[chars_back(text, dot, 20000)..dot];
     last_declaration(before, name)
-        .is_some_and(|(kind, init)| is_numeric(kind) || kind == "auto" && is_literal(py_strip(init)))
+        .is_some_and(|(kind, init)| is_numeric(kind) || kind == "auto" && is_literal(trim_space(init)))
 }

@@ -1,7 +1,7 @@
 use super::parser::deep_infer;
 use super::template::{is_scalar, parse, Failure, LIMIT};
 use super::tokens::{ident_len, longer_than, over_budget};
-use crate::base::{is_space, is_word_char, masked, py_lstrip, py_strip, strip_comments, HashMap};
+use crate::base::{is_space, is_word_char, masked, strip_comments, trim_space, trim_space_start, HashMap};
 use crate::deep_sem::{DMatch, DValue, StructTable, Ty};
 
 const MAX_REASONS: usize = 8;
@@ -17,7 +17,7 @@ pub fn deep_validate_instance(matched: &DMatch, body: &str, structs: &StructTabl
     let Ok(plain) = strip_comments(body) else {
         return reasons;
     };
-    let mut body = py_strip(&plain);
+    let mut body = trim_space(&plain);
     if let Some(inner) = body.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')) {
         body = inner;
     }
@@ -46,8 +46,8 @@ pub fn deep_validate_instance(matched: &DMatch, body: &str, structs: &StructTabl
 
     let mut start = 0;
     for (end, _) in code_mask.match_indices(';') {
-        let text = py_strip(&body[start..end]);
-        let code = py_strip(&code_mask[start..end]);
+        let text = trim_space(&body[start..end]);
+        let code = trim_space(&code_mask[start..end]);
         start = end + 1;
         if !words(code).any(|word| dependent.iter().any(|name| *name == word)) {
             continue;
@@ -100,20 +100,20 @@ fn words(code: &str) -> impl Iterator<Item = &str> {
 fn statement_head(code: &str) -> (usize, Option<&str>) {
     let behind = |rest: &str| code.len() - rest.len();
     if let Some(rest) = code.strip_prefix("return") {
-        return if rest.starts_with(is_word_char) { (0, None) } else { (behind(py_lstrip(rest)), None) };
+        return if rest.starts_with(is_word_char) { (0, None) } else { (behind(trim_space_start(rest)), None) };
     }
     let declaration = || {
         let rest = code.strip_prefix("const").and_then(spaces).unwrap_or(code);
         let rest = rest.strip_prefix("auto").and_then(spaces)?;
         let (name, rest) = rest.split_at(ident_len(rest));
-        let rest = py_lstrip(rest).strip_prefix('=')?;
-        (!name.is_empty()).then(|| (behind(py_lstrip(rest)), Some(name)))
+        let rest = trim_space_start(rest).strip_prefix('=')?;
+        (!name.is_empty()).then(|| (behind(trim_space_start(rest)), Some(name)))
     };
     declaration().unwrap_or((0, None))
 }
 
 fn spaces(text: &str) -> Option<&str> {
-    text.starts_with(is_space).then(|| py_lstrip(text))
+    text.starts_with(is_space).then(|| trim_space_start(text))
 }
 
 fn variable(kind: &str) -> Result<DValue, Failure> {
@@ -122,7 +122,7 @@ fn variable(kind: &str) -> Result<DValue, Failure> {
 }
 
 fn operand(text: &str, env: &Values, structs: &StructTable) -> Result<DValue, Failure> {
-    let text = py_strip(text);
+    let text = trim_space(text);
     let (root, mut rest) = text.split_at(ident_len(text));
     let Some(root) = env.get(root) else {
         if text.contains('(') {
@@ -143,7 +143,7 @@ fn operand(text: &str, env: &Values, structs: &StructTable) -> Result<DValue, Fa
         if matches!(field, "operator" | "template" | "to_bytes" | "from_bytes")
             || field.starts_with("__")
             || crate::api::found_as_method(field)
-            || py_lstrip(tail).starts_with("::")
+            || trim_space_start(tail).starts_with("::")
         {
             return Ok(DValue::unknown());
         }
@@ -162,12 +162,12 @@ fn operand(text: &str, env: &Values, structs: &StructTable) -> Result<DValue, Fa
 }
 
 fn member(text: &str) -> Option<(bool, &str, &str)> {
-    let text = py_lstrip(text);
+    let text = trim_space_start(text);
     let (arrow, rest) = match text.strip_prefix("->") {
         Some(rest) => (true, rest),
         None => (false, text.strip_prefix('.')?),
     };
-    let rest = py_lstrip(rest);
+    let rest = trim_space_start(rest);
     let (field, tail) = rest.split_at(ident_len(rest));
     (!field.is_empty()).then_some((arrow, field, tail))
 }
@@ -180,7 +180,7 @@ fn expression(text: &str, env: &Values, structs: &StructTable) -> Result<DValue,
     let mut text = text;
     let mut code = mask(text)?;
     if code.starts_with('(') && code.ends_with(')') && code.matches('(').count() == 1 {
-        text = py_strip(&text[1..text.len() - 1]);
+        text = trim_space(&text[1..text.len() - 1]);
         code = mask(text)?;
     }
     let nested = ['(', ')', '[', ']', '?', ':', ',', '=', '<', '>', '!', '~'];

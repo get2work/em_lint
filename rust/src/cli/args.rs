@@ -220,6 +220,11 @@ impl<'a> Parser<'a> {
             return Ok(start + 1);
         };
         let Some(mut known) = known else {
+            match self.strings[start].as_str() {
+                "--update" => return Err(Stop::Error("use --update alone".to_owned())),
+                "--check-update" => return Err(Stop::Error("use --check-update alone or with --json".to_owned())),
+                _ => (),
+            }
             self.extras.push(self.strings[start].clone());
             return Ok(start + 1);
         };
@@ -303,17 +308,14 @@ pub fn help(prog: &str) -> String {
         "treat inference, template, overload and undeclared findings as errors\n                   \
          (except possible imports); show severity and confidence"
     };
-    let command = if prog.ends_with(".py") { format!("python {prog}") } else { prog.to_string() };
-    HELP.replace("python {prog}", &command)
-        .replace("{summary}", summary)
-        .replace("{strict}", strict)
-        .replace("{prog}", prog)
+    HELP.replace("{summary}", summary).replace("{strict}", strict).replace("{prog}", prog)
 }
 
 const HELP: &str = "\
 usage: {prog} [OPTIONS] [ENTRY.em | --bundle FILE | -]
        {prog} --list-rules [--json] | --list-api [--json]
        {prog} --version [--json] | --self-test
+       {prog} --check-update [--json] | --update
 
 {summary}
 
@@ -341,9 +343,15 @@ info:
   --self-test      run built-in smoke tests
   -h, --help       show this help message and exit
 
+updates:
+  --check-update   check GitHub for a newer version without installing
+  --update         build and install a newer version with Cargo
+  Interactive disk checks can notify once a day. Set EM_LINT_NO_UPDATE=1 to opt out.
+  Manual downloads: https://github.com/get2work/em_lint/releases/latest
+
 Examples:
-  python {prog} main.em
-  python {prog} --deep --json main.em
+  {prog} main.em
+  {prog} --deep --json main.em
 
 Exit: 0 no blocking findings, 1 blocking findings, 2 invalid or incomplete.
 Warnings never block. Possible imports always warn.
@@ -358,13 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn help_names_the_program() {
-        assert!(super::help("em_lint.exe").contains("\n  em_lint.exe main.em\n"));
-        assert!(super::help("em_lint.py").contains("\n  python em_lint.py main.em\n"));
-    }
-
-    #[test]
-    fn errors_are_those_of_argparse() {
+    fn invalid_arguments_have_specific_errors() {
         for (line, error) in [
             ("-hE=1", "argument -E/--expand: ignored explicit argument '1'"),
             ("-E-", "argument -E/--expand: ignored explicit argument '-'"),

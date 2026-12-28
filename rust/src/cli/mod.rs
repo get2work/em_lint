@@ -24,7 +24,7 @@ use ahead::Ahead;
 use args::{Args, Parsed};
 use check::Checked;
 use output::{emit, print_warnings, write_json, Outcome};
-use path::PyPath;
+use path::CliPath;
 use rules::{cli_rules, parse_cli_rules, CLOSURE_RULES, DEEP_RULES};
 use text::repr;
 
@@ -188,7 +188,7 @@ impl Run<'_, '_> {
             return Err("--root is only valid with a disk ENTRY.em".to_owned());
         }
         if let Some(entry) = disk_entry {
-            if !PyPath::new(entry).suffix().eq_ignore_ascii_case(".em") {
+            if !CliPath::new(entry).suffix().eq_ignore_ascii_case(".em") {
                 return Err(format!("entry must be an .em file: {entry}"));
             }
         }
@@ -295,7 +295,7 @@ fn existing_root(root: &str) -> Result<&Path, String> {
     } else {
         return Ok(path);
     };
-    Err(format!("include root {problem}: {}", PyPath::new(root).text()))
+    Err(format!("include root {problem}: {}", CliPath::new(root).text()))
 }
 
 fn entry_path(entry: &str, root: Option<&Path>) -> PathBuf {

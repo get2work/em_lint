@@ -400,6 +400,28 @@ impl Typer {
         }
     }
 
+    fn callable_default(&self, from: &Value) -> bool {
+        match self.types.kind(from.ty.id) {
+            TyKind::Functions(id) if from.shape == Shape::Name => {
+                let set = self.types.set(id);
+                let [one] = set.list[..] else { return false };
+                set.complete
+                    && one.templates == 0
+                    && !one.on_object
+                    && one.decl.is_some_and(|id| {
+                        let decl = self.program.decl(id);
+                        decl.scope == Program::FILE && decl.kind == DeclKind::Function && decl.body.is_some()
+                    })
+            }
+            TyKind::Closure(id) => {
+                self.program.decl(id).templates.is_empty()
+                    && !self.has_captures(id)
+                    && from.expr.is_some_and(|expr| matches!(self.program.expr_kind(expr), ExprKind::Lambda { .. }))
+            }
+            _ => false,
+        }
+    }
+
     fn defaults(&mut self, params: List, of_constructor: bool) {
         for k in 0..params.len() {
             let Some(param) = self.program.list::<DeclId>(params).nth(k) else { return };
@@ -418,6 +440,17 @@ impl Typer {
                 let start = self.start(value);
                 let new = self.reports.split_off(count);
                 let to = self.declared(param);
+                if new.is_empty()
+                    && self.is_of(to, "std::unique_ptr")
+                    && self.owned_class(to).is_some()
+                    && self.in_plain_function()
+                    && self.context.function.is_some_and(|id| self.program.decl(id).body.is_some())
+                {
+                    let from = self.value(value, Use::default());
+                    if self.callable_default(&from) {
+                        self.report(start, Problem::Convert { how: How::Copy, from: from.ty, to }, &[from]);
+                    }
+                }
                 let reference = !self.checks_default(to, value, of_constructor);
                 self.reports.extend(new.into_iter().filter(|report| report.at <= start && !reference));
             }
@@ -1110,7 +1143,9 @@ impl Typer {
                     && decl.kind == DeclKind::Variable
                     && self.program.scope_of(decl.scope).kind == ScopeKind::Block
                 {
-                    self.check_vector_size(to, &items);
+                    if !self.ambiguous_owner(to, &items, decl.at) {
+                        self.check_vector_size(to, &items);
+                    }
                 }
             }
         }

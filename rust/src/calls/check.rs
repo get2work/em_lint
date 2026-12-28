@@ -9,7 +9,8 @@ use super::text::{
 };
 use crate::base::opinion::refuses_arguments;
 use crate::base::{
-    closing_brace, closing_paren, in_span, py_lstrip, py_strip, span_index, HashSet, Shared, State, Unit, IDENT,
+    closing_brace, closing_paren, in_span, span_index, trim_space, trim_space_start, HashSet, Shared, State, Unit,
+    IDENT,
 };
 use crate::deep_expr::dexpr_zero_match;
 use crate::flow::{call_at, dead_code, in_default_argument, names_a_type, own_name, rebound, tables};
@@ -82,10 +83,10 @@ impl Facts<'_> {
                 return Some(kind);
             }
         }
-        if let Some(name) = masked.strip_prefix('&').map(py_strip).filter(|name| is_name(name)) {
+        if let Some(name) = masked.strip_prefix('&').map(trim_space).filter(|name| is_name(name)) {
             return self.lookup(name, scopes).map(|kind| format!("{kind}*").into());
         }
-        if let Some(name) = masked.strip_prefix('*').map(py_strip).filter(|name| is_name(name)) {
+        if let Some(name) = masked.strip_prefix('*').map(trim_space).filter(|name| is_name(name)) {
             return self.lookup(name, scopes)?.strip_suffix('*').map(|kind| kind.to_owned().into());
         }
         if is_name(masked) {
@@ -160,7 +161,7 @@ pub fn check_calls<'u>(unit: &'u Unit, state: &State) -> Vec<(&'u Shared<str>, u
     let text: &str = &unit.text;
     let blocked = directive_lines(unit);
     let skipped = unit.statements().filter(|(_, statement)| {
-        let head = py_lstrip(statement);
+        let head = trim_space_start(statement);
         head.starts_with("template") || head.starts_with("namespace")
     });
     let skipped = span_index(skipped.map(|(at, statement)| (at, at + statement.len())));

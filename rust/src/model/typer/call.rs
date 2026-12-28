@@ -426,7 +426,7 @@ impl Typer {
             self.report(at, Problem::Other { kind: &DEPENDENT_OPTIONAL, parts }, &[]);
             return Value::UNKNOWN;
         }
-        if let Some((problem, one)) = self.unfit_element(&set, call, name, at) {
+        if let Some((problem, one)) = self.unfit_element(callee, &set, call, name, at) {
             self.report(one.expr.map_or(at, |expr| self.start(expr)), problem, &[one, called]);
             return Value::UNKNOWN;
         }
@@ -457,7 +457,9 @@ impl Typer {
         // `std::max(y, 2)` compiles for an unseen `y` of any number type: only the 2 counts.
         let is_refused = !matches!(choice, Choice::One { .. } | Choice::Unknown);
         if !expanded && !is_refused && self.reports.len() == count {
-            if let Some((at, problem)) = self.implicit_argument(callee, &set, call) {
+            if let Some(problem) = self.owner_argument(callee, &set, call) {
+                self.report(at, problem, &[called]);
+            } else if let Some((at, problem)) = self.implicit_argument(callee, &set, call) {
                 self.report(at, problem, &[]);
             } else if let Some(problem) =
                 self.library_mismatch(callee, &set, call).or_else(|| self.property_operand(callee, &set, call))
@@ -1151,15 +1153,19 @@ impl Typer {
     }
 
     pub(super) fn checked_call(&self, callee: ExprId) -> bool {
-        let Some(id) = self.context.function else { return false };
-        let caller = self.program.decl(id);
         let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return false };
         let parts = self.program.path(path);
         let ordinary = matches!(parts, [_]) || matches!(parts, [space, _] if space.name == Symbol::STD);
         ordinary
             && !path.global
             && parts.iter().all(|part| part.args.is_none())
-            && self.program.extent == Extent::Whole
+            && self.checked_caller(scope, self.start(callee))
+    }
+
+    fn checked_caller(&self, scope: ScopeId, at: u32) -> bool {
+        let Some(id) = self.context.function else { return false };
+        let caller = self.program.decl(id);
+        self.program.extent == Extent::Whole
             && self.program.tokens.names.find("main").is_some_and(|name| {
                 self.program.scope_of(Program::FILE).named(name).any(|id| {
                     let entry = self.program.decl(id);
@@ -1177,7 +1183,7 @@ impl Typer {
             && caller.templates.is_empty()
             && caller.body.is_some()
             && !caller.flags.has(Flags::SPECIALIZED)
-            && !self.is_unused_default(self.start(callee))
+            && !self.is_unused_default(at)
             && !self.program.reaches(scope, |id| {
                 let scope = self.program.scope_of(id);
                 scope.unsure
@@ -1460,6 +1466,108 @@ impl Typer {
             && !matches!(self.converted_operand(from), Converted::Nothing)
     }
 
+    fn reset_with_null(&mut self, callee: ExprId, set: &Overloads, object: QTy) -> Option<Problem> {
+        let ExprKind::Member { base, path, arrow: false } = self.program.expr_kind(callee) else { return None };
+        let &[part] = self.program.path(path) else { return None };
+        let TyKind::Class(Owner::Library(k), args) = self.types.kind(object.id) else { return None };
+        if part.args.is_some()
+            || self.program.tokens.names.text(part.name) != "reset"
+            || self.library.type_name(k) != "std::shared_ptr"
+            || !self.in_plain_function()
+            || object.constant
+            || !set.list.iter().all(|one| one.library == Some(LibraryName::Type(k)))
+        {
+            return None;
+        }
+        let Found::Decl(id) = self.program.found(base, &self.library) else { return None };
+        let declared = self.declared(id);
+        let parameter = self.program.decl(id).kind == DeclKind::Parameter
+            && self.types.referred(declared) == (object, Some(Binding::Lvalue))
+            && self.types.args(args)[..] == [QTy::INT64];
+        if !parameter && !(self.is_local_name(base) && declared == object && self.owned_class(object).is_some()) {
+            return None;
+        }
+        Some(Problem::NoOverload { callee: Callee::Library(LibraryName::Type(k)), member: part.name, given: 1 })
+    }
+
+    fn constant_shared_this(&mut self, inner: ExprId, result: QTy, of: QTy) -> Option<QTy> {
+        let ExprKind::Member { base, path, arrow: true } = self.program.expr_kind(inner) else { return None };
+        let &[part] = self.program.path(path) else { return None };
+        let TyKind::Class(owner, _) = self.types.kind(result.id) else { return None };
+        if part.args.is_some()
+            || !matches!(self.program.expr_kind(base), ExprKind::This)
+            || self.program.tokens.names.text(part.name) != "shared_from_this"
+            || !self.is_of(result, "std::shared_ptr")
+            || self.owned_class(result) != Some(of)
+            || self.context.this != Some(of.with_const(true))
+        {
+            return None;
+        }
+        let TyKind::Functions(set) = self.types.kind(self.values[inner.0 as usize]?.ty.id) else { return None };
+        let [method] = self.types.set(set).list[..] else { return None };
+        let LibraryName::Type(k) = method.library? else { return None };
+        if self.library.type_name(k) != "std::enable_shared_from_this" {
+            return None;
+        }
+        Some(self.types.class(owner, &[of.with_const(true)]).plain())
+    }
+
+    fn owner_argument(&mut self, callee: ExprId, set: &Overloads, call: Call) -> Option<Problem> {
+        let [arg] = call.args else { return None };
+        let expr = arg.expr?;
+        if set.list.is_empty()
+            || !set.complete
+            || !call.explicit.is_empty()
+            || self.context.live != Live::Always
+            || self.context.arguments.is_some()
+            || self.context.lambda.is_some()
+            || self.is_unused_default(self.start(callee))
+        {
+            return None;
+        }
+        match self.program.expr_kind(expr) {
+            ExprKind::Literal(Literal::Null) => return self.reset_with_null(callee, set, call.object?.ty),
+            ExprKind::New { .. } | ExprKind::Call { .. } => {}
+            _ => return None,
+        }
+        let [one] = set.list[..] else { return None };
+        let id = one.decl?;
+        let decl = self.program.decl(id);
+        let sig = self.types.signature(one.signature);
+        let [to] = sig.params[..] else { return None };
+        if one.templates != 0 || sig.variadic || decl.kind != DeclKind::Function || decl.body.is_none() {
+            return None;
+        }
+        let of = self.owned_class(to)?;
+        let param = self.program.decl(self.program.list::<DeclId>(decl.params).next()?).name;
+        let from = match self.program.expr_kind(expr) {
+            ExprKind::New { args: Some(args), size: None, braces: false, .. }
+                if args.is_empty()
+                    && one.on_object
+                    && self.is_script_class(call.object?.ty)
+                    && self.in_plain_function()
+                    && !call.object?.ty.constant
+                    && !self.is_open(call.object?.ty)
+                    && matches!(self.program.expr_kind(callee), ExprKind::Member { base, path, arrow: false } if self.is_local_name(base)
+                        && matches!(self.program.path(path), [part] if part.args.is_none()))
+                    && matches!(self.types.kind(arg.ty.id), TyKind::Pointer(made) if made == of)
+                    && !self.is_of(to, "std::weak_ptr") =>
+            {
+                arg.ty
+            }
+            ExprKind::Call { callee: inner, args }
+                if args.is_empty()
+                    && self.is_of(to, "std::weak_ptr")
+                    && decl.scope == Program::FILE
+                    && matches!(self.program.found(callee, &self.library), Found::Functions(ids) if ids == [id]) =>
+            {
+                self.constant_shared_this(inner, arg.ty, of)?
+            }
+            _ => return None,
+        };
+        Some(Problem::Argument { callee: Callee::Script(id), member: Symbol::NONE, index: 0, param, from, to })
+    }
+
     fn keyless(&mut self, called: Call, name: Symbol) -> Option<Problem> {
         let (object, first) = (called.object?.ty, called.args.first()?);
         let key = self.key_of(object)?;
@@ -1510,8 +1618,30 @@ impl Typer {
         }
     }
 
-    fn unfit_element(&mut self, set: &Overloads, called: Call, name: Symbol, at: u32) -> Option<(Problem, Value)> {
+    fn unfit_element(
+        &mut self,
+        callee: ExprId,
+        set: &Overloads,
+        called: Call,
+        name: Symbol,
+        at: u32,
+    ) -> Option<(Problem, Value)> {
         let made = self.made_in_place(set, called, name)?;
+        let unique = matches!(set.list.first()?.library, Some(LibraryName::Function(k))
+            if self.library.function_name(k) == "std::make_unique" && called.explicit.len() == 1);
+        let appends = called.explicit.is_empty() && called.object.is_some_and(|o| self.is_vector(o.ty));
+        if (unique || appends) && matches!(set.list[..], [one] if one.library.is_some()) {
+            let target = match self.program.expr_kind(callee) {
+                ExprKind::Member { base, .. } => base,
+                _ => callee,
+            };
+            if matches!(self.program.expr_kind(target), ExprKind::Name { scope, .. } if self.checked_caller(scope, at))
+            {
+                if let Some(problem) = self.forwarded_literal(made, called.args, unique) {
+                    return Some((problem, called.args[0]));
+                }
+            }
+        }
         if let Some(problem) = self.unfit_arguments(made, called.args) {
             let one = called.args.first().copied().unwrap_or(Value::UNKNOWN);
             return Some((problem, one));

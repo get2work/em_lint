@@ -555,7 +555,6 @@ impl Parser<'_> {
         } else if self.eat("?<!") {
             look = Some((false, true));
         } else if self.eat("?") {
-            // Python takes global flags at the very start only.
             loop {
                 match self.take() {
                     'm' => self.flags = self.flags | Flags::M,

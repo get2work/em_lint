@@ -11117,3 +11117,188 @@ int64 main() { f(false); return 0; }
 void cb() { }
 struct X { int64 n = static_cast<int64>(&cb); };
 int64 main() { if constexpr (false) { X x; } return 0; }
+== null_owner_constructors
+struct Item { int32 n; };
+void f() { std::shared_ptr<Item> a(0); std::unique_ptr<Item> b(nullptr); std::unique_ptr<Item> c{nullptr}; }
+int64 main() { return 0; }
+== empty_owner_vector_by_count
+struct Item { int32 n; };
+void f() { std::vector<std::unique_ptr<Item>> v(3); }
+int64 main() { return 0; }
+== reset_with_matching_pointer
+struct Item { int32 n; };
+void f(std::shared_ptr<int64>& p) { p.reset(new int64(1)); std::unique_ptr<Item> q; q.reset(nullptr); }
+int64 main() { return 0; }
+== explicit_owner_argument
+struct Item { int32 n; };
+struct Box { void put(std::unique_ptr<Item> p) { } void add(std::shared_ptr<Item> p) { } };
+void f() { Box b; b.put(std::make_unique<Item>()); b.add(nullptr); }
+int64 main() { return 0; }
+== empty_owner_default
+struct Item { int32 n; };
+int64 pick(int64 n, std::unique_ptr<Item> p = nullptr) { return n; }
+int64 main() { return 0; }
+== weak_from_mutable_owner
+struct Item;
+void watch(std::weak_ptr<Item> p) { }
+struct Base { virtual ~Base() { } };
+struct Item : Base, std::enable_shared_from_this<Item> { void f() { watch(this->shared_from_this()); } };
+int64 main() { return 0; }
+== shared_map_named_value
+struct Item { int64 n; };
+using Items = std::map<int32, std::shared_ptr<Item>>;
+void f() { std::shared_ptr<Item> p = nullptr; Items m = {std::make_pair(1, p)}; }
+int64 main() { return 0; }
+== shared_reset_parameter
+void f(std::shared_ptr<int64>& p, int64* q) { p.reset(q); }
+int64 main() { return 0; }
+== shared_from_this_override
+struct Item;
+void watch(std::weak_ptr<Item> p) { }
+struct Item { std::shared_ptr<Item> shared_from_this() const { return nullptr; } void f() const { watch(this->shared_from_this()); } };
+int64 main() { return 0; }
+== unique_numbers_count_only
+void f() { std::vector<std::unique_ptr<int32>> v(3); }
+int64 main() { return 0; }
+== requires_without_parameters_beside_a_two_argument_template
+struct Box { int64 n = 1; int64 size() { return n; } };
+template<typename T> int64 pick(T a) requires requires { a.size(); } { return 1; }
+template<typename T> int64 pick(T a, int64 b) { return 2; }
+int64 main() { Box b; return pick(b, 1); }
+== requires_without_parameters_beside_a_const_reference
+struct Box { int64 n = 1; int64 size() { return n; } };
+template<typename T> int64 pick(T a) requires requires { a.none; a.size(); } { return 1; }
+int64 pick(const Box& a) { return 2; }
+int64 main() { Box b; return pick(b); }
+== direct_record_text_from_text
+std::string text; struct Label { std::string text; };
+void f() { Label item(text); }
+int64 main() { return 0; }
+== direct_record_scoped_enum_from_number
+enum class Mode : uint8 { a }; struct Slot { Mode mode; };
+void f() { Slot item(5); }
+int64 main() { return 0; }
+== unique_record_text_from_literal
+struct Label { std::string text; };
+void f() { auto item = std::make_unique<Label>("abc"); }
+int64 main() { return 0; }
+== unique_record_integer_from_real
+struct Slot { int32 value; };
+void f() { auto item = std::make_unique<Slot>(1.5); }
+int64 main() { return 0; }
+== record_vector_copy_list_of_lists
+struct Id { int32 n; };
+void f() { std::vector<Id> ids = {{1}, {2}}; }
+int64 main() { return 0; }
+== real_vector_copy_list_real_element
+void f() { std::vector<float32> items = {1.5}; }
+int64 main() { return 0; }
+== unique_forwards_text_to_fixed_constructor
+struct Entry { std::string name; Entry(const std::string& text) : name(text) { } };
+void f() { auto item = std::make_unique<Entry>("abc"); }
+int64 main() { return 0; }
+== emplace_forwards_text_to_fixed_constructor
+struct Entry { std::string name; Entry(std::string text, int64 id) : name(text) { } };
+int64 main() { std::vector<Entry> items; items.emplace_back("name", 3); return items.size(); }
+== shared_text_after_const_parameter
+struct Label { std::string text; Label(const std::string& s) : text(s) { } };
+void g(const std::string& s) { auto item = std::make_shared<Label>(s); }
+void f() { auto item = std::make_shared<Label>("abc"); }
+int64 main() { return 0; }
+== listed_variant_after_conversion_to_same_alternative
+struct A { int32 x; }; struct B { int32 y; }; using Value = std::variant<A, B>;
+void g() { Value v = A{1}; }
+void f() { std::vector<Value> items = {A{1}}; }
+int64 main() { return 0; }
+== explicit_literal_and_string_data
+template<class T> T choose_one(bool flag, T a, decltype(a) b) { return flag ? a : b; }
+int64 main() { std::string text = "sample"; auto p = choose_one<const char*>(true, "x", text.c_str()); return 0; }
+== explicit_constructed_vector_follower
+template<class T> T choose_one(T a, decltype(a) b) { return a; }
+int64 main() { vec2 p(1.0, 1.0); vec2 q = choose_one<vec2>(p, vec2(2.0, 3.0)); return 0; }
+== repeated_parameter_from_ordinary_sum
+float64 sum(int64 a, float64 b) { return b; }
+template<class T> T compare_two(T a, T b) { return a; }
+int64 main() { int64 n = 1; float64 r = 1.0; compare_two(n, sum(n, r)); return 0; }
+== repeated_parameter_from_template_second
+template<class T, class U> U second(T a, U b) { return b; }
+template<class T> T compare_two(T a, T b) { return a; }
+int64 main() { int64 n = 1; float64 r = 1.0; compare_two(n, second(n, r)); return 0; }
+== repeated_parameter_after_negated_second
+template<class T, class U> U second(T a, U b) { return b; }
+template<class T> T compare_two(T a, T b) { return a; }
+int64 main() { int64 n = 1; float64 r = 1.0; compare_two(n, -second(n, r)); return 0; }
+== maximum_of_template_second
+template<class T, class U> U second(T a, U b) { return b; }
+int64 main() { int64 n = 1; float64 r = 1.0; std::max(n, second(n, r)); return 0; }
+== moved_pointer_as_deduced_pointer
+template<class T> int32 take_one(const T* p) { return 1; }
+int64 main() { int32 i = 1; int32* p = &i; return take_one(std::move(p)); }
+== moved_vector_as_deduced_sequence
+template<class T> int32 take_one(const std::vector<T>& v) { return 1; }
+int64 main() { std::vector<int32> v; return take_one(std::move(v)); }
+== moved_pair_as_deduced_pair
+template<class T, class U> int32 take_one(std::pair<T, U> v) { return 1; }
+int64 main() { std::pair<int32, int32> p(1, 2); return take_one(std::move(p)); }
+== one_field_of_overloaded_result
+struct Row { int64 id = 1; };
+struct Table { Row row; Row& operator()(int64 k) { return row; } const Row& operator()(int64 k) const { return row; } };
+template<class T> bool compare_two(const T& a, const T& b) { return true; }
+void check(Table& table) { int64 n = 1; compare_two(table(1).id, n); }
+int64 main() { return 0; }
+== one_text_delegate
+delegate std::string Lookup(int64 n);
+template<class T> bool compare_two(T a, T b) { return true; }
+void check(Lookup lookup, std::string text) { compare_two(lookup(1), text); }
+int64 main() { return 0; }
+== maximum_of_written_strings
+delegate std::string Lookup(int64 n);
+void check(Lookup lookup) { std::string a = lookup(1), b = lookup(2); std::string out = std::max(a, b); }
+int64 main() { return 0; }
+== formatted_single_result_reference
+struct Table { float64 row; float64& operator()(int64 k) { return row; } };
+void check(Table& table) { const auto& n = table(1); std::format("{}", n); }
+int64 main() { return 0; }
+== formatted_single_result_choice
+struct Table { float64 row; float64& operator()(int64 k) { return row; } };
+void check(Table& table) { std::format("{}", true ? table(1) : 1.0); }
+int64 main() { return 0; }
+== parameter_delegate_number_result
+delegate float32 Lookup(int64 n);
+template<class T> void collect(T x) { }
+void check(Lookup lookup) { collect(lookup(1)); }
+int64 main() { return 0; }
+== inferred_reference_to_field
+struct Row { int64 id = 1; };
+template<class T> void collect(T x) { }
+void check(Row& row) { const auto& n = row.id; collect(n); }
+int64 main() { return 0; }
+== written_reference_to_delegate_result
+delegate std::string Lookup(int64 n);
+template<class T> void collect(T x) { }
+void check(Lookup lookup) { const std::string& text = lookup(1); collect(text); }
+int64 main() { return 0; }
+== written_position_component
+template<class T> void collect(T x) { }
+void check() { float64 n = get_mouse_pos_desktop().x; collect(n); }
+int64 main() { return 0; }
+== written_delegate_text_length
+delegate std::string Lookup(int64 n);
+template<class T> void collect(T x) { }
+void check(Lookup lookup) { std::string text = lookup(1); collect(text.size()); }
+int64 main() { return 0; }
+== written_delegate_text_element
+delegate std::string Lookup(int64 n);
+template<class T> void collect(T x) { }
+void check(Lookup lookup) { std::string text = lookup(1); collect(text[0]); }
+int64 main() { return 0; }
+== field_text_element
+struct Row { std::string label; };
+template<class T> void collect(T x) { }
+void check(Row& row) { collect(row.label[0]); }
+int64 main() { return 0; }
+== independent_parameter_from_written_text
+delegate std::string Lookup(int64 n);
+template<class T, class U> int64 combine_two(T a, U b) { return 1; }
+void check(Lookup lookup) { std::string text = lookup(1); combine_two(text, 1); }
+int64 main() { return 0; }

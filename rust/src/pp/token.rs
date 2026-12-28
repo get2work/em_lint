@@ -1,4 +1,4 @@
-use super::pytext::{json_string, prefix, repr};
+use super::text::{json_string, prefix, repr};
 use super::PpError;
 use crate::base::{char_count, is_alnum, is_digit};
 use std::borrow::Cow;

@@ -2,7 +2,7 @@ use super::condition::pp_condition;
 use super::input::{input_error, input_key, input_line, input_name, input_read, Resolver};
 use super::lines::{next_event, pps_quote_end, Lines, QuoteEnd};
 use super::macros::PpMacros;
-use super::pytext::{prefix, repr};
+use super::text::{prefix, repr};
 use super::token::{count_newlines, id_end, is_id, is_id_start};
 use super::PpError;
 use crate::base::{

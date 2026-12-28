@@ -3,7 +3,7 @@ use super::maps::HashSet;
 use super::nesting::{indexed_openers, partner, Round, Square};
 use super::patterns::*;
 use super::statements::{word_end, Word};
-use super::text::{byte_at, char_at, char_before, chars_back, py_rstrip, py_strip, word_start, Text, TextIndex};
+use super::text::{byte_at, char_at, char_before, chars_back, trim_space, trim_space_end, word_start, Text, TextIndex};
 use super::unicode::{is_alnum, is_decimal, is_space, is_word_char};
 use super::unit::Unit;
 use crate::flow::skip_space;
@@ -40,7 +40,7 @@ pub fn brace_scopes(text: &str) -> Vec<BraceScope> {
         match m.byte() {
             b'{' => {
                 let head = DIRECTIVE_LINE.sub(&text[last..i], |_, _| {});
-                let head = py_strip(&head);
+                let head = trim_space(&head);
                 let (mut kind, mut name) = (ScopeKind::Block, None);
                 if let Some(ns) = SCOPE_NAMESPACE.search(head) {
                     kind = ScopeKind::Namespace;
@@ -111,7 +111,7 @@ impl CodeBefore {
         let mut last = None;
         let before = |(line, &start): (&str, &usize)| {
             let before = last;
-            let code = py_rstrip(line);
+            let code = trim_space_end(line);
             if !code.is_empty() && !line.starts_with('#') {
                 last = char_before(code, code.len()).map(|c| start + code.len() - c.len_utf8());
             }

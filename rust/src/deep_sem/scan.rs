@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use crate::base::{
-    byte_at, char_at, char_before, is_decimal, is_space, is_word_char, py_rstrip, starts_name, word_start,
+    byte_at, char_at, char_before, is_decimal, is_space, is_word_char, starts_name, trim_space_end, word_start,
 };
 use crate::flow::{matching_bracket, skip_space};
 
@@ -89,13 +89,13 @@ pub(super) fn replace_words<'t>(text: &'t str, targets: &[&str], with: &str) -> 
 }
 
 pub(super) fn last_name(text: &str) -> Option<(usize, usize)> {
-    let end = py_rstrip(text).len();
+    let end = trim_space_end(text).len();
     let start = word_start(text, end);
     (start < end && starts_name(byte_at(text, start))).then_some((start, end))
 }
 
 pub(super) fn operator_at(text: &str) -> Option<(usize, usize)> {
-    let at = py_rstrip(text).len().checked_sub(1)?;
+    let at = trim_space_end(text).len().checked_sub(1)?;
     if !is_operator(byte_at(text, at)) {
         return None;
     }
@@ -186,7 +186,7 @@ pub(super) fn specialization(text: &str) -> Option<Specialization<'_>> {
         return None;
     }
     let from = close + 1;
-    let stop = py_rstrip(text).strip_suffix('>')?.len();
+    let stop = trim_space_end(text).strip_suffix('>')?.len();
     let first = skip_space(text, from, text.len());
     for (start, end) in words(&text[first..]).map(|(a, b)| (first + a, first + b)).filter(|&(a, _)| a > first) {
         if let Some(types) = angled(text, end, stop) {
@@ -215,7 +215,8 @@ pub(super) fn template_call(text: &str) -> Option<&str> {
             return None;
         }
         let paren = open + memchr::memchr2(b'(', b')', &text.as_bytes()[open..])?;
-        (byte_at(text, paren) == b'(' && py_rstrip(&text[open + 1..paren]).ends_with('>')).then(|| &text[start..end])
+        (byte_at(text, paren) == b'(' && trim_space_end(&text[open + 1..paren]).ends_with('>'))
+            .then(|| &text[start..end])
     })
 }
 
@@ -656,7 +657,7 @@ pub(super) fn integer_initializer(text: &str) -> Option<i128> {
 pub(super) fn receiver(text: &str) -> Option<&str> {
     let (start, end) = last_name(text)?;
     let blocked = |c: char| is_word_char(c) || matches!(c, '.' | '>' | ':' | ')' | ']');
-    let before = py_rstrip(&text[..start]);
+    let before = trim_space_end(&text[..start]);
     let is_member = [".", "->", "::"].iter().any(|op| before.ends_with(op));
     (!is_member && !char_before(text, start).is_some_and(blocked)).then(|| &text[start..end])
 }

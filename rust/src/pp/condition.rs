@@ -1,5 +1,5 @@
 use super::macros::PpMacros;
-use super::pytext::{prefix, repr};
+use super::text::{prefix, repr};
 use super::token::{char_width, id_end, is_id, is_id_start, is_ppm_space};
 use super::PpError;
 use crate::base::{char_count, is_space};

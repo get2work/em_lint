@@ -21,9 +21,9 @@ use crate::base::opinion::{
 use crate::base::{
     byte_at, called_bodies, chars_back, closing_paren, constexpr_arms, discardable_spans, dll_attribute,
     generic_bodies, has_entry_point, head_is_extern, in_span, innermost, is_space, is_word_char, masked, merge_spans,
-    prototype_heads, py_rstrip, py_strip, scopes_of, span_index, statement_start, trim, word_end, BraceScope, Finding,
-    HashMap, HashSet, OrderedMap, ScopeKind, SpanIndex, State, StripError, Text, TextIndex, Unit, ACCESS_METHOD,
-    ADDRESS_ARG, EXPRESSION_WORDS, KEYWORDS, NUMERIC, PROTOTYPE,
+    prototype_heads, scopes_of, span_index, statement_start, trim, trim_space, trim_space_end, word_end, BraceScope,
+    Finding, HashMap, HashSet, OrderedMap, ScopeKind, SpanIndex, State, StripError, Text, TextIndex, Unit,
+    ACCESS_METHOD, ADDRESS_ARG, EXPRESSION_WORDS, KEYWORDS, NUMERIC, PROTOTYPE,
 };
 use crate::flow::{
     call_at, dead_code, first_word, in_default_argument, lambda_definitions, matching_bracket, paren_end, rebound,
@@ -369,7 +369,7 @@ fn is_match_expression(text: &str, name: &str, end: usize) -> bool {
 
 pub fn any_enum_names(text: &str) -> impl Iterator<Item = &str> {
     let bodies = ANY_ENUM_BODY.find_iter(text).filter_map(|m| m.get(1));
-    bodies.flat_map(|body| body.split(',')).map(|part| py_strip(part.split('=').next().unwrap_or("")))
+    bodies.flat_map(|body| body.split(',')).map(|part| trim_space(part.split('=').next().unwrap_or("")))
 }
 
 pub fn unevaluated_spans(text: &str) -> Vec<(usize, usize)> {
@@ -889,7 +889,7 @@ impl<'u> Declarations<'u> {
         let mut listed = self.listed.borrow_mut();
         let names = listed.entry(k).or_insert_with(|| {
             let body = &text[self.enumerators.starts[k]..self.enumerators.ends[k]];
-            body.split(',').map(|part| py_strip(part.split('=').next().unwrap_or(""))).collect()
+            body.split(',').map(|part| trim_space(part.split('=').next().unwrap_or(""))).collect()
         });
         names.contains(name)
     }
@@ -1085,16 +1085,15 @@ fn named_without_call(text: &str, start: usize, end: usize) -> bool {
     if text[..start].ends_with(['.', '>']) {
         return false;
     }
-    let before = py_rstrip(&text[chars_back(text, start, 64)..start]);
+    let before = trim_space_end(&text[chars_back(text, start, 64)..start]);
     let after = text[end..chars_forward(text, end, 64)].trim_start_matches(is_space);
     if before.ends_with('&') && !before.ends_with("&&") {
         return true;
     }
     if let Some(scope) = before.strip_suffix("::") {
-        if !py_rstrip(scope).ends_with(|c: char| c == '>' || is_word_char(c)) {
+        if !trim_space_end(scope).ends_with(|c: char| c == '>' || is_word_char(c)) {
             return true;
         }
     }
-    // An empty rest counts too: Python's `'' in '(,'` is true.
     (before.is_empty() || before.ends_with(['(', ','])) && (after.is_empty() || after.starts_with([')', ',']))
 }

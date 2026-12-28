@@ -1,11 +1,11 @@
 use super::macros::{pp_predefines, PpMacros};
 use super::paths::{self, strerror};
-use super::pytext::repr;
 use super::session::{OpenBranches, Session, PPS_INPUT_LIMIT};
+use super::text::repr;
 use super::token::is_id;
 use super::PpError;
 use crate::base::{
-    char_count, py_strip, Finding, HashMap, IncludedFile, LintInputError, State, Unit, UnitError, LINE_MARK,
+    char_count, trim_space, Finding, HashMap, IncludedFile, LintInputError, State, Unit, UnitError, LINE_MARK,
     PRAGMA_ONCE,
 };
 use std::ffi::OsString;
@@ -139,7 +139,7 @@ impl Resolver {
             let data = std::fs::metadata(path);
             let found = data.as_ref().is_ok_and(|data| data.is_file());
             let missing = data.is_err_and(|error| error.kind() == ErrorKind::NotFound);
-            // Python resolves ".." before it looks for the file, so the folder in front of it may be missing.
+            // Resolving `..` can skip a missing directory.
             if !missing || has_parent {
                 file = Some(paths::realpath(path)?).filter(|file| found || file.is_file());
             }
@@ -259,7 +259,7 @@ fn expand_source(
 fn input_has_code(unit: &Unit) -> bool {
     (0..unit.line_count()).any(|i| {
         let line = unit.src(i);
-        !py_strip(line).is_empty() && !LINE_MARK.is_match(line) && !PRAGMA_ONCE.is_match(line)
+        !trim_space(line).is_empty() && !LINE_MARK.is_match(line) && !PRAGMA_ONCE.is_match(line)
     })
 }
 

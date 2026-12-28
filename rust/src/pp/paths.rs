@@ -28,7 +28,7 @@ fn relative(path: &[&str], start: &[&str], separator: &str, same: impl Fn(&str, 
 mod system {
     use super::*;
     use crate::base::{HashMap, HashSet};
-    use crate::pp::pytext::repr;
+    use crate::pp::text::repr;
     use std::ffi::OsStr;
     use std::io;
     use std::os::windows::fs::MetadataExt;
@@ -257,7 +257,7 @@ mod system {
         format!("[WinError {code}] {}{path}", system_text(error))
     }
 
-    /// Python opens files through the C runtime, so its text is that of an errno, not of the system error.
+    // File-open diagnostics use errno messages, not Win32 system text.
     pub fn strerror(error: &io::Error) -> String {
         let text = match error.raw_os_error() {
             Some(2 | 3 | 15 | 18 | 53 | 67 | 161 | 206) => "No such file or directory",
@@ -331,7 +331,7 @@ fn resolve_links(path: &[u8], mut resolved: Vec<u8>, link: impl Fn(&[u8]) -> Opt
 #[cfg(unix)]
 mod system {
     use super::*;
-    use crate::pp::pytext::repr;
+    use crate::pp::text::repr;
     use std::ffi::OsStr;
     use std::io;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};

@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use crate::base::{char_count, is_digit, is_space, py_lstrip, py_rstrip, py_split, py_strip};
+use crate::base::{char_count, is_digit, is_space, split_space, trim_space, trim_space_end, trim_space_start};
 use crate::calls::{calls_using_alias, is_calls_numeric};
 use crate::deep_expr::{deep_split, dexpr_int_match, dexpr_tokens, dexpr_zero_match, is_integer};
 use crate::flow::matching_bracket;
@@ -95,7 +95,7 @@ fn spaced(raw: &str) -> Cow<'_, str> {
     let punctuation = |c: char| matches!(c, '<' | '>' | ',' | '*' | '&');
     let colons = |text: &str, rest: &str| text.len() - rest.len();
     let (mut out, mut glued) = (String::with_capacity(raw.len()), true);
-    for word in py_split(raw) {
+    for word in split_space(raw) {
         if !glued && !word.starts_with(punctuation) && colons(word, word.trim_start_matches(':')) < 2 {
             out.push(' ');
         }
@@ -199,7 +199,7 @@ pub(super) fn ds_bad_return(dest: &str, src: &str, expr: &str, is_function: &dyn
 
 pub(super) fn ds_decl(text: &str, aliases: &dyn Aliases, known: Known, unnamed: bool) -> (Ty, Ty) {
     let text = replace_words(text, &["extern", "inline", "static", "consteval", "constinit"], "");
-    let text = py_strip(&text);
+    let text = trim_space(&text);
     if unnamed {
         let kind = ds_type(text, aliases, known);
         if !kind.is_empty() {
@@ -207,7 +207,7 @@ pub(super) fn ds_decl(text: &str, aliases: &dyn Aliases, known: Known, unnamed: 
         }
     }
     match last_name(text) {
-        Some((start, end)) if start > 0 && !py_rstrip(&text[..start]).ends_with("::") => {
+        Some((start, end)) if start > 0 && !trim_space_end(&text[..start]).ends_with("::") => {
             (ds_type(&text[..start], aliases, known), Ty::from(&text[start..end]))
         }
         _ => (Ty::EMPTY, Ty::EMPTY),
@@ -217,7 +217,7 @@ pub(super) fn ds_decl(text: &str, aliases: &dyn Aliases, known: Known, unnamed: 
 pub(super) fn ds_opaque_name(text: &str) -> Option<Ty> {
     let mut text = Cow::Borrowed(text);
     while let Some(open) = text.strip_prefix("alignas").and_then(|_| text.find('(')) {
-        text = Cow::Owned(py_lstrip(after_paren(&text, open)).to_string());
+        text = Cow::Owned(trim_space_start(after_paren(&text, open)).to_string());
     }
     if let Some(open) = decltype_open(&text) {
         text = Cow::Owned(format!("decltype {}", after_paren(&text, open)));
@@ -227,7 +227,7 @@ pub(super) fn ds_opaque_name(text: &str) -> Option<Ty> {
         &["static", "extern", "constexpr", "const", "volatile", "typename"],
         " ",
     );
-    declared_name(py_strip(&head)).map(Ty::from)
+    declared_name(trim_space(&head)).map(Ty::from)
 }
 
 pub(super) fn ds_alias(text: &str, aliases: &dyn Aliases, known: Known) -> Option<Option<(Ty, Ty)>> {
@@ -246,7 +246,7 @@ pub(super) fn ds_fields(body: &str, aliases: &dyn Aliases, known: Known) -> Opti
     }
     let mut fields = Fields::default();
     for statement in body.split(';') {
-        let statement = py_strip(without_access(statement));
+        let statement = trim_space(without_access(statement));
         if statement.is_empty() {
             continue;
         }
@@ -256,7 +256,7 @@ pub(super) fn ds_fields(body: &str, aliases: &dyn Aliases, known: Known) -> Opti
             return None;
         }
         for part in &parts[1..] {
-            let name = py_strip(before_equals(part));
+            let name = trim_space(before_equals(part));
             if kind.ends_with(['*', '&']) || !is_name(name) {
                 return None;
             }
@@ -268,9 +268,9 @@ pub(super) fn ds_fields(body: &str, aliases: &dyn Aliases, known: Known) -> Opti
 }
 
 fn without_access(statement: &str) -> &str {
-    let text = py_lstrip(statement);
+    let text = trim_space_start(statement);
     let label = ["public", "protected", "private"].iter().find_map(|word| text.strip_prefix(word));
-    label.and_then(|rest| py_lstrip(rest).strip_prefix(':')).unwrap_or(statement)
+    label.and_then(|rest| trim_space_start(rest).strip_prefix(':')).unwrap_or(statement)
 }
 
 struct WithTemplates<'a> {
@@ -289,7 +289,7 @@ impl Aliases for WithTemplates<'_> {
 
 fn template_name(param: &str) -> Option<&str> {
     let rest = param.strip_prefix("class").or_else(|| param.strip_prefix("typename"))?;
-    let name = py_lstrip(rest);
+    let name = trim_space_start(rest);
     (name.len() < rest.len() && is_name(name)).then_some(name)
 }
 
@@ -311,7 +311,7 @@ pub(super) fn ds_signature(
         }
         for item in items {
             let param = before_equals(item);
-            let name = template_name(py_strip(param))?;
+            let name = template_name(trim_space(param))?;
             if templates.iter().any(|known| known.as_str() == name) {
                 return None;
             }
@@ -325,7 +325,7 @@ pub(super) fn ds_signature(
             templates.push(Ty::from(name));
             defaults.push(default);
         }
-        head = py_lstrip(head.get(stop + 1..).unwrap_or(""));
+        head = trim_space_start(head.get(stop + 1..).unwrap_or(""));
     }
     let named = templates.len();
     let operator = operator_at(head).map(|(_, at)| at);
@@ -340,7 +340,7 @@ pub(super) fn ds_signature(
     if let Some(at) = operator {
         name = Ty::from(format!("{name}{}", &head[at..at + 1]));
     }
-    let mut parts = match py_strip(args) {
+    let mut parts = match trim_space(args) {
         "" | "void" => Vec::new(),
         _ => deep_split(args)?,
     };
@@ -354,8 +354,8 @@ pub(super) fn ds_signature(
     let (mut params, mut names, mut minimum) = (Vec::with_capacity(parts.len()), Vec::with_capacity(parts.len()), 0);
     for item in parts {
         let whole = before_equals(item);
-        let stripped = py_strip(whole);
-        let out = stripped.strip_prefix("out").filter(|rest| rest.starts_with(is_space)).map(py_lstrip);
+        let stripped = trim_space(whole);
+        let out = stripped.strip_prefix("out").filter(|rest| rest.starts_with(is_space)).map(trim_space_start);
         let aliases = WithTemplates { aliases, names: &templates[..named] };
         let (mut kind, name) = ds_decl(out.unwrap_or(whole), &aliases, known, true);
         if kind.is_empty() || kind == "void" {

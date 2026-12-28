@@ -251,6 +251,41 @@ impl Typer {
                 && (local(arg)
                     || arg.expr.is_some_and(|expr| matches!(self.program.expr_kind(expr), ExprKind::Construct { .. })))
         };
+        let by_value = plain
+            && binding.is_none()
+            && self.written_type(one, start).is_some_and(|node| {
+                let TypeNode::Named { path, .. } = self.program.node(node) else { return false };
+                matches!(self.program.path(path), [part] if part.args.is_none() && !path.global)
+            })
+            && self
+                .written_type(one, start + 1)
+                .is_some_and(|node| matches!(self.program.node(node), TypeNode::Decltype(_)));
+        if by_value
+            && first.ty == second.ty
+            && start == 0
+            && args.len() == 2
+            && local(first)
+            && self.is_of(first.ty, "vec2")
+        {
+            let Some(expr) = second.expr else { return false };
+            let ExprKind::Construct { args, braces: false, .. } = self.program.expr_kind(expr) else { return false };
+            return args.len() == 2
+                && self.program.list::<ExprId>(args).all(|item| {
+                    matches!(self.program.expr_kind(item), ExprKind::Literal(Literal::Number(Number::Float64, _)))
+                });
+        }
+        if by_value && start == 1 && self.text_argument(first) && args[0].shape == super::Shape::Literal {
+            let Some(expr) = second.expr else { return false };
+            let ExprKind::Call { callee, args } = self.program.expr_kind(expr) else { return false };
+            let ExprKind::Member { base, path, arrow: false } = self.program.expr_kind(callee) else { return false };
+            let [part] = self.program.path(path) else { return false };
+            return args.is_empty()
+                && part.args.is_none()
+                && self.program.tokens.names.text(part.name) == "c_str"
+                && self.typed_local(base)
+                && self.values[base.0 as usize].is_some_and(|v| self.is_of(v.ty, "std::string"))
+                && matches!(self.types.kind(second.ty.id), TyKind::Pointer(to) if to.constant && self.types.kind(to.id) == TyKind::Number(Number::Char));
+        }
         if plain && string(first) {
             if start == 1 {
                 return local(second)

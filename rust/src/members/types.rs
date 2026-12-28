@@ -5,8 +5,8 @@ use super::patterns::{ANY_TYPEDEF, ANY_TYPE_DECL};
 use crate::api::is_api_type;
 use crate::base::opinion::names_an_object;
 use crate::base::{
-    byte_at, has_entry_point, in_span, innermost, py_lstrip, scopes_of, statement_start, trim, type_heads, word_end,
-    word_sites, BraceScope, BracketPairs, Finding, HashMap, HashSet, ScopeKind, State, Text, TextIndex, Unit,
+    byte_at, has_entry_point, in_span, innermost, scopes_of, statement_start, trim, trim_space_start, type_heads,
+    word_end, word_sites, BraceScope, BracketPairs, Finding, HashMap, HashSet, ScopeKind, State, Text, TextIndex, Unit,
     CLASS_HEAD, DELEGATE_DECL, NUMERIC, NUM_INIT, RET_NUM, RET_STR, STR_INIT, TEMPLATE_HEAD, TYPE_DECL, USING_DECL,
 };
 use crate::deep_expr::dexpr_zero_match;
@@ -201,9 +201,9 @@ fn types_of_namespaces(unit: &Unit) -> HashMap<&str, usize> {
 fn templates_of_the_file(unit: &Unit) -> HashMap<&str, usize> {
     let mut out = HashMap::default();
     for (offset, statement) in unit.statements() {
-        let head = py_lstrip(statement);
+        let head = trim_space_start(statement);
         let Some(list) = TEMPLATE_HEAD.match_(head) else { continue };
-        let rest = py_lstrip(&head[list.end()..]);
+        let rest = trim_space_start(&head[list.end()..]);
         if let Some(name) = TYPE_DECL.match_(rest).and_then(|m| m.get(1)) {
             out.entry(name).or_insert_with(|| unit.line_of(offset + statement.len() - rest.len()));
         }
@@ -311,7 +311,7 @@ pub fn rule_type_order(unit: &Unit, state: &State) -> Vec<Finding> {
     let mut types: HashMap<(u32, &str), usize> = HashMap::default();
     let mut first: HashMap<&str, usize> = HashMap::default();
     for (offset, statement) in unit.statements() {
-        let head = py_lstrip(statement);
+        let head = trim_space_start(statement);
         let found = [&TYPE_DECL, &USING_DECL, &DELEGATE_DECL].iter().find_map(|pattern| pattern.match_(head));
         if let Some(name) = found.and_then(|m| m.get(1)).filter(|&name| name != "alignas") {
             let line = unit.line_of(offset + statement.len() - head.len());

@@ -4,7 +4,7 @@ use super::kinds::{is_prelude_template, is_prelude_type, object, qualify};
 use super::number::{integer_value, number_type, split_integer};
 use super::parser::Parser;
 use super::tokens::ident_len;
-use crate::base::{is_printable, is_space, py_strip};
+use crate::base::{is_printable, is_space, trim_space};
 use crate::deep_sem::{Aliases, DValue, Env, Known, NoNames, Ty};
 
 type Constants = HashMap<Ty, i128>;
@@ -243,7 +243,7 @@ pub fn deep_split(text: &str) -> Option<Vec<&str>> {
                 if i == start {
                     return None;
                 }
-                args.push(py_strip(&text[t.starts[start]..t.starts[i]]));
+                args.push(trim_space(&text[t.starts[start]..t.starts[i]]));
                 start = i + 1;
             }
             _ => {}
@@ -253,7 +253,7 @@ pub fn deep_split(text: &str) -> Option<Vec<&str>> {
     if start == i || middle != 0 {
         return None;
     }
-    args.push(py_strip(&text[t.starts[start]..]));
+    args.push(trim_space(&text[t.starts[start]..]));
     Some(args)
 }
 

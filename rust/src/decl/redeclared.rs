@@ -3,7 +3,7 @@ use std::rc::Rc;
 use crate::api::is_perception_type;
 use crate::base::opinion::is_repeated;
 use crate::base::{
-    char_count, py_strip, without_spaces, Finding, HashMap, HashSet, Shared, State, Unit, FUNC_DEF, IDENT, KEYWORDS,
+    char_count, trim_space, without_spaces, Finding, HashMap, HashSet, Shared, State, Unit, FUNC_DEF, IDENT, KEYWORDS,
     NUMERIC, USING_NAME,
 };
 use crate::flow::{first_word, split_params};
@@ -282,7 +282,7 @@ pub fn rule_redeclared(unit: &Unit, state: &State) -> Vec<Finding> {
             continue;
         }
         let (returns, params) = if kind == Kind::Proto { function_head(head, name) } else { (None, "") };
-        let constructs = |arg: &&str| constructor_arg(arg) || variables.contains(py_strip(arg));
+        let constructs = |arg: &&str| constructor_arg(arg) || variables.contains(trim_space(arg));
         if !params.is_empty() && split_params(params, true, false).iter().any(constructs) {
             (kind, parameters) = (Kind::Var, None);
         }

@@ -1,7 +1,7 @@
 use super::json::Json;
 use super::text::Console;
 use crate::api::{render_range, Arity, Source, FUNCTIONS, METHODS};
-use crate::base::{py_strip, RULES};
+use crate::base::{trim_space, RULES};
 
 const RULE_DESCRIPTIONS: &[(&str, &str)] = &[
     ("pragma", "recommend #pragma once in included source files"),
@@ -94,7 +94,7 @@ fn rule_list(
     let Some(raw) = raw else {
         return Ok(default.to_vec());
     };
-    let parts: Vec<&str> = raw.split(',').map(py_strip).collect();
+    let parts: Vec<&str> = raw.split(',').map(trim_space).collect();
     if parts.iter().any(|part| part.is_empty()) {
         return Err(format!("{option} must name at least one rule and may not contain an empty item"));
     }

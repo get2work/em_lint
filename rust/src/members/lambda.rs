@@ -1,7 +1,7 @@
 use super::patterns::{BOUND_LAMBDA, LOCAL_TYPE};
 use crate::base::{
-    chars_back, in_discarded_arm, in_span, py_strip, slice, unchecked_spans, word_sites, HashMap, HashSet, State, Text,
-    Unit, BRACE, RETURN_STMT,
+    chars_back, in_discarded_arm, in_span, slice, trim_space, unchecked_spans, word_sites, HashMap, HashSet, State,
+    Text, Unit, BRACE, RETURN_STMT,
 };
 use crate::calls::is_calls_numeric;
 use crate::decl::{const_first, type_definition_counts, type_tokens};
@@ -25,7 +25,7 @@ pub fn returns_value(unit: &Unit, lambda: &LambdaDefinition) -> bool {
     let nested = nested_bodies(&unit.text, lambda.body, lambda.stop);
     let found = RETURN_STMT.find_iter_in(text, lambda.body, lambda.stop).any(|m| {
         let at = m.start();
-        !py_strip(&m[1]).is_empty()
+        !trim_space(&m[1]).is_empty()
             && !m[1].contains(['(', '{'])
             && !in_span(&nested, at)
             && !in_discarded_arm(&unit.text, at)

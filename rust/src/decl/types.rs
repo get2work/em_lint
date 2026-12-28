@@ -1,4 +1,4 @@
-use crate::base::{byte_at, char_at, is_space, py_strip, KEYWORDS};
+use crate::base::{byte_at, char_at, is_space, trim_space, KEYWORDS};
 use crate::flow::split_params;
 use crate::syntax::scan::{has_ident, ident_end, is_ident};
 
@@ -52,7 +52,7 @@ fn before_default(part: &str) -> &str {
 pub fn param_types(params: &str) -> Vec<String> {
     let mut types = Vec::new();
     for part in split_params(params, true, false) {
-        let part = py_strip(before_default(part));
+        let part = trim_space(before_default(part));
         if part.is_empty() {
             continue;
         }

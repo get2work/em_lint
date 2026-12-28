@@ -3,7 +3,8 @@ use std::borrow::Cow;
 use super::patterns::{ALIAS_TARGET, CALLS_VALUE_DECL, CONVERSION, PARAM_NAME};
 use super::text::{calls_namespace_functions, calls_using_alias, normal, Aliases};
 use crate::base::{
-    is_word_char, py_lstrip, py_strip, HashMap, HashSet, State, Unit, DELEGATE_DECL, KEYWORDS, TYPE_BODY, TYPE_DECL,
+    is_word_char, trim_space, trim_space_start, HashMap, HashSet, State, Unit, DELEGATE_DECL, KEYWORDS, TYPE_BODY,
+    TYPE_DECL,
 };
 use crate::decl::{param_types, type_definition_counts};
 use crate::flow::{head_params, line_delta, split_params, tables};
@@ -30,7 +31,7 @@ pub(super) type ClosedTypes<'a> = HashMap<&'a str, bool>;
 pub(super) fn aliases(unit: &Unit) -> Aliases<'_> {
     let mut aliases = Aliases::default();
     for (_, statement) in unit.statements() {
-        if let Some((name, target)) = calls_using_alias(py_lstrip(statement)) {
+        if let Some((name, target)) = calls_using_alias(trim_space_start(statement)) {
             let target = normal(target);
             if ALIAS_TARGET.fullmatch(&target).is_some() {
                 aliases.insert(name, target.into_owned());
@@ -44,7 +45,7 @@ pub(super) fn types(unit: &Unit) -> ClosedTypes<'_> {
     let mut out = ClosedTypes::default();
     let counts = type_definition_counts(&unit.text);
     for (_, statement) in unit.statements() {
-        let head = py_lstrip(statement);
+        let head = trim_space_start(statement);
         if let Some(name) = DELEGATE_DECL.match_(head).and_then(|m| m.get(1)) {
             out.insert(name, false);
         } else if let Some(name) = TYPE_BODY.match_(head).and_then(|m| m.get(1)) {
@@ -68,13 +69,13 @@ pub(super) fn is_constructible(body: &str, name: &str) -> bool {
         from = at;
         let before = &body[..at];
         depth == 0
-            && py_lstrip(&body[at + name.len()..]).starts_with('(')
+            && trim_space_start(&body[at + name.len()..]).starts_with('(')
             && !before.ends_with(|c| is_word_char(c) || c == '~')
     })
 }
 
 pub(super) fn param(part: &str, parsed: &str) -> Param {
-    let before = py_strip(part.split('=').next().unwrap_or(part));
+    let before = trim_space(part.split('=').next().unwrap_or(part));
     let kind = normal(parsed);
     let name = PARAM_NAME.search(before).and_then(|m| m.get(1)).filter(|name| !KEYWORDS.contains(name));
     let name = name.filter(|_| normal(before) != kind).unwrap_or("");
@@ -96,7 +97,7 @@ pub(super) fn functions<'a>(unit: &'a Unit, state: &State, types: &ClosedTypes) 
     let mut candidates: HashMap<&str, Vec<Signature>> = HashMap::default();
     let mut unsafe_names = HashSet::default();
     for (_, statement) in unit.statements() {
-        let head = py_lstrip(statement);
+        let head = trim_space_start(statement);
         if head.starts_with("namespace") {
             unsafe_names.extend(calls_namespace_functions(head));
             continue;
@@ -147,7 +148,7 @@ pub(super) fn globals(unit: &Unit) -> Globals<'_> {
     const OTHER: [&str; 7] = ["template", "namespace", "struct", "class", "enum", "delegate", "using"];
     let mut out = Globals::default();
     for (_, statement) in unit.statements() {
-        let head = py_lstrip(statement);
+        let head = trim_space_start(statement);
         if OTHER.iter().any(|word| head.starts_with(word)) || head_params(head).is_some() {
             continue;
         }

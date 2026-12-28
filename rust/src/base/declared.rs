@@ -10,7 +10,7 @@ use super::pattern::{Match, Pattern};
 use super::patterns::*;
 use super::scopes::word_sites;
 use super::statements::{declaration_type, further_names_in, statement_declarations, type_heads};
-use super::text::{byte_at, char_before, chars_back, py_lstrip, py_rstrip, slice};
+use super::text::{byte_at, char_before, chars_back, slice, trim_space_end, trim_space_start};
 use super::unicode::is_word_char;
 use super::unit::{Declared, Unit};
 use crate::flow::{lambda_definitions, paren_end, split_params};
@@ -30,7 +30,7 @@ pub fn declared_names(unit: &Unit) -> HashSet<String> {
     let (mut names, mut types) = (HashSet::<&str>::default(), HashSet::<&str>::default());
     let mut param_starts = HashSet::<usize>::default();
     for (i, line) in unit.lines().enumerate() {
-        let head = py_lstrip(line);
+        let head = trim_space_start(line);
         if head.is_empty() || head.starts_with(['#', '/']) {
             continue;
         }
@@ -123,7 +123,7 @@ pub fn declared_names(unit: &Unit) -> HashSet<String> {
         names.extend(IDENT.find_iter(m.get(1).unwrap_or("")).map(|name| name.as_str()));
     }
     for m in FUNCTION_POINTER.find_iter(text) {
-        let before = py_rstrip(&text[chars_back(text, m.start(), 32)..m.start()]);
+        let before = trim_space_end(&text[chars_back(text, m.start(), 32)..m.start()]);
         if char_before(before, before.len()).is_some_and(|c| c == '>' || is_word_char(c)) {
             names.extend(m.get(1));
         }
@@ -167,7 +167,7 @@ pub fn file_scope(unit: &Unit) -> OrderedMap<String, Vec<Declared>> {
     let mut table: OrderedMap<String, Vec<Declared>> = OrderedMap::new();
     let mut met = HashSet::default();
     for (offset, text) in unit.statements() {
-        let head = py_lstrip(text);
+        let head = trim_space_start(text);
         if head.is_empty() || head.starts_with('#') {
             continue;
         }
@@ -201,7 +201,7 @@ pub struct PrototypeHead<'u> {
 pub fn prototype_heads(unit: &Unit) -> Vec<PrototypeHead<'_>> {
     let (mut out, mut end) = (Vec::new(), 0);
     for (offset, statement) in unit.statements() {
-        let head = py_lstrip(statement);
+        let head = trim_space_start(statement);
         let start = offset + statement.len() - head.len();
         let previous = std::mem::replace(&mut end, offset + statement.len());
         let Some(m) = PROTOTYPE.fullmatch(head) else { continue };
@@ -215,7 +215,7 @@ fn attribute_text(source: &str) -> String {
     if !source.contains("[[") {
         return String::new();
     }
-    let lines: Vec<&str> = source.split('\n').filter(|line| !py_lstrip(line).starts_with('#')).collect();
+    let lines: Vec<&str> = source.split('\n').filter(|line| !trim_space_start(line).starts_with('#')).collect();
     let source = lines.join("\n");
     match (source.find("[["), source.rfind("]]")) {
         (Some(first), Some(last)) if first < last => source[first..last + 2].to_string(),
@@ -225,7 +225,7 @@ fn attribute_text(source: &str) -> String {
 
 pub fn head_is_extern(m: &Match) -> bool {
     let kind = m.name_span("type").map_or(0, |(at, _)| at);
-    py_lstrip(slice(m.text(), m.start(), kind)).starts_with("extern")
+    trim_space_start(slice(m.text(), m.start(), kind)).starts_with("extern")
 }
 
 pub fn dll_attribute(attributes: &str) -> Result<bool, StripError> {

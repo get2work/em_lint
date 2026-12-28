@@ -1,6 +1,8 @@
 use super::member::is_converted;
 use super::patterns::{ASSIGNED_NAME, BUILTIN_OPERATION, TERNARY_TAIL, USING_IMPORT};
-use crate::base::{back_token, byte_at, in_span, is_word, py_lstrip, statement_openers, word_before, State, Unit};
+use crate::base::{
+    back_token, byte_at, in_span, is_word, statement_openers, trim_space_start, word_before, State, Unit,
+};
 use crate::flow::{head_params, nested_bodies, own_name, param_spans, skip_space, tables};
 use crate::names::enclosing;
 
@@ -95,5 +97,5 @@ fn takes_a_number(unit: &Unit, state: &State, scope: &impl Scope, (name, at): (&
         && scope.unbound(at, end)
         && !state.api.contains(name)
         && !unit.cached(|| Imports(USING_IMPORT.is_match(text))).0
-        && around().is_some_and(|(_, statement)| head_params(py_lstrip(statement)).is_some())
+        && around().is_some_and(|(_, statement)| head_params(trim_space_start(statement)).is_some())
 }

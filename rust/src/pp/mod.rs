@@ -3,10 +3,10 @@ mod input;
 mod lines;
 mod macros;
 mod paths;
-mod pytext;
 mod session;
 #[cfg(test)]
 mod tests;
+mod text;
 mod token;
 
 pub use input::{build, decode_utf8_sig, input_path, pp_source, rule_cycle, rule_pragma, Source};

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 
 use super::patterns::*;
 use crate::base::{
-    byte_at, is_space, py_strip, BracketPairs, HashMap, HashSet, Text, BODY_TAIL, CALL_HEAD, IDENT, KEYWORDS,
+    byte_at, is_space, trim_space, BracketPairs, HashMap, HashSet, Text, BODY_TAIL, CALL_HEAD, IDENT, KEYWORDS,
 };
 use crate::flow::{has_angles, matching_bracket, paren_end};
 
@@ -88,7 +88,7 @@ pub(super) fn canonical<'a>(name: &'a str, aliases: &'a Aliases) -> Cow<'a, str>
 
 pub(super) fn split_args(text: &Text, start: usize, end: usize) -> Option<Vec<(usize, usize)>> {
     let body = &text[start..end];
-    if py_strip(body).is_empty() {
+    if trim_space(body).is_empty() {
         return Some(Vec::new());
     }
     if has_angles(text, start, end) {
@@ -125,12 +125,12 @@ pub(super) fn split_args(text: &Text, start: usize, end: usize) -> Option<Vec<(u
 }
 
 pub(super) fn strip_parens(value: &str) -> &str {
-    let mut value = py_strip(value);
+    let mut value = trim_space(value);
     while value.starts_with('(')
         && value.ends_with(')')
         && matching_bracket(value, 0, b'(', b')', value.len()) == value.len() - 1
     {
-        value = py_strip(&value[1..value.len() - 1]);
+        value = trim_space(&value[1..value.len() - 1]);
     }
     value
 }

@@ -2,8 +2,8 @@ use std::borrow::Cow;
 
 use super::text::{canonical, Aliases};
 use crate::base::{
-    is_space, py_lstrip, whole_declarations, HashMap, Match, Text, Unit, IDENT, KEYWORDS, LOOP_OR_CATCH, NOT_A_TYPE,
-    PARAM_DECL,
+    is_space, trim_space_start, whole_declarations, HashMap, Match, Text, Unit, IDENT, KEYWORDS, LOOP_OR_CATCH,
+    NOT_A_TYPE, PARAM_DECL,
 };
 use crate::flow::{
     call_at, further_declarations, lambda_definitions, matching_bracket, paren_end, parse_flow_statement, split_params,
@@ -185,7 +185,7 @@ impl<'a> Reader<'a> {
 pub(super) fn directive_lines(unit: &Unit) -> Vec<usize> {
     let (mut blocked, mut continued) = (Vec::new(), false);
     for (index, line) in unit.lines().enumerate() {
-        continued |= py_lstrip(line).starts_with('#');
+        continued |= trim_space_start(line).starts_with('#');
         if continued {
             blocked.push(index);
             continued = line.trim_end_matches(is_space).ends_with('\\');

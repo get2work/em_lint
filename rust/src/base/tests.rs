@@ -16,7 +16,7 @@ fn every_pattern_compiles() {
 }
 
 #[test]
-fn empty_matches_follow_python() {
+fn empty_matches_advance() {
     assert_eq!(found("a*", Flags::NONE, "baac"), [(0, 0), (1, 3), (3, 3), (4, 4)]);
     assert_eq!(found("a|", Flags::NONE, "ab"), [(0, 1), (1, 1), (2, 2)]);
     assert_eq!(found("(?:a|\\b)*", Flags::NONE, "a a"), [(0, 1), (1, 1), (2, 3), (3, 3)]);
@@ -24,7 +24,7 @@ fn empty_matches_follow_python() {
 }
 
 #[test]
-fn anchors_follow_python() {
+fn anchors_at_line_and_search_boundaries() {
     assert_eq!(first("a$", "a\n"), Some((0, 1)));
     assert_eq!(first(r"a\Z", "a\n"), None);
     assert_eq!(first("a$", "a\n\n"), None);
@@ -47,7 +47,7 @@ fn look_around_and_references() {
 }
 
 #[test]
-fn classes_follow_python() {
+fn character_classes_and_repeats() {
     assert_eq!(first(r"\s+", "a\u{1c}\u{a0}b"), Some((1, 4)));
     assert_eq!(found(r"\w+", Flags::NONE, "\u{e9}\u{301}x"), [(0, 2), (4, 5)]);
     assert_eq!(found(r"\w+", Flags::A, "\u{e9}x"), [(2, 3)]);
@@ -91,7 +91,7 @@ fn a_masked_literal_counts_characters() {
 }
 
 #[test]
-fn python_repr() {
+fn repr_quotes_and_escapes() {
     assert_eq!(repr("it's"), "\"it's\"");
     assert_eq!(repr("'\"\\\t\u{1}\u{e9}\u{200b}\u{e0001}"), "'\\'\"\\\\\\t\\x01\u{e9}\\u200b\\U000e0001'");
 }
@@ -116,7 +116,7 @@ fn literals_and_comments() {
 }
 
 #[test]
-fn ordered_map_is_a_dict() {
+fn ordered_map_preserves_insertion_order() {
     let mut map: OrderedMap<&str, i32> = OrderedMap::new();
     for (key, value) in [("b", 1), ("a", 2), ("b", 3)] {
         map.insert(key, value);
@@ -128,8 +128,8 @@ fn ordered_map_is_a_dict() {
 }
 
 #[test]
-fn python_strings() {
-    assert_eq!(py_strip("\u{1f} a\u{3000}"), "a");
+fn unicode_whitespace_and_character_offsets() {
+    assert_eq!(trim_space("\u{1f} a\u{3000}"), "a");
     assert_eq!(slice("a\u{4e2d}b", 2, 99), "\u{4e2d}b");
     assert_eq!(chars_back("\u{4e2d}\u{4e2d}b", 7, 2), 3);
 }

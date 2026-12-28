@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::api::{api_bare_names, global_imports, resolve, Arity};
 use crate::base::patterns::{CALL_HEAD, TYPE_BODY, TYPE_DECL};
-use crate::base::{byte_at, py_lstrip, py_strip, HashMap, HashSet, OrderedMap, Unit};
+use crate::base::{byte_at, trim_space, trim_space_start, HashMap, HashSet, OrderedMap, Unit};
 use crate::calls::{calls_namespace_functions, CALLS_NUMERIC};
 use crate::deep_expr::deep_split;
 use crate::flow::{matching_bracket, skip_space, word_here};
@@ -106,9 +106,9 @@ impl<'u> Model<'u> {
         };
         let mut operators = Operators::default();
         for (pos, statement) in unit.statements() {
-            let head = py_strip(statement);
+            let head = trim_space(statement);
             if !head.is_empty() {
-                let pos = pos + statement.len() - py_lstrip(statement).len();
+                let pos = pos + statement.len() - trim_space_start(statement).len();
                 model.declare(pos, head, &mut operators, log);
             }
         }
@@ -160,7 +160,7 @@ impl<'u> Model<'u> {
         if word_here(head, 0, "using") {
             log.skip(pos, "using directive");
             if let Some((_, name)) = head.rsplit_once("::") {
-                self.blocked.insert(Ty::from(py_strip(name)));
+                self.blocked.insert(Ty::from(trim_space(name)));
             }
             return;
         }

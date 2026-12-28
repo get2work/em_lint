@@ -1,7 +1,7 @@
 use super::text::{ends_qualified_name, in_directive};
 use crate::base::{
     back_token, byte_at, called_bodies, closing_paren, discardable_spans, generic_bodies, in_span, innermost,
-    merge_spans, plain_call, py_strip, scopes_of, span_index, template_type_before, HashMap, HashSet, PrototypeHead,
+    merge_spans, plain_call, scopes_of, span_index, template_type_before, trim_space, HashMap, HashSet, PrototypeHead,
     ScopeKind, State, Text, Unit, BODY_AFTER, KEYWORDS, NOT_A_TYPE, PARAM_DECL, UNNAMED_PARAM,
 };
 use crate::flow::{semantic_types, split_params, word_index};
@@ -22,7 +22,7 @@ pub fn prototype_calls<'u>(unit: &'u Unit, state: &State, prototypes: &'u [Proto
         if NOT_A_TYPE.contains(kind) || KEYWORDS.contains(name) || state.api.contains(name) {
             continue;
         }
-        let params = py_strip(&head.m["params"]);
+        let params = trim_space(&head.m["params"]);
         let is_parameter = |part: &&str| {
             PARAM_DECL.match_(part).is_some()
                 || UNNAMED_PARAM

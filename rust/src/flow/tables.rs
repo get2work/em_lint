@@ -3,14 +3,14 @@ use memchr::memchr_iter;
 use super::args::{arity_of, Arity};
 use super::offsets::{first_word, name_before, paren_end, skip_space_back};
 use crate::base::{
-    byte_at, char_before, closing_paren, is_space, is_word_char, py_lstrip, HashMap, HashSet, OrderedMap, State, Text,
-    TextIndex, Unit, BODY_TAIL, EXPRESSION_WORDS, FUNCTION_MODIFIERS, FUNC_DEF, IDENT, KEYWORDS, MEMBER_FN,
+    byte_at, char_before, closing_paren, is_space, is_word_char, trim_space_start, HashMap, HashSet, OrderedMap, State,
+    Text, TextIndex, Unit, BODY_TAIL, EXPRESSION_WORDS, FUNCTION_MODIFIERS, FUNC_DEF, IDENT, KEYWORDS, MEMBER_FN,
     NOT_A_STATEMENT_HEAD, TEMPLATE_HEAD, TUPLE_DECL, TYPE_BODY,
 };
 use crate::decl::param_types;
 
 pub fn head_params(head: &str) -> Option<(&str, &str)> {
-    let rest = TEMPLATE_HEAD.match_(head).map_or(head, |m| py_lstrip(&head[m.end()..]));
+    let rest = TEMPLATE_HEAD.match_(head).map_or(head, |m| trim_space_start(&head[m.end()..]));
     let (end, name) = match TUPLE_DECL.match_(rest) {
         Some(m) => (m.end(), m.get(1)?),
         None => FUNC_DEF.match_(rest).and_then(|m| Some((m.end(), m.get(2)?)))?,
@@ -191,7 +191,7 @@ fn build_tables(unit: &Unit) -> Tables {
     let bodies = scan_bodies(unit);
     let mut out = Tables { nest: nest_bodies(&bodies), bodies, ..Tables::default() };
     for (_, statement) in unit.statements() {
-        let head = py_lstrip(statement);
+        let head = trim_space_start(statement);
         if head.starts_with('#') {
             continue;
         }
@@ -207,7 +207,7 @@ fn build_tables(unit: &Unit) -> Tables {
                 let Some(method) = MEMBER_FN.match_(line) else {
                     continue;
                 };
-                if !NOT_A_STATEMENT_HEAD.contains(first_word(py_lstrip(line))) {
+                if !NOT_A_STATEMENT_HEAD.contains(first_word(trim_space_start(line))) {
                     out.methods.insert(method[1].to_string());
                 }
             }
