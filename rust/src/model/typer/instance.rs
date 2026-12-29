@@ -1,11 +1,15 @@
+mod demand;
+
 use std::cell::OnceCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use super::{Answer, Call, Context, Known, Shape, Typer, Value};
-use crate::base::{HashMap, HashSet};
-use crate::model::problem::{Kind, Parts as Named, Problem};
+use super::bases::{Lookup, Origin};
+use super::{Answer, Call, Context, Known, Shape, Typer, Use, Value};
+use crate::base::{HashMap, HashSet, LocalCheck};
+use crate::model::problem::{AccessUse, Kind, Parts as Named, Problem};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, ScopeId, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, TypeNode, TypeNodeId};
+use crate::model::syntax::{ExprId, ExprKind, Span, StmtKind, TypeNode, TypeNodeId};
 use crate::model::tokens::Tokens;
 use crate::model::types::{ArgsId, Binding, Candidate, Number, Overloads, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -21,16 +25,31 @@ const MOST: usize = 5000;
 
 #[derive(Default)]
 pub(super) struct Instances {
+    pub(super) demanded: HashSet<u32>,
+    pub(super) omitted: HashMap<u32, Vec<u32>>,
     known: HashSet<(DeclId, ArgsId)>,
+    pub(super) direct: HashSet<(DeclId, ArgsId)>,
     waiting: Vec<(DeclId, ArgsId)>,
-    known_defaults: HashSet<(DeclId, ArgsId)>,
+    known_defaults: HashMap<(DeclId, ArgsId), Option<DefaultDemand>>,
     waiting_defaults: Vec<(DeclId, DeclId, ArgsId)>,
+    other_calls: HashMap<(u32, u32), Arc<[u32]>>,
+    statements: OnceCell<HashSet<ExprId>>,
+    pub(super) active_default: Option<(DeclId, Span)>,
     parts: HashMap<DeclId, Rc<Parts>>,
     special: Option<HashSet<Symbol>>,
     certain: HashMap<DeclId, bool>,
     condition_names: OnceCell<ConditionNames>,
     places: Parts,
     pub(super) range: (u32, u32),
+    pub(super) element: Option<(DeclId, QTy)>,
+    expanded: usize,
+    pub(super) querying: bool,
+}
+
+struct DefaultDemand {
+    wanted: QTy,
+    call: u32,
+    others: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -73,23 +92,37 @@ impl Typer {
         found
     }
 
-    /// `noexcept(f(1))` never reads the body of a template `f`.
     pub(super) fn without_instances<T>(&mut self, read: impl FnOnce(&mut Typer) -> T) -> T {
-        let (bodies, defaults) = (self.instances.waiting.len(), self.instances.waiting_defaults.len());
+        let bodies = self.instances.waiting.len();
+        // A cached operator choice skips the instance request on the next use.
+        let choices = std::mem::take(&mut self.library.operators_chosen);
+        let querying = std::mem::replace(&mut self.instances.querying, true);
         let result = read(self);
+        self.instances.querying = querying;
+        self.library.operators_chosen = choices;
         for one in self.instances.waiting.split_off(bodies) {
             self.instances.known.remove(&one);
-        }
-        for (_, param, args) in self.instances.waiting_defaults.split_off(defaults) {
-            self.instances.known_defaults.remove(&(param, args));
         }
         result
     }
 
     pub(super) fn need_instance(&mut self, set: &Overloads, candidate: &Candidate, call: Call) {
+        self.request_instance(set, candidate, call, None);
+    }
+
+    pub(super) fn request_instance(
+        &mut self,
+        set: &Overloads,
+        candidate: &Candidate,
+        call: Call,
+        site: Option<ExprId>,
+    ) {
         let in_field = self.context.class.is_some() && self.context.function.is_none() && self.context.lambda.is_none();
         let Some(id) = candidate.decl.filter(|_| self.context.live == Live::Always && !in_field) else { return };
         let Some(&one) = set.list.iter().find(|one| one.decl == Some(id)) else { return };
+        if self.instances.element.is_some() && (!set.complete || set.list.len() != 1) {
+            return;
+        }
         if set.list.len() > 1 && self.is_open(self.types.signature(candidate.signature).result) {
             return;
         }
@@ -172,18 +205,96 @@ impl Typer {
         if self.instances.known.insert((id, args)) {
             self.instances.waiting.push((id, args));
         }
-        if !decl.templates.is_empty() && matches!(scope_kind, ScopeKind::File | ScopeKind::Namespace) {
-            for &param in params.iter().skip(call.args.len()) {
-                let has_value = matches!(self.program.decl(param).init, Init::Value(_));
-                if has_value && self.instances.known_defaults.insert((param, args)) {
-                    self.instances.waiting_defaults.push((id, param, args));
-                }
+        if self.instances.querying
+            || decl.templates.is_empty()
+            || !matches!(scope_kind, ScopeKind::File | ScopeKind::Namespace)
+        {
+            return;
+        }
+        let site = site.filter(|_| is_only && call.args.len() < params.len() && call.object.is_none());
+        let call_site = site.and_then(|expr| self.default_call(id, expr));
+        for (index, &param) in params.iter().enumerate().skip(call.args.len()) {
+            if !matches!(self.program.decl(param).init, Init::Value(_)) {
+                continue;
+            }
+            let instances = &mut self.instances;
+            let demand = instances.known_defaults.entry((param, args)).or_insert_with(|| {
+                instances.waiting_defaults.push((id, param, args));
+                None
+            });
+            let Some(call) = call_site else { continue };
+            let Some(&wanted) = self.types.signature(one.signature).params.get(index) else { continue };
+            if !matches!(self.types.kind(wanted.id), TyKind::Number(_)) {
+                continue;
+            }
+            match demand {
+                Some(previous) if previous.wanted == wanted => previous.others.push(call),
+                Some(_) => {}
+                None => *demand = Some(DefaultDemand { wanted, call, others: Vec::new() }),
             }
         }
     }
 
-    /// `template<typename... T> void f(W x, T... y)`: only what does not depend on `T` has a type.
-    pub(super) fn need_open_instance(&mut self, callee: ExprId, given: usize) {
+    fn default_call(&mut self, function: DeclId, expr: ExprId) -> Option<u32> {
+        let ExprKind::Call { callee, .. } = self.program.expr_kind(expr) else { return None };
+        let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
+        let decl = self.program.decl(function);
+        if !self.in_plain_function()
+            || self.context.behind_return
+            || self.program.extent != Extent::Whole
+            || !self.has_main()
+            || !self.program.stuck.is_empty()
+            || !self.program.unread.is_empty()
+            || decl.kind != DeclKind::Function
+            || decl.constraint.is_some()
+            || decl.flags.has(Flags::VARIADIC)
+            || decl.flags.has(Flags::FRIEND)
+            || self.returns_several(function)
+            || self.program.list::<DeclId>(decl.params).any(|id| self.program.decl(id).flags.has(Flags::PACK))
+            || self.program.path(path).last()?.name != decl.name
+            || !self.is_head_certain(function)
+        {
+            return None;
+        }
+        let statements = self.instances.statements.get_or_init(|| {
+            self.program
+                .stmts
+                .iter()
+                .filter_map(|&(kind, _)| match kind {
+                    StmtKind::Expr(id) => Some(id),
+                    _ => None,
+                })
+                .collect()
+        });
+        statements.contains(&expr).then(|| self.start(callee))
+    }
+
+    pub(super) fn need_open_instance(&mut self, callee: ExprId, call: Call) {
+        let given = call.args.len();
+        if let ExprKind::Member { path, .. } = self.program.expr_kind(callee) {
+            let [part] = self.program.path(path) else { return };
+            let Some(object) = call.object else { return };
+            if call.explicit.is_empty() || self.context.live != Live::Always || self.instances.querying {
+                return;
+            }
+            let Lookup::Found(found) = self.lookup(object.ty, part.name) else { return };
+            let Origin::Script(decls) = &found.origin else { return };
+            let &[id] = decls.as_slice() else { return };
+            let method = *self.program.decl(id);
+            let packed = |id| self.program.decl(id).flags.has(Flags::PACK);
+            let fixed = self.program.list(method.params).position(packed);
+            let prefix = self.program.list(method.templates).position(packed);
+            if method.kind == DeclKind::Function
+                && method.constraint.is_none()
+                && fixed.is_some_and(|n| n <= given && n + 1 == method.params.len())
+                && prefix.is_some_and(|n| call.explicit.len() <= n)
+                && self.is_head_certain(id)
+                && !self.has_special_body(id)
+            {
+                self.sizes_explicit(&method, call.explicit);
+            }
+            return;
+        }
         let Found::Functions(list) = self.program.found(callee, &self.library) else { return };
         let &[id] = &list[..] else { return };
         let decl = *self.program.decl(id);
@@ -196,12 +307,72 @@ impl Typer {
             return;
         }
         self.check_pack(id, given);
-        let open: Vec<QTy> =
-            (0..decl.templates.len()).map(|k| self.types.id(TyKind::Parameter(k as u16)).plain()).collect();
-        let args = self.types.arguments(&open);
+        let only = self.program.scope_of(decl.scope).named(decl.name).count() == 1;
+        let bound = if only && self.is_head_certain(id) && self.certain_pack_call(callee, id, call) {
+            let context = Context { arguments: None, ..self.context };
+            self.within(context, |typer| typer.bind_pack(id, call))
+        } else {
+            None
+        };
+        let types = bound.unwrap_or_else(|| {
+            (0..decl.templates.len()).map(|k| self.types.id(TyKind::Parameter(k as u16)).plain()).collect()
+        });
+        let args = self.types.arguments(&types);
         if self.instances.known.insert((id, args)) {
             self.instances.waiting.push((id, args));
         }
+    }
+
+    pub(super) fn active_pack(&self) -> Option<(DeclId, DeclId, usize)> {
+        let args = self.types.args(self.context.arguments?);
+        let function = self.program.decl(self.context.function?);
+        let pack = self.program.list::<DeclId>(function.templates).last()?;
+        let param = self.program.list::<DeclId>(function.params).last()?;
+        let packed = self.program.decl(pack).flags.has(Flags::PACK) && self.program.decl(param).flags.has(Flags::PACK);
+        (packed && !args.iter().any(|&ty| self.is_open(ty))).then_some((pack, param, function.templates.len() - 1))
+    }
+
+    pub(super) fn expanded_arguments(&mut self, values: &[Value], usage: Use) -> Option<Vec<Value>> {
+        if self.instances.element.is_some() || self.context.live != Live::Always {
+            return None;
+        }
+        let (pack, param, fixed) = self.active_pack()?;
+        let args = Rc::clone(self.types.args(self.context.arguments?));
+        let elements = args.get(fixed..)?;
+        let node = *self.program.expanded.get(&self.program.decl(param).ty?)?;
+        let mut result = Vec::new();
+        for &value in values {
+            let ExprKind::Expand(inner) = self.program.expr_kind(value.expr?) else {
+                result.push(value);
+                continue;
+            };
+            let span = self.program.expr_span(inner);
+            let parts = self.parts_within((span.start, span.end));
+            let nested = |&id: &ExprId| matches!(self.program.expr_kind(id), ExprKind::Expand(other) if other != inner);
+            if !parts.decls.is_empty()
+                || parts.exprs.iter().any(nested)
+                || !parts.exprs.iter().any(|&id| self.program.found(id, &self.library) == Found::Decl(param))
+            {
+                return None;
+            }
+            self.instances.expanded = self.instances.expanded.saturating_add(elements.len());
+            if self.instances.expanded > MOST {
+                return None;
+            }
+            let previous = self.declared[param.0 as usize];
+            self.forget(&parts);
+            for &ty in elements {
+                self.instances.element = Some((pack, ty));
+                let declared = self.resolve(node);
+                self.set_declared(param, declared);
+                let one = self.value(inner, usage);
+                self.declared[param.0 as usize] = previous;
+                self.instances.element = None;
+                self.forget(&parts);
+                result.push(one);
+            }
+        }
+        Some(result)
     }
 
     /// The compiler reads the destructor and every virtual method for each object of a class template.
@@ -231,34 +402,72 @@ impl Typer {
         all
     }
 
+    pub(crate) fn other_default_calls(&self) -> HashMap<(u32, u32), Arc<[u32]>> {
+        self.instances.other_calls.clone()
+    }
+
     pub fn walk_instances(&mut self) {
-        while !(self.instances.waiting.is_empty() && self.instances.waiting_defaults.is_empty()) {
+        let mut seen = HashSet::default();
+        let mut indexed = 0;
+        loop {
             self.walk_waiting();
-            while let Some((function, param, args)) = self.instances.waiting_defaults.pop() {
-                self.walk_default(function, param, args);
+            if self.instances.waiting_defaults.is_empty() {
+                break;
             }
+            seen.extend(self.reports[indexed..].iter().map(|report| report.at));
+            while let Some((function, param, args)) = self.instances.waiting_defaults.pop() {
+                self.walk_default(function, param, args, &mut seen);
+            }
+            indexed = self.reports.len();
         }
     }
 
-    /// Read only for a call that leaves it out, and even then without a look at the type of the parameter.
-    fn walk_default(&mut self, function: DeclId, param: DeclId, args: ArgsId) {
+    fn walk_default(&mut self, function: DeclId, param: DeclId, args: ArgsId, seen: &mut HashSet<u32>) {
+        let demand = self.instances.known_defaults.get_mut(&(param, args)).and_then(Option::take);
         let decl = *self.program.decl(function);
         let Some(body) = decl.body else { return };
         let (start, end) = (self.program.decl(param).at, self.program.stmts[body.0 as usize].1.start);
         let parts = self.parts_of(function, (decl.at, self.program.stmts[body.0 as usize].1.end));
         self.forget(&parts);
-        let context =
-            Context { live: Live::Always, function: None, arguments: Some(args), ..self.context_of(function) };
         let init = self.program.decl(param).init;
+        let Init::Value(value) = init else { return };
+        let span = self.program.expr_span(value);
+        let wanted = demand.as_ref().map(|demand| demand.wanted);
+        let owner = wanted.map(|_| function);
+        let context =
+            Context { live: Live::Always, function: owner, arguments: Some(args), ..self.context_of(function) };
         let count = self.reports.len();
+        self.instances.active_default = owner.map(|id| (id, span));
         self.within(context, |typer| {
-            typer.visit_init(init);
+            typer.value(value, Use { wanted, ..Use::default() });
             typer.check_default_reference(param, init);
         });
+        self.instances.active_default = None;
         self.forget(&parts);
-        for report in self.reports.split_off(count) {
-            let inside = report.at >= start && report.at < end;
-            if inside && !self.reports.iter().any(|old| old.at == report.at) {
+        let calls = demand.map(|demand| (demand.call, Arc::<[u32]>::from(demand.others)));
+        for mut report in self.reports.split_off(count) {
+            if !(start..end).contains(&report.at) {
+                continue;
+            }
+            let first = seen.insert(report.at);
+            if let Some((call, ref others)) = calls {
+                let read = match report.problem {
+                    Problem::Private { class, access: AccessUse::Read, .. } => {
+                        matches!(self.program.expr_kind(value), ExprKind::Member { path, .. }
+                            if self.program.path(path).last().is_some_and(|part| part.at == report.at))
+                            && !self.has_friends(class)
+                    }
+                    Problem::Other { .. } | Problem::Private { .. } => false,
+                    _ => true,
+                };
+                if read && report.in_instance && (span.start..span.end).contains(&report.at) {
+                    report.local = Some(LocalCheck::DefaultArgument { call, at: report.at });
+                    if !others.is_empty() {
+                        self.instances.other_calls.insert((call, report.at), Arc::clone(others));
+                    }
+                }
+            }
+            if first || matches!(report.local, Some(LocalCheck::DefaultArgument { .. })) {
                 self.reports.push(report);
             }
         }
@@ -301,7 +510,12 @@ impl Typer {
             let count = self.reports.len();
             let returned = std::mem::take(&mut self.returned);
             self.instances.range = (decl.at, span.end);
-            self.within(context, |typer| typer.statement(body));
+            self.within(context, |typer| {
+                typer.statement(body);
+                if decl.scope == crate::model::program::Program::FILE && !decl.templates.is_empty() {
+                    typer.instance_enums(&parts.decls, decl.inner);
+                }
+            });
             self.instances.range = (0, 0);
             self.returned = returned;
             self.forget(&parts);
@@ -318,6 +532,8 @@ impl Typer {
         if let Some((name, ty)) = self.sized_later(expr) {
             let parts = Named { names: [name, Symbol::NONE], types: [Some(ty), None], ..Named::default() };
             self.report(self.start(expr), Problem::Other { kind: &SIZED_LATER, parts }, &[]);
+        } else {
+            self.check_query(expr);
         }
         Value::temporary(QTy::number(Number::Uint64), Shape::Computed)
     }
@@ -599,6 +815,63 @@ mod tests {
         ] {
             check(accepted, &[]);
         }
+    }
+
+    #[test]
+    fn fixed_calls_in_a_pack_instance() {
+        let head = "template<class T> void inspect(T x) { x.missing; } void inspect(int32 x, int32 y) { }
+            template<class T> struct Box {
+                T value;
+                void read() { value.missing; } void read(int32 n) { }
+                Box operator+(const Box& b) const { T x; x.missing; return *this; }
+                Box operator+(int32 n) const { return *this; }
+            };";
+        for body in ["W x; inspect(x);", "Box<W> b; b.read();", "Box<W> b; auto sum = b + b;"] {
+            check(
+                &format!("{head} template<class... A> void relay(A... a) {{ {body} }} int64 main() {{ relay(1); return 0; }}"),
+                &["no field `missing` on type `W`"],
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_operator_after_an_expansion() {
+        check(
+            "template<class T> struct Box {
+                Box operator+(const Box& b) const { T x; x.missing; return *this; }
+                Box operator+(int32 n) const { return *this; }
+             };
+             void accept(int32 n) { }
+             template<class... A> void relay(A... a) {
+                 Box<W> b;
+                 accept(((b + b), a)...);
+                 auto sum = b + b;
+             }
+             int64 main() { relay(1); return 0; }",
+            &["no field `missing` on type `W`"],
+        );
+    }
+
+    #[test]
+    fn overloads_with_an_expanded_argument() {
+        check(
+            "template<class T> void inspect(T x) { x.missing; } void inspect(int32 x) { }
+             template<class... A> void relay(A... a) { inspect(a...); }
+             int64 main() { relay(1); return 0; }",
+            &[],
+        );
+        check(
+            "template<class T> struct Box { void read() { T x; x.missing; } void read(int32 n) { } };
+             template<class... A> void relay(A... a) { Box<W> b; b.read(a...); }
+             int64 main() { relay(1); return 0; }",
+            &[],
+        );
+        check(
+            "template<class T> void inspect(T x) { x.missing; } void inspect(W x) { }
+             template<class... A> void relay(A... a) { W x; inspect(x, a...); }
+             int64 main() { relay(); return 0; }",
+            &[],
+        );
     }
 
     #[test]

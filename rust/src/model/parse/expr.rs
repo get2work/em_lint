@@ -364,7 +364,9 @@ impl Parser<'_> {
             }
             Symbol::TYPEID if self.kind(self.at + 1) == TokenKind::Op(Op::OpenParen) => {
                 self.at = self.partner(self.at + 1).unwrap_or(self.at) + 1;
-                self.made(ExprKind::Opaque, start)
+                let expr = self.made(ExprKind::Opaque, start);
+                self.program.homes.insert(expr, self.scope);
+                expr
             }
             Symbol::NOEXCEPT if self.kind(self.at + 1) == TokenKind::Op(Op::OpenParen) => {
                 self.at += 1;

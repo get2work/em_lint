@@ -18,6 +18,7 @@ kinds! {
     ADDRESS "operand", "this is no object with an address";
     KEY_ADDRESS "operand", "the compiler takes `{name}` here for a constant of the host; write `this->{name}`";
     KEY_BOUND "convert", "the compiler takes `{name}` here for a constant of the host; write `this->{name}`";
+    STATIC_BOUND "convert", "the compiler takes `{name}` here for a constant of the host, not the static field";
     BIT_ADDRESS "operand", "`{name}` is a bit-field and has no address of its own; copy it to a variable first";
     ENUMERATOR_ADDRESS "operand", "`{name}` is an enumerator and has no address";
     DEFAULTED DECLARATION, "a defaulted `{name}` must be `const` and take a constant reference to {type}";
@@ -101,7 +102,7 @@ fn operator(typer: &mut Typer, id: DeclId, decl: &Decl, op: Op, member: bool) {
     if op == Op::Equal && decl.flags.has(Flags::DEFAULTED) {
         let result = typer.declared(id);
         if is_number(typer, result) && result.id != QTy::number(Number::Bool).id {
-            typer.refuse(decl.at, &EQUAL_RESULT, typed(result, decl.name));
+            typer.refuse_member(decl, decl.at, &EQUAL_RESULT, typed(result, decl.name));
         }
     }
 }
@@ -114,7 +115,7 @@ fn defaulted(typer: &mut Typer, decl: &Decl, param: DeclId) -> bool {
     let fits = decl.flags.has(Flags::CONST) && binding == Some(Binding::Lvalue) && of.constant;
     let refused = own && !fits;
     if refused {
-        typer.refuse(decl.at, &DEFAULTED, typed(of.without_const(), decl.name));
+        typer.refuse_member(decl, decl.at, &DEFAULTED, typed(of.without_const(), decl.name));
     }
     refused
 }
@@ -175,7 +176,7 @@ const HOST_ENUMS: &[&str] = &[
     "zydis_machine_mode",
 ];
 
-fn is_key(typer: &Typer, name: Symbol) -> bool {
+pub(super) fn is_key(typer: &Typer, name: Symbol) -> bool {
     let text = typer.program.tokens.names.text(name);
     HOST_ENUMS.iter().any(|of| typer.library.find(&format!("{of}::{text}")).is_some()) && !typer.is_named_outside(name)
 }
@@ -221,11 +222,19 @@ pub(super) fn bound(typer: &mut Typer, value: ExprId, to: QTy) {
     if target.constant {
         return;
     }
-    let ExprKind::Conditional { .. } = typer.program.expr_kind(value) else { return key_bound(typer, value) };
+    writable_argument(typer, value);
+}
+
+pub(super) fn writable_argument(typer: &mut Typer, value: ExprId) {
     let span = typer.program.expr_span(value);
     if let Some(name) = key_choice(typer, value).filter(|_| !typer.reported_in(span.start, span.end)) {
-        typer.refuse_name(span.start, &KEY_BOUND, name);
+        let kind = if is_static_field(typer, value) { &STATIC_BOUND } else { &KEY_BOUND };
+        typer.refuse_name(span.start, kind, name);
     }
+}
+
+pub(super) fn is_static_field(typer: &Typer, value: ExprId) -> bool {
+    matches!(typer.program.found(value, &typer.library), Found::Decl(id) if typer.program.decl(id).flags.has(Flags::STATIC))
 }
 
 pub(super) fn initialized(typer: &mut Typer, init: Init, to: QTy) {

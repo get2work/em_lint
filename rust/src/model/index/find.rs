@@ -594,6 +594,14 @@ impl<'p> Search<'p> {
             found
         });
         if let Some(found) = outside {
+            if found == Found::Unknown
+                && !doubtful
+                && self.program.extent == Extent::Whole
+                && matches!(self.program.scope_of(from).kind, ScopeKind::Block | ScopeKind::Class)
+                && self.library.scoped_enumerator(self.program.tokens.names.text(name))
+            {
+                return Found::Nothing;
+            }
             return found;
         }
         if doubtful {

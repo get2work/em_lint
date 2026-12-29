@@ -6,7 +6,7 @@ use crate::base::HashMap;
 use crate::model::library::LibraryName;
 use crate::model::problem::Parts;
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
-use crate::model::syntax::{Constant, ExprId, ExprKind, Literal, Part, Path, TypeNode, TypeNodeId};
+use crate::model::syntax::{Constant, ExprId, ExprKind, List, Literal, Part, Path, TypeNode, TypeNodeId};
 use crate::model::typer::{Fault, Typer};
 use crate::model::types::{Binding, Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -20,6 +20,7 @@ kinds! {
     REQUIRES_NOTHING DECLARATION, "this `requires` has an empty body and asks for nothing";
     REQUIRES_NOT DECLARATION, "`!` after `requires` needs parentheses around the condition";
     NO_PRIMARY DECLARATION, "`{name}` is specialized here, but no template of this name is declared above";
+    UNFORMED_TYPE DECLARATION, "cannot form this `decltype` template argument: `{name}` is not declared";
     VALUE_RANGE CONSTANT, "the template argument {number} does not fit `{name}`, which is {type}";
     VALUE_WHOLE CONSTANT, "the template parameter `{name}` needs a whole number";
     PACK_CONSTANT CONSTANT, "the template parameter pack `{name}` needs a constant of type {type} here";
@@ -33,6 +34,7 @@ kinds! {
     ASSERT_FOR CONSTANT, "this `static_assert` is false for {type}";
     UNFULFILLED DECLARATION, "the constraint of the class template `{name}` does not take the arguments of {type}";
     ONLY_DECLARED DECLARATION, "the class template `{name}` is only declared, and no specialization fits these arguments";
+    UNKNOWN_FIELD "undeclared", "unknown type `{name}`";
     DELEGATE_ELEMENT DECLARATION, "the delegate `{name}` of a class cannot be an element here; declare it outside of the class";
 }
 
@@ -83,7 +85,7 @@ pub(super) fn check(typer: &mut Typer) {
             DeclKind::Concept
                 if typer.program.scope_of(decl.scope).kind == ScopeKind::Class && !is_in_template(typer, &decl) =>
             {
-                typer.refuse_name(decl.at, &CONCEPT_IN_CLASS, decl.name);
+                typer.refuse_member_name(&decl, &CONCEPT_IN_CLASS);
             }
             DeclKind::Function if decl.templates.is_empty() && is_constrained(typer, &decl) => {
                 let scope = typer.program.scope_of(decl.scope).kind;
@@ -136,6 +138,7 @@ pub(super) fn check(typer: &mut Typer) {
             }
         }
     }
+    stored_fields(typer);
     for k in 0..if bare.is_empty() { 0 } else { typer.program.exprs.len() } {
         let (ExprKind::Member { base, .. }, span) = typer.program.exprs[k] else { continue };
         let ExprKind::Name { .. } = typer.program.expr_kind(base) else { continue };
@@ -144,6 +147,79 @@ pub(super) fn check(typer: &mut Typer) {
             let names = [typer.program.decl(id).name, name];
             typer.refuse(span.start, &BARE_MEMBER, Parts { names, ..Parts::default() });
         }
+    }
+}
+
+impl Typer {
+    fn whole_for_arguments(&mut self) -> bool {
+        let count = self.program.decls.len();
+        if let Some((_, whole)) = self.whole_for_arguments.filter(|&(n, _)| n == count) {
+            return whole;
+        }
+        let whole = self.is_whole();
+        self.whole_for_arguments = Some((count, whole));
+        whole
+    }
+
+    pub(in crate::model) fn required_arguments(&mut self, node: TypeNodeId, ty: QTy) {
+        let (inner, pointer) = match self.program.node(node) {
+            TypeNode::Pointer(to) => (to, true),
+            _ => (node, false),
+        };
+        let TypeNode::Named { path, scope } = self.program.node(inner) else { return };
+        let Some(&part) = self.program.path(path).last() else { return };
+        if is_open_place(self, scope) {
+            return;
+        }
+        let Found::Library(LibraryName::Type(k)) = self.program.find_path(path, scope, &self.library) else { return };
+        let (required, _) = self.library.parameter_count(k);
+        let Some(args) = part.args else {
+            if pointer && required > 0 && self.whole_for_arguments() {
+                self.refuse_name(part.at, &BARE, part.name);
+            }
+            return;
+        };
+        let TyKind::Class(Owner::Library(class), given) = self.types.kind(ty.id) else { return };
+        if k != class {
+            return;
+        }
+        let types = self.types.args(given).clone();
+        let slots = self.program.list::<TypeNodeId>(args).zip(types.iter()).take(required);
+        for (node, &ty) in slots.collect::<Vec<_>>() {
+            let TypeNode::Decltype(expr) = self.program.node(node) else { continue };
+            if !ty.is_unknown() {
+                continue;
+            }
+            if let Some((at, name)) = self.unformed_type(expr) {
+                self.refuse_name(at, &UNFORMED_TYPE, name);
+            }
+        }
+    }
+
+    fn unformed_type(&mut self, expr: ExprId) -> Option<(u32, Symbol)> {
+        let span = self.program.expr_span(expr);
+        if !self.is_whole()
+            || self.exprs_within(span).any(|(kind, _)| {
+                matches!(kind, ExprKind::Lambda(_) | ExprKind::Requires { .. } | ExprKind::Expand(_) | ExprKind::Opaque)
+            })
+        {
+            return None;
+        }
+        let (at, name) = self.missing_type_input(expr)?;
+        if self.decls_named(name).next().is_some() {
+            return None;
+        }
+        let missing = self.exprs_within(span).any(|(kind, _)| {
+            matches!(kind, ExprKind::Call { callee, args }
+                if self.start(callee) == at && self.missing_without_adl(callee, args))
+        });
+        let tokens = &self.program.tokens;
+        let mut index = tokens.at_offset(span.start);
+        while index > 0 && tokens.is(index - 1, Op::OpenParen) {
+            index -= 1;
+        }
+        let head = index.checked_sub(1)?;
+        (missing && tokens.name(head) == Some(Symbol::DECLTYPE)).then(|| (tokens.get(head).at, name))
     }
 }
 
@@ -280,7 +356,9 @@ fn delegates(typer: &mut Typer, node: TypeNodeId, held: bool) {
                     _ => {}
                 }
             }
-            let short = written.len() <= classes && !typer.is_named_outside(first.name);
+            let short = written.len() <= classes
+                && (!typer.is_named_outside(first.name)
+                    || written.len() == 1 && classes == 1 && missing_outer_type(typer, first.name));
             let partial = written.len() > classes
                 && written.len() <= classes + namespaces
                 && typer.program.extent == Extent::Whole
@@ -296,6 +374,120 @@ fn delegates(typer: &mut Typer, node: TypeNodeId, held: bool) {
             }
         }
         _ => {}
+    }
+}
+
+fn missing_outer_type(typer: &Typer, name: Symbol) -> bool {
+    let program = &typer.program;
+    program.extent == Extent::Whole
+        && !program.scope_of(Program::FILE).unsure
+        && program.scope_of(Program::FILE).opened.is_empty()
+        && typer.library.find(program.tokens.names.text(name)).is_none()
+        && typer.decls_named(name).all(|decl| match program.scope_of(decl.scope).kind {
+            ScopeKind::File | ScopeKind::Namespace => matches!(decl.kind, DeclKind::Variable | DeclKind::Function),
+            ScopeKind::Enum => false,
+            _ => true,
+        })
+}
+
+fn stored_fields(typer: &mut Typer) {
+    let program = &typer.program;
+    if program.extent != Extent::Whole
+        || !program
+            .decls
+            .iter()
+            .any(|decl| decl.kind == DeclKind::Delegate && program.scope_of(decl.scope).kind == ScopeKind::Class)
+        || !typer.is_whole()
+    {
+        return;
+    }
+    let mut nested = Vec::new();
+    let mut held = Vec::new();
+    for decl in &program.decls {
+        if decl.kind != DeclKind::Field
+            || decl.flags.has(Flags::STATIC)
+            || decl.live != Live::Always
+            || program.scope_of(decl.scope).kind != ScopeKind::Class
+            || is_open_place(typer, decl.scope)
+        {
+            continue;
+        }
+        let Some(TypeNode::Named { path, scope }) = decl.ty.map(|node| program.node(node)) else { continue };
+        let &[part] = program.path(path) else { continue };
+        let Found::Decl(id) = program.find_path(path, scope, &typer.library) else { continue };
+        let ty = program.decl(id);
+        if ty.kind == DeclKind::Delegate && !path.global {
+            let inner = program.scope_of(decl.scope);
+            let Some(class) = inner.owner.filter(|&id| typer.is_plain_class(id)) else { continue };
+            let owner = program.decl(class);
+            let outer = program.scope_of(ty.scope);
+            if owner.scope == ty.scope
+                && program.bases_of(class).is_empty()
+                && outer.kind == ScopeKind::Class
+                && outer.owner.is_some_and(|id| typer.is_plain_class(id))
+                && missing_outer_type(typer, part.name)
+                && outer.decls().any(|member| {
+                    let field = program.decl(member);
+                    if field.kind != DeclKind::Field || field.flags.has(Flags::STATIC) {
+                        return false;
+                    }
+                    let Some(TypeNode::Named { path, scope }) = field.ty.map(|node| program.node(node)) else {
+                        return false;
+                    };
+                    let Found::Library(LibraryName::Type(k)) = program.find_path(path, scope, &typer.library) else {
+                        return false;
+                    };
+                    let Some(args) = program.path(path).last().and_then(|part| part.args) else { return false };
+                    HOLDERS.contains(&typer.library.type_name(k))
+                        && program.list::<TypeNodeId>(args).any(|node| {
+                            matches!(program.node(node), TypeNode::Named { path, scope }
+                            if program.find_path(path, scope, &typer.library) == Found::Decl(class))
+                        })
+                })
+            {
+                nested.push(part);
+            }
+            continue;
+        }
+        let Some(args) = part.args else { continue };
+        if ty.kind != DeclKind::Class
+            || ty.scope != Program::FILE
+            || ty.constraint.is_some()
+            || program.is_specialised(id)
+            || ty.templates.len() != args.len()
+            || ty.at >= part.at
+        {
+            continue;
+        }
+        let Some(inner) = ty.inner else { continue };
+        for (param, arg) in program.list::<DeclId>(ty.templates).zip(program.list::<TypeNodeId>(args)) {
+            let formal = program.decl(param);
+            if formal.kind != DeclKind::TypeParameter || formal.flags.has(Flags::PACK) {
+                break;
+            }
+            let TypeNode::Named { path, scope } = program.node(arg) else { continue };
+            let Found::Decl(target) = program.find_path(path, scope, &typer.library) else { continue };
+            if program.decl(target).kind != DeclKind::Delegate {
+                continue;
+            }
+            let stored = |member| {
+                let field = program.decl(member);
+                let Some(TypeNode::Named { path, .. }) = field.ty.map(|node| program.node(node)) else { return false };
+                field.kind == DeclKind::Field
+                    && !field.flags.has(Flags::STATIC)
+                    && !path.global
+                    && matches!(program.path(path), [one] if one.name == formal.name && one.args.is_none())
+            };
+            if program.scope_of(inner).decls().any(stored) {
+                held.push(arg);
+            }
+        }
+    }
+    for part in nested {
+        typer.refuse_name(part.at, &UNKNOWN_FIELD, part.name);
+    }
+    for arg in held {
+        delegates(typer, arg, true);
     }
 }
 
@@ -391,7 +583,7 @@ fn parameters(typer: &mut Typer, class: &Decl) {
         }
         if k > 0 && is_given(&params[k - 1]) && !is_given(param) && param.name != Symbol::NONE {
             if typer.program.extent != Extent::Part && !is_declared_before(typer, class) {
-                typer.refuse_name(param.at, &DEFAULT_MISSING, param.name);
+                typer.refuse_member(class, param.at, &DEFAULT_MISSING, super::named(param.name));
             }
             return;
         }
@@ -405,8 +597,8 @@ fn arguments(typer: &mut Typer, node: TypeNodeId) {
             arguments(typer, inner);
         }
     }
-    let path = match typer.program.node(node) {
-        TypeNode::Named { path, .. } => path,
+    let (path, scope) = match typer.program.node(node) {
+        TypeNode::Named { path, scope } => (path, scope),
         TypeNode::Const(inner)
         | TypeNode::Pointer(inner)
         | TypeNode::Reference(inner, _)
@@ -418,6 +610,10 @@ fn arguments(typer: &mut Typer, node: TypeNodeId) {
         return typer.refuse_name(part.at, &NO_TEMPLATE, part.name);
     }
     let ty = typer.resolve(node);
+    let alias = match typer.program.find_path(path, scope, &typer.library) {
+        Found::Decl(id) if typer.program.decl(id).kind == DeclKind::Alias => Some(id),
+        _ => None,
+    };
     let class = match typer.types.kind(ty.id) {
         TyKind::Class(Owner::Script(class), _) => class,
         TyKind::Class(Owner::Library(k), given)
@@ -432,6 +628,9 @@ fn arguments(typer: &mut Typer, node: TypeNodeId) {
             return;
         }
         TyKind::Class(Owner::Library(k), _) if typer.library.type_name(k) == "std::array" => {
+            if let Some(alias) = alias {
+                return written_arguments(typer, alias, args);
+            }
             let Some(count) = typer.program.list::<TypeNodeId>(args).nth(1) else { return };
             let given = typer.resolve(count);
             let is_type = matches!(typer.types.kind(given.id), TyKind::Number(_) | TyKind::Class(..));
@@ -455,7 +654,63 @@ fn arguments(typer: &mut Typer, node: TypeNodeId) {
     };
     asserted(typer, class, (ty, node));
     constrained(typer, class, (ty, node));
-    let params: Vec<DeclId> = typer.program.list(typer.program.decl(class).templates).collect();
+    written_arguments(typer, alias.unwrap_or(class), args);
+    if let Some(alias) = alias {
+        forwarded_arguments(typer, alias, args, class);
+    }
+}
+
+fn forwarded_arguments(typer: &mut Typer, alias: DeclId, args: List, class: DeclId) {
+    let decl = typer.program.decl(alias);
+    let Some(TypeNode::Named { path, scope }) = decl.ty.map(|node| typer.program.node(node)) else { return };
+    let Some(target) = typer.program.path(path).last().and_then(|part| part.args) else { return };
+    if typer.program.find_path(path, scope, &typer.library) != Found::Decl(class) {
+        return;
+    }
+    let written = typer.program.list::<DeclId>(decl.templates).zip(typer.program.list::<TypeNodeId>(args));
+    let mut values = HashMap::default();
+    for (id, node) in written {
+        let param = typer.program.decl(id);
+        if param.flags.has(Flags::PACK) {
+            return;
+        }
+        if matches!(
+            (param.kind, typer.program.node(node)),
+            (DeclKind::ValueParameter, TypeNode::Value(_)) | (DeclKind::TypeParameter, TypeNode::Named { .. })
+        ) {
+            values.insert(id, node);
+        }
+    }
+    if values.is_empty() {
+        return;
+    }
+    let params = typer.program.list::<DeclId>(typer.program.decl(class).templates);
+    let given = typer.program.list::<TypeNodeId>(target);
+    for (id, node) in params.zip(given).collect::<Vec<_>>() {
+        let param = *typer.program.decl(id);
+        if param.flags.has(Flags::PACK) {
+            return;
+        }
+        let found = match typer.program.node(node) {
+            TypeNode::Named { path, scope } => typer.program.find_path(path, scope, &typer.library),
+            TypeNode::Value(expr) => typer.program.found(expr, &typer.library),
+            _ => continue,
+        };
+        let Found::Decl(from) = found else { continue };
+        let Some(&arg) = values.get(&from) else { continue };
+        if let TypeNode::Value(expr) = typer.program.node(arg) {
+            let at = typer.start(expr);
+            if !typer.reported_in(at, at) {
+                value_range(typer, param, expr);
+            }
+        } else if type_for_value(typer, param, arg) {
+            return;
+        }
+    }
+}
+
+fn written_arguments(typer: &mut Typer, owner: DeclId, args: List) {
+    let params: Vec<DeclId> = typer.program.list(typer.program.decl(owner).templates).collect();
     let args: Vec<TypeNodeId> = typer.program.list(args).collect();
     for (param, arg) in params.into_iter().zip(args) {
         let param = *typer.program.decl(param);
@@ -466,15 +721,20 @@ fn arguments(typer: &mut Typer, node: TypeNodeId) {
             value_range(typer, param, value);
             continue;
         }
-        if param.kind != DeclKind::ValueParameter {
-            continue;
-        }
-        let given = typer.resolve(arg);
-        if let (TyKind::Number(_), Some(at)) = (typer.types.kind(given.id), typer.first_part(arg)) {
-            typer.refuse(at, &TYPE_FOR_VALUE, typed(given, param.name));
+        if type_for_value(typer, param, arg) {
             return;
         }
     }
+}
+
+fn type_for_value(typer: &mut Typer, param: Decl, arg: TypeNodeId) -> bool {
+    if param.kind != DeclKind::ValueParameter {
+        return false;
+    }
+    let given = typer.resolve(arg);
+    let (TyKind::Number(_), Some(at)) = (typer.types.kind(given.id), typer.first_part(arg)) else { return false };
+    typer.refuse(at, &TYPE_FOR_VALUE, typed(given, param.name));
+    true
 }
 
 const PLAIN_TYPES: &[&str] = &[
@@ -637,19 +897,56 @@ fn differs(typer: &mut Typer, special: &Decl, given: &[QTy]) -> bool {
 }
 
 pub(super) fn called(typer: &mut Typer, function: DeclId, callee: ExprId) {
-    let ExprKind::Name { path, .. } = typer.program.expr_kind(callee) else { return };
+    let ExprKind::Name { path, scope } = typer.program.expr_kind(callee) else { return };
     let Some(args) = typer.program.path(path).last().and_then(|part| part.args) else { return };
-    let params: Vec<DeclId> = typer.program.list(typer.program.decl(function).templates).collect();
+    let decl = *typer.program.decl(function);
+    let params: Vec<DeclId> = typer.program.list(decl.templates).collect();
     let args: Vec<TypeNodeId> = typer.program.list(args).collect();
-    for (param, arg) in params.into_iter().zip(args) {
-        let param = *typer.program.decl(param);
+    for (index, &id) in params.iter().enumerate().take(args.len()) {
+        let param = *typer.program.decl(id);
+        let arg = args[index];
         if param.flags.has(Flags::PACK) {
+            if param.kind == DeclKind::ValueParameter
+                && param.ty.is_some_and(|node| {
+                    let ty = typer.resolve(node);
+                    matches!(typer.types.kind(ty.id), TyKind::Number(n) if !n.is_float())
+                })
+                && index + 1 == params.len()
+                && decl.scope == Program::FILE
+                && decl.body.is_some()
+                && decl.constraint.is_none()
+                && decl.params.is_empty()
+                && !decl.flags.has(Flags::SPECIALIZED)
+                && !is_open_place(typer, scope)
+                && !typer.library.has_function_somewhere(typer.program.tokens.names.text(decl.name))
+                && typer.program.extent == Extent::Whole
+                && typer.program.unread.is_empty()
+                && typer.program.scope_of(decl.scope).named(decl.name).count() == 1
+                && !typer.program.may_find_by_argument(decl.name, None)
+            {
+                for &node in &args[index..] {
+                    if type_for_pack(typer, param, node) {
+                        break;
+                    }
+                }
+            }
             return;
         }
         if let TypeNode::Value(value) = typer.program.node(arg) {
             value_range(typer, param, value);
         }
     }
+}
+
+fn type_for_pack(typer: &mut Typer, pack: Decl, node: TypeNodeId) -> bool {
+    let TypeNode::Named { path, .. } = typer.program.node(node) else { return false };
+    let &[part] = typer.program.path(path) else { return false };
+    let text = typer.program.tokens.names.text(part.name);
+    let Some(number) = Number::named(text).filter(|n| n.text() == text && part.args.is_none()) else {
+        return false;
+    };
+    typer.refuse(part.at, &TYPE_FOR_VALUE, typed(QTy::number(number), pack.name));
+    true
 }
 
 fn pack_arguments(typer: &mut Typer, node: TypeNodeId) {
@@ -676,11 +973,15 @@ fn pack_arguments(typer: &mut Typer, node: TypeNodeId) {
     let given: Vec<TypeNodeId> = typer.program.list(args).skip(first).collect();
     for arg in given {
         match typer.program.node(arg) {
-            TypeNode::Named { path, .. } => {
-                let &[part] = typer.program.path(path) else { continue };
-                let text = typer.program.tokens.names.text(part.name);
-                if let Some(number) = Number::named(text).filter(|n| n.text() == text && part.args.is_none()) {
-                    return typer.refuse(part.at, &TYPE_FOR_VALUE, typed(QTy::number(number), pack.name));
+            TypeNode::Named { path, scope } => {
+                if type_for_pack(typer, pack, arg) {
+                    return;
+                }
+                if let Found::Decl(id) = typer.program.find_path(path, scope, &typer.library) {
+                    if mutable_pack_value(typer, id) {
+                        let Some(first) = typer.program.path(path).first() else { continue };
+                        return typer.refuse(first.at, &PACK_CONSTANT, typed(ty, pack.name));
+                    }
                 }
             }
             TypeNode::Value(value)
@@ -694,11 +995,30 @@ fn pack_arguments(typer: &mut Typer, node: TypeNodeId) {
     }
 }
 
-fn runtime_pack_argument(typer: &Typer, expr: ExprId) -> bool {
+fn mutable_pack_value(typer: &mut Typer, id: DeclId) -> bool {
+    let decl = *typer.program.decl(id);
+    if typer.program.extent != Extent::Whole
+        || decl.live != Live::Always
+        || decl.kind != DeclKind::Variable
+        || decl.flags.has(Flags::CONSTEXPR)
+        || !decl.templates.is_empty()
+        || !matches!(typer.program.scope_of(decl.scope).kind, ScopeKind::File | ScopeKind::Block)
+    {
+        return false;
+    }
+    let ty = typer.declared(id);
+    !ty.constant && matches!(typer.types.kind(ty.id), TyKind::Number(n) if !n.is_float())
+}
+
+fn runtime_pack_argument(typer: &mut Typer, expr: ExprId) -> bool {
     if typer.program.extent != Extent::Whole {
         return false;
     }
     match typer.program.expr_kind(expr) {
+        ExprKind::Name { .. } => {
+            let Found::Decl(id) = typer.program.found(expr, &typer.library) else { return false };
+            mutable_pack_value(typer, id)
+        }
         ExprKind::Literal(Literal::Number(_, Some(Constant::Float(_)))) => true,
         ExprKind::Call { callee, args } if args.is_empty() => {
             let Found::Functions(list) = typer.program.found(callee, &typer.library) else { return false };
@@ -734,7 +1054,14 @@ fn pack_array_element(typer: &mut Typer, expr: ExprId) -> bool {
     let Some(id) = pack_global(typer, base) else { return false };
     let ty = typer.declared(id);
     let TyKind::Array(element, _) = typer.types.kind(ty.id) else { return false };
-    matches!(typer.types.kind(element.id), TyKind::Number(number) if !matches!(number, Number::Char | Number::Wchar))
+    match typer.types.kind(element.id) {
+        TyKind::Number(Number::Char) => {
+            let (Init::Value(init) | Init::Braces(init)) = typer.program.decl(id).init else { return false };
+            matches!(typer.program.expr_kind(init), ExprKind::Braces { designated: false, .. })
+        }
+        TyKind::Number(number) => number != Number::Wchar,
+        _ => false,
+    }
 }
 
 fn invalid_pack_constant(typer: &mut Typer, mut expr: ExprId) -> bool {
@@ -770,14 +1097,15 @@ fn invalid_pack_constant(typer: &mut Typer, mut expr: ExprId) -> bool {
     match typer.program.expr_kind(checked) {
         ExprKind::Call { callee, args } => {
             let Found::Functions(list) = typer.program.found(callee, &typer.library) else { return false };
-            let &[only] = list.as_slice() else { return false };
-            let function = typer.program.decl(only);
-            if !matches!(typer.program.scope_of(function.scope).kind, ScopeKind::File | ScopeKind::Namespace)
-                || !function.templates.is_empty()
-                || !function.flags.has(Flags::CONSTEXPR)
-                || function.params.len() != args.len()
-            {
-                return false;
+            for id in list {
+                let function = typer.program.decl(id);
+                if !matches!(typer.program.scope_of(function.scope).kind, ScopeKind::File | ScopeKind::Namespace)
+                    || !function.templates.is_empty()
+                    || !function.flags.has(Flags::CONSTEXPR)
+                    || function.params.len() != args.len()
+                {
+                    return false;
+                }
             }
             if !typer.program.list(args).all(|arg| pack_operand(typer, arg)) {
                 return false;
@@ -801,10 +1129,67 @@ fn invalid_pack_constant(typer: &mut Typer, mut expr: ExprId) -> bool {
     matches!(typer.fault(expr), Some(Fault::Overflow(_) | Fault::Shift(..) | Fault::Zero | Fault::Range))
 }
 
+pub(super) fn instance_values(typer: &mut Typer, local: &Decl, caller: &Decl) {
+    let Some(TypeNode::Named { path, scope }) = local.ty.map(|node| typer.program.node(node)) else { return };
+    let [part] = typer.program.path(path) else { return };
+    let Some(args) = part.args else { return };
+    let Found::Decl(id) = typer.program.find_path(path, scope, &typer.library) else { return };
+    let class = *typer.program.decl(id);
+    let file = typer.program.scope_of(Program::FILE);
+    if class.kind != DeclKind::Class
+        || class.scope != Program::FILE
+        || class.inner.is_none()
+        || class.at >= local.at
+        || class.constraint.is_some()
+        || class.arguments.is_some()
+        || class.templates.len() != args.len()
+        || file.unsure
+        || file.named(class.name).count() != 1
+        || file.named(caller.name).count() != 1
+        || !typer.program.unread.is_empty()
+        || typer.program.may_find_by_argument(caller.name, None)
+    {
+        return;
+    }
+    let params = typer.program.list::<DeclId>(class.templates);
+    let supplied = typer.program.list::<TypeNodeId>(args);
+    for (id, node) in params.zip(supplied).collect::<Vec<_>>() {
+        let param = *typer.program.decl(id);
+        if param.flags.has(Flags::PACK) {
+            return;
+        }
+        let (DeclKind::ValueParameter, Some(target)) = (param.kind, param.ty) else { continue };
+        let TypeNode::Value(expr) = typer.program.node(node) else {
+            if type_for_pack(typer, param, node) {
+                return;
+            }
+            continue;
+        };
+        let source = match typer.program.expr_kind(expr) {
+            ExprKind::Unary { op: Op::Minus | Op::Plus, value, .. } => value,
+            _ => expr,
+        };
+        if !matches!(typer.program.expr_kind(source), ExprKind::Literal(Literal::Number(..))) {
+            let Found::Decl(from) = typer.program.found(source, &typer.library) else { continue };
+            if typer.program.decl(from).kind != DeclKind::ValueParameter
+                || !typer.program.list::<DeclId>(caller.templates).any(|id| id == from)
+            {
+                continue;
+            }
+        }
+        let ty = typer.within(super::Context::default(), |typer| typer.resolve(target));
+        check_range(typer, param, expr, ty);
+    }
+}
+
 fn value_range(typer: &mut Typer, param: Decl, value: ExprId) {
     let Some(ty) = param.ty.filter(|_| param.kind == DeclKind::ValueParameter).map(|ty| typer.resolve(ty)) else {
         return;
     };
+    check_range(typer, param, value, ty);
+}
+
+fn check_range(typer: &mut Typer, param: Decl, value: ExprId, ty: QTy) {
     let TyKind::Number(number) = typer.types.kind(ty.id) else { return };
     let values = if number == Number::Bool { Some((0, 1)) } else { range(number) };
     let Some((low, high)) = values else { return };

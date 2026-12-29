@@ -57,6 +57,7 @@ pub struct Members {
     lookups: HashMap<(TyId, Symbol), Lookup>,
     sets: HashMap<(Symbol, TyId, Option<TyId>), Overloads>,
     operators: Option<HashMap<Symbol, Vec<DeclId>>>,
+    written_operators: Option<HashMap<Op, usize>>,
     far_operators: HashMap<Symbol, Rc<[DeclId]>>,
     pub(super) functions: HashMap<(TyId, Symbol), QTy>,
     pub(super) texts: HashMap<DeclId, Rc<ClassText>>,
@@ -507,6 +508,22 @@ impl Typer {
         let far: Rc<[DeclId]> = all.into_iter().filter(is_far).collect();
         self.members.far_operators.insert(name, Rc::clone(&far));
         far
+    }
+
+    pub(super) fn written_operators(&mut self, op: Op) -> usize {
+        let tokens = &self.program.tokens;
+        let counts = self.members.written_operators.get_or_insert_with(|| {
+            let mut counts = HashMap::default();
+            for k in 0..tokens.len() {
+                if tokens.name(k) == Some(Symbol::OPERATOR) {
+                    if let Some((op, _)) = tokens.operator(k + 1) {
+                        *counts.entry(op).or_default() += 1;
+                    }
+                }
+            }
+            counts
+        });
+        counts.get(&op).copied().unwrap_or(0)
     }
 
     pub(super) fn free_operator_decls(&mut self, name: Symbol) -> &[DeclId] {

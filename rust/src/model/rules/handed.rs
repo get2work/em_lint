@@ -1,7 +1,7 @@
 use super::copies::How;
 use super::{kinds, typed, CLASS};
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Init, Live};
-use crate::model::syntax::{ExprId, ExprKind};
+use crate::model::syntax::{ExprId, ExprKind, TypeNode};
 use crate::model::typer::{Answer, Place, Typer, MAP_OF_POINTERS};
 use crate::model::types::{Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -42,6 +42,53 @@ impl Typer {
         }
     }
 
+    pub(super) fn deduced_copy(&mut self, function: DeclId, values: &[ExprId]) {
+        let decl = *self.program.decl(function);
+        if decl.body.is_none()
+            || decl.params.len() != values.len()
+            || decl.constraint.is_some()
+            || decl.flags.has(Flags::VARIADIC)
+            || self.returns_several(function)
+        {
+            return;
+        }
+        let params: Vec<DeclId> = self.program.list(decl.params).collect();
+        if params.iter().any(|&p| self.program.decl(p).flags.has(Flags::PACK)) {
+            return;
+        }
+        let lambda = decl.kind == DeclKind::Lambda;
+        if lambda && !decl.templates.is_empty() {
+            return;
+        }
+        let given: Vec<_> = values.iter().map(|&v| self.quiet(v)).collect();
+        let signature = if !lambda && given.iter().any(|v| v.place == Place::Moved) {
+            let set = self.candidates(&[function], &[]);
+            let ([one], true) = (&set.list[..], set.complete) else { return };
+            let Answer::Yes(sig) = self.deduce(one, &[], &given) else { return };
+            Some(self.types.signature(sig).clone())
+        } else {
+            None
+        };
+        for (k, id) in params.into_iter().enumerate() {
+            let param = *self.program.decl(id);
+            let ty = given[k].ty.without_const();
+            if self.is_open(ty) || param.flags.has(Flags::OUT) {
+                continue;
+            }
+            if lambda && param.ty.is_some_and(|node| self.program.node(node) == TypeNode::Auto) {
+                self.check_copy(values[k], ty);
+            } else if !signature.as_ref().and_then(|sig| sig.params.get(k)).is_some_and(|p| p.id == ty.id) {
+                continue;
+            }
+            if given[k].place == Place::Moved
+                && self.holds_list_of_fixed(ty, 0)
+                && !self.reported_in(param.at, param.at)
+            {
+                self.refuse(param.at, &TAKEN, typed(ty, Symbol::NONE));
+            }
+        }
+    }
+
     /// The compiler writes the copy constructor of such a type even where the object is only moved.
     fn holds_list_of_fixed(&mut self, ty: QTy, depth: u32) -> bool {
         let (owner, args) = match self.types.kind(ty.id) {
@@ -59,7 +106,35 @@ impl Typer {
     }
 
     fn has_list_of_fixed(&mut self, ty: QTy, depth: u32) -> bool {
-        let Some(class) = self.plain_class(ty).filter(|&class| self.is_plain_class(class)) else { return false };
+        let Some(class) = self.plain_class(ty).filter(|&class| self.is_plain_class(class)) else {
+            let TyKind::Class(Owner::Script(class), args) = self.types.kind(ty.id) else { return false };
+            let decl = *self.program.decl(class);
+            let args = self.types.args(args).clone();
+            if decl.templates.is_empty()
+                || decl.templates.len() != args.len()
+                || decl.arguments.is_some()
+                || decl.constraint.is_some()
+                || decl.flags.has(Flags::UNION)
+                || self.program.scope_of(decl.scope).named(decl.name).count() != 1
+                || !self.program.bases_of(class).is_empty()
+                || !decl.inner.is_some_and(|inner| !self.program.scope_of(inner).unsure)
+                || self.program.list::<DeclId>(decl.templates).any(|id| self.program.decl(id).flags.has(Flags::PACK))
+            {
+                return false;
+            }
+            let fields = self.members_of(class);
+            if fields.iter().any(|&id| self.program.decl(id).kind != DeclKind::Field) {
+                return false;
+            }
+            return fields.into_iter().any(|id| {
+                if self.program.decl(id).flags.has(Flags::STATIC) {
+                    return false;
+                }
+                let field = self.declared(id);
+                let TyKind::Parameter(k) = self.types.kind(field.id) else { return false };
+                args.get(k as usize).is_some_and(|&field| self.holds_list_of_fixed(field, depth + 1))
+            });
+        };
         let Some(bases) = self.plain_bases(class) else { return false };
         let members = self.members_of(class);
         for &member in &members {
@@ -131,9 +206,19 @@ pub(super) fn kept(typer: &mut Typer, capture: ExprId) {
     let source = typer.moved(value);
     let value = typer.quiet(source.unwrap_or(value));
     let ty = typer.types.referred(value.ty).0.without_const();
-    // `[p = Pinned()]` makes the object in the lambda.
     let is_copied = (source.is_some() || value.place != Place::Temporary) && typer.is_immovable(ty);
-    if !typer.is_open(ty) && (is_copied || typer.holds_list_of_fixed(ty, 0)) {
+    let only_assignment = source.is_some()
+        && typer.plain_class(ty).is_some_and(|class| {
+            typer.is_plain_class(class)
+                && typer.program.bases_of(class).is_empty()
+                && typer.members_of(class).iter().all(|&id| {
+                    !matches!(typer.program.decl(id).kind, DeclKind::Constructor | DeclKind::Using | DeclKind::Unsure)
+                })
+                && matches!(typer.no_copy(ty, How::Copy), Answer::Yes(name) if name == Symbol::NONE)
+        });
+    if !typer.is_open(ty)
+        && (is_copied || only_assignment || typer.holds_list_of_fixed(ty, 0) || typer.contains_fixed_object(ty))
+    {
         typer.refuse(typer.start(capture), &KEPT, typed(ty, name));
     }
 }

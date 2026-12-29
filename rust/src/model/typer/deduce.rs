@@ -3,8 +3,8 @@ mod refusal;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use super::{Answer, Place, Shape, Typer, Value};
-use crate::model::program::{DeclId, Flags, Init};
+use super::{Answer, Call, Place, Shape, Typer, Value};
+use crate::model::program::{DeclId, DeclKind, Flags, Init};
 use crate::model::syntax::{ExprId, ExprKind, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, Candidate, Number, QTy, SignatureId, TyKind};
 
@@ -75,6 +75,21 @@ impl Typer {
         explicit: &[QTy],
         args: &[Value],
     ) -> Answer<Vec<QTy>> {
+        self.bind_arguments(candidate, explicit, args, false)
+    }
+
+    pub(super) fn with_type_defaults(&mut self, candidate: &Candidate, args: &[Value]) -> Option<SignatureId> {
+        let bound = self.bind_arguments(candidate, &[], args, true).yes()?;
+        Some(self.types.substitute_signature(candidate.signature, &bound))
+    }
+
+    fn bind_arguments(
+        &mut self,
+        candidate: &Candidate,
+        explicit: &[QTy],
+        args: &[Value],
+        defaults: bool,
+    ) -> Answer<Vec<QTy>> {
         let parameters: Option<Vec<DeclId>> =
             candidate.decl.map(|decl| self.program.list(self.program.decl(decl).templates).collect());
         let is_pack = |typer: &Typer, decl: &DeclId| typer.program.decl(*decl).flags.has(Flags::PACK);
@@ -125,6 +140,31 @@ impl Typer {
         if unknown {
             return Answer::Unknown;
         }
+        if defaults {
+            let Some(parameters) = parameters else { return Answer::Unknown };
+            if parameters.len() != bound.types.len() || bound.types.iter().all(Option::is_some) {
+                return Answer::Unknown;
+            }
+            let mut given = Vec::with_capacity(parameters.len());
+            for (&param, inferred) in parameters.iter().zip(bound.types) {
+                let ty = if let Some(ty) = inferred {
+                    ty
+                } else {
+                    let decl = self.program.decl(param);
+                    if decl.kind != DeclKind::TypeParameter {
+                        return Answer::Unknown;
+                    }
+                    let Some(default) = decl.ty else { return Answer::Unknown };
+                    let ty = self.resolve(default);
+                    self.types.substitute(ty, &given)
+                };
+                if self.is_open(ty) {
+                    return Answer::Unknown;
+                }
+                given.push(ty);
+            }
+            return Answer::Yes(given);
+        }
         if let Some(k) = bound.types.iter().position(Option::is_none) {
             let Some(&parameter) = parameters.as_ref().and_then(|all| all.get(k)) else { return Answer::Unknown };
             let decl = self.program.decl(parameter);
@@ -132,6 +172,67 @@ impl Typer {
             return if has_default { Answer::Unknown } else { Answer::No };
         }
         Answer::Yes(self.arguments_of(&bound))
+    }
+
+    pub(super) fn bind_pack(&mut self, id: DeclId, call: Call) -> Option<Vec<QTy>> {
+        let decl = *self.program.decl(id);
+        let templates: Vec<DeclId> = self.program.list(decl.templates).collect();
+        let params: Vec<DeclId> = self.program.list(decl.params).collect();
+        let (&pack, head) = templates.split_last()?;
+        let (&param, fixed) = params.split_last()?;
+        let is_pack = |id: &DeclId| self.program.decl(*id).flags.has(Flags::PACK);
+        if !is_pack(&pack)
+            || !is_pack(&param)
+            || head.iter().chain(fixed).any(is_pack)
+            || templates.iter().any(|&id| self.program.decl(id).kind != DeclKind::TypeParameter)
+            || fixed.len() > call.args.len()
+            || call.explicit.len() > head.len() + call.args.len() - fixed.len()
+            || call.explicit.iter().any(|&ty| self.is_open(ty))
+            || call.args.iter().any(|arg| self.is_open(arg.ty))
+        {
+            return None;
+        }
+        let mut bound = Bound { first: 0, types: vec![None; head.len()] };
+        for (slot, &ty) in bound.types.iter_mut().zip(call.explicit) {
+            *slot = Some(ty);
+        }
+        let stated = self.arguments_of(&bound);
+        let mut patterns = Vec::new();
+        for (&id, arg) in fixed.iter().zip(call.args) {
+            let ty = self.declared(id);
+            let ty = self.types.substitute(ty, &stated);
+            if self.types.is_generic(ty) {
+                self.deduce_from(ty, arg, &mut bound).yes()?;
+            }
+            patterns.push(ty);
+        }
+        let mut types: Vec<QTy> = bound.types.into_iter().collect::<Option<_>>()?;
+        for (pattern, arg) in patterns.into_iter().zip(call.args) {
+            let target = self.types.substitute(pattern, &types);
+            self.convert(arg, target, call.how).yes()?;
+        }
+        let node = *self.program.expanded.get(&self.program.decl(param).ty?)?;
+        let index = u16::try_from(head.len()).ok()?;
+        let placeholder = self.types.id(TyKind::Parameter(index)).plain();
+        let old = self.instances.element.replace((pack, placeholder));
+        let pattern = self.resolve(node);
+        self.instances.element = old;
+        let pattern = self.types.substitute(pattern, &types);
+        let mut element = Bound { first: index, types: vec![None] };
+        let mut substitutions = types.clone();
+        substitutions.push(placeholder);
+        for (k, arg) in call.args[fixed.len()..].iter().enumerate() {
+            element.types[0] = call.explicit.get(head.len() + k).copied();
+            if element.types[0].is_none() {
+                self.deduce_from(pattern, arg, &mut element).yes()?;
+            }
+            let ty = element.types[0]?;
+            substitutions[head.len()] = ty;
+            let target = self.types.substitute(pattern, &substitutions);
+            self.convert(arg, target, call.how).yes()?;
+            types.push(ty);
+        }
+        Some(types)
     }
 
     fn called_name(&self, expr: ExprId) -> Option<&str> {

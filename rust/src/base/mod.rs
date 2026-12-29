@@ -33,7 +33,7 @@ pub use declared::{
     declarations, declared_names, dll_attribute, file_scope, head_is_extern, prototype_heads, PrototypeHead,
 };
 pub use entry::has_entry_point;
-pub use finding::{Finding, LintError, LintInputError, StripError};
+pub use finding::{Finding, LintError, LintInputError, LocalCheck, LocalPart, StripError};
 #[cfg(all(feature = "flow", feature = "members"))]
 pub(crate) use generic::in_discarded_return_arm;
 #[cfg(all(feature = "flow", feature = "names"))]

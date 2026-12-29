@@ -6,7 +6,7 @@ use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, ScopeId, ScopeKind};
 use crate::model::syntax::{ExprId, ExprKind, List, Literal, StmtKind, TypeNode};
-use crate::model::typer::{Shape, Typer};
+use crate::model::typer::{Call, Choice, Init as How, Place, Shape, Typer};
 use crate::model::types::{Binding, Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -51,20 +51,31 @@ const READERS: &[(&str, &str)] = &[
 
 /// The type of `T&&` depends on what a bare name means, and the compiler asks before it has read all declarations.
 pub(super) fn check(typer: &mut Typer, callee: ExprId, args: List) {
+    let library = match typer.program.found(callee, &typer.library) {
+        Found::Library(LibraryName::Function(k)) => typer.library.function_name(k),
+        _ => "",
+    };
+    let is_format = library == "std::format";
+    let takes_object = matches!((library, args.len()), ("std::move", 1) | ("std::make_pair", 2));
     for (k, arg) in typer.program.list::<ExprId>(args).collect::<Vec<_>>().into_iter().enumerate() {
         if operators::bit_argument(typer, callee, k, arg) {
             return;
         }
-        let is_format = matches!(typer.program.found(callee, &typer.library), Found::Library(LibraryName::Function(k))
-            if typer.library.function_name(k) == "std::format");
+        let key = takes_object
+            && own_method(typer, arg, true)
+                .is_some_and(|method| !method.flags.has(Flags::CONST) && method.templates.is_empty());
         let of_class =
             written_with_class(typer, arg).filter(|(kind, _)| is_format || !std::ptr::eq(*kind, &WITH_CLASS));
         let found = of_class
+            .or_else(|| {
+                let name = key.then(|| operators::is_key_field(typer, arg)).flatten()?;
+                Some((&operators::KEY_BOUND, super::named(name)))
+            })
             .or_else(|| if is_format && k > 0 { formatted_auto(typer, arg) } else { None })
             .or_else(|| unknown_name(typer, arg))
             .or_else(|| early_argument(typer, callee, arg).map(|name| (&EARLY_ELEMENT, super::named(name))))
             .or_else(|| is_const_inside(typer, arg, is_format).then(|| (&CONST_INSIDE, Parts::default())));
-        let Some((kind, parts)) = found.filter(|_| forwards(typer, callee, k)) else { continue };
+        let Some((kind, parts)) = found.filter(|_| forwards(typer, callee, k, args)) else { continue };
         let span = typer.program.expr_span(arg);
         if !typer.reported_in(span.start, span.end) {
             typer.refuse(span.start, kind, parts);
@@ -255,7 +266,15 @@ fn unknown_name(typer: &mut Typer, arg: ExprId) -> Option<(&'static Kind, Parts)
     match decl.kind {
         DeclKind::Field => {
             let kind = field_problem(typer, &decl, scope, part.at)?;
-            (!typer.is_enumerator_or_outside(decl.name)).then(|| (kind, super::named(decl.name)))
+            let hidden = typer.is_enumerator_or_outside(decl.name);
+            if hidden
+                && (!matches!(typer.types.kind(ty.id), TyKind::Number(_))
+                    || decl.flags.has(Flags::STATIC)
+                    || !unrelated_names(typer, decl.name, part.at, scope))
+            {
+                return None;
+            }
+            Some((kind, super::named(decl.name)))
         }
         DeclKind::Variable if around.kind == ScopeKind::Namespace => {
             let is_named = around.owner.is_some_and(|owner| typer.program.decl(owner).name != Symbol::NONE);
@@ -272,6 +291,31 @@ fn unknown_name(typer: &mut Typer, arg: ExprId) -> Option<(&'static Kind, Parts)
         }
         _ => None,
     }
+}
+
+fn unrelated_names(typer: &Typer, name: Symbol, at: u32, scope: ScopeId) -> bool {
+    if typer.program.extent == Extent::Part || typer.library.has_enumerator(typer.program.tokens.names.text(name)) {
+        return false;
+    }
+    let mut others = typer.decls_named(name).enumerate();
+    others.all(|(k, other)| {
+        k < 32
+            && match other.kind {
+                DeclKind::Enumerator | DeclKind::Using | DeclKind::Unsure => false,
+                DeclKind::Variable if typer.program.scope_of(other.scope).kind == ScopeKind::File => other.at > at,
+                DeclKind::Variable if typer.program.scope_of(other.scope).kind == ScopeKind::Namespace => {
+                    typer.program.scope_of(other.scope).owner.is_some_and(|owner| {
+                        let space = typer.program.decl(owner);
+                        space.name != Symbol::NONE
+                            && !space.flags.has(Flags::INLINE)
+                            && typer.program.scope_of(other.scope).opened_by.is_empty()
+                            && !is_near(typer, other.scope, scope)
+                    })
+                }
+                DeclKind::Function | DeclKind::Class | DeclKind::Field | DeclKind::Parameter => true,
+                _ => !matches!(typer.program.scope_of(other.scope).kind, ScopeKind::File | ScopeKind::Namespace),
+            }
+    })
 }
 
 fn early_argument(typer: &mut Typer, callee: ExprId, arg: ExprId) -> Option<Symbol> {
@@ -345,7 +389,20 @@ fn early_local(typer: &mut Typer, name: ExprId) -> Option<Symbol> {
             ExprKind::Index { base, .. } => base,
             _ => return early_element(typer, value),
         },
-        _ => loop_range(typer, id)?,
+        _ => {
+            let mut range = loop_range(typer, id)?;
+            let mut before = decl.at;
+            while let Some(outer) = direct_local(typer, range, DeclKind::Variable) {
+                let row = typer.program.decl(outer);
+                let TypeNode::Reference(inner, Binding::Lvalue) = typer.program.node(row.ty?) else { return None };
+                if row.at >= before || typer.program.node(inner) != TypeNode::Auto {
+                    return None;
+                }
+                before = row.at;
+                range = loop_range(typer, outer)?;
+            }
+            range
+        }
     };
     let (field, ty) = early_field(typer, of_array)?;
     matches!(typer.types.kind(ty.id), TyKind::Array(..)).then_some(field)
@@ -418,10 +475,16 @@ fn is_asked(typer: &Typer, ty: QTy) -> bool {
     }
 }
 
-fn forwards(typer: &mut Typer, callee: ExprId, k: usize) -> bool {
+fn forwards(typer: &mut Typer, callee: ExprId, k: usize, args: List) -> bool {
     match typer.program.expr_kind(callee) {
         ExprKind::Member { base, path, arrow: false } => {
             let ty = typer.quiet(base).ty;
+            if matches!(typer.types.kind(ty.id), TyKind::Class(Owner::Script(_), _)) && args.len() == 1 {
+                let Some(id) = typer.local_template_method(callee) else { return false };
+                let function = typer.program.decl(id);
+                let param = typer.program.list::<DeclId>(function.params).next();
+                return param.is_some_and(|id| is_deduced(typer, function, typer.program.decl(id)));
+            }
             let TyKind::Class(Owner::Library(class), _) = typer.types.kind(ty.id) else { return false };
             let &[part] = typer.program.path(path) else { return false };
             METHODS.contains(&(typer.library.type_name(class), typer.program.tokens.names.text(part.name)))
@@ -433,8 +496,17 @@ fn forwards(typer: &mut Typer, callee: ExprId, k: usize) -> bool {
                     let names = if explicit { MAKERS } else { FUNCTIONS };
                     names.contains(&typer.library.function_name(k))
                 }
-                Found::Functions(list) if list.len() == 1 && !explicit => {
-                    let function = typer.program.decl(list[0]);
+                Found::Functions(list) if !explicit => {
+                    let id = match list[..] {
+                        [one] => one,
+                        [_, _] if args.len() == 1 => {
+                            let Some(arg) = typer.program.list(args).next() else { return false };
+                            let Some(id) = chosen_reference(typer, &list, arg) else { return false };
+                            id
+                        }
+                        _ => return false,
+                    };
+                    let function = typer.program.decl(id);
                     let param = typer.program.list::<DeclId>(function.params).nth(k);
                     param.is_some_and(|param| is_deduced(typer, function, typer.program.decl(param)))
                 }
@@ -443,6 +515,38 @@ fn forwards(typer: &mut Typer, callee: ExprId, k: usize) -> bool {
         }
         _ => false,
     }
+}
+
+fn chosen_reference(typer: &mut Typer, list: &[DeclId], arg: ExprId) -> Option<DeclId> {
+    let Found::Decl(id) = typer.program.found(arg, &typer.library) else { return None };
+    if typer.program.decl(id).kind != DeclKind::Field {
+        return None;
+    }
+    let value = typer.quiet(arg);
+    if value.place != Place::Object || value.ty.constant || !matches!(typer.types.kind(value.ty.id), TyKind::Number(_))
+    {
+        return None;
+    }
+    for &id in list {
+        let function = typer.program.decl(id);
+        if function.templates.len() != 1
+            || function.params.len() != 1
+            || function.constraint.is_some()
+            || function.body.is_none()
+            || !matches!(typer.program.scope_of(function.scope).kind, ScopeKind::File | ScopeKind::Namespace)
+            || typer.library.has_function(typer.program.tokens.names.text(function.name))
+        {
+            return None;
+        }
+        let param = typer.program.decl(typer.program.list(function.params).next()?);
+        if !matches!(typer.program.node(param.ty?), TypeNode::Reference(..)) {
+            return None;
+        }
+    }
+    let set = typer.candidates(list, &[]);
+    let call = Call { object: None, explicit: &[], args: &[value], how: How::Argument };
+    let Choice::One { candidate, .. } = typer.choose(&set, call) else { return None };
+    candidate.decl.filter(|_| set.complete)
 }
 
 fn is_deduced(typer: &Typer, function: &Decl, param: &Decl) -> bool {
@@ -467,8 +571,12 @@ fn above(typer: &Typer, scope: ScopeId, kind: ScopeKind) -> impl Iterator<Item =
 }
 
 fn is_near(typer: &Typer, space: ScopeId, from: ScopeId) -> bool {
-    let first = |scope| above(typer, scope, ScopeKind::Namespace).last().map(|space| space.name);
-    first(space) == first(from)
+    let names = |scope| {
+        above(typer, scope, ScopeKind::Namespace)
+            .filter_map(|space| (space.name != Symbol::NONE).then_some(space.name))
+            .collect::<Vec<_>>()
+    };
+    names(from).ends_with(&names(space))
 }
 
 fn is_read_once(typer: &Typer, scope: ScopeId) -> bool {
@@ -527,8 +635,14 @@ fn written_with_class(typer: &mut Typer, arg: ExprId) -> Option<(&'static Kind, 
 
 /// Which ways to a const value count as const for a `T&&` parameter follows no rule; these are the refused ones.
 fn is_const_inside(typer: &mut Typer, arg: ExprId, is_format: bool) -> bool {
-    let ty = typer.quiet(arg).ty;
-    let of = typer.types.referred(ty).0;
+    let value = typer.quiet(arg);
+    let of = typer.types.referred(value.ty).0;
+    if value.place == Place::Object
+        && of.constant
+        && matches!(typer.types.kind(of.id), TyKind::Class(Owner::Library(_), args) if !typer.types.args(args).is_empty())
+    {
+        return is_read_from_own(typer, arg, false);
+    }
     let is_text = matches!(typer.types.kind(of.id), TyKind::Class(Owner::Library(k), _)
         if typer.library.type_name(k) == "std::string");
     let is_pointer = is_text_pointer(typer, of);
@@ -539,7 +653,10 @@ fn is_const_inside(typer: &mut Typer, arg: ExprId, is_format: bool) -> bool {
         if is_pointer {
             return is_format && is_text_of_table(typer, arg);
         }
-        return is_format && (is_read_from_own(typer, arg) || is_const_index(typer, arg));
+        return is_format
+            && (is_read_from_own(typer, arg, true)
+                || is_const_index(typer, arg)
+                || is_array_of_const_index(typer, arg));
     };
     if path.end != path.start + 1 {
         return false;
@@ -548,22 +665,34 @@ fn is_const_inside(typer: &mut Typer, arg: ExprId, is_format: bool) -> bool {
         return is_format && !arrow && is_const_index(typer, base);
     }
     if !arrow {
-        return is_format && (is_read_from_own(typer, base) || is_const_index(typer, base));
+        return is_format && (is_read_from_own(typer, base, true) || is_const_index(typer, base));
     }
-    let ExprKind::Name { .. } = typer.program.expr_kind(base) else { return false };
-    let Found::Decl(id) = typer.program.found(base, &typer.library) else { return false };
-    let kind = typer.program.decl(id).kind;
-    let ty = typer.quiet(base).ty;
-    let holder = typer.types.referred(ty).0;
+    let object = typer.quiet(base);
+    let holder = typer.types.referred(object.ty).0;
     let TyKind::Class(Owner::Library(k), args) = typer.types.kind(holder.id) else { return false };
     let Some(&held) = typer.types.args(args).first().filter(|&&held| typer.plain_class(held).is_some()) else {
         return false;
     };
+    if let ExprKind::Member { base: owner, arrow: false, .. } = typer.program.expr_kind(base) {
+        return is_format
+            && holder.constant
+            && object.shape == Shape::Field
+            && of.constant
+            && typer.library.type_name(k) == "std::optional"
+            && matches!(typer.program.found(owner, &typer.library), Found::Decl(id) if typer.program.decl(id).kind == DeclKind::Parameter)
+            && typer.quiet(owner).ty.constant;
+    }
+    let ExprKind::Name { .. } = typer.program.expr_kind(base) else { return false };
+    let Found::Decl(id) = typer.program.found(base, &typer.library) else { return false };
+    let kind = typer.program.decl(id).kind;
     let is_local = matches!(kind, DeclKind::Parameter | DeclKind::Variable);
     match typer.library.type_name(k) {
         "std::optional" if is_local => holder.constant,
         "std::optional" => is_format && is_own_in_const(typer, base),
-        "std::shared_ptr" => is_local && held.constant && !holder.constant,
+        "std::shared_ptr" if held.constant => {
+            let named = is_local && loop_range(typer, id).is_none() || is_own_in_const(typer, base);
+            is_local && !holder.constant || is_format && named && of.constant && value.shape == Shape::Field
+        }
         _ => false,
     }
 }
@@ -589,7 +718,7 @@ fn is_text_of_table(typer: &mut Typer, expr: ExprId) -> bool {
     }
 }
 
-fn is_read_from_own(typer: &mut Typer, expr: ExprId) -> bool {
+fn is_read_from_own(typer: &mut Typer, expr: ExprId, earlier: bool) -> bool {
     let ExprKind::Call { callee, .. } = typer.program.expr_kind(expr) else { return false };
     let ExprKind::Member { base, path, arrow: false } = typer.program.expr_kind(callee) else { return false };
     let &[part] = typer.program.path(path) else { return false };
@@ -599,25 +728,40 @@ fn is_read_from_own(typer: &mut Typer, expr: ExprId) -> bool {
         (typer.library.type_name(k), typer.program.tokens.names.text(part.name)),
         ("std::vector", "at" | "back" | "front") | ("std::map", "at")
     );
-    reads && is_own_in_const(typer, base)
+    reads && own_method(typer, base, earlier).is_some_and(|method| method.flags.has(Flags::CONST))
 }
 
 pub(super) fn is_own_in_const(typer: &Typer, expr: ExprId) -> bool {
-    let ExprKind::Name { path, scope } = typer.program.expr_kind(expr) else { return false };
-    let Found::Decl(id) = typer.program.found(expr, &typer.library) else { return false };
+    own_method(typer, expr, true).is_some_and(|method| method.flags.has(Flags::CONST))
+}
+
+pub(super) fn own_method(typer: &Typer, expr: ExprId, earlier: bool) -> Option<Decl> {
+    let ExprKind::Name { path, scope } = typer.program.expr_kind(expr) else { return None };
+    let Found::Decl(id) = typer.program.found(expr, &typer.library) else { return None };
     let field = typer.program.decl(id);
-    let Some(method) = above(typer, scope, ScopeKind::Function).next() else { return false };
+    let method = above(typer, scope, ScopeKind::Function).next()?;
     let is_plain = typer.program.path(path).len() == 1
         && field.kind == DeclKind::Field
         && !field.flags.has(Flags::STATIC)
         && !field.flags.has(Flags::MUTABLE)
-        && field.at < method.at;
-    is_plain
+        && (!earlier || field.at < method.at);
+    (is_plain
         && method.kind == DeclKind::Function
-        && method.flags.has(Flags::CONST)
         && method.live == Live::Always
         && method.scope == field.scope
-        && !typer.is_qualified(&method)
+        && !typer.is_qualified(&method))
+    .then_some(method)
+}
+
+fn is_array_of_const_index(typer: &mut Typer, expr: ExprId) -> bool {
+    let ExprKind::Index { base, .. } = typer.program.expr_kind(expr) else { return false };
+    let ExprKind::Member { base: row, arrow: false, .. } = typer.program.expr_kind(base) else { return false };
+    if !is_const_index(typer, row) {
+        return false;
+    }
+    let array = typer.quiet(base);
+    let element = typer.quiet(expr);
+    matches!(typer.types.kind(array.ty.id), TyKind::Array(..)) && element.place == Place::Object && element.ty.constant
 }
 
 fn is_const_index(typer: &mut Typer, expr: ExprId) -> bool {
@@ -633,18 +777,40 @@ fn is_const_index(typer: &mut Typer, expr: ExprId) -> bool {
     }
     let ty = typer.quiet(base).ty;
     let of = typer.types.referred(ty).0;
-    let Some(class) = typer.plain_class(of).filter(|&class| !of.constant && typer.is_plain_class(class)) else {
+    if of.constant {
         return false;
-    };
+    }
+    let TyKind::Class(Owner::Script(class), args) = typer.types.kind(of.id) else { return false };
+    let generic = !typer.types.args(args).is_empty();
+    if !generic {
+        if !typer.is_plain_class(class) {
+            return false;
+        }
+    } else {
+        let decl = typer.program.decl(class);
+        if decl.templates.is_empty()
+            || decl.arguments.is_some()
+            || typer.is_open(of)
+            || decl.inner.is_none_or(|scope| typer.program.scope_of(scope).unsure)
+            || typer.program.scope_of(decl.scope).named(decl.name).count() != 1
+        {
+            return false;
+        }
+    }
     let mut own = typer.members_of(class);
     own.retain(|&id| typer.program.decl(id).kind == DeclKind::Operator(Op::Index));
     let &[one] = &own[..] else { return false };
+    let decl = typer.program.decl(one);
+    if !decl.templates.is_empty() || !decl.flags.has(Flags::CONST) || !typer.program.bases_of(class).is_empty() {
+        return false;
+    }
+    if generic {
+        let element = typer.quiet(expr);
+        return element.ty.constant
+            && element.place == Place::Object
+            && matches!(typer.types.kind(element.ty.id), TyKind::Number(_));
+    }
     let result = typer.declared(one);
     let (result, binding) = typer.types.referred(result);
-    let decl = typer.program.decl(one);
-    decl.templates.is_empty()
-        && decl.flags.has(Flags::CONST)
-        && binding == Some(Binding::Lvalue)
-        && result.constant
-        && typer.program.bases_of(class).is_empty()
+    binding == Some(Binding::Lvalue) && result.constant
 }

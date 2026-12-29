@@ -29,6 +29,11 @@ pub fn rule_class_forms(unit: &Unit, state: &State) -> Vec<Finding> {
         };
         if forms.is_checked(i) {
             forms.report_token(i, message);
+            if word == Symbol::OPERATOR {
+                if let Some(told) = forms.out.last_mut() {
+                    told.local = Some(crate::base::LocalCheck::ConversionHead);
+                }
+            }
         }
     }
     forms.out

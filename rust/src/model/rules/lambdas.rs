@@ -5,7 +5,7 @@ use crate::model::problem::Parts;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, ScopeId, ScopeKind};
 use crate::model::syntax::{ExprId, ExprKind, List, Part, Span, TypeNode, TypeNodeId};
 use crate::model::typer::{Place, Typer};
-use crate::model::types::TyKind;
+use crate::model::types::{Binding, TyKind};
 use crate::model::words::{Op, Symbol};
 
 kinds! {
@@ -94,17 +94,30 @@ pub(super) fn handed_over(typer: &mut Typer, callee: ExprId, args: List) {
 
 /// `std::sort` reads the body of a generic lambda before it knows the types of the parameters.
 pub(super) fn handed_to_template(typer: &mut Typer, callee: ExprId, args: List) {
-    let ExprKind::Name { path, .. } = typer.program.expr_kind(callee) else { return };
+    let Some(last) = typer.program.list::<ExprId>(args).last() else { return };
+    let ExprKind::Lambda(id) = typer.program.expr_kind(last) else { return };
+    let (ExprKind::Name { path, .. } | ExprKind::Member { path, .. }) = typer.program.expr_kind(callee) else { return };
     let Some(&part) = typer.program.path(path).last() else { return };
-    let of_library = matches!(typer.program.found(callee, &typer.library), Found::Library(_));
-    let sorts = match typer.program.found(callee, &typer.library) {
+    if part.args.is_some() {
+        return;
+    }
+    let called = typer.program.found(callee, &typer.library);
+    let of_library = matches!(called, Found::Library(_));
+    let sorts = match called {
         Found::Library(LibraryName::Function(k)) => match typer.library.function_name(k) {
             "std::sort" => true,
             "std::find_if" | "std::count_if" | "std::filter" | "std::any_of" => false,
             _ => return,
         },
-        Found::Functions(list) if list.len() == 1 => {
-            let function = typer.program.decl(list[0]);
+        _ => {
+            let method = match called {
+                Found::Functions(list) if list.len() == 1 => list[0],
+                _ => {
+                    let Some(method) = typer.local_template_method(callee) else { return };
+                    method
+                }
+            };
+            let function = typer.program.decl(method);
             let is_only = |&param: &DeclId| {
                 let param = typer.program.decl(param);
                 param.kind == DeclKind::TypeParameter && !param.flags.has(Flags::PACK)
@@ -118,19 +131,15 @@ pub(super) fn handed_to_template(typer: &mut Typer, callee: ExprId, args: List) 
             }
             false
         }
-        _ => return,
     };
-    if part.args.is_some() {
-        return;
-    }
-    let Some(last) = typer.program.list::<ExprId>(args).last() else { return };
-    let ExprKind::Lambda(id) = typer.program.expr_kind(last) else { return };
     let lambda = *typer.program.decl(id);
     let types: Vec<Option<TypeNodeId>> =
         typer.program.list::<DeclId>(lambda.params).map(|param| typer.program.decl(param).ty).collect();
     let is_tuple = |ty: &Option<TypeNodeId>| ty.is_some_and(|ty| is_written_tuple(typer, ty));
-    let is_refused = of_library || has_shown_result(typer, &lambda);
-    if !types.is_empty() && lambda.templates.is_empty() && types.iter().all(is_tuple) && is_refused {
+    let result = !of_library && is_tuple(&lambda.ty) && types.iter().all(|ty| ty.is_some_and(|ty| !is_auto(typer, ty)));
+    let parameters =
+        !types.is_empty() && types.iter().all(is_tuple) && (of_library || has_shown_result(typer, &lambda));
+    if lambda.templates.is_empty() && (result || parameters) {
         return typer.refuse(typer.start(last), &WRITTEN_TUPLE, Parts::default());
     }
     let is_generic = types.len() == 2 && types.iter().all(|ty| ty.is_some_and(|ty| is_auto(typer, ty)));
@@ -145,14 +154,43 @@ pub(super) fn handed_to_template(typer: &mut Typer, callee: ExprId, args: List) 
 /// A template of the script takes such a lambda as long as nothing shows the type of its result.
 fn has_shown_result(typer: &Typer, lambda: &Decl) -> bool {
     let mut returns = Vec::new();
-    if let Some(body) = lambda.body {
-        lifetime::collect(typer, body, &mut returns);
+    if lambda.ty.is_some_and(|ty| !is_auto(typer, ty)) {
+        return true;
     }
-    let is_literal = |&value: &ExprId| matches!(typer.program.expr_kind(value), ExprKind::Literal(_));
-    lambda.ty.is_some_and(|ty| !is_auto(typer, ty)) || !returns.is_empty() && returns.iter().all(is_literal)
+    let Some(body) = lambda.body else { return false };
+    let whole = lifetime::collect(typer, body, &mut returns);
+    if !whole || returns.len() != 1 {
+        return !returns.is_empty()
+            && returns.iter().all(|&value| matches!(typer.program.expr_kind(value), ExprKind::Literal(_)));
+    }
+    let value = returns[0];
+    match typer.program.expr_kind(value) {
+        ExprKind::Literal(_) => true,
+        ExprKind::Name { path, .. } => {
+            let &[part] = typer.program.path(path) else { return false };
+            let Found::Decl(id) = typer.program.found(value, &typer.library) else { return false };
+            let captured = typer.program.list(lambda.inits).any(|capture| {
+                matches!(typer.program.expr_kind(capture), ExprKind::Capture { name: Some(name), value: None, .. } if name == part.name)
+            });
+            !path.global && (captured || typer.program.list::<DeclId>(lambda.params).any(|param| param == id))
+        }
+        ExprKind::Construct { ty, .. } => {
+            let TypeNode::Named { path, scope } = typer.program.node(ty) else { return false };
+            matches!(typer.program.find_path(path, scope, &typer.library), Found::Library(LibraryName::Type(_)))
+        }
+        _ => false,
+    }
 }
 
 fn is_named(typer: &Typer, ty: TypeNodeId, name: Symbol) -> bool {
+    let ty = match typer.program.node(ty) {
+        TypeNode::Reference(inner, Binding::Rvalue) => inner,
+        TypeNode::Reference(inner, _) => {
+            let TypeNode::Const(inner) = typer.program.node(inner) else { return false };
+            inner
+        }
+        _ => ty,
+    };
     matches!(typer.program.node(ty), TypeNode::Named { path, .. }
         if matches!(typer.program.path(path), [part] if part.name == name && part.args.is_none()))
 }
@@ -418,6 +456,17 @@ pub(super) fn check(typer: &mut Typer) {
                 ExprKind::Binary { op: Op::Plus | Op::Minus | Op::Star | Op::Slash, .. } => {
                     let ty = typer.quiet(value).ty;
                     matches!(typer.types.kind(ty.id), TyKind::Number(_))
+                }
+                ExprKind::Unary { postfix: true, value, .. } => {
+                    let ty = typer.quiet(value).ty;
+                    matches!(typer.types.kind(ty.id), TyKind::Number(_))
+                }
+                ExprKind::Binary { op: Op::Comma, left, right } => {
+                    let left = typer.quiet(left);
+                    let right = typer.quiet(right);
+                    right.place == Place::Temporary
+                        && matches!(typer.types.kind(left.ty.id), TyKind::Number(_))
+                        && matches!(typer.types.kind(right.ty.id), TyKind::Number(_))
                 }
                 ExprKind::Call { .. } => {
                     let value = typer.quiet(value);

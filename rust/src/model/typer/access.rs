@@ -4,7 +4,7 @@ use std::rc::Rc;
 use super::bases::Lookup;
 use super::{Answer, Context, Typer};
 use crate::base::HashSet;
-use crate::model::program::{Access, Decl, DeclId, DeclKind, Flags, ScopeKind};
+use crate::model::program::{Access, Decl, DeclId, DeclKind, Extent, Flags, Live, ScopeKind};
 use crate::model::types::{Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -80,6 +80,35 @@ impl Typer {
         } else {
             Answer::Yes(())
         }
+    }
+
+    pub(super) fn protected_friend(&mut self, member: DeclId, through: QTy) -> bool {
+        let Some(current) = self.context.class.filter(|_| self.context.this.is_some()) else { return false };
+        let Some((guard, _)) = self.class_of(through) else { return false };
+        let decl = *self.program.decl(member);
+        let Some(owner) = self.program.scope_of(decl.scope).owner else { return false };
+        if decl.access != Access::Public
+            || decl.flags.has(Flags::STATIC)
+            || !matches!(decl.kind, DeclKind::Field | DeclKind::Function)
+            || self.program.extent != Extent::Whole
+            || self.context.live != Live::Always
+            || self.context.lambda.is_some()
+            || self.context.arguments.is_some()
+            || [current, guard, owner].iter().any(|&id| {
+                let class = self.program.decl(id);
+                !class.templates.is_empty()
+                    || class.arguments.is_some()
+                    || !matches!(self.program.scope_of(class.scope).kind, ScopeKind::File | ScopeKind::Namespace)
+            })
+            || !self.class_text(guard).friends.contains(&self.program.decl(current).name)
+            || self.has_friends(owner)
+            || self.may_derive(current, owner)
+        {
+            return false;
+        }
+        let base = self.class_type(owner);
+        let Answer::Yes(bases) = self.bases(through) else { return false };
+        bases.contains(&(base, Access::Protected, false))
     }
 
     /// A friend function of a derived class reaches what its bases protect, a friend class only behind a private base.

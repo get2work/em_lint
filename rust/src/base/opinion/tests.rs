@@ -61,6 +61,30 @@ fn templates_nobody_calls() {
     }
 }
 
+#[cfg(feature = "names")]
+#[test]
+fn unused_specialization_does_not_wait_for_demand() {
+    let make = "template<class T> void make(T x) { Box<T> b; }";
+    let class = "template<> struct Box<int32> { int32 value = 1; };";
+    let check = |first: &str, second: &str| {
+        let text =
+            format!("template<class T> struct Box {{ }}; {first} {second} int64 main() {{ make(1); return 0; }}");
+        let unit = Unit::new(&text, "x.em").unwrap();
+        let state = crate::base::State::default();
+        let checked = crate::flow::dead_code(&unit, &state).looks_up_names(text.find("value").unwrap());
+        (unit, checked)
+    };
+    assert!(check(class, make).1);
+    let (unit, checked) = check(make, class);
+    assert!(!checked);
+    let mut asked = true;
+    unit.cached(|| {
+        asked = false;
+        Demand::default()
+    });
+    assert!(!asked);
+}
+
 #[test]
 fn needless_values() {
     for (text, count) in [

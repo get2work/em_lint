@@ -3,8 +3,8 @@ use crate::base::{in_span, merge_spans, span_index, HashMap, HashSet, SpanIndex}
 use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, List, StmtKind};
-use crate::model::typer::{Call, Choice, Init as How, Place, Typer, Value};
+use crate::model::syntax::{ExprId, ExprKind, List, StmtId, StmtKind};
+use crate::model::typer::{Call, Init as How, Place, Shape, Typer, Value};
 use crate::model::types::{Overloads, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -98,6 +98,7 @@ pub(super) fn check(typer: &mut Typer) {
     let bodies = Bodies::new(open, functions.collect(), &typer.template_spans());
     objects(typer, &bodies);
     parts_of_classes(typer, &bodies);
+    evaluated(typer, &bodies);
     for k in 0..typer.program.exprs.len() as u32 {
         let expr = ExprId(k);
         if bodies.is_live(typer.start(expr)) {
@@ -196,10 +197,8 @@ fn chosen(typer: &mut Typer, set: &Overloads, args: &[Value], bodies: &Bodies) -
     if !set.list.iter().any(|one| one.decl.is_some_and(|id| bodies.open.contains(&id))) {
         return None;
     }
-    match typer.choose(set, Call { object: None, explicit: &[], args, how: How::Argument }) {
-        Choice::One { candidate, .. } => candidate.decl.filter(|id| bodies.open.contains(id)),
-        _ => None,
-    }
+    let call = Call { object: None, explicit: &[], args, how: How::Argument };
+    typer.body_candidate(set, call)?.decl.filter(|id| bodies.open.contains(id))
 }
 
 /// `S b = a;` of a class without a copy constructor of its own uses no other constructor.
@@ -265,7 +264,7 @@ fn objects(typer: &mut Typer, bodies: &Bodies) {
         }
         let ty = typer.declared(id);
         let Some((class, ty)) = class_of(typer, ty) else {
-            holder(typer, bodies, &decl, ty);
+            holder(typer, bodies, id, ty);
             continue;
         };
         if !is_param {
@@ -273,6 +272,31 @@ fn objects(typer: &mut Typer, bodies: &Bodies) {
             if built {
                 refuse(typer, decl.at, &CONSTRUCTOR, decl.name, ty);
                 continue;
+            }
+            if decl.init == Init::None
+                && decl.live == Live::Always
+                && typer.is_plain_class(class)
+                && !typer.program.decl(class).flags.has(Flags::UNION)
+                && !typer.program.decl(class).flags.has(Flags::INTERFACE)
+                && !typer.inactive_locals.contains(&id)
+                && bodies.around(decl.at).is_some_and(|function| function.is_free)
+            {
+                for field in typer.members_of(class) {
+                    let part = *typer.program.decl(field);
+                    if part.kind != DeclKind::Field || part.flags.has(Flags::STATIC) || part.live != Live::Always {
+                        continue;
+                    }
+                    let member = typer.declared(field);
+                    if let Some(inner) = typer
+                        .plain_class(member)
+                        .filter(|&id| typer.is_plain_class(id) && !typer.program.decl(id).flags.has(Flags::INTERFACE))
+                    {
+                        if let Some(name) = without_method(typer, bodies, inner) {
+                            refuse(typer, decl.at, &VIRTUAL, name, member);
+                            break;
+                        }
+                    }
+                }
             }
         }
         object(typer, bodies, decl.at, class, ty);
@@ -289,13 +313,25 @@ fn object(typer: &mut Typer, bodies: &Bodies, at: u32, class: DeclId, ty: QTy) {
     }
 }
 
-fn holder(typer: &mut Typer, bodies: &Bodies, decl: &Decl, ty: QTy) {
+fn holder(typer: &mut Typer, bodies: &Bodies, id: DeclId, ty: QTy) {
+    let decl = *typer.program.decl(id);
     if let TyKind::Class(Owner::Library(k), args) = typer.types.kind(ty.id) {
         if matches!(typer.library.type_name(k), "std::vector" | "std::optional") {
             let Some(&of) = typer.types.args(args).first() else { return };
             let Some((class, of)) = class_of(typer, of) else { return };
             if without_destructor(typer, bodies, class) {
                 refuse(typer, decl.at, &DESTRUCTOR, Symbol::NONE, of);
+            } else if typer.library.type_name(k) == "std::optional"
+                && decl.kind == DeclKind::Variable
+                && decl.live == Live::Always
+                && decl.init == Init::None
+                && typer.is_plain_class(class)
+                && !typer.inactive_locals.contains(&id)
+                && bodies.around(decl.at).is_some_and(|function| function.is_free)
+            {
+                if let Some(name) = without_method(typer, bodies, class) {
+                    refuse(typer, decl.at, &VIRTUAL, name, of);
+                }
             }
         }
         return;
@@ -369,8 +405,28 @@ fn parts_of_classes(typer: &mut Typer, bodies: &Bodies) {
         }
         for id in typer.members_of(class) {
             let decl = *typer.program.decl(id);
-            if decl.kind == DeclKind::Field && !decl.flags.has(Flags::STATIC) && decl.live == Live::Always {
+            if decl.kind != DeclKind::Field || decl.live != Live::Always {
+                continue;
+            }
+            if !decl.flags.has(Flags::STATIC) {
                 parts.push((decl.name, decl.at, typer.declared(id), decl.init));
+            } else if decl.init == Init::None
+                && own.is_empty()
+                && !decl.flags.has(Flags::INLINE.with(Flags::EXTERN))
+                && typer.program.decl(class).scope == Program::FILE
+            {
+                let ty = typer.declared(id);
+                let Some(part) = typer.plain_class(ty) else { continue };
+                if !typer.is_plain_class(part) || typer.defined_outside(decl.name) {
+                    continue;
+                }
+                if builds(typer, bodies, ty, &[]) {
+                    refuse(typer, decl.at, &CONSTRUCTOR, Symbol::NONE, ty);
+                } else if without_destructor(typer, bodies, part) {
+                    refuse(typer, decl.at, &DESTRUCTOR, Symbol::NONE, ty);
+                } else if let Some(name) = without_method(typer, bodies, part) {
+                    refuse(typer, decl.at, &VIRTUAL, name, ty);
+                }
             }
         }
         for (name, at, ty, init) in parts {
@@ -382,13 +438,276 @@ fn parts_of_classes(typer: &mut Typer, bodies: &Bodies) {
             }
             let is_built = lists.into_iter().any(|list| match list {
                 Some(args) => plain_values(typer, args).is_some_and(|args| builds(typer, bodies, ty, &args)),
-                None => init == Init::None && builds(typer, bodies, ty, &[]),
+                None => match init {
+                    Init::None => builds(typer, bodies, ty, &[]),
+                    Init::Value(value) => {
+                        let ExprKind::Construct { ty: made, args, braces: false } = typer.program.expr_kind(value)
+                        else {
+                            return false;
+                        };
+                        typer.resolve(made).id == ty.id
+                            && plain_values(typer, args).is_some_and(|args| builds(typer, bodies, ty, &args))
+                    }
+                    _ => false,
+                },
             });
             if is_built {
                 refuse(typer, at, &CONSTRUCTOR, Symbol::NONE, ty);
             } else if without_destructor(typer, bodies, part) {
                 refuse(typer, at, &DESTRUCTOR, Symbol::NONE, ty);
             }
+        }
+    }
+}
+
+fn evaluated(typer: &mut Typer, bodies: &Bodies) {
+    for id in typer.all_decls() {
+        let decl = *typer.program.decl(id);
+        let Some(body) = decl.body else { continue };
+        if decl.kind != DeclKind::Function
+            || decl.live != Live::Always
+            || !decl.templates.is_empty()
+            || decl.flags.has(Flags::SPECIALIZED)
+            || !bodies.is_live(decl.at)
+            || !matches!(typer.program.scope_of(decl.scope).kind, ScopeKind::File | ScopeKind::Namespace)
+        {
+            continue;
+        }
+        let StmtKind::Block(stmts) = typer.program.stmt_kind(body) else { continue };
+        defaults(typer, bodies, body);
+        for stmt in typer.program.list(stmts).collect::<Vec<_>>() {
+            match typer.program.stmt_kind(stmt) {
+                StmtKind::Expr(expr) => evaluated_call(typer, bodies, expr),
+                StmtKind::Return(Some(expr)) => {
+                    if let (Some(node), ExprKind::Literal(_)) = (decl.ty, typer.program.expr_kind(expr)) {
+                        let ty = typer.resolve(node);
+                        let value = typer.quiet(expr);
+                        passed(typer, bodies, ty, value);
+                    }
+                    break;
+                }
+                StmtKind::If { test: Some(test), constant: false, .. } => {
+                    if matches!(typer.program.expr_kind(test), ExprKind::Name { .. }) {
+                        let value = typer.quiet(test);
+                        let set = typer.conversions(value.ty);
+                        if let [one] = &set.list[..] {
+                            if typer.types.signature(one.signature).result == QTy::BOOL {
+                                converted(typer, bodies, test);
+                            }
+                        }
+                    }
+                    break;
+                }
+                StmtKind::Throw(_) => break,
+                StmtKind::Local(_) => {}
+                _ => break,
+            }
+        }
+    }
+}
+
+fn defaults(typer: &mut Typer, bodies: &Bodies, body: StmtId) {
+    let mut todo = vec![(body, false)];
+    while let Some((stmt, lambda)) = todo.pop() {
+        match typer.program.stmt_kind(stmt) {
+            StmtKind::Block(list) => todo.extend(typer.program.list(list).map(|stmt| (stmt, lambda))),
+            StmtKind::If { yes, no, constant: false, .. } => {
+                todo.push((yes, lambda));
+                todo.extend(no.map(|stmt| (stmt, lambda)));
+            }
+            StmtKind::Local(list) => {
+                for id in typer.program.list::<DeclId>(list).collect::<Vec<_>>() {
+                    let Init::Value(expr) = typer.program.decl(id).init else { continue };
+                    if let ExprKind::Lambda(id) = typer.program.expr_kind(expr) {
+                        if let Some(inner) = typer.program.decl(id).body {
+                            todo.push((inner, true));
+                        }
+                    } else {
+                        omitted(typer, bodies, expr, lambda);
+                    }
+                }
+            }
+            StmtKind::Expr(expr) | StmtKind::Return(Some(expr)) => omitted(typer, bodies, expr, lambda),
+            _ => {}
+        }
+    }
+}
+
+fn nullary(typer: &mut Typer, expr: ExprId) -> Option<(DeclId, u32)> {
+    let ExprKind::Call { callee, args } = typer.program.expr_kind(expr) else { return None };
+    let ExprKind::Name { path, .. } = typer.program.expr_kind(callee) else { return None };
+    let &[part] = typer.program.path(path) else { return None };
+    if !args.is_empty() || part.args.is_some() || typer.program.may_find_by_argument(part.name, None) {
+        return None;
+    }
+    let Found::Functions(list) = typer.program.found(callee, &typer.library) else { return None };
+    if typer.program.scope_of(Program::FILE).named(part.name).count() != list.len()
+        || typer.library.has_function(typer.program.tokens.names.text(part.name))
+        || list.iter().any(|&id| {
+            let decl = typer.program.decl(id);
+            decl.scope != Program::FILE
+                || decl.at >= part.at
+                || decl.constraint.is_some()
+                || decl.flags.has(Flags::FRIEND.with(Flags::SPECIALIZED))
+                || decl.body.is_none()
+                    && typer.program.list(decl.params).any(|param| typer.program.decl(param).init != Init::None)
+        })
+    {
+        return None;
+    }
+    let set = typer.functions(&list);
+    let mut possible = set.list.iter().filter(|one| typer.types.signature(one.signature).required == 0);
+    let one = possible.next()?;
+    if !set.complete || possible.next().is_some() || one.templates > 0 || one.on_object {
+        return None;
+    }
+    let id = one.decl?;
+    let decl = typer.program.decl(id);
+    if decl.body.is_some() || decl.params.is_empty() {
+        return Some((id, part.at));
+    }
+    let body = list.into_iter().find(|&other| {
+        let other_decl = typer.program.decl(other);
+        other_decl.body.is_some() && other_decl.templates.is_empty() && typer.same_parameters(id, other) == Some(true)
+    })?;
+    Some((body, part.at))
+}
+
+fn omitted(typer: &mut Typer, bodies: &Bodies, expr: ExprId, lambda: bool) {
+    let expr = match typer.program.expr_kind(expr) {
+        ExprKind::Binary { op: Op::And | Op::Or, right, .. } if lambda => right,
+        _ => expr,
+    };
+    let Some((id, at)) = nullary(typer, expr) else { return };
+    let decl = *typer.program.decl(id);
+    if lambda && decl.params.is_empty() && bodies.open.contains(&id) {
+        typer.required_calls.insert(at);
+        return;
+    }
+    if decl.body.is_none() || decl.live != Live::Always {
+        return;
+    }
+    for param in typer.program.list::<DeclId>(decl.params).collect::<Vec<_>>() {
+        let Init::Value(value) = typer.program.decl(param).init else { continue };
+        let value = match typer.program.expr_kind(value) {
+            ExprKind::Binary { op: Op::Comma, left, .. } => left,
+            _ => value,
+        };
+        if let Some((called, site)) = nullary(typer, value) {
+            if bodies.open.contains(&called) {
+                typer.required_calls.insert(site);
+            }
+        }
+    }
+}
+
+fn passed(typer: &mut Typer, bodies: &Bodies, ty: QTy, value: Value) {
+    let Some(expr) = value.expr else { return };
+    if typer.plain_class(ty).is_some_and(|id| typer.is_plain_class(id))
+        && (matches!(typer.types.kind(value.ty.id), TyKind::Number(_))
+            || value.ty.id == ty.id && value.place == Place::Object)
+        && builds(typer, bodies, ty, &[value])
+    {
+        refuse(typer, typer.start(expr), &CONSTRUCTOR, Symbol::NONE, ty);
+    }
+}
+
+fn evaluated_call(typer: &mut Typer, bodies: &Bodies, expr: ExprId) {
+    if let ExprKind::Assign { target, .. } = typer.program.expr_kind(expr) {
+        if let ExprKind::Member { base, arrow: true, .. } = typer.program.expr_kind(target) {
+            let value = typer.quiet(base);
+            let Some(class) = typer.plain_class(value.ty) else { return };
+            if !typer.is_plain_class(class) {
+                return;
+            }
+            let set = typer.operators(Op::Arrow, value.ty, None);
+            if set.complete && set.list.len() == 1 {
+                if let Some(id) = chosen(typer, &set, &[value], bodies) {
+                    refuse(typer, typer.start(base), &OPERATOR, typer.program.decl(id).name, value.ty);
+                }
+            }
+        }
+        return;
+    }
+    let ExprKind::Call { callee, args } = typer.program.expr_kind(expr) else { return };
+    let (object, at) = match typer.program.expr_kind(callee) {
+        ExprKind::Member { base, path, arrow } => {
+            let &[part] = typer.program.path(path) else { return };
+            if part.args.is_some() || !matches!(typer.program.expr_kind(base), ExprKind::Name { .. }) {
+                return;
+            }
+            let receiver = typer.quiet(base);
+            let ty = match typer.types.kind(receiver.ty.id) {
+                TyKind::Pointer(to) if arrow => to,
+                TyKind::Class(..) if !arrow => receiver.ty,
+                _ => return,
+            };
+            if let TyKind::Class(Owner::Library(k), types) = typer.types.kind(ty.id) {
+                if typer.library.type_name(k) == "std::vector"
+                    && typer.program.tokens.names.text(part.name) == "emplace_back"
+                    && !ty.constant
+                {
+                    let Some(&element) = typer.types.args(types).first() else { return };
+                    let Some(class) = typer.plain_class(element) else { return };
+                    if !typer.is_plain_class(class) {
+                        return;
+                    }
+                    let set = typer.constructors(element);
+                    if set.complete && set.list.len() == 1 {
+                        let Some(args) = plain_values(typer, args) else { return };
+                        if args.iter().all(|value| value.shape == Shape::Literal)
+                            && builds(typer, bodies, element, &args)
+                        {
+                            refuse(typer, part.at, &CONSTRUCTOR, Symbol::NONE, element);
+                        }
+                    }
+                }
+                return;
+            }
+            let Some(class) = typer.plain_class(ty).filter(|&id| typer.is_plain_class(id)) else { return };
+            if typer.program.decl(class).flags.has(Flags::INTERFACE)
+                || !typer.members_named(class, part.name).iter().any(|id| bodies.open.contains(id))
+            {
+                return;
+            }
+            (Some(Value::object(ty, Shape::Name)), part.at)
+        }
+        ExprKind::Name { path, .. } => {
+            let &[part] = typer.program.path(path) else { return };
+            if part.args.is_some() || typer.program.may_find_by_argument(part.name, None) {
+                return;
+            }
+            (None, part.at)
+        }
+        _ => return,
+    };
+    let called = typer.quiet(callee);
+    let TyKind::Functions(index) = typer.types.kind(called.ty.id) else { return };
+    let set = typer.types.set(index).clone();
+    if !set.complete
+        || set.list.iter().any(|one| one.decl.is_none() || one.templates > 0 || one.on_object != object.is_some())
+    {
+        return;
+    }
+    let Some(args) = plain_values(typer, args) else { return };
+    if args.iter().any(|arg| typer.is_open(arg.ty)) {
+        return;
+    }
+    let call = Call { object: object.as_ref(), explicit: &[], args: &args, how: How::Argument };
+    let Some(candidate) = typer.body_candidate(&set, call) else { return };
+    let Some(id) = candidate.decl else { return };
+    let decl = *typer.program.decl(id);
+    if decl.at >= at || decl.constraint.is_some() || typer.returns_several(id) {
+        return;
+    }
+    if bodies.open.contains(&id) {
+        if object.is_some() || typer.program.scope_of(decl.scope).kind == ScopeKind::Namespace {
+            typer.refuse_name(at, &CALL, decl.name);
+        }
+    } else if decl.body.is_some() && set.list.len() == 1 {
+        let signature = typer.types.signature(candidate.signature).clone();
+        for (&param, &value) in signature.params.iter().zip(&args) {
+            passed(typer, bodies, param, value);
         }
     }
 }
@@ -494,35 +813,65 @@ fn expression(typer: &mut Typer, bodies: &Bodies, expr: ExprId) {
 }
 
 fn overload(typer: &mut Typer, bodies: &Bodies, callee: ExprId, args: List, list: &[DeclId]) {
-    let Some(&first) = list.iter().find(|id| bodies.open.contains(id)) else { return };
-    let decl = *typer.program.decl(first);
-    let at = typer.start(callee);
-    if decl.scope != Program::FILE || decl.at >= at || decl.kind != DeclKind::Function || args.len() != 1 {
+    let ExprKind::Name { path, .. } = typer.program.expr_kind(callee) else { return };
+    let &[part] = typer.program.path(path) else { return };
+    if part.args.is_some() || !list.iter().any(|id| bodies.open.contains(id)) {
         return;
     }
-    let Some(arg) = typer.program.list(args).next() else { return };
-    if !matches!(typer.program.expr_kind(arg), ExprKind::Literal(_) | ExprKind::Unary { op: Op::Amp, .. }) {
-        return;
-    }
-    let other = {
-        let mut others = typer.program.scope_of(decl.scope).named(decl.name).filter(|&id| id != first);
-        let (Some(other), None) = (others.next(), others.next()) else { return };
-        typer.program.decl(other)
+    let file = |&id: &DeclId| {
+        let decl = typer.program.decl(id);
+        decl.scope == Program::FILE && decl.name == part.name
     };
-    if other.kind != DeclKind::Function
-        || other.body.is_none()
-        || other.params.len() != 1
-        || !other.templates.is_empty()
-        || other.constraint.is_some()
-        || typer.program.may_find_by_argument(decl.name, None)
-    {
+    if !list.iter().all(file) || typer.program.may_find_by_argument(part.name, None) {
         return;
     }
-    let called = typer.quiet(callee);
-    let Some(set) = typer.callable(&called).yes() else { return };
-    let value = typer.quiet(arg);
-    if set.complete && chosen(typer, &set, &[value], bodies) == Some(first) {
-        typer.refuse_name(at, &CALL, decl.name);
+    let plain = |arg| match typer.program.expr_kind(arg) {
+        ExprKind::Literal(_) | ExprKind::Unary { op: Op::Amp, .. } => true,
+        ExprKind::Name { .. } => matches!(typer.program.found(arg, &typer.library), Found::Decl(id)
+            if matches!(typer.program.decl(id).kind, DeclKind::Variable | DeclKind::Parameter)),
+        _ => false,
+    };
+    if !typer.program.list(args).all(plain) {
+        return;
+    }
+    let all: Vec<_> = typer.program.scope_of(Program::FILE).named(part.name).collect();
+    if !all.iter().any(|&id| typer.program.decl(id).body.is_some()) {
+        return;
+    }
+    for &id in &all {
+        let decl = typer.program.decl(id);
+        if decl.kind != DeclKind::Function
+            || decl.live != Live::Always
+            || !decl.templates.is_empty()
+            || decl.constraint.is_some()
+            || decl.flags.has(Flags::SPECIALIZED.with(Flags::FRIEND))
+            || typer.returns_several(id)
+        {
+            return;
+        }
+    }
+    let Some(args) = plain_values(typer, args) else { return };
+    if args.iter().any(|arg| typer.is_open(arg.ty)) {
+        return;
+    }
+    let Some(id) = typer.selected_function(callee, &args) else { return };
+    if !bodies.open.contains(&id) || !list.contains(&id) || typer.program.decl(id).at >= part.at {
+        return;
+    }
+    let mut competes = false;
+    for other in all {
+        let Some(signature) = typer.signature(other).yes() else { return };
+        let sig = typer.types.signature(signature);
+        let decl = typer.program.decl(other);
+        let omitted = usize::from(sig.required) <= args.len() && args.len() < sig.params.len();
+        if sig.variadic || sig.params.iter().any(|&ty| typer.is_open(ty)) || omitted && decl.at >= part.at {
+            return;
+        }
+        competes |= decl.body.is_some()
+            && (omitted || sig.params.len() == args.len() || sig.params.len() == typer.program.decl(id).params.len());
+    }
+    if competes {
+        typer.refuse_name(part.at, &CALL, part.name);
     }
 }
 

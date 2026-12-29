@@ -17,6 +17,7 @@ struct Special {
 struct Target {
     scope: ScopeId,
     class: Option<DeclId>,
+    arguments: Option<List>,
     listed: bool,
     known: bool,
 }
@@ -28,6 +29,7 @@ struct Function {
     ty: Option<TypeNodeId>,
     params: List,
     flags: Flags,
+    arguments: Option<List>,
 }
 
 impl Program {
@@ -149,7 +151,7 @@ impl Reader<'_, '_> {
         }
         let Some((params, variadic)) = self.parser.parameters() else { return false };
         let flags = if variadic { flags.with(Flags::VARIADIC) } else { flags };
-        self.function(Function { kind, name, at, ty, params, flags }, target)
+        self.function(Function { kind, name, at, ty, params, flags, arguments: None }, target)
             && (self.parser.take(Op::Semicolon) || self.ended_by_body() || self.ended_by_word())
     }
 
@@ -166,7 +168,7 @@ impl Reader<'_, '_> {
     }
 
     fn own_target(&self) -> Target {
-        Target { scope: self.home, class: self.class, listed: true, known: true }
+        Target { scope: self.home, class: self.class, arguments: None, listed: true, known: true }
     }
 
     fn target(&self, owner: &[Part], global: bool) -> Target {
@@ -174,16 +176,22 @@ impl Reader<'_, '_> {
         let names: Vec<Symbol> = owner.iter().map(|part| part.name).collect();
         let at = owner.first().map_or(0, |part| part.at);
         let mut found = program.find(&names, global, self.home, at, self.parser.library);
-        for _ in 0..8 {
+        for aliases in 0..8 {
             let Found::Decl(id) = found else { break };
             let decl = program.decl(id);
             match (decl.kind, decl.inner, decl.ty.map(|ty| program.node(ty))) {
                 (DeclKind::Class, Some(scope), _) => {
                     let known = owner.iter().all(|part| part.args.is_none());
-                    return Target { scope, class: Some(id), listed: false, known };
+                    let arguments = match owner.split_last() {
+                        Some((last, front)) if aliases == 0 && front.iter().all(|part| part.args.is_none()) => {
+                            last.args
+                        }
+                        _ => None,
+                    };
+                    return Target { scope, class: Some(id), arguments, listed: false, known };
                 }
                 (DeclKind::Namespace, Some(scope), _) => {
-                    return Target { scope, class: None, listed: false, known: true };
+                    return Target { scope, class: None, arguments: None, listed: false, known: true };
                 }
                 (DeclKind::Alias | DeclKind::NamespaceAlias, _, Some(TypeNode::Named { path, scope })) => {
                     found = program.find_path(path, scope, self.parser.library);
@@ -191,7 +199,7 @@ impl Reader<'_, '_> {
                 _ => break,
             }
         }
-        Target { scope: self.home, class: None, listed: false, known: false }
+        Target { scope: self.home, class: None, arguments: None, listed: false, known: false }
     }
 
     fn enter(&mut self, target: Target) {
@@ -217,18 +225,28 @@ impl Reader<'_, '_> {
             };
             let name = last.map_or(Symbol::NONE, |part| part.name);
             if let Some(params) = declarator.params {
-                if !target.listed && self.header.scope.is_none() {
-                    let inner = self.parser.scope;
-                    self.parser.program.scopes[inner.0 as usize].parent = Some(target.scope);
-                } else {
-                    self.enter(target);
-                }
                 let kind = name.as_operator().map_or(DeclKind::Function, DeclKind::Operator);
                 let mut flags = if declarator.variadic { flags.with(Flags::VARIADIC) } else { flags };
                 if last.is_some_and(|part| part.args.is_some()) {
                     flags = flags.with(Flags::SPECIALIZED);
                 }
-                let function = Function { kind, name, at: declarator.at, ty: Some(declarator.ty), params, flags };
+                let arguments = target.arguments.filter(|_| {
+                    let home = self.parser.program.scope_of(self.home);
+                    kind == DeclKind::Function
+                        && self.header.special
+                        && self.header.outer.is_none()
+                        && self.live == Live::Always
+                        && !flags.has(Flags::SPECIALIZED)
+                        && matches!(home.kind, ScopeKind::File | ScopeKind::Namespace)
+                });
+                if !target.listed && (self.header.scope.is_none() || arguments.is_some()) {
+                    let inner = self.parser.scope;
+                    self.parser.program.scopes[inner.0 as usize].parent = Some(target.scope);
+                } else {
+                    self.enter(target);
+                }
+                let function =
+                    Function { kind, name, at: declarator.at, ty: Some(declarator.ty), params, flags, arguments };
                 if !self.function(function, target) {
                     return false;
                 }
@@ -319,13 +337,14 @@ impl Reader<'_, '_> {
     }
 
     fn function(&mut self, function: Function, target: Target) -> bool {
-        let Function { kind, name, at, ty, params, flags } = function;
+        let Function { kind, name, at, ty, params, flags, arguments } = function;
         let inner = self.parser.scope;
         let Tail { flags: more, result, constraint } = self.parser.tail();
         let flags = flags.with(more);
         let mut decl = Decl {
             ty: result.or(ty),
             params,
+            arguments,
             templates: self.header.templates,
             constraint: self.both_constraints(self.header.constraint, constraint),
             inner: Some(inner),

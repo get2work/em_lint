@@ -8,15 +8,21 @@ Windows and Linux x64 builds run without Rust or Cargo. Already have `em_lint`? 
 
 ### Windows x64 installer
 
-For a new installation, download [install.ps1 from GitHub](https://github.com/get2work/em_lint/blob/main/install.ps1) using **Download raw file**. Review the saved script, then run it from its directory in PowerShell 5.1 or later:
+For a new install, paste this line into **Command Prompt or PowerShell**. It uses built-in Windows PowerShell 5.1 and runs [this installer](https://github.com/get2work/em_lint/blob/3efb8d35921bfb8dd238220c4ac9ddbe60dbc556/install.ps1) in memory only after its bytes match the SHA-256 pinned here. No `.ps1` file is saved.
 
-```powershell
-.\install.ps1
+```console
+powershell.exe -NoProfile -Command "Set-Variable ErrorActionPreference Stop; [Net.ServicePointManager]::SecurityProtocol='Tls12'; Set-Variable bytes (iwr -UseBasicParsing 'https://raw.githubusercontent.com/get2work/em_lint/3efb8d35921bfb8dd238220c4ac9ddbe60dbc556/install.ps1').RawContentStream.ToArray(); if ((Get-FileHash -InputStream ([IO.MemoryStream]::new((Get-Variable bytes -ValueOnly)))).Hash -ne '3b6aae393479add9f4999aba0ca05b095fc4b90e887c24480eabd15d043c637c') { throw 'Installer SHA-256 mismatch' }; & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Get-Variable bytes -ValueOnly))))"
 ```
 
-The script needs a stable release with a standalone `.exe` (0.4.2 or later). It verifies the SHA-256 digest and installs `em_lint.exe` in `%LOCALAPPDATA%\Programs\em_lint\bin` without replacing an existing installation. Answer **y** to add that directory to your user `PATH`, then sign out and back in. Pressing Enter leaves `PATH` unchanged.
+You trust this README for the installer and the project's latest stable GitHub release for **both** the executable and its checksum. The installer verifies the checksum and installs `em_lint.exe` in `%LOCALAPPDATA%\Programs\em_lint\bin` without replacing an existing installation. Press Enter to leave `PATH` unchanged, or answer **y** to add that directory to your user `PATH`, then sign out and back in.
 
-If the release has only archives or your PowerShell policy blocks scripts, install manually.
+**Prefer no script?** In an empty directory, download the standalone binary and checksums with `curl.exe` 7.83+ from either shell:
+
+```console
+curl.exe -q -fL --fail-early --no-clobber --proto =https -O "https://github.com/get2work/em_lint/releases/latest/download/{em_lint-windows-x64.exe,SHA256SUMS.txt}"
+```
+
+On success, follow [Manual install](#manual-install) starting at step 1 **before running the binary**. If either command is blocked or the release has only archives, use the full manual instructions below.
 
 ### Manual install
 

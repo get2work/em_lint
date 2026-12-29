@@ -181,6 +181,7 @@ pub struct Scope {
     pub opened_by: Vec<(ScopeId, u32)>,
     pub merges: bool,
     pub unsure: bool,
+    pub(crate) local_object: Option<u32>,
 }
 
 const LINEAR: usize = 12;
@@ -373,6 +374,7 @@ impl Program {
             opened_by: Vec::new(),
             merges: false,
             unsure: false,
+            local_object: None,
         });
         ScopeId(self.scopes.len() as u32 - 1)
     }

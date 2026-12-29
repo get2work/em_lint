@@ -2,15 +2,17 @@ use std::rc::Rc;
 
 use super::{attributes, kinds, typed, DECLARATION};
 use crate::base::{HashMap, HashSet};
+use crate::model::library::{LibraryMember, LibraryName};
 use crate::model::problem::Parts;
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
-use crate::model::syntax::{ExprKind, List};
+use crate::model::syntax::{ExprKind, List, Part, Path, TypeNode, TypeNodeId};
 use crate::model::tokens::TokenKind;
 use crate::model::typer::{Answer, Typer};
 use crate::model::types::{Number, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
 kinds! {
+    POINTER_TO_REFERENCE DECLARATION, "`{name}` names a reference, so it cannot be the target of a pointer";
     REQUIRED_AFTER_DEFAULT DECLARATION, "`{name}` needs a default value, because the parameter before it has one";
     DEFAULT_AGAIN DECLARATION, "`{name}` already has a default value in the declaration above";
     DEFAULT_OUTSIDE DECLARATION, "the default value of `{name}` belongs to the declaration in the class";
@@ -20,6 +22,8 @@ kinds! {
     FREE_OVERRIDE DECLARATION, "`{name}` is no member function and cannot be `override`";
     FREE_FINAL DECLARATION, "`{name}` is no member function and cannot be `final`";
     FREE_VIRTUAL DECLARATION, "`{name}` is no member function and cannot be `virtual`";
+    FREE_LVALUE DECLARATION, "`{name}` is no member function and cannot be `&`";
+    FREE_RVALUE DECLARATION, "`{name}` is no member function and cannot be `&&`";
     CONSTINIT_AND_CONSTEXPR DECLARATION, "`constinit` and `constexpr` cannot stand in one declaration";
     VOID_FIELD DECLARATION, "`{name}` cannot have the type `void`";
     ENUM_REFERENCE DECLARATION, "the type of `{name}` must be an integer, not a reference";
@@ -31,6 +35,7 @@ kinds! {
     WORD_TWICE DECLARATION, "`{name}` appears twice in this declaration";
     CONSTEVAL_OBJECT DECLARATION, "`{name}` is no function; `consteval` applies to functions only";
     CONSTINIT_LOCAL DECLARATION, "`{name}` is a local; `constinit` needs `static` here";
+    MUTABLE_LOCAL DECLARATION, "`{name}` is a local and cannot be `mutable`";
     ENUM_TYPE DECLARATION, "the type of `{name}` must be an integer, not {type}";
     VOID_PARAMETER DECLARATION, "`{name}` cannot be a parameter of type `void`";
     HOST_NAMESPACE "redeclared", "`{name}` is a namespace of the host, so nothing else can have this global name";
@@ -49,6 +54,7 @@ kinds! {
     DESTRUCTOR_DEFINED_TWICE "redeclared", "the destructor of `{name}` is defined twice";
     DEFINED_TWICE "redeclared", "`{name}` has two definitions with the same signature";
     TEMPLATE_TWICE "redeclared", "the template `{name}` is defined twice";
+    TEMPLATE_DEFAULT_LATE DECLARATION, "default argument for `{name}` added after its first declaration";
     NAMESPACE_LOCAL DECLARATION, "the namespace `{name}` cannot be defined inside a function";
     NAMESPACE_IN_CLASS DECLARATION, "the namespace `{name}` cannot be defined inside a class";
     ENUM_WIDTH DECLARATION, "`{name}` has no enumerators to determine its width; specify an underlying integer type";
@@ -119,6 +125,15 @@ pub(super) fn check(typer: &mut Typer) {
     let mut whole = None;
     for id in typer.all_decls() {
         let decl = *typer.program.decl(id);
+        if decl.live == Live::Always
+            && matches!(decl.kind, DeclKind::Variable | DeclKind::Field)
+            && typer.program.extent == Extent::Whole
+            && *whole.get_or_insert_with(|| typer.is_whole())
+        {
+            if let Some(alias) = reference_under_pointer(typer, &decl) {
+                typer.refuse_name(alias.at, &POINTER_TO_REFERENCE, alias.name);
+            }
+        }
         host_enumerator(typer, &decl);
         taken(typer, &decl, &earlier.spaces);
         if decl.body.is_some() && decl.live == Live::Always {
@@ -161,7 +176,7 @@ pub(super) fn check(typer: &mut Typer) {
                 }
                 let ty = typer.declared(id);
                 if decl.name != Symbol::NONE && matches!(typer.types.kind(ty.id), TyKind::Void) {
-                    typer.refuse_name(decl.at, &VOID_FIELD, decl.name);
+                    typer.refuse_member_name(&decl, &VOID_FIELD);
                 }
             }
             DeclKind::Enum if decl.live == Live::Always => enum_type(typer, &decl, &mut whole),
@@ -176,6 +191,51 @@ pub(super) fn check(typer: &mut Typer) {
             _ => {}
         }
     }
+}
+
+fn reference_under_pointer(typer: &mut Typer, decl: &Decl) -> Option<Part> {
+    let TypeNode::Pointer(inner) = typer.program.node(decl.ty?) else { return None };
+    let (part, ty) = container_alias(typer, inner)?;
+    matches!(typer.types.kind(ty.id), TyKind::Reference(..)).then_some(part)
+}
+
+pub(super) fn container_alias(typer: &mut Typer, node: TypeNodeId) -> Option<(Part, QTy)> {
+    let TypeNode::Named { path, scope } = typer.program.node(node) else { return None };
+    let &[space, owner, member] = typer.program.path(path) else { return None };
+    if space.name != Symbol::STD || space.args.is_some() || member.args.is_some() {
+        return None;
+    }
+    let names = &typer.program.tokens.names;
+    let alias = names.text(member.name);
+    #[cfg(all(feature = "names", feature = "decl"))]
+    if crate::names::is_absent(names.text(owner.name), alias, "") {
+        return None;
+    }
+    let (method, constant) = match alias {
+        "reference" => ("front", false),
+        "const_reference" => ("front", true),
+        "iterator" => ("begin", false),
+        _ => return None,
+    };
+    let outer = Path { end: path.end - 1, ..path };
+    let Found::Library(LibraryName::Type(k)) = typer.program.find_path(outer, scope, &typer.library) else {
+        return None;
+    };
+    let written: Vec<_> = owner.args.into_iter().flat_map(|args| typer.program.list(args)).collect();
+    let args: Vec<_> = written.into_iter().map(|arg| typer.resolve(arg)).collect();
+    if args.len() != typer.library.parameter_count(k).0 || args.iter().any(|&ty| typer.is_open(ty)) {
+        return None;
+    }
+    let Answer::Yes(LibraryMember::Methods(set)) = typer.library.member(k, &args, method, &mut typer.types) else {
+        return None;
+    };
+    if !set.complete || set.list.iter().any(|one| one.templates != 0 || !one.on_object) {
+        return None;
+    }
+    let choices = set.list.iter().map(|candidate| typer.types.signature(candidate.signature));
+    let mut matches = choices.filter(|s| s.params.is_empty() && s.constant == constant);
+    let result = matches.next()?.result;
+    (matches.next().is_none() && !typer.is_open(result)).then_some((member, result))
 }
 
 fn default_order(typer: &mut Typer, id: DeclId, decl: &Decl) {
@@ -197,7 +257,7 @@ fn default_order(typer: &mut Typer, id: DeclId, decl: &Decl) {
         other != id && !(in_class && other_decl.params.len() != decl.params.len())
     });
     if !others && !typer.is_qualified(decl) {
-        typer.refuse_name(missing.at, &REQUIRED_AFTER_DEFAULT, missing.name);
+        typer.refuse_member(decl, missing.at, &REQUIRED_AFTER_DEFAULT, super::named(missing.name));
     }
 }
 
@@ -213,7 +273,7 @@ fn default_parameter(typer: &mut Typer, decl: &Decl) {
         let Found::Decl(used) = typer.program.found(value, &typer.library) else { continue };
         if params[..k].contains(&used) && param.name != Symbol::NONE {
             let parts = Parts { names: [param.name, typer.program.decl(used).name], ..Parts::default() };
-            typer.refuse(param.at, &DEFAULT_PARAMETER, parts);
+            typer.refuse_member(decl, param.at, &DEFAULT_PARAMETER, parts);
             return;
         }
     }
@@ -264,11 +324,11 @@ fn function(typer: &mut Typer, id: DeclId, decl: &Decl, earlier: &mut Earlier) {
         let one = *typer.program.decl(param);
         let ty = typer.declared(param);
         if one.name != Symbol::NONE && matches!(typer.types.kind(ty.id), TyKind::Void) {
-            typer.refuse_name(one.at, &VOID_PARAMETER, one.name);
+            typer.refuse_member(decl, one.at, &VOID_PARAMETER, super::named(one.name));
         }
     }
     if aligned(typer, decl).is_some_and(|number| number > 0) {
-        typer.refuse_name(decl.at, &ALIGNED_FUNCTION, decl.name);
+        typer.refuse_member_name(decl, &ALIGNED_FUNCTION);
     }
     if !matches!(kind, ScopeKind::File | ScopeKind::Namespace) {
         return;
@@ -296,6 +356,8 @@ fn function(typer: &mut Typer, id: DeclId, decl: &Decl, earlier: &mut Earlier) {
         (Flags::OVERRIDE, &FREE_OVERRIDE),
         (Flags::FINAL, &FREE_FINAL),
         (Flags::VIRTUAL, &FREE_VIRTUAL),
+        (Flags::LVALUE_ONLY, &FREE_LVALUE),
+        (Flags::RVALUE_ONLY, &FREE_RVALUE),
     ];
     if let Some((_, wrong)) = words.iter().find(|(flag, _)| has(*flag)) {
         typer.refuse_name(decl.at, wrong, decl.name);
@@ -477,7 +539,45 @@ fn template_twice(typer: &mut Typer, id: DeclId, decl: &Decl) {
             typer.refuse_name(decl.at, &TEMPLATE_TWICE, decl.name);
             return;
         }
+        if decl.kind == DeclKind::Function
+            && before.kind == decl.kind
+            && before.flags.has(Flags::FORWARD)
+            && added_default(typer, other, id)
+        {
+            typer.refuse_name(decl.at, &TEMPLATE_DEFAULT_LATE, decl.name);
+            return;
+        }
     }
+}
+
+fn added_default(typer: &mut Typer, first: DeclId, next: DeclId) -> bool {
+    let (a, b) = (*typer.program.decl(first), *typer.program.decl(next));
+    let plain = |decl: &Decl| {
+        decl.constraint.is_none()
+            && !decl.flags.has(Flags::SPECIALIZED.with(Flags::FRIEND))
+            && typer.program.list(decl.templates).all(|id| {
+                let param = typer.program.decl(id);
+                param.kind == DeclKind::TypeParameter
+                    && param.constraint.is_none()
+                    && param.templates.is_empty()
+                    && !param.flags.has(Flags::PACK)
+            })
+    };
+    if a.templates.len() != b.templates.len() || a.params.len() != b.params.len() || !plain(&a) || !plain(&b) {
+        return false;
+    }
+    let (Answer::Yes(left), Answer::Yes(right)) = (typer.signature(first), typer.signature(next)) else {
+        return false;
+    };
+    let (left, right) = (typer.types.signature(left), typer.types.signature(right));
+    let known = |ty: QTy| matches!(typer.types.kind(ty.id), TyKind::Parameter(_) | TyKind::Number(_) | TyKind::Void);
+    left.required > right.required
+        && left.params == right.params
+        && left.result == right.result
+        && !left.variadic
+        && !right.variadic
+        && known(left.result)
+        && left.params.iter().copied().all(known)
 }
 
 fn same_head(typer: &Typer, left: &Decl, right: &Decl) -> bool {
@@ -546,7 +646,7 @@ fn alias_differs(typer: &mut Typer, id: DeclId, decl: &Decl) {
     let (before, own) = (typer.resolve(before), typer.resolve(own));
     if !typer.is_open(before) && !typer.is_open(own) && before != own {
         let parts = Parts { types: [Some(own), Some(before)], ..super::named(decl.name) };
-        typer.refuse(decl.at, &ALIAS_DIFFERS, parts);
+        refuse_local_declaration(typer, decl, &ALIAS_DIFFERS, parts);
     }
 }
 
@@ -704,7 +804,7 @@ fn own_name_taken(typer: &mut Typer, decl: &Decl, around: ScopeId) {
         _ => None,
     };
     if let Some(kind) = kind.filter(|_| !typer.reported_in(decl.at, decl.at)) {
-        typer.refuse_name(decl.at, kind, decl.name);
+        typer.refuse_member_name(decl, kind);
     }
 }
 
@@ -742,6 +842,17 @@ fn is_global_definition(decl: &Decl) -> bool {
         }
 }
 
+fn refuse_local_declaration(typer: &mut Typer, decl: &Decl, kind: &'static super::Kind, parts: Parts) {
+    let before = typer.reports.len();
+    typer.refuse(decl.at, kind, parts);
+    let scope = typer.program.scope_of(decl.scope);
+    if scope.kind == ScopeKind::Block && !scope.unsure && scope.opened.is_empty() && decl.live == Live::Always {
+        if let Some(report) = typer.reports.get_mut(before) {
+            report.local = Some(crate::base::LocalCheck::FieldLocal);
+        }
+    }
+}
+
 fn aligned_less(typer: &mut Typer, id: DeclId, decl: &Decl) {
     let Some(number) = aligned(typer, decl).filter(|&number| number > 0) else { return };
     let ty = typer.declared(id);
@@ -756,7 +867,7 @@ fn aligned_less(typer: &mut Typer, id: DeclId, decl: &Decl) {
     let Some((_, least)) = attributes::layout(typer, ty, 0) else { return };
     if number < least {
         let parts = Parts { numbers: [least, number], ..super::named(decl.name) };
-        typer.refuse(decl.at, &ALIGNED_LESS, parts);
+        refuse_local_declaration(typer, decl, &ALIGNED_LESS, parts);
     } else if number > 4096 {
         let parts = Parts { numbers: [number, 0], ..super::named(decl.name) };
         typer.refuse(decl.at, &ALIGNED_MORE, parts);
@@ -796,6 +907,8 @@ fn variable(typer: &mut Typer, id: DeclId, decl: &Decl) {
     let head = typer.head_of(decl);
     if tokens.name(head) == Some(Symbol::CONSTINIT) {
         typer.refuse_name(decl.at, &CONSTINIT_LOCAL, decl.name);
+    } else if decl.flags.has(Flags::MUTABLE) {
+        typer.refuse_name(decl.at, &MUTABLE_LOCAL, decl.name);
     }
 }
 

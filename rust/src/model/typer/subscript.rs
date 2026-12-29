@@ -71,8 +71,22 @@ impl Typer {
         self.is_of(ty, "std::map") || self.is_of(ty, "std::unordered_map")
     }
 
+    pub(super) fn checks_index_use(&self) -> bool {
+        self.program.extent == Extent::Whole && !self.context.behind_return && self.context.live == Live::Always
+    }
+
     fn pointed_element(&mut self, expr: ExprId, object: &Value, of: QTy, index: &Value, usage: Use) -> Value {
         let at = self.start(expr);
+        let bound = usage.address || usage.wanted.is_some_and(|to| self.types.referred(to).1.is_some());
+        if bound
+            && self.checks_index_use()
+            && self.number_of(of).is_some()
+            && matches!(self.types.kind(object.ty.id), TyKind::Array(..))
+        {
+            if let Some(row) = object.expr {
+                self.refuse_index(row);
+            }
+        }
         if of.id == TyId::VOID {
             if usage.written {
                 return Value::UNKNOWN;
@@ -117,6 +131,11 @@ impl Typer {
         let of_row = matches!(self.types.kind(of.id), TyKind::Array(..));
         let never = if self.is_class_value(object) {
             scoped
+        } else if self.checks_index_use()
+            && self.is_script_class(of)
+            && (usage.address || usage.written && !usage.assigned && scoped)
+        {
+            return Check::WhereRead;
         } else if usage.address {
             true
         } else if usage.assigned {
@@ -136,9 +155,18 @@ impl Typer {
         if self.unread_indexes.is_empty() {
             return false;
         }
-        if let ExprKind::Conditional { yes, no, .. } = self.program.expr_kind(expr) {
-            let refused = self.refuse_index(yes);
-            return self.refuse_index(no) || refused;
+        match self.program.expr_kind(expr) {
+            ExprKind::Conditional { yes, no, .. } => {
+                let refused = self.refuse_index(yes);
+                return self.refuse_index(no) || refused;
+            }
+            ExprKind::Binary { op: Op::Comma, right, .. }
+                if self.checks_index_use()
+                    && self.values[expr.0 as usize].is_some_and(|value| !self.is_open(value.ty)) =>
+            {
+                return self.refuse_index(right);
+            }
+            _ => {}
         }
         if let Some((problem, operands)) = self.unread_indexes.remove(&expr) {
             return self.report(self.start(expr), problem, &operands);
@@ -156,8 +184,9 @@ impl Typer {
                 return self.refuse_index(expr);
             }
         }
-        matches!(self.types.kind(to.id), TyKind::Number(_) | TyKind::Enum(_) | TyKind::Pointer(_))
-            && self.refuse_index(expr)
+        let reads = matches!(self.types.kind(to.id), TyKind::Number(_) | TyKind::Enum(_) | TyKind::Pointer(_))
+            || to.id == TyId::VOID && self.checks_index_use();
+        reads && self.refuse_index(expr)
     }
 
     fn is_index(&mut self, index: &Value) -> Answer<()> {
@@ -274,6 +303,26 @@ impl Typer {
                     if self.is_script_class(object.ty) && matches!(self.types.kind(passed.id), TyKind::Pointer(_)) =>
                 {
                     return Value::UNKNOWN;
+                }
+                Choice::Argument { candidate, to, .. }
+                    if index.ty.id == TyId::NULL
+                        && index.shape == Shape::Literal
+                        && indexes.len() == 1
+                        && set.complete
+                        && set.list.len() == 1
+                        && candidate.on_object
+                        && candidate.templates == 0
+                        && !self.is_constrained(&candidate)
+                        && matches!(self.types.kind(to.id), TyKind::Enum(owner @ Owner::Script(_)) if self.is_scoped(owner) == Some(true))
+                        && self.plain_operator_body()
+                        && candidate.decl.is_some_and(|id| {
+                            let method = self.program.decl(id);
+                            method.body.is_some() && !self.program.scope_of(method.scope).unsure
+                        })
+                        && self.is_script_class(object.ty)
+                        && self.has_no_conversions(object.ty) =>
+                {
+                    Problem::Subscript { base: object.ty, index: index.ty, written: usage.assigned }
                 }
                 Choice::Argument { to, .. }
                     if set.complete

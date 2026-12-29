@@ -50,7 +50,51 @@ fn foreign(forms: &Forms, i: usize) -> Found {
         let is_outside = matches!(tokens.context(i), Block::File | Block::Namespace | Block::Type);
         return is_outside.then(|| (i, "`defer` can stand only inside a function".to_string()));
     }
-    out_parameter(forms, i).or_else(|| type_behind_name(forms, i))
+    out_parameter(forms, i).or_else(|| misplaced_specifier(forms, i, word)).or_else(|| type_behind_name(forms, i))
+}
+
+fn misplaced_specifier(forms: &Forms, i: usize, word: Symbol) -> Found {
+    let tokens = forms.tokens;
+    if !tokens.is_name(i + 1)
+        || !tokens.has_class(i, WordClass::KEYWORD)
+        || !forms.facts.is_complete()
+        || forms.facts.is_type(word)
+        || forms.state.macros.contains(forms.text(i))
+    {
+        return None;
+    }
+    let name = forms.text(i);
+    if tokens.head(i) == i && tokens.is(i + 2, Op::Semicolon) {
+        let member = tokens.context(i) == Block::Type;
+        if (member && word == Symbol::FINAL || (member || tokens.context(i) == Block::File) && word == Symbol::OVERRIDE)
+            && forms.is_checked(i)
+        {
+            return Some((i, format!("`{name}` follows a method's parameter list, not its return type")));
+        }
+    }
+    if !matches!(tokens.op(i.wrapping_sub(1)), Some(Op::OpenParen | Op::Comma))
+        || !matches!(tokens.op(i + 2), Some(Op::Comma | Op::CloseParen))
+        || !matches!(
+            word,
+            Symbol::STATIC
+                | Symbol::INLINE
+                | Symbol::EXPLICIT
+                | Symbol::MUTABLE
+                | Symbol::VIRTUAL
+                | Symbol::FRIEND
+                | Symbol::CONSTEXPR
+                | Symbol::OVERRIDE
+        )
+    {
+        return None;
+    }
+    let open = tokens.parent(i)?;
+    let close = tokens.partner(open)?;
+    let definition = tokens.is(open, Op::OpenParen)
+        && tokens.is_name(open.wrapping_sub(1))
+        && tokens.block(close + 1) == Some(Block::Function)
+        && !tokens.is_certain_call(open);
+    (definition && forms.is_checked(i)).then(|| (i, format!("`{name}` cannot appear on a parameter")))
 }
 
 fn out_parameter(forms: &Forms, i: usize) -> Found {

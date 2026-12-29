@@ -4,7 +4,7 @@ use super::constant::{arithmetic, fit, is_true, negated, wrapped, Typed};
 use super::convert::common_number;
 use super::{Context, Shape, Typer, Value};
 use crate::model::library::LibraryName;
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, ScopeKind};
+use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeKind};
 use crate::model::syntax::{Constant, ExprId, ExprKind, List, Literal, StmtId, StmtKind, TypeNode};
 use crate::model::types::{ArgsId, Binding, Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -755,7 +755,7 @@ impl Typer {
             }
             _ => return Err(Stop::Unknown),
         };
-        let id = known(self.only_function(&list, items.len()))?;
+        let id = known(self.constant_function(&list, callee, args))?;
         let decl = *self.program.decl(id);
         if decl.templates.is_empty() {
             return self.invoke(&decl, &items, object, None, run);
@@ -849,6 +849,46 @@ impl Typer {
             return Err(Stop::Unknown);
         }
         self.invoke(&decl, items, object.filter(|_| !is_static), args, run)
+    }
+
+    fn constant_function(&mut self, list: &[DeclId], callee: ExprId, args: List) -> Option<DeclId> {
+        if let Some(id) = self.only_function(list, args.len()) {
+            return Some(id);
+        }
+        if list.len() < 2 || list.len() > super::overload::MOST || args.is_empty() {
+            return None;
+        }
+        let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
+        let [part] = self.program.path(path) else { return None };
+        if part.args.is_some() || self.program.scope_of(Program::FILE).named(part.name).count() != list.len() {
+            return None;
+        }
+        let mut given = Vec::with_capacity(args.len());
+        for arg in self.program.list(args) {
+            let ExprKind::Literal(Literal::Number(kind, Some(_))) = self.program.expr_kind(arg) else { return None };
+            given.push(QTy::number(kind));
+        }
+        let mut exact = None;
+        for &id in list {
+            let decl = self.program.decl(id);
+            if decl.scope != Program::FILE
+                || decl.at >= self.start(callee)
+                || !decl.templates.is_empty()
+                || decl.constraint.is_some()
+                || self.only_function(&[id], args.len()).is_none()
+            {
+                return None;
+            }
+            let signature = self.signature(id).yes()?;
+            let params = &self.types.signature(signature).params;
+            if params.iter().any(|ty| !matches!(self.types.kind(ty.id), TyKind::Number(_))) {
+                return None;
+            }
+            if params.starts_with(&given) && exact.replace(id).is_some() {
+                return None;
+            }
+        }
+        exact
     }
 
     fn only_function(&self, list: &[DeclId], count: usize) -> Option<DeclId> {
@@ -1252,7 +1292,7 @@ impl Typer {
             }
             ExprKind::Call { callee, args } => {
                 let Found::Functions(list) = self.program.found(callee, &self.library) else { return None };
-                let id = self.only_function(&list, args.len())?;
+                let id = self.constant_function(&list, callee, args)?;
                 let decl = *self.program.decl(id);
                 if !decl.templates.is_empty() || self.has_auto(decl.ty?) {
                     return None;

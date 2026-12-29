@@ -1,5 +1,6 @@
 use super::Parser;
 use crate::model::program::{DeclKind, Extent, Found, ScopeKind};
+use crate::model::syntax::TypeNode;
 use crate::model::tokens::TokenKind;
 use crate::model::words::{Op, Symbol};
 
@@ -328,6 +329,7 @@ impl Parser<'_> {
             let is_plain = !is_known && self.program.extent == Extent::Whole;
             return match self.lists_a_type(end - 1) {
                 true => is_known.then_some(true),
+                false if is_known && self.calls_direct_base(name, end) => Some(true),
                 false => is_plain.then_some(false),
             };
         }
@@ -348,6 +350,30 @@ impl Parser<'_> {
             Found::Functions(_) => true,
             Found::Library(_) | Found::Nothing | Found::Unknown => self.looks_like_types(end - 1),
         })
+    }
+
+    fn calls_direct_base(&self, name: Symbol, end: u32) -> bool {
+        if self.at < 3
+            || self.kind(self.at - 2) != TokenKind::Op(Op::Dot)
+            || self.kind(end + 2) != TokenKind::Op(Op::OpenParen)
+            || (self.at + 1..end - 1).any(|k| self.kind(k) == TokenKind::Op(Op::Comma))
+        {
+            return false;
+        }
+        let TokenKind::Name(object) = self.kind(self.at - 3) else { return false };
+        let at = self.program.tokens.get(self.at - 3).at;
+        let Found::Decl(id) = self.program.find(&[object], false, self.scope, at, self.library) else { return false };
+        let local = self.program.decl(id);
+        if local.kind != DeclKind::Variable || self.program.scope_of(local.scope).kind != ScopeKind::Block {
+            return false;
+        }
+        let Some(TypeNode::Named { path, scope }) = local.ty.map(|ty| self.program.node(ty)) else { return false };
+        let Found::Decl(class) = self.program.find_path(path, scope, self.library) else { return false };
+        let Some(inner) = self.program.decl(class).inner else { return false };
+        let &[base] = self.program.bases_of(class) else { return false };
+        let TypeNode::Named { path, .. } = self.program.node(base.ty) else { return false };
+        self.program.scope_of(inner).named(name).next().is_none()
+            && self.program.path(path).last().is_some_and(|part| part.name == name && part.args.is_some())
     }
 
     fn lists_a_type(&self, close: u32) -> bool {

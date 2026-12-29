@@ -213,6 +213,12 @@ impl Library {
         self.names.keys().any(|known| known.rsplit("::").next() == Some(name)) || self.has_enumerator(name)
     }
 
+    pub(super) fn scoped_enumerator(&self, name: &str) -> bool {
+        self.types.iter().any(|owner| {
+            matches!(owner.form, TypeForm::Enum { scoped: Some(true) }) && owner.enumerators.contains(&name)
+        })
+    }
+
     pub fn has_enumerator(&self, name: &str) -> bool {
         self.types.iter().any(|one| one.enumerators.contains(&name))
     }

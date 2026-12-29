@@ -1,9 +1,9 @@
-use super::bases::Lookup;
+use super::bases::{Lookup, Origin};
 use super::name::NOT_IN_SCOPE;
 use super::{Answer, Typer, Use};
 use crate::model::library::{LibraryMember, LibraryName};
 use crate::model::problem::{Kind, Parts, Problem};
-use crate::model::program::{Extent, Found, Live, ScopeId};
+use crate::model::program::{DeclKind, Extent, Flags, Found, Live, ScopeId};
 use crate::model::syntax::{Path, TypeNodeId};
 use crate::model::types::{Overloads, Owner, QTy, TyKind};
 
@@ -28,6 +28,10 @@ impl Typer {
         {
             return false;
         }
+        let parts = Parts { names: [owner.name, part.name], ..Parts::default() };
+        if usage.called && self.needs_base_object(path, scope) {
+            return self.report(part.at, Problem::Other { kind: &NEEDS_OBJECT, parts }, &[]);
+        }
         let Some(class) = self.class_before(path, scope).filter(|&class| !self.is_open(class)) else { return false };
         let is_complete = match self.types.kind(class.id) {
             TyKind::Class(Owner::Library(k), _) => self.library.is_complete(LibraryName::Type(k)),
@@ -42,8 +46,42 @@ impl Typer {
             Lookup::Found(_) if usage.called && self.needs_object(class, path) => &NEEDS_OBJECT,
             _ => return false,
         };
-        let parts = Parts { names: [owner.name, part.name], ..Parts::default() };
         self.report(part.at, Problem::Other { kind, parts }, &[])
+    }
+
+    fn needs_base_object(&mut self, path: Path, scope: ScopeId) -> bool {
+        let [owner, part] = *self.program.path(path) else { return false };
+        let Some(class) = self.context.class else { return false };
+        let Some(caller) = self.context.function.map(|id| self.program.decl(id)) else { return false };
+        if path.global
+            || owner.args.is_some()
+            || part.args.is_some()
+            || self.context.live != Live::Always
+            || self.context.this.is_some()
+            || self.context.lambda.is_some()
+            || self.context.arguments.is_some()
+            || self.program.extent != Extent::Whole
+            || caller.kind != DeclKind::Function
+            || !caller.flags.has(Flags::STATIC)
+            || caller.body.is_none_or(|body| self.program.stmts[body.0 as usize].1.start > owner.at)
+            || !self.program.decl(class).templates.is_empty()
+            || self.program.reaches(scope, |id| {
+                let here = self.program.scope_of(id);
+                here.unsure || here.named(owner.name).next().is_some() || !here.opened.is_empty()
+            })
+        {
+            return false;
+        }
+        let &[edge] = self.program.bases_of(class) else { return false };
+        let base = self.resolve(edge.ty);
+        let TyKind::Class(Owner::Library(k), _) = self.types.kind(base.id) else { return false };
+        if self.library.type_name(k) != self.program.tokens.names.text(owner.name)
+            || !self.library.is_complete(LibraryName::Type(k))
+        {
+            return false;
+        }
+        let Lookup::Found(found) = self.lookup(base, part.name) else { return false };
+        matches!(&found.origin, Origin::Methods(set) if set.complete && !set.list.is_empty() && set.list.iter().all(|one| one.on_object))
     }
 
     fn class_before(&mut self, path: Path, scope: ScopeId) -> Option<QTy> {

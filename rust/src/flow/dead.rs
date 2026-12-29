@@ -8,6 +8,7 @@ use super::offsets::{first_word, matching_bracket, paren_end, skip_space, skip_s
 use super::statement::{statement_tail, Flow, Prefix};
 use super::tables::{tables, Body};
 use super::words::word_index;
+use crate::base::opinion::is_demanded;
 use crate::base::{
     byte_at, chars_back, closing_angle, closing_paren, constexpr_arms, generic_bodies, in_discarded_arm, in_span,
     innermost, is_word, merge_spans, scopes_of, slice, span_index, statement_start, top_level_assign, unchecked_spans,
@@ -233,10 +234,12 @@ fn unreached_defers(text: &Text) -> Vec<(usize, usize)> {
 }
 
 /// The functions of `template<> struct N<int32>` are read when `N<int32>` is used, its fields when it is made.
-fn unused_specialized_parts(text: &Text) -> Vec<(usize, usize)> {
+fn unused_specialized_parts(unit: &Unit) -> Vec<(usize, usize)> {
+    let text = &unit.text;
     let mut out = Vec::new();
     let mut known: HashMap<&str, HashMap<String, Mentions>> = HashMap::default();
-    for start in word_index(text).sites("template") {
+    let words = word_index(text);
+    for start in words.sites("template") {
         let open = skip_space(text, start + "template".len(), text.len());
         let empty = skip_space(text, open + 1, text.len());
         if byte_at(text, open) != b'<' || byte_at(text, empty) != b'>' {
@@ -253,7 +256,12 @@ fn unused_specialized_parts(text: &Text) -> Vec<(usize, usize)> {
         let used = known.entry(name).or_insert_with(|| uses_by_arguments(text, name));
         let uses = used.get(&arguments.0);
         let (is_used, is_made) = uses.map_or((false, false), |uses| (uses.members.contains_key(""), uses.is_made));
-        if byte_at(text, body) != b'{' || name.is_empty() || is_used && is_made {
+        let named_later = || words.sites_between(name, head + name.len(), text.len()).next().is_some();
+        if byte_at(text, body) != b'{'
+            || name.is_empty()
+            || is_used && is_made
+            || named_later() && is_demanded(unit, head)
+        {
             continue;
         }
         let (mut at, end) = (body + 1, matching_bracket(text, body, b'{', b'}', text.len()));
@@ -1221,11 +1229,12 @@ fn find_dead_code(unit: &Unit, state: &State) -> DeadCode {
             && !sorts_with(unit, lambda.start)
             && !lambda_called(unit, state, lambda)
             && !becomes_a_pointer(unit, state, &pointers, lambda)
+            && !is_demanded(unit, lambda.body)
     });
     let mut unnamed: Vec<(usize, usize)> = uncalled.map(|lambda| (lambda.start, lambda.stop)).collect();
     unnamed.extend(requirement_spans(&unit.text));
     unnamed.extend(unreached_defers(&unit.text));
-    unnamed.extend(unused_specialized_parts(&unit.text));
+    unnamed.extend(unused_specialized_parts(unit));
     unnamed.extend(unused_specialized_definitions(unit, state));
     unnamed.extend(consteval_arms(&unit.text));
     let mut arms = discarded_arms(unit);

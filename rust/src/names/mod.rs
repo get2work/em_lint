@@ -43,3 +43,5 @@ pub use undeclared::{
     any_enum_names, in_assigned_index, in_open_arm, in_unread_default, in_unread_initializer, is_whole_program,
     rule_undeclared, unevaluated_spans,
 };
+#[cfg(all(feature = "model", feature = "cli"))]
+pub(crate) use unknown::field_type_groups;

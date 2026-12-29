@@ -124,6 +124,9 @@ impl Twice<'_> {
             self.report(i, message);
             if let Some(told) = self.out.last_mut() {
                 told.advisory = advisory;
+                if place == Place::Class && (two_fields() || matches!(kind, Kind::Enumerator(_))) {
+                    told.local = Some(crate::base::LocalCheck::RepeatedMember { first: at, second: i });
+                }
             }
         }
     }
@@ -249,11 +252,14 @@ impl Twice<'_> {
             let names = self.is_any(k - 1, &[Op::OpenBrace, Op::Comma])
                 && self.is_any(k + 1, &[Op::Comma, Op::Assign, Op::CloseBrace]);
             if let Some(name) = tokens.name(k).filter(|_| names) {
-                if own.insert(name, k).is_some() && is_repeated(self.unit, tokens.at(k)) {
+                if let Some(first) = own.insert(name, k).filter(|_| is_repeated(self.unit, tokens.at(k))) {
                     let is_unused = self.dead.in_unused_class_template(tokens.at(k));
                     if outside.is_some() && self.is_checked(k) && !is_unused {
                         let name = tokens.text(self.unit, k);
                         self.report(k, format!("enumerator `{name}` is declared twice in this enum"));
+                        if let Some(told) = self.out.last_mut() {
+                            told.local = Some(crate::base::LocalCheck::RepeatedMember { first, second: k });
+                        }
                     }
                 } else if let Some(outside) = outside.filter(|_| !scoped) {
                     self.add(outside, Kind::Enumerator(owner), k);

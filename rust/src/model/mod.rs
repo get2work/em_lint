@@ -27,9 +27,10 @@ use tokens::Tokens;
 use typer::Typer;
 use words::Symbol;
 
-use crate::base::{has_entry_point, Finding, HashSet, LintError, State, Unit};
+use crate::base::{has_entry_point, Finding, HashMap, HashSet, LintError, LocalCheck, State, Unit};
 
 const STACK: usize = 512 << 20;
+const REPEATED: usize = 100;
 
 #[cfg(test)]
 pub fn analyze(unit: &Unit, state: &State) -> Typer {
@@ -58,9 +59,11 @@ struct Mistake {
     at: usize,
     certain: bool,
     in_instance: bool,
+    local: Option<LocalCheck>,
     rule: &'static str,
     message: String,
     unknown: Option<String>,
+    name_group: Option<(Symbol, usize)>,
     allowable: Vec<String>,
 }
 
@@ -78,9 +81,15 @@ impl Mistake {
             at: report.at as usize,
             certain: !matches!(report.problem, Problem::Other { kind, .. } if kind == &typer::DELETE_NOTHING),
             in_instance: report.in_instance,
+            local: report.local.or_else(|| match &report.problem {
+                Problem::Other { kind, .. } => (kind.rule == "constant").then_some(LocalCheck::Constant),
+                Problem::Convert { how: typer::Init::Return, .. } => None,
+                problem => quirks::compared_types(problem)[0].map(|_| LocalCheck::Expression),
+            }),
             rule,
             message: render::message(typer, &report.problem),
             unknown,
+            name_group: None,
             allowable: allowable(typer, &report.problem),
         }
     }
@@ -88,14 +97,32 @@ impl Mistake {
 
 fn mistakes(tokens: Tokens, extent: Extent) -> (Vec<Mistake>, Typer) {
     let typer = analyze_tokens(tokens, extent);
-    let mut mistakes: Vec<Mistake> = typer.reports.iter().map(|report| Mistake::new(&typer, report)).collect();
+    let mut mistakes = Vec::with_capacity(typer.reports.len());
+    let mut names = HashMap::default();
+    let mut count = 0;
+    for report in &typer.reports {
+        let mut mistake = Mistake::new(&typer, report);
+        if let Some(name) = report.problem.undeclared_name() {
+            let first = names.entry(name).or_insert(count);
+            if count - *first > REPEATED {
+                *first = count;
+            }
+            mistake.name_group = Some((name, *first));
+        }
+        if mistake.name_group.is_none_or(|(_, first)| first == count) {
+            count += 1;
+        }
+        mistakes.push(mistake);
+    }
     mistakes.extend(syntax_errors::first(&typer.program).map(|(at, message)| Mistake {
         at,
         certain: true,
         rule: "stmt",
         message,
         unknown: None,
+        name_group: None,
         in_instance: false,
+        local: None,
         allowable: Vec::new(),
     }));
     (mistakes, typer)
@@ -179,8 +206,14 @@ pub struct TypeCheck;
 fn allowable(typer: &Typer, problem: &Problem) -> Vec<String> {
     let Problem::Other { kind, parts } = problem else { return Vec::new() };
     let about_host = kind.rule == "undeclared" || kind.rule == "redeclared" && kind.text.contains("of the host");
-    let names = parts.names.iter().filter(|_| about_host);
-    names.map(|&name| typer.program.tokens.names.text(name).to_string()).collect()
+    let names = if about_host {
+        &parts.names[..]
+    } else if *kind == &typer::NO_OPERAND_TYPE && parts.names[1] != Symbol::NONE {
+        &parts.names[1..]
+    } else {
+        return Vec::new();
+    };
+    names.iter().map(|&name| typer.program.tokens.names.text(name).to_string()).collect()
 }
 
 impl TypeCheck {
@@ -223,7 +256,17 @@ impl TypeCheck {
     }
 
     pub fn finish(self, unit: &Unit, state: &State) -> Result<Vec<Finding>, String> {
+        self.finish_with(unit, state, |_| true)
+    }
+
+    pub(crate) fn finish_with(
+        self,
+        unit: &Unit,
+        state: &State,
+        keep: impl Fn(&Finding) -> bool,
+    ) -> Result<Vec<Finding>, String> {
         let Some(analysis) = Analysis::wait(unit)? else { return Ok(Vec::new()) };
+        let mut named = HashSet::default();
         let mut findings: Vec<Finding> = analysis
             .mistakes
             .iter()
@@ -231,20 +274,25 @@ impl TypeCheck {
             .filter(|one| {
                 one.unknown.as_deref().is_none_or(|name| ONLY_IN_RENDER.contains(&name) || !state.api.contains(name))
             })
-            .map(|one| {
+            .filter_map(|one| {
                 let (file, line) = unit.at(unit.line_of(one.at));
                 let (unknown_value, advisory) = (one.unknown.clone(), !one.certain);
-                Finding {
+                let finding = Finding {
                     unknown_value,
                     advisory,
                     in_instance: one.in_instance,
+                    local: one.local,
                     ..Finding::new(one.rule, &**file, line, one.message.clone())
                 }
-                .with_offsets(vec![one.at])
+                .with_offsets(vec![one.at]);
+                (keep(&finding) && one.name_group.is_none_or(|group| named.insert(group))).then_some(finding)
             })
             .collect();
         findings.sort_by(|a, b| (&a.file, a.line, a.rule, &a.message).cmp(&(&b.file, b.line, b.rule, &b.message)));
-        findings.dedup_by(|a, b| (&a.file, a.line, a.rule, &a.message) == (&b.file, b.line, b.rule, &b.message));
+        let default = |f: &Finding| matches!(f.local, Some(LocalCheck::DefaultArgument { .. }));
+        findings.dedup_by(|a, b| {
+            !default(a) && !default(b) && (&a.file, a.line, a.rule, &a.message) == (&b.file, b.line, b.rule, &b.message)
+        });
         Ok(findings)
     }
 }

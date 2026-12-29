@@ -195,7 +195,7 @@ impl TypeCheck {
         TypeCheck
     }
 
-    fn finish(self, _: &Unit, _: &State) -> Result<Vec<Finding>, String> {
+    fn finish_with(self, _: &Unit, _: &State, _: impl Fn(&Finding) -> bool) -> Result<Vec<Finding>, String> {
         Ok(Vec::new())
     }
 }
@@ -229,10 +229,6 @@ impl Checked {
     ) -> Checked {
         #[cfg(feature = "model")]
         let has_types = types.is_some();
-        let mut proven = types.map_or(Ok(Vec::new()), |types| types.finish(unit, state)).unwrap_or_else(|reason| {
-            ahead.stopped("types", &reason);
-            Vec::new()
-        });
         #[cfg(feature = "model")]
         let is_confirmed = |f: &Finding| !has_types || is_confirmed(unit, f);
         #[cfg(feature = "model")]
@@ -242,17 +238,44 @@ impl Checked {
         #[cfg(feature = "model")]
         let broken = add_plain_findings(unit, rules, &mut findings, || {
             let mut found = ahead.take(PLAIN, || plain_findings(unit, state)).unwrap_or_default();
-            found.retain(|(_, f)| is_confirmed(f) && is_proven(unit, f));
+            let mut separate = Vec::new();
+            found.retain(|&(kind, ref f)| {
+                if !is_confirmed(f) {
+                    return false;
+                }
+                if is_proven(unit, f) {
+                    return true;
+                }
+                let mut groups = crate::names::field_type_groups(unit, f);
+                groups.retain(|one| is_proven(unit, one));
+                groups.dedup_by_key(|one| one.line);
+                separate.extend(groups.into_iter().map(|one| (kind, one)));
+                false
+            });
+            found.extend(separate);
             found
         });
-        proven.retain(|f| rules.contains(&f.rule));
         let is_allowed = |f: &Finding| f.message.split('`').nth(1).is_some_and(|name| state.allowed.contains(name));
-        proven.retain(|f| f.rule != "redeclared" || !is_allowed(f));
+        let keep = |f: &Finding| rules.contains(&f.rule) && (f.rule != "redeclared" || !is_allowed(f));
         #[cfg(feature = "model")]
-        proven.retain(|f| is_proven(unit, f) && !broken.explain(f));
-        #[cfg(feature = "model")]
-        proven.retain(|new| new.rule != "stmt" || !findings.iter().any(|old| tells_syntax(old, new)));
+        let keep = |f: &Finding| keep(f) && is_proven(unit, f) && !broken.explain(f);
+        let proven =
+            types.map_or(Ok(Vec::new()), |types| types.finish_with(unit, state, keep)).unwrap_or_else(|reason| {
+                ahead.stopped("types", &reason);
+                Vec::new()
+            });
         let mut checked = Checked { guessed: findings, proven };
+        #[cfg(feature = "model")]
+        {
+            let proven = &mut checked.proven;
+            let mut defaults = HashSet::default();
+            proven.retain(|f| match f.local {
+                Some(crate::base::LocalCheck::DefaultArgument { at, .. }) => defaults.insert(at),
+                _ => true,
+            });
+            proven.dedup_by(|a, b| (&a.file, a.line, a.rule, &a.message) == (&b.file, b.line, b.rule, &b.message));
+            proven.retain(|new| new.rule != "stmt" || !checked.guessed.iter().any(|old| tells_syntax(old, new)));
+        }
         checked.keep_one_message();
         #[cfg(feature = "model")]
         if !has_entry_point(unit) {

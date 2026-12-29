@@ -1,14 +1,20 @@
 use super::call::UNKNOWN_FUNCTION;
 use super::convert::common_number;
 use super::init::FUNCTION_TARGET;
-use super::{Answer, Call, Choice, Init, Place, Shape, Typer, Use, Value};
+use super::{Answer, Call, Choice, Init, Place, Rank, Relation, Shape, Typer, Use, Value};
 use crate::model::library::Chosen;
 use crate::model::problem::{Kind, Parts, Problem, Report};
-use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found, Init as Written, Live};
+use crate::model::program::{Access, DeclId, DeclKind, Extent, Flags, Found, Init as Written, Live, Program};
 use crate::model::syntax::{Arm, Constant, ExprId, ExprKind, Literal, StmtId, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, Number, Overloads, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
+static COMPETING_BUILTIN: Kind = Kind {
+    rule: "operand",
+    text: "`{name}` is ambiguous for {type} and {type2}: a built-in operator also fits",
+    live: &[Live::Always],
+    silent: None,
+};
 static MATCH_ARMS: Kind = Kind {
     rule: "operand",
     text: "the results {type} and {type2} of `match` have no common type",
@@ -18,6 +24,12 @@ static MATCH_ARMS: Kind = Kind {
 static ENUM_KEY_STEP: Kind = Kind {
     rule: "operand",
     text: "to increment or decrement this element of {type}, first store the {type2} key in a variable",
+    live: &[Live::Always],
+    silent: None,
+};
+static ENUM_KEY_ADD: Kind = Kind {
+    rule: "operand",
+    text: "to use `+=` on this element of {type}, first store the {type2} key in a variable",
     live: &[Live::Always],
     silent: None,
 };
@@ -171,7 +183,8 @@ impl Typer {
     fn chosen_operator(&mut self, op: Op, set: &Overloads, args: &[Value]) -> Chosen {
         let by_type = |value: &Value| matches!(self.types.kind(value.ty.id), TyKind::Class(..) | TyKind::Array(..));
         let one = |value: &Value| (value.ty, value.place as u8, value.shape as u8);
-        let key = args.iter().all(by_type).then(|| (op, one(&args[0]), args.get(1).map(one)));
+        let cacheable = self.instances.element.is_none() && args.iter().all(by_type);
+        let key = cacheable.then(|| (op, one(&args[0]), args.get(1).map(one)));
         let known = key.and_then(|key| self.library.operators_chosen.borrow().get(&key).copied());
         if let Some(known) = known {
             return known;
@@ -184,6 +197,9 @@ impl Typer {
                     let (object, args) = if own { (args.first(), &args[1..]) } else { (None, args) };
                     let call = Call { object, explicit: &[], args, how: Init::Argument };
                     self.need_instance(set, &candidate, call);
+                    if self.checks_index_use() && set.complete && (set.list.len() == 1 || candidate.library.is_some()) {
+                        self.read_parameters(&candidate, args);
+                    }
                 }
                 Chosen::One(result)
             }
@@ -470,6 +486,87 @@ impl Typer {
         }
     }
 
+    fn competing_builtin(&mut self, op: Op, left: &Value, right: &Value) -> bool {
+        if !matches!(op, Op::Plus | Op::Minus)
+            || left.shape != Shape::Name
+            || left.place != Place::Object
+            || left.ty.constant
+            || !is_plain(right)
+            || !self.is_script_class(left.ty)
+            || self.context.live != Live::Always
+            || self.context.arguments.is_some()
+            || self.context.class.is_some()
+            || self.program.extent != Extent::Whole
+            || !self.program.unread.is_empty()
+        {
+            return false;
+        }
+        let Some(caller) = self.context.function.map(|id| self.program.decl(id)) else { return false };
+        if caller.scope != Program::FILE || !caller.templates.is_empty() || caller.flags.has(Flags::SPECIALIZED) {
+            return false;
+        }
+        if let Some(lambda) = self.context.lambda {
+            let Some(expr) = left.expr else { return false };
+            let Found::Decl(receiver) = self.program.found(expr, &self.library) else { return false };
+            if self.has_captures(lambda)
+                || !self.program.decl(lambda).templates.is_empty()
+                || self.program.decl(receiver).scope != Program::FILE
+            {
+                return false;
+            }
+        }
+        let Some((class, args)) = self.class_of(left.ty) else { return false };
+        let Some(rhs) = self.number_of(right.ty) else { return false };
+        if !args.is_empty()
+            || self.program.decl(class).flags.has(Flags::INCOMPLETE)
+            || rhs.is_float()
+            || self.promoted(right.ty).id != right.ty.id
+        {
+            return false;
+        }
+        let operators = self.operators(op, left.ty, Some(right.ty));
+        let [member] = operators.list[..] else { return false };
+        let signature = self.types.signature(member.signature);
+        let [param] = signature.params[..] else { return false };
+        let Some(number) = self.number_of(param) else { return false };
+        if !operators.complete
+            || number.is_float()
+            || number.is_signed() != rhs.is_signed()
+            || number.bits() <= rhs.bits()
+            || signature.constant
+        {
+            return false;
+        }
+        let conversions = self.conversions(left.ty);
+        let [conversion] = conversions.list[..] else { return false };
+        let signature = self.types.signature(conversion.signature);
+        if !conversions.complete || !signature.params.is_empty() || signature.constant {
+            return false;
+        }
+        for one in [member, conversion] {
+            let Some(id) = one.decl else { return false };
+            let decl = self.program.decl(id);
+            if !one.on_object
+                || one.explicit
+                || one.templates != 0
+                || self.is_constrained(&one)
+                || self.types.signature(one.signature).variadic
+                || self.program.scope_of(decl.scope).owner != Some(class)
+                || decl.body.is_none()
+                || decl.flags.has(Flags::LVALUE_ONLY.with(Flags::RVALUE_ONLY).with(Flags::DELETED))
+                || decl.access != Access::Public
+            {
+                return false;
+            }
+        }
+        let Converted::One(converted) = self.converted_operand(left) else { return false };
+        converted.place == Place::Object
+            && converted.ty == param
+            && matches!(self.builtin_binary(op, &converted, right), Outcome::Yes(_))
+            && self.convert(left, param, Init::Argument).yes() == Some(Rank::User)
+            && self.convert(right, param, Init::Argument).yes() == Some(Rank::Standard)
+    }
+
     fn declared_binary(&mut self, op: Op, left: &Value, right: &Value) -> Outcome {
         let rewritten = match op {
             Op::Equal | Op::NotEqual => Op::Equal,
@@ -720,6 +817,9 @@ impl Typer {
                 }
             }
             (Op::Plus, TyKind::Pointer(_)) => Outcome::Yes(ty.without_const()),
+            (Op::Plus, TyKind::Closure(id)) if self.has_captures(id) && value.shape == Shape::Computed => {
+                sure(self.closure(id).yes().is_some_and(|sig| self.fixed_signature(sig)))
+            }
             (Op::Minus, TyKind::Pointer(_)) => sure(is_stored_or_called(value)),
             (Op::Tilde, TyKind::Pointer(_)) => sure(is_stored(value)),
             (Op::Tilde, TyKind::Number(_)) => sure(is_stored_or_called(value)),
@@ -816,18 +916,26 @@ impl Typer {
             return self.address_of(value, &operand);
         }
         if written {
-            if !self.context.behind_return && operand.ty.is_unknown() && self.unread_indexes.contains_key(&value) {
+            let element =
+                self.checks_index_use() && operand.shape == Shape::Index && self.number_of(operand.ty).is_some();
+            if !self.context.behind_return
+                && (element || operand.ty.is_unknown() && self.unread_indexes.contains_key(&value))
+            {
                 self.refuse_index(value);
             }
             return self.stepped_value(op, &operand, postfix, at);
         }
         let is_array = matches!(self.types.kind(operand.ty.id), TyKind::Array(..));
-        if !is_array && self.reads_operands(op, &operand, None) && self.refuse_index(value) {
+        let reads = !is_array || op == Op::Not && self.checks_index_use();
+        if reads && self.reads_operands(op, &operand, None) && self.refuse_index(value) {
             return Value::UNKNOWN;
         }
         // The compiler takes `*a = 1` for a number `a`, but not `*a += 1`.
         if op == Op::Star && usage.assigned && self.number_of(operand.ty).is_some() {
             return Value::UNKNOWN;
+        }
+        if matches!(op, Op::Minus | Op::Tilde) && self.closure_operand(op, &operand) {
+            return self.refuse_operator(Outcome::No, op, &operand, None, at);
         }
         match self.unary_outcome(op, &operand) {
             Outcome::Yes(ty) => self.value_of(ty, if op == Op::Star { Shape::Pointee } else { Shape::Computed }),
@@ -862,7 +970,12 @@ impl Typer {
                 let set = self.operators(Op::Amp, operand.ty, None);
                 if !set.list.is_empty() {
                     return match self.declared_operator(Op::Amp, operand, None) {
-                        Outcome::Yes(ty) => self.value_of(ty, Shape::Computed),
+                        Outcome::Yes(ty) => {
+                            if self.checks_index_use() {
+                                self.refuse_index(expr);
+                            }
+                            self.value_of(ty, Shape::Computed)
+                        }
                         Outcome::No => self.address_value(expr, operand),
                         _ => Value::UNKNOWN,
                     };
@@ -892,7 +1005,7 @@ impl Typer {
         }
     }
 
-    fn step_key(&mut self, operand: &Value) -> Option<(Value, Value)> {
+    fn step_key(&mut self, operand: &Value, compound: bool) -> Option<(Value, Value)> {
         if operand.shape != Shape::Index || !matches!(self.number_of(operand.ty), Some(Number::Int32 | Number::Int64)) {
             return None;
         }
@@ -911,6 +1024,16 @@ impl Typer {
         let expr = self.program.list::<ExprId>(args).next()?;
         let index = self.value(expr, Use::default());
         let refused = match self.program.expr_kind(expr) {
+            ExprKind::Call { callee, .. } => {
+                index.place == Place::Temporary
+                    && operand.ty.id == QTy::INT64.id
+                    && self.is_of(map.ty, "std::map")
+                    && self.scoped_operand(&index) == Some(true)
+                    && self.plain_operator_body()
+                    && matches!(self.program.found(callee, &self.library), Found::Functions(ids)
+                        if ids.len() == 1 && self.program.decl(ids[0]).templates.is_empty())
+            }
+            _ if compound => false,
             ExprKind::Name { .. } => matches!(self.program.found(expr, &self.library),
                 Found::Decl(id) if self.program.decl(id).kind == DeclKind::Enumerator),
             ExprKind::Member { arrow: false, .. } => {
@@ -925,7 +1048,7 @@ impl Typer {
         if self.is_open(operand.ty) {
             return Value::UNKNOWN;
         }
-        if let Some((map, index)) = self.step_key(operand) {
+        if let Some((map, index)) = self.step_key(operand, false) {
             let parts = Parts { types: [Some(map.ty), Some(index.ty.without_const())], ..Parts::default() };
             self.report(at, Problem::Other { kind: &ENUM_KEY_STEP, parts }, &[map, index]);
             return Value::UNKNOWN;
@@ -935,7 +1058,12 @@ impl Typer {
             let is_enum = !self.is_class_value(operand);
             let outcome = self.declared_operator(op, operand, postfix.then_some(&mark));
             return match self.settled(outcome, op, operand, None) {
-                Outcome::Yes(ty) => self.value_of(ty, Shape::Computed),
+                Outcome::Yes(ty) => {
+                    if let Some(expr) = operand.expr.filter(|_| self.checks_index_use() && !is_enum) {
+                        self.refuse_index(expr);
+                    }
+                    self.value_of(ty, Shape::Computed)
+                }
                 Outcome::Unknown => Value::UNKNOWN,
                 Outcome::No if is_enum && !is_stored(operand) => Value::UNKNOWN,
                 wrong => self.refuse_operator(wrong, op, operand, None, at),
@@ -1024,7 +1152,32 @@ impl Typer {
         }
     }
 
-    fn is_function_in_number(&self, op: Op, left: &Value, right: &Value) -> bool {
+    pub(super) fn plain_operator_body(&self) -> bool {
+        self.checks_index_use()
+            && self.has_main()
+            && self.context.arguments.is_none()
+            && self.context.lambda.is_none()
+            && self.context.class.is_none()
+            && self.program.unread.is_empty()
+            && self.context.function.is_some_and(|id| {
+                let caller = self.program.decl(id);
+                caller.scope == Program::FILE
+                    && caller.templates.is_empty()
+                    && caller.constraint.is_none()
+                    && !caller.flags.has(Flags::SPECIALIZED)
+            })
+    }
+
+    fn closure_operand(&mut self, op: Op, value: &Value) -> bool {
+        let TyKind::Closure(function) = self.types.kind(value.ty.id) else { return false };
+        let Some(expr) = value.expr else { return false };
+        matches!(self.program.expr_kind(expr), ExprKind::Lambda(id) if id == function)
+            && self.program.decl(function).templates.is_empty()
+            && self.plain_operator_body()
+            && self.written_operators(op) == 0
+    }
+
+    fn is_function_in_number(&mut self, op: Op, left: &Value, right: &Value) -> bool {
         let kinds = (self.types.kind(left.ty.id), self.types.kind(right.ty.id));
         match kinds {
             (TyKind::Closure(_), TyKind::Number(_)) | (TyKind::Number(_), TyKind::Closure(_)) => {
@@ -1034,9 +1187,72 @@ impl Typer {
                     Op::Plus | Op::Minus | Op::Star | Op::Slash | Op::Percent | Op::Less | Op::Greater | Op::LessEqual
                 ) || matches!(op, Op::Equal | Op::NotEqual) && closure.shape != Shape::Name
             }
+            (TyKind::Closure(lambda), TyKind::Null) => {
+                op == Op::Equal && self.has_captures(lambda) && self.closure_operand(op, left)
+            }
+            (TyKind::Class(Owner::Library(_), _), TyKind::Closure(_)) => {
+                op == Op::Plus
+                    && is_stored(left)
+                    && self.is_of(left.ty, "std::string")
+                    && self.closure_operand(op, right)
+            }
             (TyKind::Functions(_), TyKind::Number(_)) => op == Op::Plus,
             _ => false,
         }
+    }
+
+    fn one_free_template(&mut self, op: Op, left: QTy, right: Option<QTy>) -> bool {
+        let set = self.operators(op, left, right);
+        let [one] = set.list[..] else { return false };
+        let Some(id) = one.decl else { return false };
+        let decl = self.program.decl(id);
+        set.complete
+            && !one.on_object
+            && self.program.list(decl.templates).any(|param| self.program.decl(param).kind == DeclKind::ValueParameter)
+            && decl.body.is_some()
+            && !decl.flags.has(Flags::FRIEND.with(Flags::VARIADIC).with(Flags::SPECIALIZED))
+            && !self.is_constrained(&one)
+            && self.written_operators(op) == 1
+    }
+
+    fn scaled_operand(&mut self, value: &Value) -> bool {
+        let Some(mut expr) = value.expr else { return false };
+        if value.shape == Shape::Name {
+            let Found::Decl(id) = self.program.found(expr, &self.library) else { return false };
+            let decl = self.program.decl(id);
+            let Written::Value(init) = decl.init else { return false };
+            if decl.kind != DeclKind::Variable || !decl.ty.is_some_and(|ty| self.program.node(ty) == TypeNode::Auto) {
+                return false;
+            }
+            expr = init;
+        }
+        let (op, base, scalar) = match self.program.expr_kind(expr) {
+            ExprKind::Binary { op: Op::Star, left, right } => {
+                let Some(other) = self.values[right.0 as usize] else { return false };
+                if !self.number_of(other.ty).is_some_and(Number::is_float) {
+                    return false;
+                }
+                (Op::Star, left, Some(other.ty))
+            }
+            ExprKind::Unary { op: Op::Minus, value, .. } => (Op::Minus, value, None),
+            _ => return false,
+        };
+        let Some(base) = self.values[base.0 as usize] else { return false };
+        base.ty.id == value.ty.id && self.one_free_template(op, base.ty, scalar)
+    }
+
+    fn loses_template_argument(&mut self, left: &Value, right: &Value, result: QTy) -> bool {
+        if left.ty.id != right.ty.id || result.id != left.ty.id {
+            return false;
+        }
+        let Some((class, args)) = self.class_of(result) else { return false };
+        self.program.bases_of(class).is_empty()
+            && args.iter().any(|arg| matches!(self.types.kind(arg.id), TyKind::Constant(_)))
+            && args.iter().all(|arg| matches!(self.types.kind(arg.id), TyKind::Constant(_) | TyKind::Number(_)))
+            && self.plain_operator_body()
+            && self.one_free_template(Op::Plus, left.ty, Some(right.ty))
+            && self.has_no_conversions(result)
+            && (self.scaled_operand(left) || self.scaled_operand(right))
     }
 
     pub(super) fn binary_value(&mut self, _expr: ExprId, op: Op, left: ExprId, right: ExprId) -> Value {
@@ -1077,6 +1293,18 @@ impl Typer {
             return Value::UNKNOWN;
         }
         match self.binary_outcome(op, &a, &b) {
+            Outcome::Yes(ty) if op == Op::Plus && !self.is_open(ty) && self.loses_template_argument(&a, &b, ty) => {
+                self.refuse_operator(Outcome::No, op, &a, Some(&b), self.start(left))
+            }
+            Outcome::Yes(ty) if !self.is_open(ty) && self.competing_builtin(op, &a, &b) => {
+                let parts = Parts {
+                    names: [Symbol::operator(op), Symbol::NONE],
+                    types: [Some(a.ty), Some(b.ty)],
+                    ..Parts::default()
+                };
+                self.report(self.start(left), Problem::Other { kind: &COMPETING_BUILTIN, parts }, &[a, b]);
+                Value::UNKNOWN
+            }
             Outcome::Yes(ty) => self.value_of(ty, Shape::Computed),
             Outcome::Unknown => Value::UNKNOWN,
             wrong => self.refuse_operator(wrong, op, &a, Some(&b), self.start(left)),
@@ -1173,7 +1401,10 @@ impl Typer {
 
     pub(super) fn match_value(&mut self, expr: ExprId, usage: Use) -> Value {
         let Some(found) = self.program.matches.get(&expr).cloned() else { return Value::UNKNOWN };
-        self.value(found.test, Use::default());
+        let tested = self.value(found.test, Use::default());
+        if self.checks_index_use() {
+            self.refuse_index_for(tested.ty, found.test);
+        }
         let wanted = Use { wanted: usage.wanted, ..Use::default() };
         let mut values = Vec::new();
         for &arm in &found.arms {
@@ -1270,7 +1501,14 @@ impl Typer {
         let numbers = is_number(&a) && is_number(&b);
         match self.arms_type(&a, &b, false) {
             Answer::Yes(ty) if are_objects && (self.is_script_class(ty) || self.is_class_pointer(ty)) => {
-                Value::object(ty, Shape::Computed)
+                let other = if a.ty.id == ty.id { b.ty } else { a.ty };
+                let constant = (a.ty.constant || b.ty.constant)
+                    && self.is_script_class(ty)
+                    && matches!(
+                        self.relation(other, ty),
+                        Answer::Yes(Relation::Base { access: Access::Public, ambiguous: false, .. })
+                    );
+                Value::object(ty.with_const(constant), Shape::Computed)
             }
             Answer::Yes(_) if are_objects && binds && !numbers => Value::UNKNOWN,
             Answer::Yes(ty) => Value::temporary(ty, Shape::Computed),
@@ -1433,6 +1671,21 @@ impl Typer {
 
     pub(super) fn compound(&mut self, op: Op, target: &Value, value: &Value, at: u32) {
         if self.is_open(target.ty) || self.is_open(value.ty) || op.without_assign().is_none() {
+            return;
+        }
+        if op == Op::PlusAssign && self.number_of(value.ty).is_some() {
+            if let Some((map, index)) = self.step_key(target, true) {
+                let parts = Parts { types: [Some(map.ty), Some(index.ty.without_const())], ..Parts::default() };
+                self.report(at, Problem::Other { kind: &ENUM_KEY_ADD, parts }, &[map, index]);
+                return;
+            }
+        }
+        if op == Op::PlusAssign
+            && is_stored(target)
+            && self.number_of(target.ty).is_some()
+            && self.closure_operand(op, value)
+        {
+            self.refuse_operator(Outcome::No, op, target, Some(value), at);
             return;
         }
         if self.is_of(target.ty, "std::string")
@@ -1740,6 +1993,27 @@ mod tests {
         let hidden = bench.class("X");
         bench.add_conversion(hidden, "int32", Flags::EXPLICIT);
         assert_eq!(bench.named_operands(Op::Plus, "X", "int32"), "no");
+    }
+
+    #[test]
+    fn competing_builtin_needs_two_opposite_ranks() {
+        use super::super::call::tests::messages_of_instances;
+        let check = |conversion: &str, rhs: &str| {
+            messages_of_instances(&format!(
+                "struct N {{ int64 total = 0; int64 operator+(int64 x) {{ return total + x; }} {conversion} }};
+                 N a; int64 main() {{ int64 step = 1; return a + {rhs}; }}"
+            ))
+        };
+        let implicit = "operator int64&() { return total; }";
+        assert!(check("", "1").is_empty());
+        assert!(check("explicit operator int64&() { return total; }", "1").is_empty());
+        assert!(check(implicit, "step").is_empty());
+        assert!(check("private: operator int64&() { return total; }", "1").is_empty());
+        assert!(check("operator int64&() { return total; } operator bool() { return true; }", "1").is_empty());
+        assert_eq!(
+            check(implicit, "1"),
+            ["`operator+` is ambiguous for `N` and `int32`: a built-in operator also fits"]
+        );
     }
 
     #[test]

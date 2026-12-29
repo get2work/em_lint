@@ -183,20 +183,61 @@ impl<'u> Unknown<'u> {
     pub fn findings(self) -> Vec<Finding> {
         let (unit, whole) = (self.unit, is_whole_program(self.unit));
         let closes_std = self.closes_std();
-        let told = self.told.into_items().map(|((file, what), told)| {
+        let told = self.told.into_items().map(|((_, what), told)| {
             let whole = whole || closes_std && what.contains(" `std::");
-            let mut lines: Vec<usize> = told.sites.iter().map(|&at| unit.line_of(at)).collect();
-            lines.dedup();
-            let more = match lines.len() - 1 {
-                0 => String::new(),
-                1 => " (1 more use in this file)".to_string(),
-                more => format!(" ({more} more uses in this file)"),
-            };
-            Finding::new("undeclared", &unit.files[file as usize], unit.at(lines[0]).1, what + &more)
-                .with_offsets(told.sites)
-                .with_advisory(!(whole && told.certain))
-                .with_hint(told.hint)
+            finding(unit, what, told.sites).with_advisory(!(whole && told.certain)).with_hint(told.hint)
         });
         told.collect()
     }
+}
+
+fn finding(unit: &Unit, what: String, sites: Vec<usize>) -> Finding {
+    let mut lines: Vec<usize> = sites.iter().map(|&at| unit.line_of(at)).collect();
+    lines.dedup();
+    let more = match lines.len() - 1 {
+        0 => String::new(),
+        1 => " (1 more use in this file)".to_string(),
+        more => format!(" ({more} more uses in this file)"),
+    };
+    let (file, line) = unit.at(lines[0]);
+    Finding::new("undeclared", &**file, line, what + &more).with_offsets(sites)
+}
+
+#[cfg(feature = "cli")]
+pub(crate) fn field_type_groups(unit: &Unit, original: &Finding) -> Vec<Finding> {
+    if original.local != Some(crate::base::LocalCheck::MissingType)
+        || original.offsets.len() < 2
+        || original.in_instance
+        || original.advisory
+        || original.hint.is_some()
+    {
+        return Vec::new();
+    }
+    let tokens = TokenIndex::of(unit);
+    let Some(name) = tokens.name(tokens.count_before(original.offsets[0])) else { return Vec::new() };
+    let body = |at| {
+        let token = tokens.count_before(at);
+        if tokens.at(token) != at || tokens.name(token) != Some(name) {
+            return None;
+        }
+        let parent = tokens.parent(token)?;
+        let lambda = if tokens.block(parent) == Some(Block::Type) { tokens.parent(parent)? } else { parent };
+        (tokens.block(lambda) == Some(Block::Lambda) && tokens.block(tokens.parent(lambda)?) == Some(Block::Type))
+            .then_some(lambda)
+    };
+    let mut groups: OrderedMap<usize, Vec<usize>> = OrderedMap::new();
+    for &at in &original.offsets {
+        let Some(lambda) = body(at) else { return Vec::new() };
+        groups.or_default(lambda).push(at);
+    }
+    if groups.len() < 2 {
+        return Vec::new();
+    }
+    let name = tokens.names.text(name);
+    let separate = |(_, sites)| {
+        let mut one = finding(unit, format!("unknown type `{name}`"), sites);
+        one.local = original.local;
+        one
+    };
+    groups.into_items().map(separate).collect()
 }

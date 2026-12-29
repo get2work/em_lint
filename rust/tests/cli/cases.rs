@@ -893,3 +893,24 @@ fn known_member_arity() {
     );
     cli.accepted(&["struct Buffer { void push_back() {} };\nvoid put(Buffer& out) { out.push_back(); }\n"]);
 }
+
+#[test]
+fn numeric_for_needs_a_function_body() {
+    let cli = Cli::new();
+    let loop_body = "for (int32 count = 4; count > 0; count--) { }";
+    cli.rejected("stmt", &[(&entry(loop_body), 1, "`for` can stand only inside a function")]);
+    cli.accepted(&[&entry(&format!("void run() {{ {loop_body} }}"))]);
+}
+
+#[test]
+fn alias_forwards_a_type_to_a_value_parameter() {
+    let cli = Cli::new();
+    let class = "template<int32 Size, typename Element> struct Buffer { };";
+    let alias = |args: &str| format!("{class}\ntemplate<typename Item> using Row = Buffer<{args}>;");
+    let used = |args: &str| entry(&format!("{}\nvoid run() {{ Row<uint16> row; }}", alias(args)));
+    cli.rejected(
+        "declaration",
+        &[(&used("Item, 4"), 3, "the template parameter `Size` needs a value, not the type `uint16`")],
+    );
+    cli.accepted(&[&entry(&alias("Item, 4")), &used("4, Item")]);
+}

@@ -1,9 +1,9 @@
-use super::{kinds, lifetime, named, typed};
+use super::{declarations, kinds, lifetime, named, typed};
 use crate::model::library::LibraryName;
 use crate::model::problem::Kind;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, ScopeKind};
 use crate::model::syntax::{ExprId, ExprKind, List, StmtId, StmtKind, TypeNode};
-use crate::model::typer::Typer;
+use crate::model::typer::{Call, Choice, Init as How, Typer};
 use crate::model::types::{Binding, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -63,7 +63,15 @@ fn problem(typer: &mut Typer, function: &Decl, value: ExprId) -> Option<(&'stati
         }
         ExprKind::Unary { op: Op::Star, value, .. } => {
             let (decl, ty) = variable(typer, value)?;
-            let by_value = decl.kind == DeclKind::Parameter && is_library(typer, ty, "std::vector_iterator");
+            if decl.kind != DeclKind::Parameter {
+                return None;
+            }
+            let result = typer.resolve(function.ty?);
+            let object_type = typer.types.referred(result).0;
+            let by_value = is_library(typer, ty, "std::vector_iterator")
+                || declarations::container_alias(typer, decl.ty?).is_some_and(|(_, ty)| {
+                    is_library(typer, ty, "std::vector_iterator") && is_object(typer, object_type)
+                });
             by_value.then_some((&PART_OF_ITERATOR, decl.name))
         }
         ExprKind::Call { callee, args } => passed_text(typer, function, callee, args),
@@ -107,7 +115,20 @@ fn passed_text(typer: &mut Typer, function: &Decl, callee: ExprId, args: List) -
     let ExprKind::Name { path, .. } = typer.program.expr_kind(callee) else { return None };
     let &[part] = typer.program.path(path) else { return None };
     let Found::Functions(list) = typer.program.found(callee, &typer.library) else { return None };
-    let &[id] = &list[..] else { return None };
+    let id = match &list[..] {
+        &[id] => id,
+        _ if args.len() == 1 && part.args.is_none() => {
+            let target = typer.quiet(callee);
+            let set = typer.callable(&target).yes().filter(|set| set.complete)?;
+            let arg = typer.program.list::<ExprId>(args).next()?;
+            let args = [typer.quiet(arg)];
+            let object = typer.objects.get(&callee).copied();
+            let call = Call { object: object.as_ref(), explicit: &[], args: &args, how: How::Argument };
+            let Choice::One { candidate, .. } = typer.choose(&set, call) else { return None };
+            candidate.decl?
+        }
+        _ => return None,
+    };
     let called = *typer.program.decl(id);
     let owner = typer.program.scope_of(called.scope);
     let is_own = owner.kind == ScopeKind::Class && called.scope == function.scope && called.params.len() == 1;
@@ -174,10 +195,18 @@ pub(super) fn assigned(typer: &mut Typer, target: ExprId, value: ExprId) {
 }
 
 /// `p = p;` compiles, and so may `auto q = p; p = q;`.
-fn may_keep_lambda(typer: &Typer, value: ExprId) -> bool {
+fn may_keep_lambda(typer: &mut Typer, value: ExprId) -> bool {
     match typer.program.expr_kind(value) {
-        ExprKind::Conditional { .. } => true,
+        ExprKind::Conditional { yes, no, .. } => {
+            let arms = (typer.single_function(yes), typer.single_function(no));
+            !matches!(arms, (Some(a), Some(b)) if a == b)
+        }
         ExprKind::Name { .. } => match typer.program.found(value, &typer.library) {
+            Found::Decl(id) if typer.program.decl(id).kind == DeclKind::Parameter => {
+                let ty = typer.declared(id);
+                let TyKind::Pointer(of) = typer.types.kind(ty.id) else { return true };
+                !matches!(typer.types.kind(of.id), TyKind::Function(sig) if typer.fixed_signature(sig))
+            }
             Found::Decl(id) => match typer.program.decl(id).init {
                 Init::Value(start) => !matches!(typer.program.found(start, &typer.library), Found::Functions(_)),
                 _ => true,

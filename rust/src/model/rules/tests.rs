@@ -921,3 +921,14 @@ fn generic_lambdas_lose_what_they_capture() {
         check(&[(&format!("{head}{source}"), &wanted)]);
     }
 }
+
+#[test]
+fn arguments_follow_the_written_template_parameters() {
+    let head = "template<uint8 N, typename T> struct A { }; template<typename T, int64 M> using X = A<M, T>;";
+    check(&[
+        (&format!("{head} void f() {{ X<int32, 3> x; }}"), ""),
+        (&format!("{head} void f() {{ X<int32, 300> x; }}"), "300 does not fit `N`"),
+        (&format!("{head} void f() {{ X<int32, int64> x; }}"), "`M` needs a value, not the type `int64`"),
+        ("template<typename T, typename U> using X = std::array<U, 4>; void f() { X<int32, int64> x; }", ""),
+    ]);
+}

@@ -2,7 +2,8 @@ use super::body::NO_INITIALIZER;
 use super::init::MIXED;
 use super::Typer;
 use crate::model::problem::{Kind, Problem};
-use crate::model::program::{Decl, DeclKind, Flags, Init, Live, ScopeKind};
+use crate::model::program::{Decl, DeclKind, Flags, Found, Init, Live, Program, ScopeKind};
+use crate::model::syntax::{ExprId, ExprKind};
 use crate::model::tokens::TokenKind;
 use crate::model::words::{Op, Symbol};
 
@@ -13,12 +14,14 @@ static FORMS: &[&Kind] = &[&NO_INITIALIZER, &MIXED];
 enum Usage {
     None,
     Named,
+    Aliased,
     Made,
 }
 
 impl Typer {
     /// Only the grammar is checked in `template<> struct S<int32> { ... }` if nothing uses `S<int32>`, and in a class inside a `get` or `set`.
     pub(super) fn drop_unread(&mut self) {
+        self.record_demand();
         if self.reports.is_empty() {
             return;
         }
@@ -40,18 +43,43 @@ impl Typer {
             return;
         }
         let Some((open, close)) = self.braces(class) else { return };
-        let usage = if full { self.usage_of_specialization(class, (open, close)) } else { Usage::Made };
+        let usage = if full && !self.instances.demanded.contains(&class.at) {
+            self.usage_of_specialization(class, (open, close))
+        } else {
+            Usage::Made
+        };
         if usage == Usage::None || local && self.is_in_accessor(class) {
             let tokens = &self.program.tokens;
             unread.push((tokens.get(open).at, tokens.get(close).at));
-        } else if usage == Usage::Named {
-            for field in self.program.scope_of(inner).decls().map(|id| self.program.decl(id)) {
+        } else if usage != Usage::Made {
+            let scope = self.program.scope_of(inner);
+            let alias = usage == Usage::Aliased
+                && !scope.unsure
+                && !scope.decls().any(|id| self.program.decl(id).kind == DeclKind::Constructor);
+            for field in scope.decls().map(|id| self.program.decl(id)) {
                 if let (DeclKind::Field, Init::Value(value) | Init::Braces(value)) = (field.kind, field.init) {
+                    if alias && !field.flags.has(Flags::STATIC) && self.direct_field_call(value) {
+                        continue;
+                    }
                     let span = self.program.expr_span(value);
                     unread.push((span.start, span.end));
                 }
             }
         }
+    }
+
+    fn direct_field_call(&self, value: ExprId) -> bool {
+        let ExprKind::Call { callee, args } = self.program.expr_kind(value) else { return false };
+        let Found::Functions(ids) = self.program.found(callee, &self.library) else { return false };
+        let [id] = ids[..] else { return false };
+        let function = self.program.decl(id);
+        function.scope == Program::FILE
+            && function.body.is_some()
+            && function.templates.is_empty()
+            && function.constraint.is_none()
+            && !function.flags.has(Flags::VARIADIC)
+            && args.len() > function.params.len()
+            && self.program.list(args).all(|arg| matches!(self.program.expr_kind(arg), ExprKind::Literal(_)))
     }
 
     fn is_in_accessor(&self, class: &Decl) -> bool {
@@ -92,7 +120,28 @@ impl Typer {
             .filter(|(k, found, behind)| {
                 *found == written && !is_definition(*behind) && !self.is_unread_use(*k, *behind)
             })
-            .map(|(k, _, behind)| if self.makes_object(k, behind) { Usage::Made } else { Usage::Named })
+            .map(|(k, _, behind)| {
+                if self.makes_object(k, behind) {
+                    Usage::Made
+                } else if class.scope == Program::FILE
+                    && tokens.is(behind, Op::Semicolon)
+                    && k >= 3
+                    && tokens.name(k - 3) == Some(Symbol::USING)
+                    && tokens.is(k - 1, Op::Assign)
+                    && tokens.name(k - 2).is_some_and(|name| {
+                        self.program.scope_of(Program::FILE).named(name).any(|id| {
+                            let alias = self.program.decl(id);
+                            alias.kind == DeclKind::Alias
+                                && alias.at == tokens.get(k - 2).at
+                                && alias.templates.is_empty()
+                        })
+                    })
+                {
+                    Usage::Aliased
+                } else {
+                    Usage::Named
+                }
+            })
             .max()
             .unwrap_or(Usage::None)
     }

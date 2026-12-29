@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
 use super::absent::ABSENT;
 use super::heads::{is_in_typedef, is_looked_up};
@@ -56,7 +56,9 @@ pub fn rule_qualified_name(unit: &Unit, state: &State) -> Vec<Finding> {
         enumerators: any_enum_names(&unit.text).collect(),
         plain_classes: HashMap::default(),
         only_used: RefCell::default(),
+        default_fields: OnceCell::new(),
     };
+    names.read_suffixes();
     for i in 0..names.unknown.tokens.len() {
         names.read(i);
     }
@@ -126,6 +128,7 @@ struct Names<'u> {
     enumerators: HashSet<&'u str>,
     plain_classes: HashMap<Symbol, bool>,
     only_used: RefCell<HashMap<(Symbol, Use), bool>>,
+    default_fields: OnceCell<HashSet<usize>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -136,6 +139,45 @@ enum Use {
 }
 
 impl Names<'_> {
+    fn read_suffixes(&mut self) {
+        let (tokens, facts) = (self.unknown.tokens, self.unknown.facts);
+        let follows_literal = |i: usize| {
+            i > 0
+                && tokens.is_literal(i - 1)
+                && tokens.end(i - 1) == tokens.at(i)
+                && !tokens.is_word(i.wrapping_sub(2), Symbol::OPERATOR)
+        };
+        let suffixes = (1..tokens.len()).filter(|&i| follows_literal(i) && tokens.is_name(i));
+        let mut declared = None;
+        for i in suffixes {
+            let Some(name) = tokens.name(i) else { continue };
+            let text = self.unknown.text(name);
+            if !text.starts_with('_')
+                || !facts.is_complete()
+                || self.unknown.is_added(text)
+                || self.unknown.listed.is_anywhere(text)
+                || self.unknown.is_skipped(i)
+                || facts.in_generic_lambda(tokens.at(i))
+                || !matches!(tokens.context(i), Block::Function | Block::Lambda | Block::Block | Block::Control)
+            {
+                continue;
+            }
+            let others = declared.get_or_insert_with(|| {
+                (0..tokens.len())
+                    .filter(|&k| !follows_literal(k))
+                    .filter_map(|k| tokens.word(k))
+                    .collect::<HashSet<_>>()
+            });
+            let specialized = std::iter::successors(tokens.parent(i), |&up| tokens.parent(up)).any(|open| {
+                let head = tokens.head(open);
+                tokens.is_word(head, Symbol::TEMPLATE) && tokens.is(head + 2, Op::Greater)
+            });
+            if !specialized && !others.contains(&name) {
+                self.unknown.tell(i, format!("undefined function `{text}`"), true, None);
+            }
+        }
+    }
+
     fn is_result(&self, i: usize) -> bool {
         let tokens = self.unknown.tokens;
         let next = self.chain_end(i) + 1;
@@ -349,12 +391,22 @@ impl Names<'_> {
         let names: Vec<Symbol> = (start..i).filter_map(|k| tokens.name(k)).collect();
         let head = tokens.head(i);
         let is_argument = |&k: &usize| tokens.is(k, Op::Less) && tokens.angle(k).is_some_and(|end| end > i);
+        let next = self.chain_end(i) + 1;
+        let element = start >= 4
+            && !self.own_spaces.contains(&Symbol::STD)
+            && tokens.is(start - 1, Op::Less)
+            && self.is_word(start - 4, Symbol::STD)
+            && tokens.is(start - 3, Op::Scope)
+            && self.unknown.listed.is_type(&format!("std::{}", tokens.text(self.unknown.unit, start - 2)))
+            && tokens.angle(start - 1) == Some(next)
+            && tokens.is_name(next + 1)
+            && tokens.is(next + 2, Op::Semicolon);
         if names.is_empty()
             || !alias.scope.ends_with(&names)
             || !tokens.is(i + 1, Op::Scope)
             || [Symbol::NEW, Symbol::USING].iter().any(|&word| self.is_word(start.wrapping_sub(1), word))
-            || (head..start).any(|k| is_argument(&k))
-            || !(self.is_live(i) || self.is_plain_declaration(i, self.chain_end(i) + 1))
+            || (head..start).any(|k| is_argument(&k)) && !element
+            || !(self.is_live(i) || self.is_plain_declaration(i, next) || self.is_member_type(start, next))
         {
             return;
         }
@@ -364,6 +416,21 @@ impl Names<'_> {
             alias.target
         );
         self.unknown.note(i, what, true, None);
+    }
+
+    fn is_member_type(&self, start: usize, next: usize) -> bool {
+        let tokens = self.unknown.tokens;
+        if tokens.context(start) != Block::Type
+            || tokens.head(start) != start
+            || self.is_in_class_template(start)
+            || self.unknown.is_unused(start)
+        {
+            return false;
+        }
+        tokens.is(next, Op::Star) && tokens.is_name(next + 1) && tokens.is(next + 2, Op::Semicolon)
+            || tokens.is_name(next)
+                && tokens.is(next + 1, Op::OpenParen)
+                && tokens.partner(next + 1).is_some_and(|close| tokens.block(close + 1) == Some(Block::Function))
     }
 
     fn read_absent(&mut self, i: usize) {
@@ -568,17 +635,52 @@ impl Names<'_> {
             }
             return;
         }
+        let field = tokens.context(i) == Block::Type
+            && tokens.head(i) == i
+            && tokens.is_name(i + 3)
+            && tokens.is(i + 4, Op::Semicolon)
+            && !self.unknown.facts.has_import
+            && !self.unknown.is_unused(i)
+            && self.is_in_class_template(i)
+            && self
+                .default_fields
+                .get_or_init(|| {
+                    crate::model::Analysis::wait(self.unknown.unit)
+                        .ok()
+                        .flatten()
+                        .and_then(|model| model.ask(|typer| typer.default_field_types()))
+                        .unwrap_or_default()
+                })
+                .contains(&tokens.at(i));
+        let template_use = tokens.is(i + 3, Op::Less)
+            && tokens.angle(i + 3).is_some_and(|end| {
+                tokens.is_name(end + 1) && tokens.is(end + 2, Op::Semicolon)
+                    || tokens.is(end + 1, Op::OpenParen)
+                    || tokens.is(end + 1, Op::Semicolon) && self.is_word(tokens.head(i), Symbol::USING)
+            })
+            && dead_code(self.unknown.unit, self.unknown.state).is_generic(tokens.at(i))
+            && !self.unknown.facts.in_generic_lambda(tokens.at(i))
+            && !self.unknown.facts.has_import;
         if UNLISTED.contains(name)
             || self.unknown.is_added(name)
             || self.is_hidden_alias(i, name)
             || self.is_constraint_of_auto(i)
             || self.is_word(i.wrapping_sub(1), Symbol::USING) && !self.is_live(i) && tokens.parent(i).is_some()
-            || !is_head && !self.is_read(i, i + 2, false)
+            || !is_head && !template_use && !field && !self.is_read(i, i + 2, false)
         {
             return;
         }
-        let near = listed.near("std", name).filter(|_| !is_refused(&nested));
         let certain = !UNASKED.contains(name) && !name.starts_with('_');
+        if is_head && tokens.is(i + 3, Op::Less) && matches!(tokens.context(i), Block::File | Block::Namespace) {
+            let head = tokens.head(i);
+            if tokens.is_word(head, Symbol::TEMPLATE)
+                && tokens.template_end(head).is_some_and(|end| end < i && tokens.is_word(end + 1, Symbol::CONCEPT))
+            {
+                self.unknown.tell(i, format!("unknown name `{nested}`"), certain, None);
+                return;
+            }
+        }
+        let near = listed.near("std", name).filter(|_| !is_refused(&nested));
         self.tell(i, "std", i + 2, certain, near);
     }
 

@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use super::{Answer, Init, Place, Rank, Relation, Shape, Typer, Value};
 use crate::model::problem::Problem;
-use crate::model::program::{Access, DeclId, DeclKind, Flags, Found};
-use crate::model::syntax::{CastKind, Constant, ExprKind, Literal, TypeNode};
+use crate::model::program::{Access, DeclId, DeclKind, Flags, Found, Init as Written, ScopeKind};
+use crate::model::syntax::{CastKind, Constant, ExprId, ExprKind, Literal, TypeNode};
 use crate::model::types::{Binding, Number, Overloads, Owner, QTy, SetId, SignatureId, TyKind};
 use crate::model::words::Op;
 use crate::model::words::Symbol;
@@ -49,6 +49,10 @@ impl Sequence {
 
     pub fn is_exact(&self) -> bool {
         self.rank == Rank::Exact && self.sure
+    }
+
+    pub fn is_certain(&self) -> bool {
+        self.sure && (self.rank != Rank::User || self.user.is_some())
     }
 
     pub fn compare(&self, other: &Sequence) -> Option<Ordering> {
@@ -149,6 +153,11 @@ impl Typer {
         }
     }
 
+    pub(super) fn argument_sequence(&mut self, from: &Value, param: QTy, how: Init) -> Answer<Sequence> {
+        let how = if how == Init::Braces && self.is_class_value(from) { Init::Element } else { how };
+        self.sequence(from, param, how, true)
+    }
+
     /// What a conversion that may not exist is at best.
     pub(super) fn sequence_at_best(&mut self, from: &Value, to: QTy) -> Option<Sequence> {
         let target = self.types.referred(to).0;
@@ -214,6 +223,12 @@ impl Typer {
             && self.context.function.is_some()
             && matches!(from.shape, Shape::Name | Shape::Literal)
             && self.refuses_container_value(from, to, how)
+        {
+            return true;
+        }
+        if binding.is_none()
+            && matches!(how, Init::Argument | Init::Copy | Init::Return)
+            && self.bad_callable_source(from, to, how)
         {
             return true;
         }
@@ -710,6 +725,61 @@ impl Typer {
         }
     }
 
+    pub(super) fn narrowed_integer(&mut self, from: &Value, to: QTy) -> Option<QTy> {
+        let target = self.number_of(to)?;
+        if target.is_float() || target == Number::Bool {
+            return None;
+        }
+        let expr = from.expr?;
+        match self.types.kind(from.ty.id) {
+            TyKind::Enum(owner) if self.is_scoped(owner) == Some(false) => {
+                let base = self.underlying(owner)?;
+                if base.is_float() || base.bits() <= target.bits() {
+                    return None;
+                }
+                let Found::Decl(id) = self.program.found(expr, &self.library) else { return None };
+                let loses = match self.program.decl(id).kind {
+                    DeclKind::Enumerator => matches!(self.constant(expr), Some(Constant::Int(n)) if !holds(target, n)),
+                    DeclKind::Variable => !from.ty.constant && from.place == Place::Object,
+                    _ => false,
+                };
+                loses.then_some(QTy::number(base))
+            }
+            TyKind::Number(base)
+                if !base.is_float() && is_signed(base) && !is_signed(target) && base.bits() == target.bits() =>
+            {
+                let varies = match self.program.expr_kind(expr) {
+                    ExprKind::Call { callee, args } if args.is_empty() => {
+                        let Found::Functions(list) = self.program.found(callee, &self.library) else { return None };
+                        let [id] = list[..] else { return None };
+                        let decl = self.program.decl(id);
+                        decl.kind == DeclKind::Function
+                            && decl.templates.is_empty()
+                            && decl.params.is_empty()
+                            && decl.body.is_some()
+                            && self.program.scope_of(decl.scope).kind == ScopeKind::File
+                            && !decl.flags.has(Flags::CONSTEXPR)
+                            && !decl.flags.has(Flags::CONSTEVAL)
+                    }
+                    ExprKind::Name { .. } if from.ty.constant => {
+                        let Found::Decl(id) = self.program.found(expr, &self.library) else { return None };
+                        let decl = self.program.decl(id);
+                        let Written::Value(init) = decl.init else { return None };
+                        let Found::Decl(source) = self.program.found(init, &self.library) else { return None };
+                        decl.kind == DeclKind::Variable
+                            && self.program.scope_of(decl.scope).kind == ScopeKind::Block
+                            && self.program.decl(source).kind == DeclKind::Variable
+                            && !self.program.decl(source).flags.has(Flags::CONSTEXPR)
+                            && self.declared(source) == from.ty.without_const()
+                    }
+                    _ => false,
+                };
+                varies.then_some(from.ty.without_const())
+            }
+            _ => None,
+        }
+    }
+
     fn underlying(&mut self, owner: Owner) -> Option<Number> {
         let Owner::Script(decl) = owner else { return None };
         let Some(base) = self.program.decl(decl).ty else { return Some(Number::Int32) };
@@ -894,6 +964,46 @@ impl Typer {
         }
     }
 
+    pub(in crate::model) fn fixed_signature(&self, id: SignatureId) -> bool {
+        let sig = self.types.signature(id);
+        !sig.variadic && !self.is_open(sig.result) && !sig.params.iter().any(|&ty| self.is_open(ty))
+    }
+
+    pub(in crate::model) fn single_function(&self, expr: ExprId) -> Option<SignatureId> {
+        let value = self.values.get(expr.0 as usize)?.as_ref()?;
+        let TyKind::Functions(id) = self.types.kind(value.ty.id) else { return None };
+        let set = self.types.set(id);
+        let [one] = set.list[..] else { return None };
+        let decl = one.decl?;
+        (set.complete
+            && one.templates == 0
+            && !one.on_object
+            && !self.returns_several(decl)
+            && self.program.decl(decl).body.is_some()
+            && self.fixed_signature(one.signature))
+        .then_some(one.signature)
+    }
+
+    fn bad_callable_source(&mut self, from: &Value, to: QTy, how: Init) -> bool {
+        let pointer = matches!(self.types.kind(to.id), TyKind::Pointer(of) if self.is_function(of));
+        if !pointer && !matches!(self.types.kind(to.id), TyKind::Delegate(_)) {
+            return false;
+        }
+        let Some(expr) = from.expr else { return false };
+        let refused = match (self.types.kind(from.ty.id), self.program.expr_kind(expr)) {
+            (TyKind::Pointer(of), ExprKind::Unary { op: Op::Amp, .. }) => self.number_of(of).is_some(),
+            (TyKind::Array(..), ExprKind::Literal(Literal::Text { .. })) => true,
+            (TyKind::Number(_), ExprKind::Literal(Literal::Number(_, Some(Constant::Int(n))))) => {
+                how == Init::Return && n != 0
+            }
+            (TyKind::Number(n), ExprKind::Call { callee, .. }) if n.is_float() => {
+                self.single_function(callee).is_some_and(|id| self.types.signature(id).result.id == from.ty.id)
+            }
+            _ => false,
+        };
+        refused && self.wanted_function(to).is_some_and(|id| self.fixed_signature(id))
+    }
+
     fn function_to(&mut self, set: SetId, to: QTy) -> Answer<Sequence> {
         if let TyKind::Number(number) = self.types.kind(to.id) {
             return if number == Number::Bool { Answer::Unknown } else { Answer::No };
@@ -919,16 +1029,36 @@ impl Typer {
         }
     }
 
-    /// Every constructor takes numbers and addresses only.
     fn takes_plain_values(&mut self, class: QTy) -> bool {
-        if !self.is_script_class(class) || self.is_open(class) {
+        let TyKind::Class(Owner::Script(id), _) = self.types.kind(class.id) else { return false };
+        if self.is_open(class) {
             return false;
         }
+        let local = self.in_plain_function()
+            && self.program.bases_of(id).is_empty()
+            && self.program.decl(id).templates.is_empty();
         let set = self.constructors(class);
         set.complete
             && set.list.iter().all(|one| {
-                let plain = |&param: &QTy| matches!(self.types.kind(param.id), TyKind::Number(_) | TyKind::Pointer(_));
-                one.templates == 0 && self.types.signature(one.signature).params.iter().all(plain)
+                if one.templates != 0 {
+                    return false;
+                }
+                let signature = self.types.signature(one.signature);
+                if local && !signature.variadic && !signature.params.iter().any(|&ty| self.is_open(ty)) {
+                    if one.explicit || signature.required > 1 {
+                        return true;
+                    }
+                    if let Some(&param) = signature.params.first() {
+                        let (target, binding) = self.types.referred(param);
+                        if binding.is_some() && target.id == class.id {
+                            return true;
+                        }
+                    }
+                }
+                signature
+                    .params
+                    .iter()
+                    .all(|&param| matches!(self.types.kind(param.id), TyKind::Number(_) | TyKind::Pointer(_)))
             })
     }
 
@@ -942,6 +1072,14 @@ impl Typer {
             return Answer::No;
         }
         let Answer::Yes(own) = self.closure(lambda) else { return Answer::Unknown };
+        let tokens = &self.program.tokens;
+        if matches!(target, TyKind::Pointer(_))
+            && tokens.is(tokens.at_offset(self.program.decl(lambda).at), Op::OpenParen)
+            && self.fixed_signature(own)
+            && self.fixed_signature(wanted)
+        {
+            return Answer::No;
+        }
         let deduced = self.program.decl(lambda).ty.is_none_or(|node| self.program.node(node) == TypeNode::Auto);
         match self.same_function_but(own, wanted, [deduced, false]) {
             Answer::Yes(_) => Answer::Yes(Sequence::new(Rank::User, 0).unsure()),

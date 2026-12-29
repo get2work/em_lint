@@ -223,6 +223,9 @@ impl Typer {
 
     pub(super) fn template_parameter_type(&mut self, param: DeclId, from: ScopeId) -> QTy {
         let decl = self.program.decl(param);
+        if let Some((_, ty)) = self.instances.element.filter(|&(id, _)| id == param) {
+            return ty;
+        }
         if let Some(ty) = self.pack_type.filter(|_| decl.flags.has(Flags::PACK)) {
             return ty;
         }

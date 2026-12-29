@@ -1332,3 +1332,139 @@ fn old_false_positives() {
         )],
     );
 }
+
+#[test]
+fn missing_body_of_selected_overload() {
+    let cli = Cli::new();
+    let message = "`level` is declared but never defined for these argument types";
+    let choices = "int64 level(int32 key);\nint64 level(float64 key) { return 2; }\n";
+    let pair = "int64 level(int32 key, int32 tag) { return tag; }\n";
+    let call = "int64 main() { level(7); return 0; }";
+    cli.undeclared(&format!("{choices}{pair}{call}"), &[(4, message)]);
+    cli.undeclared(
+        concat!(
+            "int32 level(uint8 key, int32 tag = 2);\nint32 use(uint8 key) { return level(key); }\n",
+            "int32 level(uint8 key, uint32 tag) { return 1; }\nint64 main() { return use(2); }",
+        ),
+        &[(2, message)],
+    );
+    cli.undeclared(&format!("{pair}{choices}{call}"), &[(4, message)]);
+    cli.undeclared(&format!("{choices}{call}"), &[(3, message)]);
+    cli.undeclared(
+        "void level(int64 n);\nvoid use() { level(7); }\nvoid level(int32 n) { }\nint64 main() { return 0; }",
+        &[(2, message)],
+    );
+    cli.undeclared(
+        concat!(
+            "void level(std::string s);\nvoid use() { level(\"a\"); }\n",
+            "void level(const std::string& s) { }\nint64 main() { return 0; }",
+        ),
+        &[(2, message)],
+    );
+    cli.undeclared(
+        concat!(
+            "int64 level() { return 0; }\nint64 level(float64 x, int32 y, int32 z) { return y; }\n",
+            "int64 level(int32 x, int32 y, int32 z);\nint64 level(int32 x) { return x; }\n",
+            "int64 main() { level(3, 4, 5); return 0; }",
+        ),
+        &[(5, message)],
+    );
+    cli.accepted(&[
+        &format!("{choices}{pair}int64 main() {{ level(2.5); level(7, 4); return 0; }}"),
+        &format!("{choices}{pair}{call}\nusing Key = int32;\nint64 level(Key key) {{ return key; }}"),
+        &format!("{choices}{pair}int64 main() {{ auto level = [](int32 k) {{ return k; }}; return level(7); }}"),
+        &format!(
+            "{choices}{pair}struct Row {{ int64 level(int32 k) {{ return k; }} }};\n\
+             int64 main() {{ Row r; r.level(7); return 0; }}"
+        ),
+        &format!("{choices}{pair}int64 main() {{ sizeof(level(7)); return 0; }}"),
+        &format!("{choices}{call}\nint64 level(int32 key, int32 tag = 1) {{ return tag; }}"),
+        &format!("{choices}{pair}template<class T> int64 level(T key) {{ return 0; }}\n{call}"),
+        &format!("{choices}{pair}int64 use(int64 value = level(7)) {{ return value; }}"),
+        concat!(
+            "int64 level(float64 key);\nint64 level(int32 key, int32 tag = 1) { return tag; }\n",
+            "int64 main() { level(7); return 0; }",
+        ),
+    ]);
+}
+
+#[test]
+fn assignment_after_parenthesized_declarator() {
+    let cli = Cli::new();
+    cli.undeclared(
+        "int64 main() { float32 input = 2; int32 a(int32(input));\na = 3;\nreturn a; }",
+        &[(2, "`a` names an enumerator, not a variable; it cannot be assigned to")],
+    );
+    cli.undeclared(
+        "int64 main() { float32 input = 2; int32 count(int32(input));\ncount = 3; return 0; }",
+        &[(2, "`count` is not declared")],
+    );
+    cli.undeclared(
+        "int64 main() { float32 input = 2; int32 a(int32(input)); return 0;\na = 3; }",
+        &[(2, "`a` is not declared")],
+    );
+    cli.accepted(&["int64 main() { float32 input = 2; int32 a(int32(input + 1)); a = 3; return a; }"]);
+}
+
+#[test]
+fn a_shared_return_type_does_not_select_a_method_body() {
+    let cli = Cli::new();
+    let program = |methods: &str| {
+        format!(
+            "delegate int32 Fn(int32 x); struct Sink {{ {methods} }};\n\
+             int64 main() {{ Sink s; s.send([](int32 x) -> int32 {{ return x; }}, 1); return 0; }}"
+        )
+    };
+    let prototype = "void send(Fn f, int64 n);";
+    let defined = "void send(int32 (*f)(int32), int32 n) {}";
+    cli.accepted(&[
+        &program(&format!("{prototype} {defined}")),
+        &program(&format!("{defined} {prototype}")),
+        &program(&format!("int32 send(Fn f, int64 n); {defined}")),
+    ]);
+    let methods = "struct Sink { void send(int32 n); void send(float64 n) {} };";
+    for mode in MODES {
+        cli.lint(mode, &program(prototype), error("undeclared"));
+        cli.lint(mode, &format!("{methods} void f(Sink s) {{ s.send(1.0); }}"), Expect::default());
+        let report = cli.lint(mode, &format!("{methods} void f(Sink s) {{ s.send(1); }}"), error("undeclared"));
+        assert_eq!(report["findings"][0]["message"], "`send` is declared but never defined for these argument types");
+    }
+}
+
+#[test]
+fn field_lambda_unknown_types_keep_their_own_sites() {
+    let cli = Cli::new();
+    let method = "struct Frame { int64 value = []() -> int64 {
+        struct Row { absent_t amount() { } };
+        return 1;
+    }(); };\n";
+    let local = "struct View { int64 value = []() -> int64 {
+        absent_t a;
+        absent_t b = std::move(a);
+        return 1;
+    }(); };\n";
+    let active = format!("int64 main() {{\n{local}View row; return 0; }}\n");
+    let inactive = active.replace("View row;", "");
+    let both = format!("{method}{active}");
+    let result = "unknown type `absent_t`";
+    let variables = "unknown type `absent_t` (1 more use in this file)";
+    cli.undeclared(&both, &[(2, result), (7, variables)]);
+    cli.undeclared(&both.replace('\n', " "), &[(1, result)]);
+    cli.undeclared(&format!("{active}{method}"), &[(3, variables), (9, result)]);
+    cli.undeclared(&format!("{method}{inactive}"), &[(2, result)]);
+    cli.undeclared(&format!("{inactive}{method}"), &[(9, result)]);
+    cli.undeclared(&inactive, &[]);
+    cli.undeclared(&active, &[(3, variables)]);
+    let unused = local.replace("View", "Unused");
+    let mixed = format!("int64 main() {{\n{unused}{local}View row; return 0; }}");
+    cli.undeclared(&mixed, &[(8, variables)]);
+    cli.undeclared(&mixed.replace("View row;", ""), &[]);
+    let together = "unknown type `absent_t` (3 more uses in this file)";
+    cli.undeclared(&mixed.replace("View row;", "Unused data; View row;"), &[(3, together)]);
+    cli.undeclared(&format!("absent_t x;\n{both}"), &[(1, together)]);
+    cli.undeclared(&format!("using absent_t = int64;\n{both}"), &[]);
+    cli.undeclared(&both.replace("b = std::move(a)", "b[2]"), &[(2, result)]);
+    for mode in MODES {
+        cli.lint(&[mode, &["--allow", "absent_t"]].concat(), &both, Expect::default());
+    }
+}

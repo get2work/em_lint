@@ -197,7 +197,10 @@ impl Check<'_> {
             }
             Some(given) if given > 0 && count.is_some_and(|count| count != given) => {
                 let count = count.unwrap_or(0);
-                self.report(open, format!("template `std::{text}` takes {count} template argument(s), got {given}"));
+                self.report_count(
+                    open,
+                    format!("template `std::{text}` takes {count} template argument(s), got {given}"),
+                );
             }
             _ => {}
         }
@@ -242,7 +245,7 @@ impl Check<'_> {
                 && !self.is_inside_of(i)
                 && (self.is_bare(i, i) && placed || self.is_base(open) && tokens.is(open, Op::OpenBrace))
             {
-                self.report(i, format!("class template `{name}` needs its template arguments"));
+                self.report_count(i, format!("class template `{name}` needs its template arguments"));
             }
             return;
         }
@@ -260,7 +263,12 @@ impl Check<'_> {
             Some(given) if given > 0 && self.is_wrong(given, least, most, i, close) => {
                 let most = most.unwrap_or(0);
                 let wanted = if least == most { most.to_string() } else { format!("{least} to {most}") };
-                self.report(open, format!("template `{name}` takes {wanted} template argument(s), got {given}"));
+                let message = format!("template `{name}` takes {wanted} template argument(s), got {given}");
+                if least == most {
+                    self.report_count(open, message);
+                } else {
+                    self.report(open, message);
+                }
             }
             _ => {}
         }
@@ -484,6 +492,14 @@ impl Check<'_> {
         self.is_base(i)
             || self.is_base(i + 1)
             || !tokens.word(tokens.head(first)).is_some_and(|word| HEADS.contains(&word))
+    }
+
+    fn report_count(&mut self, i: usize, message: String) {
+        let before = self.out.len();
+        self.report(i, message);
+        if let Some(finding) = self.out.get_mut(before) {
+            finding.local = Some(crate::base::LocalCheck::AccessorCount);
+        }
     }
 
     fn report(&mut self, i: usize, message: String) {

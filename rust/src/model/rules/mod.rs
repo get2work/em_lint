@@ -1,3 +1,4 @@
+mod accessors;
 mod ambiguous;
 #[cfg(test)]
 mod answers;
@@ -31,12 +32,12 @@ mod too_early;
 mod undecided;
 
 use super::problem::{Kind, Parts, Problem};
-use super::program::{Decl, DeclId, DeclKind, Extent, Flags, Init, Live, Program, ScopeId, ScopeKind};
+use super::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use super::syntax::{ExprId, ExprKind, Span, TypeNode, TypeNodeId};
 use super::typer::{Answer, Context, Typer, Use, Value};
 use super::types::{Owner, QTy, TyKind};
 use super::words::{Op, Symbol};
-use crate::base::{in_span, HashMap};
+use crate::base::{in_span, HashMap, LocalCheck, LocalPart};
 
 const CLASS: &str = "class";
 const CONSTANT: &str = "constant";
@@ -82,6 +83,7 @@ pub fn check_instances(typer: &mut Typer) {
     code::check_instances(typer, &mut classes::Classes::default());
     drop_unread(typer, known);
     field_defaults::drop_unused(typer);
+    accessors::check(typer);
 }
 
 fn drop_unread(typer: &mut Typer, known: usize) {
@@ -102,6 +104,105 @@ fn drop_unread(typer: &mut Typer, known: usize) {
 impl Typer {
     fn refuse(&mut self, at: u32, kind: &'static Kind, parts: Parts) {
         self.within(Context::default(), |typer| typer.report(at, Problem::Other { kind, parts }, &[]));
+    }
+
+    fn mark_body(&mut self, before: usize, function: Option<DeclId>, at: u32) {
+        let Some(function) = function else { return };
+        let Some([report]) = self.reports.get(before..) else { return };
+        if report.at == at && !report.in_instance && report.local.is_none() {
+            self.reports[before].local = self.visited_body(function, at).map(LocalCheck::Body);
+        }
+    }
+
+    fn refuse_local(&mut self, decl: &Decl, at: u32, kind: &'static Kind, parts: Parts) {
+        let before = self.reports.len();
+        self.refuse(at, kind, parts);
+        let scope = self.program.scope_of(decl.scope);
+        if decl.kind != DeclKind::Variable
+            || decl.live != Live::Always
+            || scope.kind != ScopeKind::Block
+            || scope.unsure
+            || parts.types.iter().flatten().any(|&ty| self.is_open(ty))
+        {
+            return;
+        }
+        let Some(parent) = scope.parent.map(|id| self.program.scope_of(id)) else { return };
+        if parent.kind == ScopeKind::Function && !parent.unsure {
+            self.mark_body(before, parent.owner, at);
+        }
+    }
+
+    fn local_check(&self, member: &Decl, part: LocalPart) -> Option<LocalCheck> {
+        let program = &self.program;
+        if program.extent != Extent::Whole || !program.stuck.is_empty() {
+            return None;
+        }
+        let mut scope = program.scope_of(member.scope);
+        if scope.kind == ScopeKind::Enum {
+            scope = program.scope_of(scope.parent?);
+        }
+        let class = scope.owner.filter(|&id| scope.kind == ScopeKind::Class && self.is_plain_class(id))?;
+        let enclosing = |class| {
+            let mut home = program.scope_of(program.decl(class).scope);
+            while home.kind == ScopeKind::Block {
+                if home.unsure || !home.opened.is_empty() {
+                    return None;
+                }
+                home = program.scope_of(home.parent?);
+            }
+            let function = program.decl(home.owner?);
+            if home.kind != ScopeKind::Function
+                || home.unsure
+                || !matches!(function.kind, DeclKind::Function | DeclKind::Lambda)
+            {
+                return None;
+            }
+            Some(program.scope_of(home.parent?))
+        };
+        let outer = enclosing(class)?;
+        let mut made = None;
+        if outer.kind == ScopeKind::Class {
+            let owner = outer.owner?;
+            let decl = program.decl(owner);
+            let parent = program.scope_of(decl.scope).kind;
+            if decl.flags.has(Flags::SPECIALIZED) {
+                if !matches!(parent, ScopeKind::File | ScopeKind::Namespace)
+                    || !decl.templates.is_empty()
+                    || outer.unsure
+                    || decl.flags.has(Flags::INCOMPLETE)
+                {
+                    return None;
+                }
+                made = Some(outer.local_object?);
+            } else {
+                let root = if parent == ScopeKind::Block { enclosing(owner)?.kind } else { parent };
+                if !self.is_plain_class(owner) || !matches!(root, ScopeKind::File | ScopeKind::Namespace) {
+                    return None;
+                }
+            }
+        }
+        Some(LocalCheck::Declaration { part, made })
+    }
+
+    fn refuse_member(&mut self, member: &Decl, at: u32, kind: &'static Kind, parts: Parts) {
+        let part = match member.kind {
+            DeclKind::Class => LocalPart::ClassHead,
+            DeclKind::Field if at < member.at => LocalPart::FieldAttribute,
+            _ => LocalPart::Member,
+        };
+        self.refuse_part(member, part, at, kind, parts);
+    }
+
+    fn refuse_part(&mut self, member: &Decl, part: LocalPart, at: u32, kind: &'static Kind, parts: Parts) {
+        let before = self.reports.len();
+        self.refuse(at, kind, parts);
+        if self.reports.len() > before {
+            self.reports[before].local = self.local_check(member, part);
+        }
+    }
+
+    fn refuse_member_name(&mut self, member: &Decl, kind: &'static Kind) {
+        self.refuse_member(member, member.at, kind, named(member.name));
     }
 
     fn refuse_name(&mut self, at: u32, kind: &'static Kind, name: Symbol) {
@@ -223,6 +324,33 @@ impl Typer {
 
     fn members_named(&self, class: DeclId, name: Symbol) -> Vec<DeclId> {
         self.program.decl(class).inner.map_or(Vec::new(), |inner| self.program.scope_of(inner).named(name).collect())
+    }
+
+    fn local_template_method(&mut self, callee: ExprId) -> Option<DeclId> {
+        let ExprKind::Member { base, path, arrow: false } = self.program.expr_kind(callee) else { return None };
+        let &[part] = self.program.path(path) else { return None };
+        let ExprKind::Name { .. } = self.program.expr_kind(base) else { return None };
+        let Found::Decl(id) = self.program.found(base, &self.library) else { return None };
+        let decl = self.program.decl(id);
+        if part.args.is_some()
+            || decl.kind != DeclKind::Variable
+            || self.program.scope_of(decl.scope).kind != ScopeKind::Block
+        {
+            return None;
+        }
+        let ty = self.declared(id);
+        let class = self.plain_class(ty)?;
+        if ty.constant || !self.is_plain_class(class) || !self.program.bases_of(class).is_empty() {
+            return None;
+        }
+        let [method] = self.members_named(class, part.name)[..] else { return None };
+        let function = self.program.decl(method);
+        (function.kind == DeclKind::Function
+            && function.body.is_some()
+            && function.constraint.is_none()
+            && function.templates.len() == 1
+            && function.params.len() == 1)
+            .then_some(method)
     }
 
     fn class_body(&self, class: DeclId) -> Option<(u32, u32)> {

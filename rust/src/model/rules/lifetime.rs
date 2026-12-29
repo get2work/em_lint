@@ -1,4 +1,4 @@
-use super::{kinds, named, operators, typed};
+use super::{forwarded, kinds, named, operators, typed};
 use crate::base::{in_span, merge_spans, span_index, HashSet, SpanIndex};
 use crate::model::problem::Parts;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, ScopeKind};
@@ -11,6 +11,8 @@ kinds! {
     LOCAL_REFERENCE "return", "`{name}` ends with this function, so no reference to it can be returned";
     LOCAL_ADDRESS "return", "`{name}` ends with this function, so its address cannot be returned";
     KEY_REFERENCE "return", "the compiler takes `{name}` here for a constant of the host; write `this->{name}`";
+    STATIC_REFERENCE "return", "the compiler takes `{name}` here for a constant of the host, not the static field";
+    CONSTANT_REFERENCE "return", "the compiler takes `{name}` here for a constant of the host, not a reference to the field";
     CAPTURED "return", "this lambda keeps a reference to `{name}`, which ends with this function";
     DIFFERENT "return", "this returns {type}, but an earlier `return` gives {type2}";
 }
@@ -45,7 +47,7 @@ pub(super) fn function(typer: &mut Typer, id: DeclId, body: StmtId) {
     let whole = collect(typer, body, &mut returns);
     if matches!(result, TypeNode::Auto) {
         for &value in returns.iter().filter(|_| is_function) {
-            closure(typer, value);
+            closure(typer, id, value);
         }
         if whole {
             different(typer, &returns);
@@ -53,6 +55,12 @@ pub(super) fn function(typer: &mut Typer, id: DeclId, body: StmtId) {
         return;
     }
     for value in returns {
+        if let Some(TyKind::Reference(to, Binding::Lvalue)) = kind {
+            if let Some(name) = constant_field(typer, &decl, value, to) {
+                typer.refuse(typer.start(value), &CONSTANT_REFERENCE, self::named(name));
+                continue;
+            }
+        }
         let named = match typer.program.expr_kind(value) {
             ExprKind::Name { .. } if by_reference => value,
             ExprKind::Unary { op: Op::Amp, value, .. } if !by_reference => value,
@@ -69,7 +77,11 @@ pub(super) fn function(typer: &mut Typer, id: DeclId, body: StmtId) {
             }
             _ if by_reference && is_function => {
                 let span = typer.program.expr_span(value);
-                if let Some(name) = operators::key_choice(typer, value) {
+                let key = operators::key_choice(typer, value).or_else(|| {
+                    let TyKind::Reference(to, Binding::Lvalue) = kind? else { return None };
+                    optional_key(typer, value, to)
+                });
+                if let Some(name) = key {
                     typer.refuse(span.start, &KEY_REFERENCE, self::named(name));
                     continue;
                 }
@@ -80,8 +92,16 @@ pub(super) fn function(typer: &mut Typer, id: DeclId, body: StmtId) {
             }
             _ => continue,
         };
-        if let Some(name) = operators::is_key_field(typer, named).filter(|_| by_reference && written) {
-            typer.refuse(typer.start(value), &KEY_REFERENCE, self::named(name));
+        let writable_number = matches!(kind, Some(TyKind::Reference(to, Binding::Lvalue))
+            if !to.constant && matches!(typer.types.kind(to.id), TyKind::Number(_)));
+        let key = if writable_number && decl.kind == DeclKind::Function {
+            operators::key_choice(typer, named)
+        } else {
+            operators::is_key_field(typer, named)
+        };
+        if let Some(name) = key.filter(|_| by_reference && written) {
+            let kind = if operators::is_static_field(typer, named) { &STATIC_REFERENCE } else { &KEY_REFERENCE };
+            typer.refuse(typer.start(value), kind, self::named(name));
             continue;
         }
         if decl.kind == DeclKind::Lambda && is_reference(typer, named) {
@@ -130,6 +150,48 @@ pub(super) fn function(typer: &mut Typer, id: DeclId, body: StmtId) {
     }
 }
 
+fn constant_field(typer: &mut Typer, method: &Decl, value: ExprId, to: QTy) -> Option<Symbol> {
+    let index = method.kind == DeclKind::Operator(Op::Index);
+    let TyKind::Number(number) = typer.types.kind(to.id) else { return None };
+    if index {
+        if number.is_float() || matches!(number, Number::Bool | Number::Char | Number::Wchar) {
+            return None;
+        }
+    } else if method.kind != DeclKind::Function {
+        return None;
+    }
+    let owner = typer.program.scope_of(method.scope).owner?;
+    if !typer.is_plain_class(owner) {
+        return None;
+    }
+    let field = |typer: &mut Typer, expr| {
+        let ExprKind::Name { path, .. } = typer.program.expr_kind(expr) else { return None };
+        let Found::Decl(id) = typer.program.found(expr, &typer.library) else { return None };
+        let decl = *typer.program.decl(id);
+        if path.end != path.start + 1 || decl.kind != DeclKind::Field || decl.scope != method.scope {
+            return None;
+        }
+        let bit = decl.flags.has(Flags::BIT_FIELD);
+        let ty = if bit { typer.resolve(decl.ty?) } else { typer.declared(id) };
+        let stored = decl.flags.has(Flags::STATIC) && decl.flags.has(Flags::CONSTEXPR);
+        let fits = if index { !decl.flags.has(Flags::STATIC) && !bit } else { bit || stored && to.constant };
+        (ty.id == to.id && fits).then_some(decl.name)
+    };
+    match typer.program.expr_kind(value) {
+        ExprKind::Conditional { yes, no, .. } => {
+            let names = [field(typer, yes)?, field(typer, no)?];
+            let keys = names.map(|name| operators::is_key(typer, name));
+            match (index, keys) {
+                (true, [true, false]) | (false, [true, true]) => Some(names[0]),
+                (true, [false, true]) => Some(names[1]),
+                _ => None,
+            }
+        }
+        _ if !index => field(typer, value).filter(|&name| operators::is_key(typer, name)),
+        _ => None,
+    }
+}
+
 fn addresses(typer: &mut Typer, value: ExprId, arms: [ExprId; 2], target: Option<QTy>) {
     let mut first = None;
     for arm in arms {
@@ -145,6 +207,30 @@ fn addresses(typer: &mut Typer, value: ExprId, arms: [ExprId; 2], target: Option
     if let Some(name) = first.filter(|_| !typer.reported_in(span.start, span.end)) {
         typer.refuse(span.start, &LOCAL_ADDRESS, named(name));
     }
+}
+
+fn optional_key(typer: &mut Typer, expr: ExprId, to: QTy) -> Option<Symbol> {
+    let source = match typer.program.expr_kind(expr) {
+        ExprKind::Unary { op: Op::Star, value, .. } => value,
+        ExprKind::Call { callee, args } if args.is_empty() => {
+            let ExprKind::Member { base, arrow: false, .. } = typer.program.expr_kind(callee) else { return None };
+            if typer.quiet(expr).ty != to {
+                return None;
+            }
+            base
+        }
+        _ => return None,
+    };
+    let method = forwarded::own_method(typer, source, true)?;
+    if to.constant || method.flags.has(Flags::CONST) || typer.plain_class(to).is_none() {
+        return None;
+    }
+    let ty = typer.quiet(source).ty;
+    let TyKind::Class(Owner::Library(k), args) = typer.types.kind(ty.id) else { return None };
+    if typer.library.type_name(k) != "std::optional" || typer.types.args(args).first() != Some(&to) {
+        return None;
+    }
+    operators::is_key_field(typer, source)
 }
 
 fn moved_local(typer: &mut Typer, body: StmtId) {
@@ -189,19 +275,12 @@ fn referred_local(typer: &mut Typer, expr: ExprId) -> Option<Symbol> {
 
 /// References to local pointers and enums are accepted.
 fn has_proven_type(typer: &Typer, ty: QTy) -> bool {
-    let library = match typer.types.kind(ty.id) {
-        TyKind::Number(_) => return true,
-        TyKind::Class(Owner::Library(k), _) => typer.library.type_name(k),
-        _ => return typer.plain_class(ty).is_some(),
-    };
-    matches!(library, "std::string" | "std::vector")
+    matches!(typer.types.kind(ty.id), TyKind::Number(_)) || is_object(typer, ty)
 }
 
 /// Addresses of numbers may be returned; those of objects may not.
 fn is_object(typer: &Typer, ty: QTy) -> bool {
-    typer.plain_class(ty).is_some()
-        || matches!(typer.types.kind(ty.id), TyKind::Class(Owner::Library(k), _)
-            if matches!(typer.library.type_name(k), "std::string" | "std::vector"))
+    typer.plain_class(ty).is_some() || typer.is_owned_sequence(ty)
 }
 
 pub(super) fn has_own_address(typer: &mut Typer, ty: QTy) -> bool {
@@ -277,8 +356,8 @@ fn part_of_local(typer: &mut Typer, value: ExprId) -> Option<Symbol> {
     }
 }
 
-fn closure(typer: &mut Typer, value: ExprId) {
-    let mut value = value;
+fn closure(typer: &mut Typer, function: DeclId, returned: ExprId) {
+    let mut value = returned;
     if let Some((Decl { init: Init::Value(written), .. }, _)) = local(typer, value) {
         value = written;
     }
@@ -300,7 +379,13 @@ fn closure(typer: &mut Typer, value: ExprId) {
         let from = typer.program.decl(id).scope;
         let of_outer_function = typer.crosses(decl.scope, from, |kind| kind == ScopeKind::Function);
         if !of_outer_function && local_object(typer, id).is_some() {
-            typer.refuse(at, &CAPTURED, named(name));
+            let local = *typer.program.decl(id);
+            if value == returned && typer.program.decl(function).kind == DeclKind::Function && local.scope == decl.scope
+            {
+                typer.refuse_local(&local, at, &CAPTURED, named(name));
+            } else {
+                typer.refuse(at, &CAPTURED, named(name));
+            }
             return;
         }
     }

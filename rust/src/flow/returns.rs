@@ -133,6 +133,31 @@ fn operator_bodies(unit: &Unit, state: &State) -> Vec<Body> {
             out.push(Body { ret: ret.trim().to_string(), name: name.trim().to_string(), head, start, end });
         }
     };
+    #[cfg(all(feature = "model", feature = "names", feature = "decl"))]
+    {
+        use crate::base::tokens::TokenIndex;
+        use crate::model::words::Op;
+
+        let tokens = TokenIndex::of(unit);
+        for i in 1..tokens.len() {
+            if !tokens.is(i, Op::OpenParen)
+                || !tokens.is(i + 1, Op::Amp)
+                || !tokens.is_name(i + 2)
+                || !tokens.is(i + 3, Op::OpenParen)
+            {
+                continue;
+            }
+            let Some(close) = tokens.partner(i) else { continue };
+            let mut next = close + 1;
+            while tokens.is(next, Op::OpenBracket) {
+                let Some(end) = tokens.partner(next) else { break };
+                next = end + 1;
+            }
+            if next > close + 1 && tokens.is(next, Op::OpenBrace) && tokens.partner(i + 3) == Some(close - 1) {
+                add(tokens.text(unit, i - 1), tokens.text(unit, i + 2), tokens.at(i + 2), tokens.at(next));
+            }
+        }
+    }
     for head in word_index(&unit.text).sites("operator") {
         let after = head + "operator".len();
         let symbols = skip_space(text, after, text.len());
@@ -191,7 +216,7 @@ fn operator_bodies(unit: &Unit, state: &State) -> Vec<Body> {
 
 pub fn rule_return(unit: &Unit, state: &State) -> Vec<Finding> {
     let text: &str = &unit.text;
-    let flow = Flow::new(&unit.text);
+    let flow = Flow::for_returns(unit);
     let mut out = Vec::new();
     for body in tables(unit, state).bodies.iter().chain(&operator_bodies(unit, state)) {
         let (ret, name) = (body.ret.as_str(), &body.name);

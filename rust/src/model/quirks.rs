@@ -1,5 +1,5 @@
 use super::problem::{AccessUse, Problem};
-use super::program::{self, Found, Live};
+use super::program::{self, DeclKind, Extent, Flags, Found, Live, ScopeKind};
 use super::syntax::{ExprKind, TypeNode};
 use super::typer::{Shape, Typer, Value};
 use super::types::{Owner, QTy, TyKind};
@@ -31,7 +31,7 @@ pub fn silent(typer: &Typer, problem: &Problem, operands: &[Value]) -> bool {
             let delegate = operands.get(1).is_some_and(|called| matches!(kind(called.ty), TyKind::Delegate(_)));
             let made = matches!((kind(from), kind(to)), (TyKind::Class(..), TyKind::Class(Owner::Script(_), _)));
             let field = delegate && made && shape(1) != Shape::Name;
-            field || delegate && is_number(typer.types.referred(to).0)
+            field || delegate && is_number(typer.types.referred(to).0) && !checked_delegate(typer, operands, to)
         }
         Problem::VoidValue => operands
             .get(1)
@@ -49,6 +49,51 @@ pub fn silent(typer: &Typer, problem: &Problem, operands: &[Value]) -> bool {
             typer.library.has_function(name) && !NO_METHOD_EITHER.contains(&name)
         }
         Problem::Other { kind, parts } => kind.silent.is_some_and(|silent| silent(typer, &parts, operands)),
+        _ => false,
+    }
+}
+
+fn checked_delegate(typer: &Typer, operands: &[Value], to: QTy) -> bool {
+    let [arg, called] = operands else { return false };
+    let TyKind::Delegate(id) = typer.types.kind(called.ty.id) else { return false };
+    let signature = typer.program.decl(id);
+    if typer.program.extent != Extent::Whole
+        || !typer.program.unread.is_empty()
+        || typer.context.function.is_none()
+        || typer.context.behind_return
+        || typer.context.arguments.is_some()
+        || typer.context.class.is_some()
+        || signature.params.len() != 1
+        || signature.flags.has(Flags::VARIADIC)
+        || typer.types.referred(to).1.is_some()
+    {
+        return false;
+    }
+    let Some(expr) = called.expr else { return false };
+    let ExprKind::Name { path, .. } = typer.program.expr_kind(expr) else { return false };
+    let Found::Decl(id) = typer.program.found(expr, &typer.library) else { return false };
+    let decl = typer.program.decl(id);
+    let scope = typer.program.scope_of(decl.scope);
+    if path.global
+        || typer.program.path(path).len() != 1
+        || !matches!(decl.kind, DeclKind::Parameter | DeclKind::Variable)
+        || !matches!(scope.kind, ScopeKind::Function | ScopeKind::Block)
+        || decl.live != Live::Always
+        || scope.unsure
+        || decl.flags.has(Flags::STATIC)
+        || decl.flags.has(Flags::EXTERN)
+    {
+        return false;
+    }
+    match typer.types.kind(arg.ty.id) {
+        TyKind::Null | TyKind::Array(..) => arg.shape == Shape::Literal,
+        TyKind::Pointer(of) => !matches!(typer.types.kind(of.id), TyKind::Function(_)),
+        TyKind::Enum(Owner::Script(_)) | TyKind::Class(Owner::Script(_), _) => {
+            matches!(arg.shape, Shape::Name | Shape::Computed)
+        }
+        TyKind::Class(Owner::Library(k), _) => {
+            arg.shape == Shape::Name && typer.is_owned_sequence(arg.ty) && typer.library.is_answered(k, "convert")
+        }
         _ => false,
     }
 }
@@ -251,7 +296,7 @@ fn has_written_type(typer: &Typer, operands: &[Value]) -> bool {
 }
 
 /// Problems about members are certain also for `std::vector<?>`, so they are not listed.
-fn compared_types(problem: &Problem) -> [Option<QTy>; 2] {
+pub(crate) fn compared_types(problem: &Problem) -> [Option<QTy>; 2] {
     match *problem {
         Problem::Argument { from, to, .. }
         | Problem::Convert { from, to, .. }

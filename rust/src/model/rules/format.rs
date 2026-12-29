@@ -106,6 +106,21 @@ pub(super) fn call(typer: &mut Typer, name: LibraryName, args: List) {
     }
 }
 
+pub(super) fn checked_input(typer: &Typer, args: List) -> Option<u32> {
+    let mut values = typer.program.list::<ExprId>(args);
+    let first = values.next()?;
+    let text = |expr| matches!(typer.program.expr_kind(expr), ExprKind::Literal(Literal::Text { wide: false, .. }));
+    let known = match typer.program.expr_kind(first) {
+        ExprKind::Conditional { yes, no, .. } => text(yes) && text(no),
+        ExprKind::Name { .. } => matches!(typer.program.found(first, &typer.library), Found::Decl(id)
+            if typer.program.decl(id).kind == DeclKind::Variable),
+        ExprKind::Literal(_) => true,
+        _ => false,
+    };
+    (known && values.all(|expr| matches!(typer.program.expr_kind(expr), ExprKind::Literal(_))))
+        .then(|| typer.start(first))
+}
+
 fn is_text_variable(typer: &mut Typer, expr: ExprId) -> bool {
     let ExprKind::Name { .. } = typer.program.expr_kind(expr) else { return false };
     let Found::Decl(id) = typer.program.found(expr, &typer.library) else { return false };

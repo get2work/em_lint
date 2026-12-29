@@ -1,5 +1,34 @@
 use std::fmt;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalPart {
+    ClassHead,
+    FieldAttribute,
+    PureMethod,
+    Initializer,
+    Member,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalCheck {
+    Declaration { part: LocalPart, made: Option<u32> },
+    DefaultArgument { call: u32, at: u32 },
+    Formation { demand: u32, at: u32 },
+    IndependentCall { class: u32, body: Option<u32> },
+    AccessorMember,
+    AccessorCount,
+    AccessorBody { body: u32, nested: bool },
+    AccessorRead(u32),
+    AccessorLiteral(u32),
+    RepeatedMember { first: usize, second: usize },
+    ConversionHead,
+    FieldLocal,
+    MissingType,
+    Expression,
+    Body(u32),
+    Constant,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Finding {
     pub rule: &'static str,
@@ -10,6 +39,7 @@ pub struct Finding {
     pub advisory: bool,
     /// Found in the body of a template for known arguments, so in an arm of `if constexpr` that the compiler reads.
     pub in_instance: bool,
+    pub local: Option<LocalCheck>,
     pub hint: Option<String>,
     pub unknown_value: Option<String>,
 }

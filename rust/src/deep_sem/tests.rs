@@ -49,6 +49,23 @@ fn templates_and_overloads() {
 }
 
 #[test]
+fn only_live_calls_instantiate_bodies() {
+    let program = |call: &str| {
+        format!(
+            "template<typename T> auto lookup(T x) {{ return x.value; }}\n\
+             int32 main() {{\nif constexpr (false) {{ if constexpr (true) {{ lookup(1); lookup(2.0); }} }}\n\
+             {call}\nreturn 0;\n}}"
+        )
+    };
+    let (found, report) = analyze(&program(""));
+    assert!(found.is_empty());
+    assert_eq!(report.instantiated, 0);
+    let (found, report) = analyze(&program("lookup<int32>(3);\nlookup(4);"));
+    assert_eq!(found, ["4:template: in `lookup<int32>`: no member `value` on type `int32`"]);
+    assert_eq!(report.instantiated, 1);
+}
+
+#[test]
 fn discarded_arm_keeps_only_scalar_members() {
     let (found, _) =
         analyze("int32 main() {\nif constexpr (false) {\nauto k = 1;\nk.foo;\nk = \"s\";\n}\nreturn 0;\n}\n");

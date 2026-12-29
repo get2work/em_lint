@@ -1,7 +1,11 @@
+mod local;
+
+use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::rules::ADVISORY_RULES;
 use crate::api::is_global_name;
+use crate::base::opinion::{is_demanded, other_default_calls};
 use crate::base::tokens::{Block, TokenIndex};
 use crate::base::{constexpr_arms, Finding, HashMap, Unit};
 use crate::model::words::{Op, Symbol};
@@ -61,6 +65,67 @@ impl Answers {
             && (places & SPECIAL == 0
                 || self.refused.contains(&(places & COMBINED))
                 || self.parsed != 0 && places & COMBINED & !self.parsed == 0)
+    }
+
+    fn proves_checked(&self, scopes: &Places, finding: &Finding, places: u64, arms: &Range<usize>) -> bool {
+        (places & (LOCAL_MEMBER | LOCAL_METHOD) != 0
+            || matches!(finding.local, Some(crate::base::LocalCheck::AccessorBody { nested: true, .. })))
+            && places & self.accepted == 0
+            && self.parsed == 0
+            && !self.refused.is_empty()
+            && !finding.in_instance
+            && !matches!(finding.local, Some(crate::base::LocalCheck::Formation { .. }))
+            && scopes.checked_place(finding, places, arms).is_some_and(|site| self.refused.contains(&site))
+    }
+
+    fn proves_query_formation(&self, scopes: &Places, finding: &Finding, places: u64, arms: &Range<usize>) -> bool {
+        let Some(crate::base::LocalCheck::Formation { demand, at }) = finding.local else { return false };
+        if places & self.accepted != 0
+            || self.parsed != 0
+            || self.refused.is_empty()
+            || finding.in_instance
+            || finding.offsets.as_slice() != [at as usize]
+            || !crate::base::has_entry_point(scopes.unit)
+        {
+            return false;
+        }
+        let token = scopes.token(at as usize);
+        let site = scopes.token(demand as usize);
+        let (file, line) = scopes.unit.at(scopes.unit.line_of(at as usize));
+        let formed = places == CLASS_BODY | CLASS_USED
+            || places == FREE | LOCAL_MEMBER
+            || places == FREE | GENERIC_LAMBDA_UNUSED
+            || places == FREE | GENERIC_LAMBDA_USED
+            || places == FREE | LOCAL_MEMBER | FIELD_LAMBDA | LAMBDA
+                && scopes.checked_place(finding, places, arms) == Some(FIELD_LAMBDA);
+        formed
+            && line == finding.line
+            && **file == finding.file
+            && scopes.tokens.at(token) == at as usize
+            && scopes.tokens.at(site) == demand as usize
+            && scopes.of(site, DEPTH) == FREE
+            && self.prove(FREE)
+    }
+
+    fn proves_default(&self, scopes: &Places, finding: &Finding, places: u64) -> bool {
+        let Some(crate::base::LocalCheck::DefaultArgument { call, at }) = finding.local else { return false };
+        if !finding.in_instance
+            || places != FUNCTION_HEAD | DEFAULT_USED
+            || places & self.accepted != 0
+            || self.parsed != 0
+            || self.refused.is_empty()
+            || finding.offsets.as_slice() != [at as usize]
+            || scopes.tokens.at(scopes.token(at as usize)) != at as usize
+        {
+            return false;
+        }
+        let checked = |call: u32| {
+            let token = scopes.token(call as usize);
+            scopes.tokens.at(token) == call as usize && scopes.of(token, DEPTH) == FREE
+        };
+        self.prove(FREE)
+            && scopes.of(scopes.token(at as usize), DEPTH) == places
+            && (checked(call) || other_default_calls(scopes.unit, call, at).iter().copied().any(checked))
     }
 
     fn proves_local_member(&self, places: u64, finding: &Finding, key: &str) -> bool {
@@ -170,7 +235,9 @@ pub fn is_proven(unit: &Unit, finding: &Finding) -> bool {
     let key = key(&finding.message);
     let unknown = Answers::default();
     let answers = proven().get(key.as_str()).unwrap_or(&unknown);
-    let mut places = Places::new(unit).of_finding(finding);
+    let scopes = Places::new(unit);
+    let mut arms = 0..usize::MAX;
+    let mut places = scopes.of_finding(finding, &mut arms);
     if finding.in_instance {
         let chosen = |mask: u64| if mask == OPEN_ARM { FILE } else { mask & !OPEN_ARM };
         places = places.into_iter().map(chosen).collect();
@@ -190,7 +257,13 @@ pub fn is_proven(unit: &Unit, finding: &Finding) -> bool {
                 .any(|&(rule, text, silent)| rule == finding.rule && key.starts_with(text) && places & silent != 0)
     };
     let mut proofs = places.iter().map(|&places| {
-        is_asked(places) && (answers.prove(places) || answers.proves_local_member(places, finding, &key))
+        is_asked(places)
+            && (answers.prove(places)
+                || answers.proves_default(&scopes, finding, places)
+                || answers.proves_query_formation(&scopes, finding, places, &arms)
+                || answers.proves_local_member(places, finding, &key)
+                || answers.proves_checked(&scopes, finding, places, &arms)
+                || answers.proves_formation(&scopes, finding, places, &key))
     });
     let is_kept = if finding.offsets.is_empty() { proofs.all(|proof| proof) } else { proofs.any(|proof| proof) };
     #[cfg(feature = "trace")]
@@ -286,6 +359,8 @@ type Jumps = Vec<(usize, bool, bool)>;
 
 #[derive(Default)]
 struct Known {
+    locals: OnceLock<local::Checks>,
+    objects: Mutex<HashMap<usize, bool>>,
     layers: Mutex<HashMap<Layer, u64>>,
     jumps: Mutex<HashMap<usize, Jumps>>,
     lines: OnceLock<HashMap<usize, Vec<usize>>>,
@@ -318,9 +393,12 @@ impl<'u> Places<'u> {
         Places { unit, tokens: TokenIndex::of(unit), known: unit.cached(Known::default) }
     }
 
-    fn of_finding(&self, finding: &Finding) -> Vec<u64> {
+    fn of_finding(&self, finding: &Finding, arms: &mut Range<usize>) -> Vec<u64> {
         if self.tokens.is_empty() {
             return vec![FILE];
+        }
+        if let &[at] = finding.offsets.as_slice() {
+            return vec![self.with_arms(self.token(at), DEPTH, arms)];
         }
         if !finding.offsets.is_empty() {
             return finding.offsets.iter().map(|&at| self.of(self.token(at), DEPTH)).collect();
@@ -418,7 +496,7 @@ impl<'u> Places<'u> {
                 mask |= UNREAD_OPERAND;
             }
             let Some(up) = tokens.parent(k).filter(|&up| !tokens.is(up, Op::OpenBrace)) else { break };
-            mask |= self.in_paren(up, k);
+            mask |= self.in_paren(up, k, layer.token);
             k = up;
         }
         mask |= self.in_statement(k, method, depth);
@@ -478,6 +556,10 @@ impl<'u> Places<'u> {
     }
 
     fn of(&self, at: usize, depth: u32) -> u64 {
+        self.with_arms(at, depth, &mut (0..usize::MAX))
+    }
+
+    fn with_arms(&self, at: usize, depth: u32, arms: &mut Range<usize>) -> u64 {
         let tokens = self.tokens;
         let mut mask = self.layers(at, depth);
         if mask & FIELD_LAMBDA != 0 && mask & (CLASS_UNUSED | FULL_UNUSED | PARTIAL_UNUSED) != 0 {
@@ -488,6 +570,10 @@ impl<'u> Places<'u> {
         }
         let at = tokens.at(at);
         for arm in constexpr_arms(&self.unit.text).iter().filter(|arm| (arm.start..arm.end).contains(&at)) {
+            if arm.live != Some(true) {
+                arms.start = arms.start.max(arm.start);
+                arms.end = arms.end.min(arm.end);
+            }
             mask |= match arm.live {
                 Some(true) => 0,
                 Some(false) if mask & FIELD_LAMBDA != 0 => DEAD_ARM_IN_FIELD,
@@ -543,7 +629,7 @@ impl<'u> Places<'u> {
         first
     }
 
-    fn in_paren(&self, open: usize, k: usize) -> u64 {
+    fn in_paren(&self, open: usize, k: usize, site: usize) -> u64 {
         const OPERANDS: [Symbol; 6] =
             [Symbol::SIZEOF, Symbol::DECLTYPE, Symbol::NOEXCEPT, Symbol::ALIGNOF, Symbol::TYPEID, Symbol::REQUIRES];
         let tokens = self.tokens;
@@ -555,7 +641,8 @@ impl<'u> Places<'u> {
             return 0;
         }
         if tokens.is_any_word(before, &OPERANDS) {
-            return if self.is_read(open, k) { UNEVALUATED } else { UNREAD_OPERAND };
+            let call = tokens.is_word(before, Symbol::NOEXCEPT) && self.checked_free_call(open, site);
+            return if call || self.is_read(open, k) { UNEVALUATED } else { UNREAD_OPERAND };
         }
         let Some(close) = tokens.partner(open) else { return 0 };
         let is_list =
@@ -586,6 +673,49 @@ impl<'u> Places<'u> {
         } else {
             DEFAULT_UNUSED
         }
+    }
+
+    fn checked_free_call(&self, open: usize, site: usize) -> bool {
+        let tokens = self.tokens;
+        if !tokens.is_name(site)
+            || !tokens.is(site + 1, Op::OpenParen)
+            || matches!(tokens.op(site.wrapping_sub(1)), Some(Op::Dot | Op::Arrow | Op::Scope))
+            || is_global_name(tokens.text(self.unit, site))
+        {
+            return false;
+        }
+        let mut level = site;
+        let mut end = tokens.partner(site + 1).map_or(site, |close| close + 1);
+        while let Some(parent) = tokens.parent(level) {
+            loop {
+                match tokens.op(end) {
+                    Some(Op::Dot | Op::Arrow) if tokens.is_name(end + 1) => end += 2,
+                    Some(Op::OpenBracket) => {
+                        let Some(close) = tokens.partner(end) else { return false };
+                        end = close + 1;
+                    }
+                    _ => break,
+                }
+            }
+            if matches!(tokens.op(end), Some(Op::OpenParen | Op::Less)) {
+                return false;
+            }
+            if parent == open {
+                return true;
+            }
+            let before = parent.wrapping_sub(1);
+            let group = tokens.is(parent, Op::OpenParen)
+                && !tokens.is_name(before)
+                && !matches!(tokens.op(before), Some(Op::CloseParen | Op::CloseBracket | Op::Greater));
+            let index = tokens.is(parent, Op::OpenBracket) && tokens.is_name(before);
+            if !group && !index {
+                return false;
+            }
+            level = parent;
+            let Some(close) = tokens.partner(parent) else { return false };
+            end = close + 1;
+        }
+        false
     }
 
     /// Of `sizeof(1 + nope(2))` the compiler looks up nothing, of `sizeof(nope(2))` the function.
@@ -799,7 +929,9 @@ impl<'u> Places<'u> {
                 mask |= WRITTEN_INSIDE;
             }
         }
-        if !tokens.is_word(first, Symbol::TEMPLATE) {
+        if !tokens.is_word(first, Symbol::TEMPLATE)
+            || k == first && tokens.is(first + 1, Op::Less) && self.is_code(self.around(first))
+        {
             return mask;
         }
         let Some(head) = self.template_head(first) else { return mask | TEMPLATE_UNUSED };
@@ -897,6 +1029,9 @@ impl<'u> Places<'u> {
     }
 
     fn is_made(&self, name: usize, head: &Head, makes_object: bool, depth: u32) -> bool {
+        if head.is_full && is_demanded(self.unit, self.tokens.at(name)) {
+            return true;
+        }
         let tokens = self.tokens;
         let word = tokens.word(name);
         let args = |n: usize| {
@@ -1118,7 +1253,11 @@ impl<'u> Places<'u> {
                         .is_some_and(|up| tokens.is_certain_call(up) && !self.is_declared(up.wrapping_sub(1)))
             }
         };
-        mask |= if is_called { GENERIC_LAMBDA_USED } else { GENERIC_LAMBDA_UNUSED };
+        mask |= if is_called || is_demanded(self.unit, tokens.at(brace)) {
+            GENERIC_LAMBDA_USED
+        } else {
+            GENERIC_LAMBDA_UNUSED
+        };
         mask
     }
 
@@ -1224,6 +1363,160 @@ mod tests {
         assert!(!answers.proves_local_member(LOCAL_MEMBER | CLASS_BODY | FIELD_LAMBDA | LAMBDA, &finding, &key));
     }
 
+    fn checked_lines(text: &str, rule: &str) -> Vec<usize> {
+        let unit = Unit::new(text, "x.em").unwrap();
+        let findings = crate::model::TypeCheck::start(&unit).finish(&unit, &crate::base::State::default()).unwrap();
+        findings.iter().filter(|f| f.rule == rule && is_proven(&unit, f)).map(|f| f.line).collect()
+    }
+
+    #[test]
+    fn local_body_boundaries() {
+        let check = |body: &str| checked_lines(&format!("int64 main() {{ {body} return 0; }}"), "constant");
+        let overflow = "constexpr uint8 width = 300.0;";
+        let member = |body: &str| format!("struct Node {{ void test() {{ {body} }} }};");
+        let inside = member(&format!("if constexpr (false) {{ {overflow} }}"));
+        let outer = |body: &str| format!("if constexpr (false) {{ {body} }}");
+        assert!(check(&inside).is_empty());
+        assert!(check(&outer(&inside)).is_empty());
+        assert_eq!(check(&outer(&member(overflow))), [1]);
+        let closure = |body: &str| format!("auto f = [](auto arg, auto tag) {{ {body} }};");
+        assert!(check(&closure(&member(&format!("auto x = tag; {overflow}")))).is_empty());
+        assert!(check(&closure(&format!("using Item = decltype(arg); {}", member(&format!("Item x; {overflow}")))))
+            .is_empty());
+        assert!(check(&closure(&member(overflow)).replace("[]", "[=]")).is_empty());
+        assert_eq!(check(&closure(&member(overflow))), [1]);
+        let adjacent = format!("{}\n{}", inside.replace("Node", "Hidden"), member(overflow));
+        assert_eq!(check(&outer(&adjacent)), [2]);
+    }
+
+    #[test]
+    fn local_constructor_parameters_are_not_initializers() {
+        let check = |member: &str, rule| {
+            let text = format!("void run() {{ return; struct L {{ {member} }}; }} int64 main() {{ return 0; }}");
+            checked_lines(&text, rule)
+        };
+        assert!(check("L(int64 a = 1, int64 b) {}", "declaration").is_empty());
+        assert!(check("L(int64 a, int64 b = a) {}", "declaration").is_empty());
+        assert!(check("L(void x) {}", "declaration").is_empty());
+        assert_eq!(check("L() : missing(1) {}", "class"), [1]);
+    }
+
+    #[test]
+    fn invoked_default_needs_a_construction() {
+        let check = |init: &str, rest: &str| {
+            let text = format!("int64 main() {{ struct Row {{ int64 n = {init}; }}; {rest} return 0; }}");
+            checked_lines(&text, "constant")
+        };
+        let call = "[]() -> int64 { constexpr uint8 width = 300.0; return 1; }()";
+        for rest in [
+            "",
+            "Row* p;",
+            "Row r{9};",
+            "return 1; Row r;",
+            "if constexpr (false) { Row r; }",
+            "if constexpr (sizeof(int64) > 4) { Row r; }",
+            "{ Row r; }",
+        ] {
+            assert!(check(call, rest).is_empty(), "{rest}");
+        }
+        assert!(check(&call.replace("[]", "[&]"), "Row r;").is_empty());
+        assert!(check(&format!("{call}; Row() : n(3) {{}}"), "Row r;").is_empty());
+        assert_eq!(check(call, "Row r;"), [1]);
+        assert_eq!(check(call, "Row r{};"), [1]);
+        let adjacent = format!("\n{{ struct Entry {{ int64 n = {call}; }}; Entry e; }}");
+        assert_eq!(check(call, &adjacent), [2]);
+    }
+
+    #[test]
+    fn local_declaration_needs_the_exact_specialization() {
+        let check = |use_it: &str| {
+            let text = format!("template<class T> struct Box {{ }}; template<> struct Box<int64> {{ void run() {{ struct Item {{ int64 f() = default; }}; }} }}; int64 main() {{ {use_it} return 0; }}");
+            checked_lines(&text, "class")
+        };
+        for other in [
+            "",
+            "Box<int64>* p;",
+            "Box<int32> b;",
+            "if constexpr(false) { Box<int64> b; }",
+            "{ Box<int64> b; }",
+            "return 1; Box<int64> b;",
+        ] {
+            assert!(check(other).is_empty(), "{other}");
+        }
+        assert_eq!(check("Box<int64> b;"), [1]);
+    }
+
+    #[test]
+    fn class_formation_checks_the_attribute_at_the_reported_site() {
+        let text =
+            "int64 main() { if constexpr(false) { struct S { [[fast]] int32 n; [[align(4)]] int32 k; }; } return 0; }";
+        let unit = Unit::new(text, "x.em").unwrap();
+        let mut findings = crate::model::TypeCheck::start(&unit).finish(&unit, &crate::base::State::default()).unwrap();
+        let finding = findings.iter_mut().find(|f| f.rule == "declaration").unwrap();
+        let scopes = Places::new(&unit);
+        let mask = scopes.of_finding(finding, &mut (0..usize::MAX))[0];
+        let key = key(&finding.message);
+        let mut answers = Answers { accepted: DEAD_ARM, refused: proven()[key.as_str()].refused.clone(), parsed: 0 };
+        assert!(!answers.proves_formation(&scopes, finding, mask, &key));
+        answers.accepted = 0;
+        assert!(is_proven(&unit, finding));
+        assert!(answers.proves_formation(&scopes, finding, mask, &key));
+        finding.offsets[0] = text.find("align").unwrap();
+        assert!(!answers.proves_formation(&scopes, finding, mask, &key));
+    }
+
+    #[test]
+    fn checked_place_cannot_cancel_a_veto_or_guess_a_site() {
+        let text = "int64 main() { if constexpr (false) { struct Page { int32 count{1.5}; }; } return 0; }";
+        let unit = Unit::new(text, "x.em").unwrap();
+        let mut findings = crate::model::TypeCheck::start(&unit).finish(&unit, &crate::base::State::default()).unwrap();
+        let finding = findings.iter_mut().find(|f| f.rule == "convert").unwrap();
+        let scopes = Places::new(&unit);
+        let mut arms = 0..usize::MAX;
+        let mask = scopes.of_finding(finding, &mut arms)[0];
+        let mut answers = Answers { accepted: DEAD_ARM, refused: vec![LOCAL_MEMBER], parsed: 0 };
+        assert!(!answers.proves_checked(&scopes, finding, mask, &arms));
+        answers.accepted = 0;
+        assert!(answers.proves_checked(&scopes, finding, mask, &arms));
+        let local = finding.local.take();
+        assert!(!answers.proves_checked(&scopes, finding, mask, &arms));
+        finding.local = local;
+        finding.in_instance = true;
+        assert!(!answers.proves_checked(&scopes, finding, mask, &arms));
+        finding.in_instance = false;
+        finding.offsets.push(0);
+        assert!(!answers.proves_checked(&scopes, finding, mask, &arms));
+        finding.offsets.clear();
+        assert!(!answers.proves_checked(&scopes, finding, mask, &arms));
+    }
+
+    #[test]
+    fn default_proof_needs_the_exact_read_and_call() {
+        let head = "int32 count = 1;\ntemplate<class T> void send(T x, int32 a = count[0], int32 b = 2) { }\n";
+        let program = |body: &str| format!("{head}int64 main() {{ {body} return 0; }}");
+        for body in ["", "send(1, 2);", "if constexpr (false) { send(1); }", "bool b = noexcept(send(1));"] {
+            assert!(checked_lines(&program(body), "operand").is_empty(), "{body}");
+        }
+        let text = program("send(1, 2); send(1);");
+        assert_eq!(checked_lines(&text, "operand"), [2]);
+        let unit = Unit::new(&text, "x.em").unwrap();
+        let mut findings = crate::model::TypeCheck::start(&unit).finish(&unit, &crate::base::State::default()).unwrap();
+        let finding = findings.iter_mut().find(|f| f.rule == "operand").unwrap();
+        let scopes = Places::new(&unit);
+        let mask = FUNCTION_HEAD | DEFAULT_USED;
+        let known = &proven()[key(&finding.message).as_str()];
+        let mut answers = Answers { accepted: known.accepted, refused: known.refused.clone(), parsed: known.parsed };
+        assert!(answers.proves_default(&scopes, finding, mask));
+        for veto in [FUNCTION_HEAD, DEFAULT_USED, FREE] {
+            answers.accepted = veto;
+            assert!(!answers.proves_default(&scopes, finding, mask));
+        }
+        answers.accepted = 0;
+        assert!(!answers.proves_default(&scopes, finding, mask | UNEVALUATED));
+        finding.offsets.clear();
+        assert!(!answers.proves_default(&scopes, finding, mask));
+    }
+
     #[test]
     fn every_layer_counts() {
         const MADE: &str = " int64 main() { S<int64> s; s.f(); return 0; }";
@@ -1293,6 +1586,16 @@ mod tests {
             ("void f() { using namespace @b; }", USING_NAMESPACE_IN_CODE | FREE),
             ("void f() { using @b::c; }", USING_NAME_IN_CODE | FREE),
             ("void f() { using c = @b; }", FREE),
+            ("@template<class T> struct S { };", CLASS_HEAD),
+            ("@template<class T> void f(T a) { }", FUNCTION_HEAD),
+            ("struct S { @template<class T> void f(T a) { } };", FUNCTION_HEAD | CLASS_BODY),
+            ("void f() { @template<class T> struct S { }; }", FREE),
+            ("void f() { template<class @T> struct S { }; }", CLASS_HEAD | FREE),
+            ("void f() { if constexpr (false) { @template<> void g<int32>() { } } }", DEAD_ARM | FREE),
+            (
+                "template<class T> void f() { if constexpr (false) { @template<class U> struct S { }; } }",
+                DEAD_ARM_IN_TEMPLATE | TEMPLATE_UNUSED | FREE,
+            ),
             ("template<class T = int32, class @U> struct S { };", CLASS_HEAD),
             ("template<class T, class U = T> struct S { @a b; }; S<int32> s;", CLASS_USED | CLASS_BODY),
             (&format!("{PRIMARY} template<> struct S<int64> {{ @a b; }}; S<int64>* s;"), FULL_UNUSED | CLASS_BODY),

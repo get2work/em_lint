@@ -235,11 +235,17 @@ pub(crate) struct Flow<'t> {
     source: &'t Text,
     text: &'t str,
     pairs: &'t BracketPairs,
+    original: Option<&'t str>,
 }
 
 impl<'t> Flow<'t> {
     pub(crate) fn new(source: &'t Text) -> Self {
-        Flow { source, text: source, pairs: source.index() }
+        Flow { source, text: source, pairs: source.index(), original: None }
+    }
+
+    #[cfg(feature = "members")]
+    pub(crate) fn for_returns(unit: &'t crate::base::Unit) -> Self {
+        Flow { original: Some(&unit.source_text), ..Self::new(&unit.text) }
     }
 
     fn close(&self, at: usize, end: usize) -> usize {
@@ -418,7 +424,15 @@ impl<'t> Flow<'t> {
         let body = self.statement(close + 1, end, depth + 1, flow);
         let (mut next, mut completes, mut breaks) = (body.next, body.completes, body.breaks);
         if word != "if" {
-            let completes = if flow { loop_completes(word, condition, breaks) } else { None };
+            let completes = if flow {
+                loop_completes(word, condition, breaks).or_else(|| {
+                    let original = self.original?.get(cond + 1..close)?;
+                    let quoted = trim_space(original).starts_with('"');
+                    (word == "while" && quoted && trim_space(condition).bytes().all(|b| b == b'0')).then_some(true)
+                })
+            } else {
+                None
+            };
             return statement(next, completes, Some(false));
         }
         // At the depth limit `next` is only a conservative stop, so it cannot prove there was no matching else.

@@ -86,6 +86,15 @@ fn condition(forms: &Forms, i: usize) -> Found {
     let tokens = forms.tokens;
     let open = i + 1;
     let close = tokens.partner(open).filter(|_| tokens.is(open, Op::OpenParen))?;
+    if tokens.is_word(i, Symbol::WHILE) {
+        let mut k = open + 1;
+        while k < close {
+            if tokens.is(k, Op::Semicolon) {
+                return Some((k, "a `while` condition has no init-statement".to_string()));
+            }
+            k = tokens.partner(k).filter(|&end| end > k).unwrap_or(k) + 1;
+        }
+    }
     if !declares(forms, open + 1) || !tokens.is(open + 3, Op::Assign) {
         return None;
     }
@@ -104,7 +113,17 @@ fn bare_array(forms: &Forms, i: usize) -> Option<String> {
         return None;
     }
     let (first, close) = operand(forms, i)?;
-    let open = close.checked_sub(2).filter(|&open| open > first)?;
+    let mut end = close;
+    if tokens.is_word(i, Symbol::SIZEOF) && forms.is_number_type(first) {
+        while end > first + 3 && tokens.is(end - 1, Op::CloseBracket) {
+            let open = tokens.partner(end - 1)?;
+            if open <= first + 1 || !tokens.is(open - 1, Op::CloseBracket) {
+                break;
+            }
+            end = open;
+        }
+    }
+    let open = end.checked_sub(2).filter(|&open| open > first)?;
     let is_bare = tokens.is(open, Op::OpenBracket) && tokens.is(open + 1, Op::CloseBracket);
     (is_bare && !tokens.is(open - 1, Op::CloseBracket)).then(|| {
         let array = &forms.unit.source_text[tokens.at(first)..tokens.end(close - 1)];

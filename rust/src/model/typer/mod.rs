@@ -27,7 +27,11 @@ mod subscript;
 mod unread;
 
 pub use bases::Relation;
+pub(super) use body::{NO_PARTS, SWITCH, VOID_VARIABLE};
 pub use call::DELETED_OVERLOAD;
+pub(super) use cast::ONLY_VALUE;
+pub(super) use condition::NO_OPERAND_TYPE;
+pub(super) use init::{CONSTANT, DELETE, EXPLICIT, NESTED};
 pub use init::{DELETED, DELETE_NOTHING, MAP_OF_POINTERS, NO_COPY};
 pub use interpret::Fault;
 pub use member::Member;
@@ -192,13 +196,16 @@ pub struct Typer {
     pub reports: Vec<Report>,
     pub returned: Vec<(u32, Value)>,
     pub objects: HashMap<ExprId, Value>,
+    pub(crate) property_uses: Vec<(u32, u32, bool)>,
     pub bodies: HashMap<DeclId, QTy>,
     typeless: HashMap<DeclId, (Several, QTy)>,
     unseen: HashSet<DeclId>,
     unread_indexes: HashMap<ExprId, (Problem, [Value; 2])>,
     pub(super) late_operands: HashMap<u32, Problem>,
     pub(super) inactive_locals: HashSet<DeclId>,
+    pub(crate) required_calls: HashSet<u32>,
     pub(super) local_guards: HashMap<DeclId, u32>,
+    pub(super) case_bodies: HashMap<ExprId, u32>,
     loop_parts: HashSet<DeclId>,
     tuple_parts: HashSet<DeclId>,
     alias_elements: HashSet<DeclId>,
@@ -235,6 +242,7 @@ pub struct Typer {
     /// What the pack stands for in one step of `(Number<T> && ...)`.
     pack_type: Option<QTy>,
     pub(super) asserts: OnceCell<Rc<HashMap<ScopeId, Vec<ExprId>>>>,
+    pub(super) whole_for_arguments: Option<(usize, bool)>,
     values: Vec<Option<Value>>,
     declared: Vec<Known<QTy>>,
     signatures: Vec<Known<SignatureId>>,
@@ -264,6 +272,7 @@ impl Typer {
             pack: None,
             pack_type: None,
             asserts: OnceCell::new(),
+            whole_for_arguments: None,
             values: vec![None; program.exprs.len()],
             declared: vec![Known::Not; program.decls.len()],
             signatures: vec![Known::Not; program.decls.len()],
@@ -274,13 +283,16 @@ impl Typer {
             reports: Vec::new(),
             returned: Vec::new(),
             objects: HashMap::default(),
+            property_uses: Vec::new(),
             bodies: HashMap::default(),
             typeless: HashMap::default(),
             unseen: HashSet::default(),
             unread_indexes: HashMap::default(),
             late_operands: HashMap::default(),
             inactive_locals: HashSet::default(),
+            required_calls: HashSet::default(),
             local_guards: HashMap::default(),
+            case_bodies: HashMap::default(),
             loop_parts: HashSet::default(),
             tuple_parts: HashSet::default(),
             alias_elements: HashSet::default(),
@@ -329,17 +341,19 @@ impl Typer {
             | ExprKind::MemberInit { .. }
             | ExprKind::Capture { .. }
             | ExprKind::Requires { .. } => Value::UNKNOWN,
-            ExprKind::Opaque => self.match_value(expr, usage),
+            ExprKind::Opaque => {
+                if self.program.homes.contains_key(&expr) {
+                    self.check_query(expr);
+                }
+                self.match_value(expr, usage)
+            }
         };
         value.expr = Some(expr);
         self.values[expr.0 as usize] = Some(value);
         value
     }
 
-    /// Of `v[k] = x` the compiler checks the names in `v`, and `k` only in a local array and in `grid[k][0]`.
-    fn skip_indexes(&mut self, target: ExprId, outermost: bool) {
-        let ExprKind::Index { base, args } = self.program.expr_kind(target) else { return };
-        self.skip_indexes(base, false);
+    fn store_base(&mut self, base: ExprId, outermost: bool) -> Value {
         let is_qualified = matches!(self.program.expr_kind(base), ExprKind::Name { path, .. }
             if self.program.path(path).len() > 1);
         let count = self.reports.len();
@@ -349,11 +363,39 @@ impl Typer {
         let is_list = matches!(self.program.expr_kind(base), ExprKind::Binary { op: Op::Comma, .. });
         let names = |report: &Report| is_list || !is_qualified && render::rule_of(&report.problem) == "undeclared";
         self.reports.extend(new.into_iter().filter(names));
-        let is_local = matches!(self.program.found(base, &self.library), Found::Decl(id)
-            if !self.program.decl(id).flags.has(Flags::STATIC)
-                && matches!(self.program.scope_of(self.program.decl(id).scope).kind, ScopeKind::Block | ScopeKind::Function));
-        if (is_local || !outermost) && matches!(self.types.kind(object.ty.id), TyKind::Array(..)) {
-            return;
+        object
+    }
+
+    fn store_decl(&mut self, base: ExprId) -> Option<DeclId> {
+        if let ExprKind::Member { base, path, arrow } = self.program.expr_kind(base) {
+            let &[part] = self.program.path(path) else { return None };
+            let object = self.value(base, Use::default());
+            let Answer::Yes(Member::Field { decl, .. }) = self.member(&object, part.name, arrow) else { return None };
+            return decl;
+        }
+        let Found::Decl(id) = self.program.found(base, &self.library) else { return None };
+        Some(id)
+    }
+
+    fn skip_indexes(&mut self, target: ExprId, outermost: bool) -> bool {
+        let ExprKind::Index { base, args } = self.program.expr_kind(target) else { return false };
+        let row = self.skip_indexes(base, false);
+        let object = if row {
+            self.value(base, Use { address: true, ..Use::default() })
+        } else {
+            self.store_base(base, outermost)
+        };
+        if let TyKind::Array(element, size) = self.types.kind(object.ty.id) {
+            let decl = self.store_decl(base).map(|id| self.program.decl(id)).filter(|d| !d.flags.has(Flags::STATIC));
+            let local = decl
+                .is_some_and(|d| matches!(self.program.scope_of(d.scope).kind, ScopeKind::Block | ScopeKind::Function));
+            let fixed = row
+                || size.is_some()
+                    && self.checks_index_use()
+                    && decl.is_some_and(|d| d.kind == DeclKind::Field || local && d.kind == DeclKind::Variable);
+            if fixed || local || !outermost {
+                return fixed && matches!(self.types.kind(element.id), TyKind::Array(_, Some(_)));
+            }
         }
         let count = self.reports.len();
         for arg in self.program.list::<ExprId>(args).collect::<Vec<_>>() {
@@ -361,6 +403,7 @@ impl Typer {
             self.refuse_index(arg);
         }
         self.reports.truncate(count);
+        false
     }
 
     pub fn declared(&mut self, decl: DeclId) -> QTy {
@@ -398,6 +441,22 @@ impl Typer {
     #[cfg(test)]
     pub fn set_signature(&mut self, decl: DeclId, id: SignatureId) {
         self.signatures[decl.0 as usize] = Known::Yes(id);
+    }
+
+    pub(super) fn body_candidate(&mut self, set: &Overloads, call: Call) -> Option<Candidate> {
+        let (Choice::One { candidate, .. }, selected) = self.rank_call(set, call, None) else { return None };
+        (selected.is_some() || set.complete && set.list.len() == 1).then_some(candidate)
+    }
+
+    pub(super) fn selected_function(&mut self, callee: ExprId, args: &[Value]) -> Option<DeclId> {
+        let called = self.values[callee.0 as usize]?;
+        let TyKind::Functions(index) = self.types.kind(called.ty.id) else { return None };
+        let visible = self.types.set(index).clone();
+        if !visible.complete || self.objects.contains_key(&callee) {
+            return None;
+        }
+        let call = Call { object: None, explicit: &[], args, how: Init::Argument };
+        self.rank_call(&visible, call, None).1
     }
 
     pub fn candidates(&mut self, decls: &[DeclId], args: &[QTy]) -> Overloads {
@@ -474,9 +533,72 @@ impl Typer {
         let loud = !quirks::silent(self, &problem, operands);
         if loud {
             let in_instance = self.context.live == Live::Always && self.context.arguments.is_some();
-            self.reports.push(Report { at, live: self.context.live, in_instance, problem });
+            self.reports.push(Report { at, live: self.context.live, in_instance, local: None, problem });
         }
         loud
+    }
+
+    fn checked_body(&self, at: u32) -> Option<u32> {
+        let context = self.context;
+        if context.live != Live::Always || context.behind_return || context.arguments.is_some() {
+            return None;
+        }
+        self.body_at(context.lambda.or(context.function)?, context.class, at)
+    }
+
+    pub(super) fn visited_body(&self, id: DeclId, at: u32) -> Option<u32> {
+        let function = self.program.decl(id);
+        if function.live != Live::Always || !self.bodies.contains_key(&id) || function.flags.has(Flags::FRIEND) {
+            return None;
+        }
+        self.body_at(id, self.program.scope_of(function.scope).owner, at)
+    }
+
+    fn body_at(&self, id: DeclId, class: Option<DeclId>, at: u32) -> Option<u32> {
+        let function = self.program.decl(id);
+        if !function.templates.is_empty() || function.arguments.is_some() || function.constraint.is_some() {
+            return None;
+        }
+        let tokens = &self.program.tokens;
+        let open = if function.kind == DeclKind::Lambda {
+            tokens.at_offset(self.program.stmts[function.body?.0 as usize].1.start)
+        } else {
+            let owner = self.program.scope_of(function.scope);
+            let class = class?;
+            if owner.kind != ScopeKind::Class
+                || owner.owner != Some(class)
+                || self.program.scope_of(self.program.decl(class).scope).kind != ScopeKind::Block
+            {
+                return None;
+            }
+            tokens.partner(function.tokens?.1)?
+        };
+        let start = tokens.get(open).at;
+        (tokens.is(open, Op::OpenBrace) && start < at && at < tokens.get(tokens.partner(open)?).at).then_some(start)
+    }
+
+    fn local_accessor(&self, at: u32) -> Option<u32> {
+        let body = self.checked_body(at)?;
+        let function = self.program.decl(self.context.function?);
+        let tokens = &self.program.tokens;
+        let word = tokens.at_offset(function.at);
+        (self.context.lambda.is_none()
+            && function.kind == DeclKind::Function
+            && self.program.stuck.is_empty()
+            && matches!(tokens.names.text(function.name), "get" | "set")
+            && tokens.get(word + 1).at == body)
+            .then_some(body)
+    }
+
+    fn report_body(&mut self, at: u32, problem: Problem, operands: &[Value], checked: bool) -> bool {
+        let before = self.reports.len();
+        if !self.report(at, problem, operands) {
+            return false;
+        }
+        if checked {
+            self.reports[before].local = self.checked_body(at).map(crate::base::LocalCheck::Body);
+        }
+        true
     }
 
     pub fn start(&self, expr: ExprId) -> u32 {

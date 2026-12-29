@@ -13,6 +13,7 @@ use crate::deep_expr::{
     dexpr_tokens, Deduced, Ranked,
 };
 use crate::flow::{first_word, matching_bracket, own_name, skip_space, statement_tail, word_here};
+use crate::names::in_assigned_index;
 
 use super::decl::{
     ds_alias, ds_bad_return, ds_decl, ds_opaque_name, ds_signature, ds_type, ds_value, is_lower_name, is_number,
@@ -229,6 +230,9 @@ impl<'m, 'u> Semantics<'m, 'u> {
         let Some(matched) = matched else {
             return self.log.skip(pos, "uncertain conversions or ranking");
         };
+        if self.log.discarded > 0 || !matched.func.templates.is_empty() && in_assigned_index(model.unit, pos) {
+            return declared_result(&matched);
+        }
         if !local && !model.specializations.is_empty() {
             let types = matched.bindings.iter().map(|(_, kind)| kind.clone()).collect();
             if let Some(special) = model.specializations.get(&(Ty::from(name), types)) {
@@ -1003,7 +1007,7 @@ impl<'m, 'u> Semantics<'m, 'u> {
         let (text, func) = (model.text, &matched.func);
         let end = start + (func.body.1 - func.body.0);
         let is_template = !func.templates.is_empty();
-        let result = if matched.result.contains("auto") { DValue::unknown() } else { ds_value(&matched.result, false) };
+        let result = declared_result(matched);
         if is_template {
             self.log.report.instantiated += 1;
         }
@@ -1083,6 +1087,14 @@ impl<'m, 'u> Semantics<'m, 'u> {
         }
         self.log.report.inferred += 1;
         DValue::of(kinds.first().copied().unwrap_or("void"))
+    }
+}
+
+fn declared_result(matched: &DMatch) -> DValue {
+    if matched.result.contains("auto") {
+        DValue::unknown()
+    } else {
+        ds_value(&matched.result, false)
     }
 }
 

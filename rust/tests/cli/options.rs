@@ -556,3 +556,41 @@ fn lint_does_not_run_main() {
         assert_eq!(output.stderr, "");
     }
 }
+
+#[test]
+fn allow_applies_only_to_missing_query_inputs() {
+    let cli = Cli::new();
+    for mode in MODES {
+        let allowed = [mode, &["--allow", "chart_hook"]].concat();
+        let direct = "int64 main() { return sizeof(chart_hook(1)); }";
+        cli.lint(mode, direct, error("undeclared"));
+        cli.lint(&allowed, direct, Expect::default());
+        for source in [
+            "int64 main() { return sizeof(chart_hook(1) + 2); }",
+            "int64 main() { return sizeof -chart_hook(1); }",
+            "int64 main() { return sizeof(chart_hook + 1); }",
+            "int64 main() { return sizeof(1, chart_hook); }",
+            "int64 main() { return sizeof(std::max(2, chart_hook)); }",
+            "int64 main() { return sizeof(static_cast<chart_hook>(1)); }",
+            "void f() { auto& info = typeid((chart_hook(1))); }",
+            "void f() { decltype(chart_hook(1))* p = nullptr; }",
+            "void f() { decltype(chart_hook{})* p = nullptr; }",
+            "struct Point { int32 x; }; int64 main() { return sizeof(Point{chart_hook}); }",
+            "int32 copy(int32 n) { return n; } int64 main() { return sizeof copy(chart_hook.width); }",
+            "template<class T> T id(T n) { return n; } void f() { decltype(id(chart_hook))* p = nullptr; }",
+            "template<class T> T id(T n) { return n; } void f() { auto& info = typeid(id(chart_hook)); }",
+        ] {
+            cli.lint(&allowed, source, Expect::default());
+        }
+        for source in [
+            "int64 main() { return sizeof(other_hook + 1); }",
+            "int64 main() { return sizeof(std::max(chart_hook, other_hook)); }",
+            "struct Point { int32 x; }; void f(Point p) { int64 n = sizeof(p.chart_hook); }",
+            "struct Point { int32 x; }; void f(Point chart_hook) { int64 n = sizeof(chart_hook + chart_hook); }",
+        ] {
+            cli.lint(&allowed, source, error("constant"));
+        }
+        let wrong = [mode, &["--allow", "sizeof"]].concat();
+        cli.lint(&wrong, "int64 main() { return sizeof(chart_hook + 1); }", error("constant"));
+    }
+}

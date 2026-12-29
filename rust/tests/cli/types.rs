@@ -1195,6 +1195,272 @@ fn prototype_signatures() {
 }
 
 #[test]
+fn instances_beside_unread_calls() {
+    let cli = Cli::new();
+    for (value, rule) in [("\"bad\"", "return"), ("x.absent", "member")] {
+        let program = |body: &str| {
+            format!(
+                "template<typename T> int32 read(T x) {{ return {value}; }}\nint64 main() {{\n{body}\nreturn 0;\n}}"
+            )
+        };
+        let arms = ["if constexpr (false) { read(1); }", "if constexpr (true) {} else { read(1); }"];
+        cli.accepted(&[&program(arms[0]), &program(arms[1])]);
+        for unread in ["std::vector<int32> v; v[read(1)] = 1;"].into_iter().chain(arms) {
+            let calls = "read(2);\nread(3);";
+            for (body, first) in [(format!("{unread}\n{calls}"), 4), (format!("{calls}\n{unread}"), 3)] {
+                for mode in MODES {
+                    let ds = cli.diagnostics(mode, &program(&body), 1);
+                    assert_eq!(ds.len(), 2, "{body}: {ds:?}");
+                    assert_eq!(ds[0]["rule"], rule);
+                    assert_eq!(ds[0]["severity"], "error");
+                    assert_eq!(ds[1]["rule"], "template");
+                    assert_eq!(ds[1]["line"], first);
+                    assert_eq!(ds[1]["severity"], if mode.is_empty() { "warning" } else { "error" });
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn instances_beside_unevaluated_operands() {
+    let cli = Cli::new();
+    let message = "no field `missing` on type `Item`";
+    let head = concat!(
+        "struct Item { int32 v; };\n",
+        "template<class T> struct Box { Box operator+(const Box& b) const { T x; x.missing = 1; return *this; } };\n",
+        "template<class T> int32 read(T x) { return x.missing; }\n"
+    );
+    for (object, expr, line) in [("Box<Item> b;", "b + b", 2), ("Item x;", "read(x)", 3)] {
+        let program = |body: &str| format!("{head}void inspect() {{ {object} {body} }}");
+        let call = format!("auto result = {expr};");
+        for query in [
+            format!("int64 bytes = sizeof({expr});"),
+            format!("std::vector<decltype({expr})> items;"),
+            format!("bool safe = noexcept({expr});"),
+        ] {
+            cli.accepted(&[&program(&query)]);
+            cli.rejected(
+                "member",
+                &[
+                    (&program(&format!("{query} {call}")), line, message),
+                    (&program(&format!("{call} {query}")), line, message),
+                ],
+            );
+        }
+    }
+}
+
+#[test]
+fn local_sites_with_the_same_missing_name() {
+    let cli = Cli::new();
+    let program = |body: &str| format!("template<class T> void test(T x) {{\n{body}\n}}");
+    let first = "struct A { int32 f() { return missing(); } };";
+    let second = "struct B { int32 f() { return missing(); } };";
+    let deferred = format!("defer {{ {first} }}");
+    let message = "`missing` is not declared";
+    cli.accepted(&[&program(&deferred)]);
+    for (gap, line) in [("\n", 3), (" ", 2)] {
+        cli.rejected(
+            "undeclared",
+            &[
+                (&program(&format!("{deferred}{gap}{second}")), line, message),
+                (&program(&format!("{second}{gap}{deferred}")), 2, message),
+                (&program(&format!("{first}{gap}{second}")), 2, message),
+            ],
+        );
+    }
+    let other = second.replace("missing", "another");
+    cli.undeclared(&entry(&program(&format!("{first}\n{other}"))), &[(2, message), (3, "`another` is not declared")]);
+}
+
+#[test]
+fn local_sites_with_the_same_message() {
+    let cli = Cli::new();
+    let program = |body: &str| format!("int64 main() {{ if constexpr (false) {{\n{body}\n}} return 0; }}");
+    for (member, rule, message) in [
+        ("int32 n = missing();", "undeclared", "there is no function `missing`"),
+        ("void f() { int32& n; }", "convert", "`n` is a reference and needs an initializer"),
+    ] {
+        let first = format!("struct A {{ {member} }};");
+        let second = format!("struct B {{ {member} }};");
+        let deferred = format!("defer {{ {first} }}");
+        cli.accepted(&[&program(&deferred)]);
+        cli.rejected(
+            rule,
+            &[
+                (&program(&format!("{deferred} {second}")), 2, message),
+                (&program(&format!("{second} {deferred}")), 2, message),
+                (&program(&format!("{deferred}\n{second}")), 3, message),
+                (&program(&format!("{second}\n{deferred}")), 2, message),
+                (&program(&format!("{first} {second}")), 2, message),
+            ],
+        );
+        for mode in MODES {
+            let found = cli.diagnostics(mode, &program(&format!("{first}\n{second}")), 1);
+            assert_eq!(found.len(), 2);
+            for (i, item) in found.iter().enumerate() {
+                assert_eq!(item["severity"], "error");
+                assert_eq!(item["rule"], rule);
+                assert_eq!(item["line"], i + 2);
+                assert_eq!(item["message"], message);
+            }
+        }
+    }
+}
+
+#[test]
+fn property_body_checks_stay_in_their_accessor() {
+    let cli = Cli::new();
+    let property = |get: &str, gap: &str, set: &str| {
+        format!("property int64 size {{ get {{ {get} return 0; }}{gap}set {{ {set} }} }}")
+    };
+    let nested = |body: &str| format!("struct Top {{ {body} }};");
+    let object = |name: &str, body: &str| format!("struct {name} {{ {body} }};");
+    let local = |body: &str| format!("int64 main() {{ {} return 0; }}", object("Object", body));
+    let variable = "void size;";
+    let discarded = "if constexpr (false) { void size; }";
+    let assertion = "static_assert(4 == 5);";
+    let message = "`size` cannot be a variable of type `void`";
+    for (gap, second) in [(" ", 1), ("\n", 2)] {
+        let active = object("Object", &property(variable, " ", ""));
+        let quiet = object("Other", &property(discarded, " ", variable));
+        cli.accepted(&[
+            &nested(&object("Object", &property("", gap, variable))),
+            &nested(&object("Object", &property(discarded, gap, ""))),
+            &nested(&object("Object", &property(discarded, gap, variable))),
+            &local(&property(assertion, gap, "")),
+        ]);
+        cli.rejected(
+            "convert",
+            &[
+                (&nested(&active), 1, message),
+                (&nested(&object("Object", &property(variable, gap, variable))), 1, message),
+                (&nested(&format!("{quiet}{gap}{active}")), second, message),
+                (&nested(&format!("{active}{gap}{quiet}")), 1, message),
+            ],
+        );
+        cli.rejected("constant", &[(&local(&property("", gap, assertion)), second, "this `static_assert` is false")]);
+    }
+}
+
+#[test]
+fn instances_beside_other_default_uses() {
+    let cli = Cli::new();
+    let head = concat!(
+        "int32 amount = 1;\n",
+        "template<class T> int32 submit(T x, int32 n = amount[0]) { return n; }\n",
+        "template<class T> void take(T x, int32 k = amount[1]) { }\n"
+    );
+    let program = |body: &str| format!("{head}void run() {{ {body} }}");
+    let message = "`int32` has no `[]`";
+    for arg in ["2", "2.4"] {
+        for (other, call, line) in [
+            (format!("int32 result = submit({arg});"), "submit(1);", 2),
+            (format!("defer {{ take({arg}); }}"), "take(3);", 3),
+        ] {
+            cli.accepted(&[&program(&other)]);
+            cli.rejected(
+                "operand",
+                &[
+                    (&program(&format!("{other} {call}")), line, message),
+                    (&program(&format!("{call} {other}")), line, message),
+                ],
+            );
+        }
+    }
+    cli.accepted(&[&program("defer { take(2); } take(3, 4); submit(1, 2);")]);
+    cli.rejected("operand", &[(&program("defer { take(2); } submit(1);"), 2, message)]);
+}
+
+#[test]
+fn instances_beside_other_default_sites() {
+    let cli = Cli::new();
+    let message = "`int32` has no `[]`";
+    let program = |defaults: &str, body: &str| {
+        format!(
+            "int32 amount = 1;\ntemplate<class T> void take(T x, int32 n = {defaults}) {{ }}\nvoid run() {{ {body} }}"
+        )
+    };
+    for (defaults, line) in [("amount[0], int32 m = amount[1]", 2), ("amount[0],\nint32 m = amount[1]", 3)] {
+        cli.rejected(
+            "operand",
+            &[
+                (&program(defaults, "defer { take(2); } take(1, 4);"), line, message),
+                (&program(defaults, "take(1, 4); defer { take(2.4); }"), line, message),
+            ],
+        );
+    }
+    cli.accepted(&[
+        &program("T()[0]", "defer { take(2.4); } std::vector<int32> v; take(v);"),
+        &program("T()[0]", "std::vector<int32> v; take(v); defer { take(2.4); }"),
+    ]);
+    cli.rejected(
+        "operand",
+        &[
+            (&program("T()[0]", "take(1); defer { take(2.4); }"), 2, message),
+            (&program("T()[0]", "defer { take(2.4); } take(1);"), 2, message),
+        ],
+    );
+}
+
+#[test]
+fn instances_beside_default_queries() {
+    let cli = Cli::new();
+    let head = "int32 amount = 1;\ntemplate<class T> int32 submit(T x, int32 n = amount[0]) { return n; }\n";
+    let program = |body: &str| format!("{head}void run() {{ {body} }}");
+    let weak = "int32 result = submit(2);";
+    let message = "`int32` has no `[]`";
+    for query in [
+        "int64 count = sizeof(submit(3));",
+        "std::vector<decltype(submit(3))> items;",
+        "bool safe = noexcept(submit(3));",
+        "int64 count = sizeof(noexcept(submit(3)));",
+        "std::vector<decltype(noexcept(submit(3)))> items;",
+        "bool safe = noexcept(sizeof(submit(3)));",
+    ] {
+        cli.accepted(&[&program(query), &program(&format!("{weak} {query}")), &program(&format!("{query} {weak}"))]);
+        cli.rejected(
+            "operand",
+            &[
+                (&program(&format!("{weak} {query} submit(1);")), 2, message),
+                (&program(&format!("submit(1); {query} {weak}")), 2, message),
+            ],
+        );
+    }
+}
+
+#[test]
+fn instances_beside_pack_expansions() {
+    let cli = Cli::new();
+    let head = concat!(
+        "struct Item { int32 v; };\n",
+        "template<class T> struct Box { Box operator+(const Box& b) const { T x; x.missing = 1; return *this; }\n",
+        "    Box operator+(int32 n) const { return *this; } };\n",
+        "void accept() { } void accept(int32 n) { }\n"
+    );
+    let expansion = "accept(((b + b), args)...);";
+    let call = "auto result = b + b;";
+    let message = "no field `missing` on type `Item`";
+    for args in ["", "1"] {
+        let program = |body: &str| {
+            format!(
+                "{head}template<class... A> void relay(A... args) {{ Box<Item> b; {body} }}\n\
+                 int64 main() {{ relay({args}); return 0; }}"
+            )
+        };
+        cli.accepted(&[&program(expansion)]);
+        cli.rejected(
+            "member",
+            &[
+                (&program(&format!("{expansion} {call}")), 2, message),
+                (&program(&format!("{call} {expansion}")), 2, message),
+            ],
+        );
+    }
+}
+
+#[test]
 fn discarded_member_checks() {
     let cli = Cli::new();
     let program =
@@ -1646,4 +1912,81 @@ fn lambda_without_its_return() {
             ("void main() { auto f = [](int32 x) -> int32 { if (x > 0) { return 1; } }; f(1); }\n", 1, message),
         ],
     );
+}
+
+#[test]
+fn local_bit_width_evidence_is_specific_to_the_width() {
+    let cli = Cli::new();
+    let in_scope = |body: &str, width: &str| {
+        let field = format!("struct Flag {{ int32 bits : {width}; }};");
+        body.replace('@', &field)
+    };
+    for scope in [
+        "int64 main() { if constexpr (false) { @ } return 0; }",
+        "int64 main() { if constexpr (sizeof(int64) > 4) { @ } return 0; }",
+        "template<class T> void run() {} template<> void run<int64>() { @ } int64 main() { return 0; }",
+    ] {
+        for mode in MODES {
+            cli.diagnostics(mode, &in_scope(scope, "-1"), 0);
+            let zero = cli.diagnostics(mode, &in_scope(scope, "0"), 1);
+            assert_eq!(zero[0]["message"], "`bits` needs at least 1 bit");
+            let named = in_scope(scope, "width");
+            for qualifier in ["const ", "constexpr "] {
+                cli.diagnostics(mode, &format!("{qualifier}int64 width = 2; {named}"), 0);
+            }
+            cli.diagnostics(mode, &format!("float64 width = 2.0; {named}"), 0);
+            let local = in_scope(&scope.replace('@', "int64 width = 2; @"), "width");
+            cli.diagnostics(mode, &local, 0);
+            let runtime = cli.diagnostics(mode, &format!("int64 width = 2; {named}"), 1);
+            assert_eq!(runtime[0]["message"], "the number of bits of `bits` is not known at compile time");
+        }
+    }
+    for mode in MODES {
+        let plain = in_scope("int64 main() { @ return 0; }", "-1");
+        assert_eq!(cli.diagnostics(mode, &plain, 1)[0]["message"], "`bits` needs at least 1 bit");
+        let stored = "int64 main() { auto f = [](auto arg) { @ }; return 0; }";
+        for width in ["-1", "0"] {
+            cli.diagnostics(mode, &in_scope(stored, width), 0);
+        }
+    }
+}
+
+#[test]
+fn field_lambda_needs_a_known_class_before_checking_its_initializer() {
+    let cli = Cli::new();
+    let record = "struct Record { int64 count; };";
+    let program = |outer: &str, inner: &str| {
+        format!(
+            "{outer} int64 main() {{ struct Holder {{ int64 size = []() -> int64 {{
+                {inner} const Record item; return 0;
+            }}(); }}; Holder holder; return 0; }}"
+        )
+    };
+    for mode in MODES {
+        let known = cli.diagnostics(mode, &program(record, ""), 1);
+        assert!(known[0]["message"].as_str().unwrap().contains("`item` needs an initializer"));
+        cli.diagnostics(mode, &program("", record), 0);
+    }
+}
+
+#[test]
+fn query_formation_needs_the_selected_field() {
+    let cli = Cli::new();
+    let program = |extra: &str, member: &str, body: &str| {
+        format!("template<class T> struct Entry {{\n    int64 bytes = sizeof(uint8[]);\n    {member}\n}};\n{extra}\nint64 main() {{ {body} return 0; }}")
+    };
+    for mode in MODES {
+        for body in ["", "Entry<int32>* p;", "Entry<int32> a{3};", "if constexpr(false) { Entry<int32> a; }"] {
+            cli.diagnostics(mode, &program("", "", body), 0);
+        }
+        let made = "Entry<int32> a;";
+        cli.diagnostics(mode, &program("", "Entry() : bytes(1) {}", made), 0);
+        cli.diagnostics(mode, &program("template<> struct Entry<int32> { int64 bytes; };", "", made), 0);
+        for body in ["Entry<int32>* p; Entry<int32> a;", "Entry<int32> a; Entry<int32>* p;"] {
+            let found = cli.diagnostics(mode, &program("", "", body), 1);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0]["line"], 2);
+            assert_eq!(found[0]["message"], "`sizeof` needs a number of elements in `uint8[]`");
+        }
+    }
 }

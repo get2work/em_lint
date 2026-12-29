@@ -307,6 +307,134 @@ fn references_later_type(unit: &Unit, state: &State, site: usize, name: &str, li
         && unit.per_name::<Elaborated, _>(name, first).is_none_or(|at| at > site)
 }
 
+#[cfg(all(feature = "model", feature = "decl"))]
+fn opened_later(unit: &Unit) -> HashMap<usize, usize> {
+    use crate::model::program::{DeclKind, Found, Program, ScopeKind};
+    use crate::model::syntax::TypeNode;
+
+    let Some(model) = crate::model::Analysis::wait(unit).ok().flatten() else { return HashMap::default() };
+    model
+        .ask(|typer| {
+            let p = &typer.program;
+            let file = p.scope_of(Program::FILE);
+            let mut out = HashMap::default();
+            if file.unsure || file.opened.is_empty() {
+                return out;
+            }
+            for &node in &p.type_nodes {
+                let TypeNode::Named { path, scope } = node else { continue };
+                let &[part] = p.path(path) else { continue };
+                if path.global
+                    || part.args.is_some()
+                    || p.scope_of(scope).kind != ScopeKind::Block
+                    || p.find_path(path, scope, &typer.library) != Found::Nothing
+                {
+                    continue;
+                }
+                let Found::Decl(id) = p.find(&[part.name], false, Program::FILE, u32::MAX, &typer.library) else {
+                    continue;
+                };
+                let ty = p.decl(id);
+                if ty.kind == DeclKind::Class
+                    && ty.templates.is_empty()
+                    && ty.at > part.at
+                    && file.opened.iter().any(|&(space, at)| space == ty.scope && at > ty.at)
+                {
+                    out.insert(part.at as usize, ty.at as usize);
+                }
+            }
+            out
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(all(feature = "model", feature = "decl"))]
+fn signature_uses(unit: &Unit, state: &State) -> HashMap<usize, usize> {
+    use crate::base::tokens::{Block, Facts, TokenIndex};
+    use crate::model::words::{Op, Symbol};
+
+    let mut out = HashMap::default();
+    let (tokens, facts) = (TokenIndex::of(unit), Facts::of(unit));
+    if !facts.is_complete() || !state.bundle_errors.is_empty() || state.api.is_empty() {
+        return out;
+    }
+    let mut first = HashMap::default();
+    let mut candidates = Vec::new();
+    let mut opens = false;
+    for i in 0..tokens.len() {
+        opens |= tokens.is_word(i, Symbol::USING) && tokens.is_word(i + 1, Symbol::NAMESPACE);
+        let Some(name) = tokens.name(i).filter(|&name| facts.is_type(name)) else { continue };
+        let before = i.wrapping_sub(1);
+        if tokens.is_any_word(before, &[Symbol::CLASS, Symbol::STRUCT, Symbol::UNION, Symbol::ENUM, Symbol::INTERFACE])
+            && !matches!(tokens.op(i + 1), Some(Op::Greater | Op::Comma | Op::Assign))
+            || tokens.is_word(before, Symbol::USING)
+            || tokens.is_word(tokens.head(i), Symbol::DELEGATE) && tokens.is(i + 1, Op::OpenParen)
+        {
+            first.entry(name).or_insert(tokens.at(i));
+        } else if !first.contains_key(&name) && matches!(tokens.context(i), Block::File | Block::Type | Block::Function)
+        {
+            candidates.push((name, i));
+        }
+    }
+    let mut later = None;
+    for (name, i) in candidates {
+        let Some(&declared) = first.get(&name) else { continue };
+        let (text, site) = (tokens.names.text(name), tokens.at(i));
+        if facts.is_space(name)
+            || facts.is_value(name)
+            || state.macros.contains(text)
+            || state.allowed.contains(text)
+            || is_api_type(text)
+            || crate::api::is_global_name(text)
+        {
+            continue;
+        }
+        let before = i.wrapping_sub(1);
+        let context = tokens.context(i);
+        let argument = matches!(tokens.op(before), Some(Op::Less | Op::Comma))
+            && matches!(tokens.op(i + 1), Some(Op::Greater | Op::Comma));
+        let caught = tokens.is_word(before, Symbol::CONST) && tokens.is_word(i.wrapping_sub(3), Symbol::CATCH);
+        let opened = opens
+            && context == Block::Function
+            && (argument || caught)
+            && !facts.in_template(site)
+            && !facts.in_dead_code(site)
+            && later.get_or_insert_with(|| opened_later(unit)).get(&site) == Some(&declared);
+        let prototype = context == Block::File
+            && tokens.is(before, Op::OpenParen)
+            && tokens.head(before) == i.wrapping_sub(3)
+            && !is_template_parameter(unit, text)
+            && tokens.is_name(i.wrapping_sub(2))
+            && tokens.is_word(i.wrapping_sub(3), Symbol::VOID)
+            && tokens.is(i + 1, Op::Amp)
+            && tokens.is_name(i + 2)
+            && tokens.is(i + 3, Op::CloseParen)
+            && tokens.is(i + 4, Op::Semicolon)
+            && tokens.context(tokens.count_before(declared)) == Block::File;
+        let size = tokens.is(before, Op::OpenParen)
+            && tokens.is_word(i.wrapping_sub(2), Symbol::SIZEOF)
+            && tokens.is(i + 1, Op::CloseParen);
+        let default = matches!(context, Block::File | Block::Type)
+            && (size || tokens.is(i + 1, Op::OpenBrace))
+            && tokens.is(if size { i.wrapping_sub(3) } else { before }, Op::Assign)
+            && tokens.parent(if size { i - 2 } else { i }).is_some_and(|open| {
+                tokens.is(open, Op::OpenParen)
+                    && tokens.is_name(open.wrapping_sub(1))
+                    && tokens.partner(open).is_some_and(|close| tokens.block(close + 1) == Some(Block::Function))
+            })
+            && tokens.context(tokens.count_before(declared)) == Block::File
+            && !facts.in_template(site)
+            && !is_template_parameter(unit, text);
+        let signature = context == Block::File
+            && (tokens.is(i + 1, Op::Amp) || tokens.is(i + 1, Op::Less) || tokens.is_name(i + 1))
+            && crate::base::opinion::Opinion::of(unit).and_then(|known| known.later_reference(site)) == Some(declared);
+        if signature || opened || (prototype || default) && !is_other_name(unit, text) {
+            out.insert(site, declared);
+        }
+    }
+    out
+}
+
 pub fn rule_type_order(unit: &Unit, state: &State) -> Vec<Finding> {
     let mut types: HashMap<(u32, &str), usize> = HashMap::default();
     let mut first: HashMap<&str, usize> = HashMap::default();
@@ -321,7 +449,11 @@ pub fn rule_type_order(unit: &Unit, state: &State) -> Vec<Finding> {
     }
     let mut out = Vec::new();
     let (in_spaces, templates) = (types_of_namespaces(unit), templates_of_the_file(unit));
-    if types.is_empty() && in_spaces.is_empty() && templates.is_empty() {
+    #[cfg(all(feature = "model", feature = "decl"))]
+    let signatures = signature_uses(unit, state);
+    #[cfg(not(all(feature = "model", feature = "decl")))]
+    let signatures = HashMap::<usize, usize>::default();
+    if types.is_empty() && in_spaces.is_empty() && templates.is_empty() && signatures.is_empty() {
         return out;
     }
     let mut anywhere = None;
@@ -352,9 +484,11 @@ pub fn rule_type_order(unit: &Unit, state: &State) -> Vec<Finding> {
             let site = unit.starts[i] + column;
             let same_line =
                 first.get(name) == Some(&i) && !is_api_type(name) && references_later_type(unit, state, site, name, i);
-            let declared = match types.get(&(id, name)) {
+            let signature = signatures.get(&site);
+            let declared = match (signature, types.get(&(id, name))) {
+                (Some(&later), _) => unit.at(unit.line_of(later)),
                 _ if same_line && !is_template_parameter(unit, name) => (file, at),
-                Some(&declared) if at < declared => {
+                (_, Some(&declared)) if at < declared => {
                     let before = unit.text[..site].trim_end();
                     let is_member = before.ends_with('.') || before.ends_with("->");
                     if is_member
@@ -365,8 +499,8 @@ pub fn rule_type_order(unit: &Unit, state: &State) -> Vec<Finding> {
                     }
                     (file, declared)
                 }
-                Some(_) => continue,
-                None => {
+                (_, Some(_)) => continue,
+                (_, None) => {
                     let known = first.get(name).or_else(|| in_spaces.get(name)).filter(|&&line| below(line));
                     let is_later = |line: &&usize| {
                         **line > i
@@ -382,7 +516,7 @@ pub fn rule_type_order(unit: &Unit, state: &State) -> Vec<Finding> {
             };
             let (home, declared) = declared;
             let anywhere = anywhere.get_or_insert_with(|| first_declarations(unit));
-            if anywhere.get(name).is_some_and(|&line| line < i || line == i && !same_line)
+            if signature.is_none() && anywhere.get(name).is_some_and(|&line| line < i || line == i && !same_line)
                 || NUMERIC.contains(name)
                 || names_an_object(unit, unit.starts[i] + column)
                 || !reads_type(unit.starts[i] + column)
@@ -393,7 +527,8 @@ pub fn rule_type_order(unit: &Unit, state: &State) -> Vec<Finding> {
                 "`{name}` is used before its declaration - a type is visible only below where it is declared, so declare \
                  it above this use (declared at {home}:{declared})"
             );
-            out.push(Finding::new("type-order", file, at, message).with_advisory(!has_entry_point(unit)));
+            let finding = Finding::new("type-order", file, at, message).with_advisory(!has_entry_point(unit));
+            out.push(if signature.is_some() { finding.with_offsets(vec![site]) } else { finding });
         }
     }
     out

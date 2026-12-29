@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use super::{declarations, kinds, named, typed, CLASS};
-use crate::base::{HashMap, HashSet};
-use crate::model::problem::Parts;
+use crate::base::{HashMap, HashSet, LocalCheck, LocalPart};
+use crate::model::problem::{Kind, Parts};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{ExprId, ExprKind, List, TypeNode};
 use crate::model::typer::{Answer, Typer};
@@ -27,6 +27,7 @@ kinds! {
     STATIC_AND_PLAIN CLASS, "`{name}` is declared static and not static with the same parameters";
     VIRTUAL_FIELD CLASS, "`{name}` is a field and cannot be `virtual`";
     MUTABLE_FIELD CLASS, "`{name}` cannot be `mutable`: it is static, const or a reference";
+    CONSTINIT_FIELD CLASS, "`{name}` is a field; `constinit` needs `static` here";
     CONSTEXPR_FIELD CLASS, "`{name}` is a field; `constexpr` needs `static` here";
     INTERFACE_FIELD CLASS, "`{name}` is data, but an interface has only functions";
     NESTED_LATER CLASS, "`{name}` uses the nested type `{name2}` before its declaration; move its definition above this field";
@@ -385,7 +386,16 @@ fn static_value(typer: &mut Typer, id: DeclId, decl: &Decl) {
     let is_set = decl.flags.has(Flags::STATIC) && !words.iter().any(|&word| decl.flags.has(word));
     let tokens = &typer.program.tokens;
     let name = tokens.at_offset(decl.at);
-    if !is_set || !tokens.is(name + 1, Op::Assign) || typer.declared(id).constant {
+    let braces = is_set
+        && matches!(decl.init, Init::Braces(_))
+        && tokens.is(name + 1, Op::OpenBrace)
+        && tokens.is(name + 3, Op::CloseBrace)
+        && tokens.is(name + 4, Op::Semicolon)
+        && typer.number_at(name + 2).is_some()
+        && tokens.name(typer.head_of(decl)) == Some(Symbol::STATIC)
+        && typer.head_of(decl) + 2 == name
+        && Number::named(typer.text_of(name - 1)).is_some();
+    if !is_set || !(tokens.is(name + 1, Op::Assign) || braces) || typer.declared(id).constant {
         return;
     }
     let tokens = &typer.program.tokens;
@@ -416,6 +426,23 @@ pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
             continue;
         }
         match decl.kind {
+            DeclKind::Class
+                if decl.flags.has(Flags::SPECIALIZED)
+                    && decl.templates.is_empty()
+                    && decl.arguments.is_some()
+                    && decl.scope == Program::FILE
+                    && decl.inner.is_some_and(|scope| !typer.program.scope_of(scope).unsure) =>
+            {
+                for member in typer.members_of(id) {
+                    let field = typer.program.decl(member);
+                    if field.kind == DeclKind::Field
+                        && field.flags.has(Flags::CONSTEXPR)
+                        && !field.flags.has(Flags::STATIC.with(Flags::BIT_FIELD))
+                    {
+                        typer.refuse_name(field.at, &CONSTEXPR_FIELD, field.name);
+                    }
+                }
+            }
             DeclKind::Class if typer.is_plain_class(id) => {
                 bases(typer, id, &decl);
                 if decl.flags.has(Flags::ANONYMOUS) && decl.scope == Program::FILE {
@@ -514,7 +541,19 @@ fn aggregate(typer: &mut Typer, id: DeclId, decl: &Decl) {
                 Some(false) => &CONST_EMPTY,
                 None => return,
             };
-            typer.refuse(decl.at, kind, typed(ty.without_const(), decl.name));
+            let scope = typer.program.scope_of(decl.scope);
+            let parts = typed(ty.without_const(), decl.name);
+            if typer.program.decl(class).scope == decl.scope
+                && scope.kind == ScopeKind::Block
+                && scope
+                    .parent
+                    .and_then(|id| typer.program.scope_of(id).owner)
+                    .is_some_and(|id| typer.program.decl(id).kind == DeclKind::Lambda)
+            {
+                typer.refuse(decl.at, kind, parts);
+            } else {
+                typer.refuse_local(decl, decl.at, kind, parts);
+            }
         }
         Init::Braces(value) => {
             let ExprKind::Braces { items, designated: false } = typer.program.expr_kind(value) else { return };
@@ -526,7 +565,7 @@ fn aggregate(typer: &mut Typer, id: DeclId, decl: &Decl) {
             let number = typer.quiet(first).ty;
             let at = typer.start(first);
             if empty && matches!(typer.types.kind(number.id), TyKind::Number(_)) && !typer.reported_in(decl.at, at) {
-                typer.refuse(at, &EMPTY_BASE, typed(ty.without_const(), decl.name));
+                typer.refuse_local(decl, at, &EMPTY_BASE, typed(ty.without_const(), decl.name));
             }
         }
         _ => {}
@@ -619,7 +658,7 @@ fn method(typer: &mut Typer, class: DeclId, id: DeclId, decl: &Decl) {
         return;
     }
     if decl.kind == DeclKind::Function && has(Flags::DEFAULTED) {
-        typer.refuse_name(decl.at, &PLAIN_DEFAULT, decl.name);
+        typer.refuse_member_name(decl, &PLAIN_DEFAULT);
         return;
     }
     let ends = typer.tail_of(decl).filter(|_| decl.templates.is_empty()).map(|(_, end)| end);
@@ -646,7 +685,7 @@ fn method(typer: &mut Typer, class: DeclId, id: DeclId, decl: &Decl) {
                 && !plain.flags.has(Flags::CONST)
                 && !plain.flags.has(Flags::FRIEND);
             if conflicts && typer.same_parameters(id, other) == Some(true) {
-                typer.refuse_name(decl.at.max(plain.at), &STATIC_AND_PLAIN, decl.name);
+                typer.refuse_member(decl, decl.at.max(plain.at), &STATIC_AND_PLAIN, named(decl.name));
             }
         }
         return;
@@ -674,27 +713,27 @@ fn method(typer: &mut Typer, class: DeclId, id: DeclId, decl: &Decl) {
     };
     let Some(other) = other else {
         if has(Flags::OVERRIDE) {
-            typer.refuse(decl.at, &OVERRIDES_NOTHING, typed(of_class, decl.name));
+            typer.refuse_member(decl, decl.at, &OVERRIDES_NOTHING, typed(of_class, decl.name));
         } else if !has(Flags::VIRTUAL) && !is_interface {
             if has(Flags::PURE) {
-                typer.refuse_name(decl.at, &PURE_PLAIN, decl.name);
+                typer.refuse_part(decl, LocalPart::PureMethod, decl.at, &PURE_PLAIN, named(decl.name));
             } else if has(Flags::FINAL) {
-                typer.refuse_name(decl.at, &FINAL_PLAIN, decl.name);
+                typer.refuse_member_name(decl, &FINAL_PLAIN);
             }
         }
         return;
     };
     if typer.program.decl(other).flags.has(Flags::FINAL) {
-        typer.refuse(decl.at, &OVERRIDES_FINAL, typed(of_class, decl.name));
+        typer.refuse_member(decl, decl.at, &OVERRIDES_FINAL, typed(of_class, decl.name));
         return;
     }
     let before = *typer.program.decl(other);
     if has(Flags::DELETED) && !before.flags.has(Flags::DELETED) {
-        typer.refuse_name(decl.at, &OVERRIDES_DELETED, decl.name);
+        typer.refuse_member_name(decl, &OVERRIDES_DELETED);
         return;
     }
     if typer.noexcept(&before) == Some(true) && typer.noexcept(decl) == Some(false) && !has(Flags::DELETED) {
-        typer.refuse_name(decl.at, &THROWS, decl.name);
+        typer.refuse_member_name(decl, &THROWS);
         return;
     }
     let (own, wanted) = (typer.declared(id), typer.declared(other));
@@ -712,7 +751,7 @@ fn method(typer: &mut Typer, class: DeclId, id: DeclId, decl: &Decl) {
     };
     if other_target || own.id != wanted.id && simple(typer, own) && simple(typer, wanted) {
         let parts = Parts { types: [Some(own), Some(wanted)], ..named(decl.name) };
-        typer.refuse(decl.at, &OVERRIDES_RESULT, parts);
+        typer.refuse_member(decl, decl.at, &OVERRIDES_RESULT, parts);
     }
 }
 
@@ -724,10 +763,10 @@ fn operator_words(typer: &mut Typer, class: DeclId, id: DeclId, decl: &Decl) {
     if has(Flags::OVERRIDE) {
         if matches!(typer.overridden(class, id, &mut Vec::new()), Answer::No) {
             let of_class = typer.type_of_class(class);
-            typer.refuse(decl.at, &OVERRIDES_NOTHING, typed(of_class, decl.name));
+            typer.refuse_member(decl, decl.at, &OVERRIDES_NOTHING, typed(of_class, decl.name));
         }
     } else if has(Flags::PURE) && !has(Flags::VIRTUAL) && typer.program.bases_of(class).is_empty() {
-        typer.refuse_name(decl.at, &PURE_PLAIN, decl.name);
+        typer.refuse_part(decl, LocalPart::PureMethod, decl.at, &PURE_PLAIN, named(decl.name));
     }
 }
 
@@ -760,8 +799,26 @@ fn field(typer: &mut Typer, class: &Decl, id: DeclId, decl: &Decl) {
     }
     if has(Flags::CONSTEXPR) {
         typer.refuse_name(decl.at, &CONSTEXPR_FIELD, decl.name);
+    } else if typer.program.tokens.name(typer.head_of(decl)) == Some(Symbol::CONSTINIT)
+        && typer.head_of(decl) + 2 == typer.token_of(decl)
+        && matches!(decl.init, Init::Value(_))
+        && Number::named(typer.text_of(typer.token_of(decl) - 1)).is_some()
+    {
+        typer.refuse_member_name(decl, &CONSTINIT_FIELD);
     } else if matches!(node, TypeNode::Auto) && matches!(decl.init, Init::Value(_) | Init::None) {
+        let before = typer.reports.len();
         typer.refuse_name(decl.at, &AUTO_FIELD, decl.name);
+        let head = typer.head_of(decl);
+        if decl.init == Init::None
+            && typer.program.scope_of(class.scope).kind == ScopeKind::Block
+            && !class.flags.has(Flags::UNION.with(Flags::INTERFACE).with(Flags::ANONYMOUS))
+            && typer.program.tokens.name(head) == Some(Symbol::AUTO)
+            && typer.token_of(decl) == head + 1
+            && typer.program.tokens.is(head + 2, Op::Semicolon)
+            && typer.reports.len() > before
+        {
+            typer.reports[before].local = Some(crate::base::LocalCheck::AccessorMember);
+        }
     }
     if class.flags.has(Flags::INTERFACE) {
         typer.refuse_name(decl.at, &INTERFACE_FIELD, decl.name);
@@ -774,7 +831,7 @@ fn field(typer: &mut Typer, class: &Decl, id: DeclId, decl: &Decl) {
     }
     if class.flags.has(Flags::UNION) && is_reference {
         let ty = typer.declared(id);
-        typer.refuse(decl.at, &UNION_REFERENCE, typed(ty, decl.name));
+        typer.refuse_member(decl, decl.at, &UNION_REFERENCE, typed(ty, decl.name));
     }
 }
 
@@ -835,17 +892,87 @@ fn bit_field(typer: &mut Typer, decl: &Decl) {
     let is_negative = typer.program.tokens.is(colon + 1, Op::Minus)
         && typer.number_at(colon + 2).is_some_and(|number| number > 0)
         && typer.program.tokens.is(colon + 3, Op::Semicolon);
+    let single = colon != k && !comma && decl.name != Symbol::NONE && typer.program.tokens.is(colon, Op::Colon);
     if let Some(name) = typer.program.tokens.name(colon + 1).filter(|_| ends) {
-        if typer.is_plain_number(name, decl.scope, decl.at) {
-            typer.refuse_name(decl.at, &BIT_FIELD_RUNTIME, decl.name);
+        if let Some((scope, number)) = typer.mutable_number(name, decl.scope, decl.at) {
+            if single && scope == Program::FILE && !number.is_float() {
+                typer.refuse_member_name(decl, &BIT_FIELD_RUNTIME);
+            } else {
+                typer.refuse_name(decl.at, &BIT_FIELD_RUNTIME, decl.name);
+            }
         }
     }
     if (width == Some(0) || is_negative) && colon != k {
-        typer.refuse_name(decl.at, &BIT_FIELD_EMPTY, decl.name);
+        if width == Some(0) && single && in_free_function(typer, decl.scope) {
+            typer.refuse_member_name(decl, &BIT_FIELD_EMPTY);
+        } else {
+            let before = typer.reports.len();
+            typer.refuse_name(decl.at, &BIT_FIELD_EMPTY, decl.name);
+            if width == Some(0) && single && typer.reports.len() > before {
+                typer.reports[before].local = Some(crate::base::LocalCheck::AccessorMember);
+            }
+        }
     }
     if let Some(width) = width.filter(|&width| number != Number::Bool && width > i64::from(number.bits())) {
         let parts = Parts { numbers: [width, i64::from(number.bits())], ..named(decl.name) };
         typer.refuse(decl.at, &BIT_FIELD_WIDE, parts);
+    }
+}
+
+fn explicit_throwing(typer: &Typer, decl: &Decl) -> bool {
+    let tokens = &typer.program.tokens;
+    let Some((start, end)) = typer.tail_of(decl) else { return false };
+    end == start + 4
+        && tokens.name(start) == Some(Symbol::NOEXCEPT)
+        && tokens.is(start + 1, Op::OpenParen)
+        && tokens.name(start + 2) == Some(Symbol::FALSE)
+        && tokens.is(start + 3, Op::CloseParen)
+        && tokens.is(end, Op::OpenBrace)
+}
+
+fn refuse_definition(typer: &mut Typer, decl: &Decl, class: DeclId, kind: &'static Kind, parts: Parts) {
+    let before = typer.reports.len();
+    typer.refuse(decl.at, kind, parts);
+    let program = &typer.program;
+    let owner = program.decl(class);
+    let tokens = &program.tokens;
+    let name = typer.token_of(decl);
+    let head = typer.head_of(decl);
+    if typer.reports.len() == before
+        || program.extent != Extent::Whole
+        || !program.stuck.is_empty()
+        || owner.scope != Program::FILE
+        || owner.at >= decl.at
+        || owner.flags.has(Flags::UNION)
+        || !program.bases_of(class).is_empty()
+        || decl.body.is_none()
+        || !decl.templates.is_empty()
+        || decl.arguments.is_some()
+        || decl.constraint.is_some()
+        || decl.flags.has(Flags::FRIEND)
+        || !decl.params.is_empty()
+        || head < 3
+        || name != head + if decl.kind == DeclKind::Constructor { 2 } else { 3 }
+        || tokens.name(name - 2) != Some(owner.name)
+        || !tokens.is(name + 1, Op::OpenParen)
+        || !tokens.is(name + 2, Op::CloseParen)
+        || !tokens.is(head - 1, Op::OpenBrace)
+        || !matches!(tokens.name(head - 3), Some(Symbol::CLASS | Symbol::STRUCT))
+    {
+        return;
+    }
+    let Some(wrapper) = tokens.name(head - 2).filter(|&name| name != owner.name) else { return };
+    let plain = typer.decls_named(wrapper).any(|other| {
+        other.at == tokens.get(head - 2).at
+            && other.kind == DeclKind::Class
+            && other.live == Live::Always
+            && other.templates.is_empty()
+            && other.arguments.is_none()
+            && other.inner.is_some_and(|inner| !program.scope_of(inner).unsure)
+            && matches!(program.scope_of(other.scope).kind, ScopeKind::File | ScopeKind::Block)
+    });
+    if plain && typer.members_named(class, decl.name).len() <= 1 {
+        typer.reports[before].local = Some(LocalCheck::Declaration { part: LocalPart::Member, made: None });
     }
 }
 
@@ -859,7 +986,7 @@ fn outside(typer: &mut Typer, id: DeclId, decl: &Decl) {
     let same: Vec<DeclId> = typer.members_named(class, decl.name);
     if same.is_empty() {
         if !typer.class_body(class).is_none_or(|body| typer.is_written_in(body, decl.name)) {
-            typer.refuse(decl.at, &NOT_DECLARED, typed(of_class, decl.name));
+            refuse_definition(typer, decl, class, &NOT_DECLARED, typed(of_class, decl.name));
         }
         return;
     }
@@ -889,11 +1016,13 @@ fn outside(typer: &mut Typer, id: DeclId, decl: &Decl) {
                     typer.refuse_name(decl.at, &OUTSIDE_DELETED, decl.name);
                 } else if own.id != wanted.id && is_number(own) && is_number(wanted) {
                     let parts = Parts { types: [Some(own), Some(wanted)], ..named(decl.name) };
-                    typer.refuse(decl.at, &OUTSIDE_RESULT, parts);
+                    refuse_definition(typer, decl, class, &OUTSIDE_RESULT, parts);
                 } else if typer.noexcept(&other_decl) == Some(true) && typer.noexcept(decl) == Some(false) {
-                    typer.refuse_name(decl.at, &OUTSIDE_THROWS, decl.name);
-                } else if typer.noexcept(&other_decl) == Some(false) && typer.noexcept(decl) == Some(true) {
-                    typer.refuse_name(decl.at, &OUTSIDE_THROWS_ADDED, decl.name);
+                    refuse_definition(typer, decl, class, &OUTSIDE_THROWS, named(decl.name));
+                } else if typer.noexcept(&other_decl) == Some(false)
+                    && (typer.noexcept(decl) == Some(true) || explicit_throwing(typer, decl))
+                {
+                    refuse_definition(typer, decl, class, &OUTSIDE_THROWS_ADDED, named(decl.name));
                 }
             }
             return;
@@ -902,7 +1031,7 @@ fn outside(typer: &mut Typer, id: DeclId, decl: &Decl) {
             return;
         }
     }
-    typer.refuse(decl.at, &DIFFERS, typed(of_class, decl.name));
+    refuse_definition(typer, decl, class, &DIFFERS, typed(of_class, decl.name));
 }
 
 /// A constructor or an operator defined outside of a class that declares none.
@@ -930,7 +1059,7 @@ fn outside_unknown(typer: &mut Typer, decl: &Decl) {
     if !declared && (takes_number || decl.params.is_empty() || !is_constructor) {
         let of_class = typer.type_of_class(class);
         let kind = if is_constructor { &NO_CONSTRUCTOR } else { &NOT_DECLARED };
-        typer.refuse(decl.at, kind, typed(of_class, decl.name));
+        refuse_definition(typer, decl, class, kind, typed(of_class, decl.name));
     }
 }
 
@@ -983,16 +1112,17 @@ fn constructor(typer: &mut Typer, decl: &Decl) {
             .any(|one| one.kind == DeclKind::Field && !one.flags.has(Flags::STATIC));
         if seen.contains(&part.name) {
             if is_field || is_named_base(typer, class, part.name) {
-                typer.refuse(at, &INIT_TWICE, typed(of_class, part.name));
+                typer.refuse_part(decl, LocalPart::Initializer, at, &INIT_TWICE, typed(of_class, part.name));
             }
         } else if !is_field && !is_base(typer, class, part.name, decl) {
-            typer.refuse(at, &INIT_UNKNOWN, typed(of_class, part.name));
+            typer.refuse_part(decl, LocalPart::Initializer, at, &INIT_UNKNOWN, typed(of_class, part.name));
         }
         seen.push(part.name);
     }
     if delegates {
         if inits.len() > 1 {
-            typer.refuse_name(typer.start(inits[1]), &INIT_DELEGATES, class_decl.name);
+            let at = typer.start(inits[1]);
+            typer.refuse_part(decl, LocalPart::Initializer, at, &INIT_DELEGATES, named(class_decl.name));
         }
         return;
     }
@@ -1014,9 +1144,9 @@ fn constructor(typer: &mut Typer, decl: &Decl) {
             continue;
         }
         match typer.types.kind(ty.id) {
-            TyKind::Reference(_, Binding::Lvalue) => typer.refuse_name(decl.at, &UNBOUND, member.name),
+            TyKind::Reference(_, Binding::Lvalue) => typer.refuse_member(decl, decl.at, &UNBOUND, named(member.name)),
             TyKind::Number(_) | TyKind::Enum(_) if ty.constant => {
-                typer.refuse_name(decl.at, &UNSET, member.name);
+                typer.refuse_member(decl, decl.at, &UNSET, named(member.name));
             }
             _ => {}
         }
@@ -1079,16 +1209,30 @@ fn is_named_base(typer: &mut Typer, class: DeclId, name: Symbol) -> bool {
     bases.into_iter().any(|base| typer.program.decl(base).name == name)
 }
 
+fn in_free_function(typer: &Typer, scope: ScopeId) -> bool {
+    let program = &typer.program;
+    let mut outer = program.scope_of(scope).parent;
+    while let Some(scope) = outer.map(|id| program.scope_of(id)) {
+        if scope.kind != ScopeKind::Block {
+            return scope.kind == ScopeKind::Function
+                && scope.owner.is_some_and(|id| {
+                    let function = program.decl(id);
+                    function.kind == DeclKind::Function && function.scope == Program::FILE
+                });
+        }
+        outer = scope.parent;
+    }
+    false
+}
+
 impl Typer {
-    /// `name` is a number that can change: neither `const` nor `constexpr`.
-    fn is_plain_number(&mut self, name: Symbol, scope: ScopeId, at: u32) -> bool {
-        let Found::Decl(id) = self.program.find(&[name], false, scope, at, &self.library) else { return false };
+    fn mutable_number(&mut self, name: Symbol, scope: ScopeId, at: u32) -> Option<(ScopeId, Number)> {
+        let Found::Decl(id) = self.program.find(&[name], false, scope, at, &self.library) else { return None };
         let decl = *self.program.decl(id);
         let ty = self.declared(id);
-        decl.kind == DeclKind::Variable
-            && !ty.constant
-            && !decl.flags.has(Flags::CONSTEXPR)
-            && matches!(self.types.kind(ty.id), TyKind::Number(_))
+        let TyKind::Number(number) = self.types.kind(ty.id) else { return None };
+        (decl.kind == DeclKind::Variable && !ty.constant && !decl.flags.has(Flags::CONSTEXPR))
+            .then_some((decl.scope, number))
     }
 }
 

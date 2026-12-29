@@ -515,22 +515,26 @@ impl<'t> Reader<'t> {
         let program = &self.typer.program;
         if function.kind != DeclKind::Function
             || function.scope != Program::FILE
-            || function.live != Live::Always
+            || function.live == Live::Discarded
             || function.flags.has(Flags::FRIEND)
-            || !function.templates.is_empty()
+            || function.flags.has(Flags::SPECIALIZED)
         {
             return;
         }
         let params = program.list::<DeclId>(function.params).filter_map(|id| program.decl(id).ty);
         for ty in function.ty.into_iter().chain(params) {
-            let TypeNode::Reference(inner, _) = program.node(ty) else { continue };
+            let inner = match program.node(ty) {
+                TypeNode::Reference(inner, _) => inner,
+                TypeNode::Named { .. } if !function.templates.is_empty() => ty,
+                _ => continue,
+            };
             let inner = match program.node(inner) {
                 TypeNode::Const(plain) => plain,
                 _ => inner,
             };
             let TypeNode::Named { path, scope } = program.node(inner) else { continue };
             let &[part] = program.path(path) else { continue };
-            if path.global || part.args.is_some() {
+            if path.global || part.args.is_some() && function.templates.is_empty() {
                 continue;
             }
             let Found::Decl(id) = program.find_path(path, scope, &self.typer.library) else { continue };
@@ -538,7 +542,7 @@ impl<'t> Reader<'t> {
             if ty.at > part.at
                 && ty.scope == Program::FILE
                 && ty.is_type()
-                && ty.templates.is_empty()
+                && ty.templates.is_empty() == part.args.is_none()
                 && self.typer.library.find(program.tokens.names.text(part.name)).is_none()
             {
                 self.out.later_references.insert(part.at as usize, ty.at as usize);
@@ -551,8 +555,8 @@ impl<'t> Reader<'t> {
         if !decl.is_callable() && decl.kind != DeclKind::Property {
             return;
         }
+        self.signature_references(&decl);
         if let Some(body) = decl.body {
-            self.signature_references(&decl);
             self.returns(body, decl.at as usize);
         }
         if decl.kind == DeclKind::Lambda && decl.ty.is_none_or(|ty| self.typer.program.node(ty) == TypeNode::Auto) {

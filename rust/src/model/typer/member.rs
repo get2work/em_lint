@@ -1,10 +1,10 @@
 use super::bases::{Found, Lookup, Origin};
-use super::{Answer, Place, Shape, Typer, Use, Value};
+use super::{Answer, Place, Relation, Shape, Typer, Use, Value};
 use crate::base::{HashMap, HashSet};
 use crate::model::problem::{AccessUse, Kind, Parts, Problem, Report};
-use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found as Meaning, Init, Live, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, Part, Path, TypeNode};
-use crate::model::types::{Overloads, Owner, QTy, TyKind};
+use crate::model::program::{Access, DeclId, DeclKind, Extent, Flags, Found as Meaning, Init, Live, ScopeKind};
+use crate::model::syntax::{ExprId, ExprKind, Literal, Part, Path, TypeNode, TypeNodeId};
+use crate::model::types::{Number, Overloads, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
 pub enum Member {
@@ -21,6 +21,24 @@ enum Target {
 
 const ARROWS: usize = 8;
 
+static PRIVATE_BASE: Kind = Kind {
+    rule: "access",
+    text: "`{name}` is inherited through a private base of {type}",
+    live: &[Live::Always],
+    silent: None,
+};
+static PROTECTED_BASE: Kind = Kind {
+    rule: "access",
+    text: "`{name}` is protected and cannot be reached through {type} here",
+    live: &[Live::Always],
+    silent: None,
+};
+static PROTECTED_FRIEND: Kind = Kind {
+    rule: "access",
+    text: "`{name}` is protected through {type}; a friend class cannot use it on this object",
+    live: &[Live::Always],
+    silent: None,
+};
 static NO_MEMBERS: Kind = Kind {
     rule: "member",
     text: "{type} has no members, so there is no `{name}`",
@@ -130,6 +148,7 @@ impl Typer {
         let unread = |report: &Report| {
             let read = match report.problem {
                 Problem::Private { access: AccessUse::Read, .. } => true,
+                Problem::Other { kind, .. } => kind == &PROTECTED_FRIEND,
                 Problem::Arrow { called: false, .. } => arrows,
                 _ => false,
             };
@@ -329,6 +348,9 @@ impl Typer {
             return Value::UNKNOWN;
         }
         let object = self.value(base, Use::default());
+        if !arrow && !usage.called && !usage.address && self.field_on_function(object, path) {
+            return Value::UNKNOWN;
+        }
         if self.refuse_arms(base) || !arrow && self.refuse_unnamed_arms(base) {
             return Value::UNKNOWN;
         }
@@ -429,7 +451,11 @@ impl Typer {
             }
             Lookup::Unknown | Lookup::Mixed => return Value::UNKNOWN,
         };
-        if qualifier.is_none() && self.is_locked(&found, class, name, usage, at) {
+        if qualifier.is_none() {
+            if self.is_locked(&found, class, name, usage, at) {
+                return Value::UNKNOWN;
+            }
+        } else if !arrow && self.refuse_qualified_member(whole, path, class, &found, usage) {
             return Value::UNKNOWN;
         }
         if let Some((declared, decl)) = self.field_of(&found) {
@@ -475,8 +501,145 @@ impl Typer {
             && self.is_defined_behind(class, at)
     }
 
+    pub(super) fn restricted_base(&mut self, id: DeclId, through: QTy, at: u32) -> bool {
+        let decl = *self.program.decl(id);
+        let Some(this) = self.context.this else { return false };
+        let Some(current) = self.context.class else { return false };
+        let class = self.program.decl(current);
+        if !matches!(self.program.scope_of(class.scope).kind, ScopeKind::File | ScopeKind::Namespace)
+            || class.arguments.is_some()
+            || !class.templates.is_empty()
+            || self.context.lambda.is_some()
+            || self.context.arguments.is_some()
+            || self.context.live != Live::Always
+            || self.program.extent != Extent::Whole
+            || decl.kind != DeclKind::Field
+            || decl.flags.has(Flags::STATIC)
+            || decl.flags.has(Flags::BIT_FIELD)
+            || decl.access == Access::Private
+        {
+            return false;
+        }
+        let Some(owner) = self.program.scope_of(decl.scope).owner else { return false };
+        let target = self.class_type(owner);
+        if !matches!(
+            self.relation(this, target),
+            Answer::Yes(Relation::Base { ambiguous: false, is_virtual: false, .. })
+        ) || self.has_friends(owner)
+        {
+            return false;
+        }
+        if !matches!(
+            self.relation(through, target),
+            Answer::Yes(Relation::Same | Relation::Base { ambiguous: false, is_virtual: false, .. })
+        ) {
+            return false;
+        }
+        let outside = self.relation(through, this).is_no();
+        let mut class = through.without_const();
+        let mut protected = decl.access == Access::Protected;
+        while class.id != target.id {
+            let Some((guard, _)) = self.class_of(class) else { return false };
+            let Answer::Yes(bases) = self.bases(class) else { return false };
+            let [(base, access, false)] = bases[..] else { return false };
+            let imports = self.program.decl(guard).inner.is_none_or(|scope| {
+                let scope = self.program.scope_of(scope);
+                scope.unsure || scope.named(decl.name).any(|id| self.program.decl(id).kind == DeclKind::Using)
+            });
+            if imports || self.has_friends(guard) || self.is_open(base) {
+                return false;
+            }
+            if access == Access::Private
+                && matches!(self.relation(this, class), Answer::Yes(Relation::Base { ambiguous: false, .. }))
+            {
+                let parts = Parts { names: [decl.name; 2], types: [Some(class), None], ..Parts::default() };
+                return self.report(at, Problem::Other { kind: &PRIVATE_BASE, parts }, &[]);
+            }
+            protected |= access == Access::Protected;
+            class = base;
+        }
+        let parts = Parts { names: [decl.name; 2], types: [Some(through.without_const()), None], ..Parts::default() };
+        protected && outside && self.report(at, Problem::Other { kind: &PROTECTED_BASE, parts }, &[])
+    }
+
+    fn refuse_qualified_member(&mut self, base: ExprId, path: Path, class: QTy, found: &Found, usage: Use) -> bool {
+        let ExprKind::Name { scope, .. } = self.program.expr_kind(base) else { return false };
+        let [.., qualifier, member] = *self.program.path(path) else { return false };
+        let Some(args) = qualifier.args else { return false };
+        let Meaning::Decl(object) = self.program.found(base, &self.library) else { return false };
+        let local = self.program.decl(object);
+        if local.kind != DeclKind::Variable || self.program.scope_of(local.scope).kind != ScopeKind::Block {
+            return false;
+        }
+        let Some((owner, _)) = self.class_of(found.class) else { return false };
+        let decl = *self.program.decl(owner);
+        if member.args.is_some()
+            || decl.name != qualifier.name
+            || decl.templates.is_empty()
+            || self.program.is_specialised(owner)
+            || self.is_open(class)
+            || !self.checked_caller(scope, member.at)
+            || !matches!(
+                self.relation(class, found.class),
+                Answer::Yes(Relation::Base { access: Access::Public, is_virtual: false, ambiguous: false })
+            )
+        {
+            return false;
+        }
+        if usage.written && self.program.path(path).len() == 2 {
+            let Origin::Script(ids) = &found.origin else { return false };
+            let [id] = ids[..] else { return false };
+            let field = self.program.decl(id);
+            return field.kind == DeclKind::Field
+                && field.access == Access::Private
+                && !field.flags.has(Flags::STATIC)
+                && self.is_locked(found, found.class, member.name, usage, member.at);
+        }
+        if !usage.called || !self.has_only_own_methods(found) {
+            return false;
+        }
+        let mut lost = args.len() < decl.templates.len();
+        for (param, arg) in self.program.list::<DeclId>(decl.templates).zip(self.program.list::<TypeNodeId>(args)) {
+            lost |= match (self.program.decl(param).kind, self.program.node(arg)) {
+                (DeclKind::ValueParameter, TypeNode::Value(expr)) => matches!(
+                    self.program.expr_kind(expr),
+                    ExprKind::Name { .. }
+                        | ExprKind::Binary { .. }
+                        | ExprKind::Literal(Literal::Number(Number::Bool, _))
+                ),
+                (DeclKind::TypeParameter, TypeNode::Decltype(_)) => true,
+                _ => false,
+            };
+        }
+        if let [space, _, _] = *self.program.path(path) {
+            let scope = self.program.scope_of(decl.scope);
+            lost |= scope.kind == ScopeKind::Namespace
+                && scope.owner.is_some_and(|id| self.program.decl(id).name == space.name);
+        }
+        let parts = Parts { names: [member.name, qualifier.name], ..Parts::default() };
+        lost && self.report(member.at, Problem::Other { kind: &super::name::NO_CALLED_OBJECT, parts }, &[])
+    }
+
     fn is_locked(&mut self, found: &Found, class: QTy, name: Symbol, usage: Use, at: u32) -> bool {
         let Origin::Script(decls) = &found.origin else { return false };
+        if let [id] = decls[..] {
+            let read = usage.wanted.is_some_and(|to| matches!(self.types.kind(to.id), TyKind::Number(_)));
+            if !found.narrowed.is_empty()
+                && !usage.address
+                && !usage.written
+                && (usage.called || !usage.library_argument && (read || usage.wanted.is_none()))
+                && self.protected_friend(id, class)
+            {
+                let parts = Parts { names: [name; 2], types: [Some(class.without_const()), None], ..Parts::default() };
+                return self.report(at, Problem::Other { kind: &PROTECTED_FRIEND, parts }, &[]);
+            }
+            if read
+                && (!found.narrowed.is_empty() || self.program.decl(id).access == Access::Protected)
+                && self.restricted_base(id, class, at)
+            {
+                return true;
+            }
+        }
         if !decls.iter().all(|&decl| self.accessible(decl, class).is_no()) {
             return false;
         }
@@ -491,6 +654,57 @@ impl Typer {
         };
         let owner = self.program.scope_of(self.program.decl(decls[0]).scope).owner;
         owner.is_some_and(|class| self.report(at, Problem::Private { class, name, access }, &[]))
+    }
+
+    fn direct_property(&self, object: Value, property: DeclId, usage: Use) -> Option<u32> {
+        let TyKind::Class(Owner::Script(owner), _) = self.types.kind(object.ty.id) else { return None };
+        let Meaning::Decl(id) = self.program.found(object.expr?, &self.library) else { return None };
+        let variable = self.program.decl(id);
+        let class = self.program.decl(owner);
+        let decl = self.program.decl(property);
+        let body = self.program.scope_of(class.inner?);
+        let named = match self.program.node(variable.ty?) {
+            TypeNode::Const(inner) if object.ty.constant => self.program.node(inner),
+            node if !object.ty.constant => node,
+            _ => return None,
+        };
+        if usage.called
+            || usage.address
+            || usage.written != usage.assigned
+            || object.shape != Shape::Name
+            || self.context.live != Live::Always
+            || self.context.arguments.is_some()
+            || self.context.behind_return
+            || self.context.lambda.is_some()
+            || variable.kind != DeclKind::Variable
+            || self.program.scope_of(variable.scope).kind != ScopeKind::Block
+            || !matches!(named, TypeNode::Named { .. })
+            || class.scope != crate::model::program::Program::FILE
+            || !class.templates.is_empty()
+            || class.arguments.is_some()
+            || class.inner != Some(decl.scope)
+            || body.unsure
+            || body.named(decl.name).count() != 1
+            || !decl.flags.has(Flags::PLAIN_GETTER)
+            || decl.access != Access::Public
+        {
+            return None;
+        }
+        Some(decl.at)
+    }
+
+    fn parameter_property(&self, object: Value, property: DeclId) -> bool {
+        let Some(expr) = object.expr else { return false };
+        let TyKind::Class(Owner::Script(class), args) = self.types.kind(object.ty.id) else { return false };
+        let owner = self.program.decl(class);
+        self.types.args(args).is_empty()
+            && owner.templates.is_empty()
+            && owner.arguments.is_none()
+            && !owner.flags.has(Flags::INCOMPLETE)
+            && !owner.flags.has(Flags::UNION)
+            && self.program.bases_of(class).is_empty()
+            && owner.inner == Some(self.program.decl(property).scope)
+            && self.method_storage(expr, DeclKind::Parameter) == Some(object.ty)
     }
 
     fn field_value(
@@ -519,10 +733,25 @@ impl Typer {
             } else {
                 None
             };
+            let property = decl
+                .filter(|_| !self.is_open(object.ty) && !self.is_open(declared))
+                .and_then(|id| self.direct_property(object, id, usage));
             if let Some(kind) = refused.filter(|_| !self.is_open(object.ty)) {
                 let parts = Parts { names: [name; 2], ..Parts::default() };
-                self.report(at, Problem::Other { kind, parts }, &[object]);
+                let checked = usage.written
+                    && !self.is_open(declared)
+                    && decl.is_some_and(|id| self.parameter_property(object, id));
+                let before = self.reports.len();
+                if self.report_body(at, Problem::Other { kind, parts }, &[object], checked)
+                    && kind == &CONST_OBJECT
+                    && property.is_some()
+                {
+                    self.reports[before].local = self.local_accessor(at).map(crate::base::LocalCheck::AccessorRead);
+                }
                 return Value::UNKNOWN;
+            }
+            if let Some(property) = property.filter(|_| !object.ty.constant && self.is_outside_of_classes()) {
+                self.property_uses.push((property, at, usage.assigned));
             }
             let value = self.value_of(declared, Shape::Call);
             return if object.ty.constant || usage.written || usage.called { Value::UNKNOWN } else { value };

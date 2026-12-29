@@ -1,3 +1,5 @@
+mod templates;
+
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::rc::Rc;
@@ -65,8 +67,12 @@ struct Trial {
 impl Typer {
     /// For operators the left operand is `args[0]` and `object` is none, also for candidates with `on_object`.
     pub fn choose(&mut self, set: &Overloads, call: Call) -> Choice {
+        self.rank_call(set, call, None).0
+    }
+
+    pub(super) fn rank_call(&mut self, set: &Overloads, call: Call, site: Option<ExprId>) -> (Choice, Option<DeclId>) {
         if set.list.len() > MOST {
-            return Choice::Unknown;
+            return (Choice::Unknown, None);
         }
         let (mut least, mut most) = (u16::MAX, Some(0));
         let mut skipped = false;
@@ -91,7 +97,7 @@ impl Typer {
                 skipped = true;
                 continue;
             }
-            let Some(args) = call.args.get(shift..) else { return Choice::Unknown };
+            let Some(args) = call.args.get(shift..) else { return (Choice::Unknown, None) };
             let signature = Rc::clone(self.types.signature(one.signature));
             let unlimited = signature.variadic || self.candidate_has_pack(one);
             let given = args.len();
@@ -125,28 +131,62 @@ impl Typer {
             });
         }
         if trials.is_empty() {
-            return match set.complete && !skipped {
+            let choice = match set.complete && !skipped {
                 false => Choice::Unknown,
                 true if set.list.is_empty() => Choice::Nothing,
                 true => Choice::Count { least, most },
             };
+            return (choice, None);
         }
-        self.decide(set, call, &trials, &sequences)
+        let checked = site.filter(|_| !skipped && self.instances.element.is_none() && self.asked == 0);
+        if let Some(callee) = site.filter(|_| set.complete) {
+            if (trials.len() == set.list.len() && self.template_tie(callee, call, &trials, &sequences))
+                || checked.is_some() && self.fixed_tie(callee, set, call, &trials, &sequences)
+            {
+                return (Choice::Ambiguous, None);
+            }
+        }
+        let (choice, unique) = self.decide(set, call, &trials, &sequences);
+        let selected = match &choice {
+            Choice::One { candidate, .. } if unique && !skipped => candidate.decl.filter(|&id| {
+                set.complete || checked.is_some_and(|callee| self.beats_missing_packs(callee, set, id, call))
+            }),
+            _ => None,
+        };
+        (choice, selected)
     }
 
-    fn decide(&mut self, set: &Overloads, call: Call, trials: &[Trial], sequences: &[Sequence]) -> Choice {
+    fn decide(&mut self, set: &Overloads, call: Call, trials: &[Trial], sequences: &[Sequence]) -> (Choice, bool) {
         let possible: Vec<&Trial> =
             trials.iter().filter(|trial| !trial.drops_const && !matches!(trial.fit, Fit::No(_))).collect();
         self.unsatisfied = trials.iter().find_map(|trial| trial.unsatisfied).filter(|_| possible.is_empty());
+        let selected = |best: &Trial| {
+            best.written.decl.is_some()
+                && (possible.len() == 1
+                    || sequences[best.sequences.clone()].iter().enumerate().all(|(k, step)| {
+                        step.rank <= Rank::Promotion
+                            || step.rank == Rank::User
+                                && possible.iter().all(|trial| sequences[trial.sequences.clone()].get(k) == Some(step))
+                    }))
+                && trials.iter().all(|trial| match trial.fit {
+                    Fit::No(Some(_)) => true,
+                    Fit::Yes => {
+                        trial.is_compared && sequences[trial.sequences.clone()].iter().all(Sequence::is_certain)
+                    }
+                    _ => false,
+                })
+        };
         match possible[..] {
-            [] if !set.complete => return Choice::Unknown,
-            [] => return refusal(trials),
-            [only] if set.complete && self.is_only_answer(only, trials, call.args) => return self.chosen(only),
-            [only] if self.makes_owner(only, call.explicit) => return self.chosen(only),
+            [] if !set.complete => return (Choice::Unknown, false),
+            [] => return (refusal(trials), false),
+            [only] if set.complete && self.is_only_answer(only, trials, call.args) => {
+                return (self.chosen(only), selected(only));
+            }
+            [only] if self.makes_owner(only, call.explicit) => return (self.chosen(only), false),
             _ => {}
         }
         if possible.iter().any(|trial| self.has_follower(&trial.written) || self.is_constrained(&trial.written)) {
-            return Choice::Unknown;
+            return (Choice::Unknown, false);
         }
         let is_conditional = possible.iter().any(|trial| {
             let decl = trial.written.decl.filter(|_| trial.written.templates > 0);
@@ -154,7 +194,7 @@ impl Typer {
         });
         if set.complete && !is_conditional {
             if let Some(exact) = self.exact_beside_hidden(&possible, sequences) {
-                return exact;
+                return (exact, false);
             }
         }
         let binds_itself = |trial: &&Trial| {
@@ -167,34 +207,39 @@ impl Typer {
         };
         // `void log(int64& n)` beside `log(int64)` of the host is accepted.
         if possible.iter().any(|trial| trial.written.library.is_some()) && possible.iter().any(binds_itself) {
-            return Choice::Unknown;
+            return (Choice::Unknown, false);
         }
         let count = call.args.len();
         let open = possible.iter().any(|trial| trial.fit == Fit::Unknown);
         if possible.iter().any(|trial| !trial.is_compared) {
-            return Choice::Unknown;
+            return (Choice::Unknown, false);
         }
-        let mut decided = true;
+        let mut comparable = true;
         let best = possible.iter().find(|own| {
             possible.iter().filter(|other| !std::ptr::eq(**own, **other)).all(|other| {
                 let order = self.better(own, other, sequences, count);
-                decided &= order.is_some();
+                comparable &= order.is_some();
                 order == Some(Ordering::Less)
             })
         });
-        match best {
+        let choice = match best {
             Some(best) if open && best.fit == Fit::Unknown => Choice::Unknown,
             best if is_conditional && best.is_none_or(|best| best.written.templates > 0) => Choice::Unknown,
-            Some(best) if set.complete => self.chosen(best),
+            Some(best) if set.complete => {
+                return (self.chosen(best), !is_conditional && selected(best));
+            }
             None if open => Choice::Unknown,
-            Some(best) if sequences[best.sequences.clone()].iter().all(Sequence::is_exact) => self.chosen(best),
-            None if set.complete && decided && possible.iter().all(|trial| self.is_host(&trial.written)) => {
+            Some(best) if sequences[best.sequences.clone()].iter().all(Sequence::is_exact) => {
+                return (self.chosen(best), !is_conditional && selected(best));
+            }
+            None if set.complete && comparable && possible.iter().all(|trial| self.is_host(&trial.written)) => {
                 self.decide_by_exact_arguments(&possible, sequences)
             }
-            None if set.complete && decided => Choice::Ambiguous,
+            None if set.complete && comparable => Choice::Ambiguous,
             _ if set.complete => self.agreed(&possible),
             _ => Choice::Unknown,
-        }
+        };
+        (choice, false)
     }
 
     fn exact_beside_hidden(&self, possible: &[&Trial], sequences: &[Sequence]) -> Option<Choice> {
@@ -313,7 +358,7 @@ impl Typer {
             if self.is_strict_about(one, arg, param, k) {
                 return (completed, Fit::No(Some(((k + shift) as u16, param))));
             }
-            match self.sequence(arg, param, call.how, true) {
+            match self.argument_sequence(arg, param, call.how) {
                 Answer::Yes(sequence) => sequences.push(sequence),
                 Answer::No if self.is_loose(one, arg, param) => fit = Fit::Unknown,
                 Answer::No => return (completed, Fit::No(Some(((k + shift) as u16, param)))),

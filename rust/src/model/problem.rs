@@ -95,5 +95,6 @@ pub struct Report {
     pub at: u32,
     pub live: Live,
     pub in_instance: bool,
+    pub local: Option<crate::base::LocalCheck>,
     pub problem: Problem,
 }

@@ -27,7 +27,7 @@ static PLUS_LAMBDA: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
-static ONLY_VALUE: Kind = Kind {
+pub(in crate::model) static ONLY_VALUE: Kind = Kind {
     rule: "convert",
     text: "`reinterpret_cast` cannot turn {type} into {type2}; use `static_cast` for its value",
     live: &[Live::Always],
@@ -52,6 +52,9 @@ impl Typer {
             self.report(self.start(expr), problem, &[from]);
             return Value::UNKNOWN;
         }
+        if matches!(kind, CastKind::Static | CastKind::Plain) && self.refuse_erasure(to, value) {
+            return Value::UNKNOWN;
+        }
         if self.cast(&from, to, kind).is_no() {
             let problem = self.cast_problem(&from, to, kind);
             let late = match (kind, self.number_of(to)) {
@@ -65,7 +68,17 @@ impl Typer {
             if late {
                 self.defer_field_operand(self.start(expr), problem);
             }
-            self.report(self.start(expr), problem, &[from]);
+            let checked = kind == CastKind::Reinterpret
+                && matches!(from.shape, Shape::Name | Shape::Literal)
+                && self.number_of(from.ty).is_some_and(Number::is_float)
+                && self.number_of(to).is_some_and(|number| !number.is_float());
+            let at = self.start(expr);
+            let before = self.reports.len();
+            if self.report_body(at, problem, &[from], checked) && checked && from.shape == Shape::Literal {
+                if let Some(body) = self.local_accessor(at) {
+                    self.reports[before].local = Some(crate::base::LocalCheck::AccessorLiteral(body));
+                }
+            }
             return Value::UNKNOWN;
         }
         self.value_of(to, Shape::Cast)

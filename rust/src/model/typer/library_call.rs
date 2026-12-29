@@ -263,12 +263,18 @@ impl Typer {
         let items: Vec<ExprId> = self.program.list(items).collect();
         let narrow =
             |typer: &Typer, ty: QTy| typer.is_of(ty, "std::string") || typer.letter_of(ty) == Some(Number::Char);
-        let fits = narrow(self, separator.ty)
-            && items.iter().all(|&item| {
-                let ty = self.value(item, Use::default()).ty;
-                self.number_of(ty).is_some() || narrow(self, ty)
-            });
-        fits && self.report(self.start(expr), Problem::Other { kind: &JOINED_LIST, parts: Parts::default() }, &[])
+        if !narrow(self, separator.ty) {
+            return false;
+        }
+        let several = items.len() > 1
+            && self.in_plain_function()
+            && !items.iter().any(|&item| matches!(self.program.expr_kind(item), ExprKind::Expand(_)));
+        let simple = items.iter().all(|&item| {
+            let ty = self.value(item, Use::default()).ty;
+            self.number_of(ty).is_some() || narrow(self, ty)
+        });
+        (simple || several)
+            && self.report(self.start(expr), Problem::Other { kind: &JOINED_LIST, parts: Parts::default() }, &[])
     }
 
     fn swaps_constant(&mut self, args: &[Value]) -> bool {

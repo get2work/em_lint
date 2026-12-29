@@ -1,7 +1,7 @@
 use super::{decimal, kinds, DECLARATION};
-use crate::base::HashMap;
+use crate::base::{HashMap, LocalCheck, LocalPart};
 use crate::model::problem::Parts;
-use crate::model::program::{DeclId, DeclKind, Flags, ScopeKind};
+use crate::model::program::{DeclId, DeclKind, Extent, Flags, Program, ScopeKind};
 use crate::model::tokens::TokenKind;
 use crate::model::typer::Typer;
 use crate::model::types::{Owner, QTy, TyKind};
@@ -41,8 +41,8 @@ enum Target {
     Union,
     Enum,
     Statement,
-    Function,
-    Field,
+    Function(DeclId),
+    Field(DeclId),
     Variable,
 }
 
@@ -83,8 +83,18 @@ pub(super) fn check(typer: &mut Typer) {
                     Some(Symbol::PUBLIC | Symbol::PRIVATE | Symbol::PROTECTED)
                 );
             if let Some(target) = target(typer, &decls, k).filter(|_| starts || is_first) {
-                list.iter().filter(|_| starts).for_each(|one| attribute(typer, one, target));
-                let offset = list.iter().find(|one| target == Target::Field && one.name == "offset");
+                for one in &list {
+                    if starts {
+                        attribute(typer, one, target);
+                    } else if let Target::Field(id) = target {
+                        let member = typer.program.decl(id);
+                        let scope = typer.program.scope_of(member.scope);
+                        if scope.owner.is_some_and(|id| typer.is_plain_class(id)) && unknown_name(one) {
+                            attribute(typer, one, target);
+                        }
+                    }
+                }
+                let offset = list.iter().find(|one| matches!(target, Target::Field(_)) && one.name == "offset");
                 if let Some(offset) = offset.and_then(|one| whole_number(one.operand.as_ref()?.trim())) {
                     if let Some(&(_, id)) = decls.get(decls.partition_point(|&(one, _)| one <= token.at)) {
                         offsets.insert(id, offset);
@@ -164,7 +174,7 @@ fn overlaps(typer: &mut Typer, class: DeclId, offsets: &HashMap<DeclId, i64>) {
                 _ => &OVERLAPS,
             };
             let names = [decl.name, if name == Symbol::NONE { base.unwrap_or(name) } else { name }];
-            typer.refuse(decl.at, kind, Parts { names, numbers: [start, 0], ..Parts::default() });
+            typer.refuse_member(&decl, decl.at, kind, Parts { names, numbers: [start, 0], ..Parts::default() });
             return;
         }
         placed.push((decl.name, start, end));
@@ -379,12 +389,16 @@ fn kind_at(typer: &Typer, decls: &[(u32, DeclId)], at: u32) -> Option<Target> {
     let decl = typer.program.decl(*id);
     let scope = typer.program.scope_of(decl.scope).kind;
     Some(match decl.kind {
-        DeclKind::Function => Target::Function,
-        DeclKind::Field => Target::Field,
+        DeclKind::Function => Target::Function(*id),
+        DeclKind::Field => Target::Field(*id),
         DeclKind::Variable if matches!(scope, ScopeKind::File | ScopeKind::Namespace) => Target::Variable,
         DeclKind::Variable if scope == ScopeKind::Block => Target::Statement,
         _ => return None,
     })
+}
+
+fn unknown_name(one: &Attribute) -> bool {
+    one.operand.is_none() && ![PLAIN, CLASS, FIELD, FUNCTION].iter().any(|names| names.contains(&one.name.as_str()))
 }
 
 fn attribute(typer: &mut Typer, one: &Attribute, target: Target) {
@@ -393,8 +407,8 @@ fn attribute(typer: &mut Typer, one: &Attribute, target: Target) {
         Target::Union => (CLASS, "a union"),
         Target::Enum => (&[][..], "an enum"),
         Target::Statement => (&[][..], "a statement"),
-        Target::Function => (FUNCTION, "a function"),
-        Target::Field => (FIELD, "a field"),
+        Target::Function(_) => (FUNCTION, "a function"),
+        Target::Field(_) => (FIELD, "a field"),
         Target::Variable => (&[][..], "a variable"),
     };
     let name = typer.program.tokens.names.add(&one.name);
@@ -418,25 +432,65 @@ fn attribute(typer: &mut Typer, one: &Attribute, target: Target) {
         return;
     }
     if !names.contains(&text) {
+        if let Target::Field(id) | Target::Function(id) = target {
+            let member = *typer.program.decl(id);
+            if unknown_name(one)
+                && member.templates.is_empty()
+                && member.arguments.is_none()
+                && !member.flags.has(Flags::FRIEND)
+                && !typer.is_qualified(&member)
+                && typer.token_of(&member) == typer.program.tokens.at_offset(one.at) + 1
+            {
+                let before = typer.reports.len();
+                typer.refuse_member(&member, one.at, &UNKNOWN, both);
+                let program = &typer.program;
+                let scope = program.scope_of(member.scope);
+                if let Some(at) = scope.local_object.filter(|_| {
+                    member.kind == DeclKind::Field
+                        && program.extent == Extent::Whole
+                        && program.stuck.is_empty()
+                        && !scope.unsure
+                        && scope.owner.is_some_and(|id| {
+                            let owner = program.decl(id);
+                            owner.scope == Program::FILE
+                                && owner.templates.is_empty()
+                                && owner.flags.has(Flags::SPECIALIZED)
+                        })
+                }) {
+                    if let Some(report) = typer.reports.get_mut(before) {
+                        report.local =
+                            Some(LocalCheck::Declaration { part: LocalPart::FieldAttribute, made: Some(at) });
+                    }
+                }
+                return;
+            }
+        }
         return typer.refuse(one.at, &UNKNOWN, both);
     }
     let bare: &[&str] = match target {
         Target::Class => &["packed", "no_vtable", "reflect", "serialize"],
         Target::Union => &["packed"],
-        Target::Function => &["inline", "noinline", "noopt"],
+        Target::Function(_) => &["inline", "noinline", "noopt"],
         _ => &[],
     };
     if bare.contains(&text) && one.operand.is_some() {
-        let kind = if target == Target::Function { &FUNCTION_NO_OPERAND } else { &NO_OPERAND };
+        let kind = if matches!(target, Target::Function(_)) { &FUNCTION_NO_OPERAND } else { &NO_OPERAND };
         return typer.refuse(one.at, kind, both);
     }
-    let takes_number =
-        target == Target::Class && text == "align" || target == Target::Field && matches!(text, "align" | "offset");
+    let takes_number = target == Target::Class && text == "align"
+        || matches!(target, Target::Field(_)) && matches!(text, "align" | "offset");
     if !takes_number {
         return;
     }
+    let layout = |typer: &mut Typer, kind, parts| match target {
+        Target::Field(id) => {
+            let field = *typer.program.decl(id);
+            typer.refuse_member(&field, one.at, kind, parts);
+        }
+        _ => typer.refuse(one.at, kind, parts),
+    };
     let Some(operand) = one.operand.as_deref().map(str::trim) else {
-        return typer.refuse(one.at, &OPERAND, both);
+        return layout(typer, &OPERAND, both);
     };
     if is_calculated(typer, operand) {
         return typer.refuse(one.at, &NUMBER_WANTED, both);
@@ -447,6 +501,6 @@ fn attribute(typer: &mut Typer, one: &Attribute, target: Target) {
     let number = decimal(operand);
     let is_wrong = |number: i64| number == 0 || number & (number - 1) != 0 || number > 4096;
     if let Some(number) = number.filter(|&number| number >= 0 && is_wrong(number)) {
-        typer.refuse(one.at, &ALIGNMENT, Parts { numbers: [number, 0], ..Parts::default() });
+        layout(typer, &ALIGNMENT, Parts { numbers: [number, 0], ..Parts::default() });
     }
 }

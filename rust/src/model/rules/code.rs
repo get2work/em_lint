@@ -110,6 +110,13 @@ impl Code<'_> {
         (self.in_switch, self.compile_time, self.within, self.deduced) = (in_switch, compile_time, within, deduced);
     }
 
+    fn constant_method(&self) -> bool {
+        self.within.is_some_and(|id| {
+            let function = self.typer.program.decl(id);
+            function.kind == DeclKind::Function && self.typer.program.scope_of(function.scope).kind == ScopeKind::Class
+        })
+    }
+
     fn variable(&mut self, id: DeclId) {
         self.classes.variable(self.typer, id);
         constants::variable(self.typer, id);
@@ -130,10 +137,15 @@ impl Code<'_> {
             templates::bound_result(self.typer, &decl);
         }
         if let (true, Init::Value(value)) = (local, decl.init) {
+            undecided::initialized(self.typer, self.within, &decl, value);
             self.type_as_value(value);
         }
         if self.compile_time && decl.flags.has(Flags::STATIC) {
-            self.typer.refuse_name(decl.at, &CONSTEXPR_STATIC, decl.name);
+            if self.constant_method() {
+                self.typer.refuse_local(&decl, decl.at, &CONSTEXPR_STATIC, named(decl.name));
+            } else {
+                self.typer.refuse_name(decl.at, &CONSTEXPR_STATIC, decl.name);
+            }
         }
         let is_auto = decl.ty.is_some_and(|ty| self.typer.program.node(ty) == TypeNode::Auto)
             && local
@@ -196,11 +208,16 @@ impl Code<'_> {
                     self.variable(DeclId(self.typer.program.lists[k as usize]));
                 }
             }
-            StmtKind::Bindings { value, .. } | StmtKind::Expr(value) => self.expression(value),
+            StmtKind::Bindings { locals, value } => {
+                duplicated::binding(self.typer, locals, value);
+                self.expression(value);
+            }
+            StmtKind::Expr(value) => self.expression(value),
             StmtKind::Return(value) => {
                 if let Some(value) = value {
                     self.type_as_value(value);
                     if let Some(within) = self.within {
+                        undecided::returned(self.typer, within, value);
                         copies::returned(self.typer, within, value);
                         duplicated::returned(self.typer, within, value);
                     }
@@ -210,7 +227,9 @@ impl Code<'_> {
             StmtKind::Throw(Some(value)) => {
                 let call = matches!(self.typer.program.expr_kind(value), ExprKind::Call { .. });
                 if call && self.typer.quiet(value).ty.id == QTy::VOID.id {
+                    let before = self.typer.reports.len();
                     self.typer.refuse(span.start, &THROW_VOID, Default::default());
+                    self.typer.mark_body(before, self.within, span.start);
                 }
                 if matches!(self.typer.program.expr_kind(value), ExprKind::Name { .. }) {
                     let ty = self.typer.quiet(value).ty;
@@ -283,11 +302,15 @@ impl Code<'_> {
                 }
             }
             StmtKind::Defer(inner) => self.within(false, inner),
-            StmtKind::Assert(test) => constants::assertion(self.typer, test),
+            StmtKind::Assert(test) => constants::body_assertion(self.typer, self.within, test),
             StmtKind::Quiet => {
                 let tokens = &self.typer.program.tokens;
                 if self.compile_time && tokens.name(tokens.at_offset(span.start)) == Some(Symbol::GOTO) {
+                    let before = self.typer.reports.len();
                     self.typer.refuse(span.start, &CONSTEXPR_GOTO, Default::default());
+                    if self.constant_method() {
+                        self.typer.mark_body(before, self.within, span.start);
+                    }
                 }
             }
             StmtKind::Throw(None) | StmtKind::Opaque => {}
@@ -336,7 +359,11 @@ impl Code<'_> {
         match self.typer.program.expr_kind(expr) {
             ExprKind::Unary { op, value, .. } => {
                 if op == Op::Amp {
+                    let before = self.typer.reports.len();
                     operators::address(self.typer, expr, value);
+                    if matches!(self.typer.program.expr_kind(value), ExprKind::Call { .. } | ExprKind::Binary { .. }) {
+                        self.typer.mark_body(before, self.within, self.typer.start(expr));
+                    }
                     match self.typer.program.expr_kind(value) {
                         ExprKind::Index { base, args } => {
                             constants::index(self.typer, base, args, true);
@@ -395,7 +422,15 @@ impl Code<'_> {
                 self.expressions(args);
             }
             ExprKind::Index { base, args } => {
+                let before = self.typer.reports.len();
                 constants::index(self.typer, base, args, false);
+                if self.typer.reports.len() != before
+                    && args.len() == 1
+                    && matches!(self.typer.program.expr_kind(base), ExprKind::Name { .. })
+                {
+                    let arg = ExprId(self.typer.program.lists[args.start as usize]);
+                    self.typer.mark_body(before, self.within, self.typer.start(arg));
+                }
                 self.expression(base);
                 self.expressions(args);
             }
@@ -411,6 +446,7 @@ impl Code<'_> {
                 }
                 let made = self.typer.resolve(ty);
                 ambiguous::constructed(self.typer, made, args);
+                duplicated::script_init(self.typer, made, args, braces, false);
                 self.expressions(args);
             }
             ExprKind::New { ty, args, size, braces } => {
@@ -425,7 +461,9 @@ impl Code<'_> {
                         self.typer.check_copy(*value, made);
                     }
                     if args.is_some_and(|args| args.is_empty()) && !braces {
+                        let before = self.typer.reports.len();
                         classes::lacks_value(self.typer, made, at);
+                        self.typer.mark_body(before, self.within, at);
                     }
                     ambiguous::constructed(self.typer, made, args.unwrap_or_default());
                 }
@@ -435,7 +473,10 @@ impl Code<'_> {
             ExprKind::Delete { value, .. } => {
                 let ty = self.typer.quiet(value).ty;
                 if matches!(self.typer.types.kind(ty.id), TyKind::Pointer(to) if to.id == QTy::VOID.id) {
-                    self.typer.refuse(self.typer.start(expr), &DELETE_VOID, Default::default());
+                    let at = self.typer.start(expr);
+                    let before = self.typer.reports.len();
+                    self.typer.refuse(at, &DELETE_VOID, Default::default());
+                    self.typer.mark_body(before, self.within, at);
                 }
                 self.expression(value);
             }
@@ -560,7 +601,13 @@ impl Code<'_> {
                 templates::given(self.typer, callee);
                 copies::library_arguments(self.typer, name, args);
                 duplicated::made(self.typer, name, callee, args);
+                let before = self.typer.reports.len();
                 format::call(self.typer, name, args);
+                if self.typer.reports.len() != before && self.typer.program.path(path).len() == 2 {
+                    if let Some(at) = format::checked_input(self.typer, args) {
+                        self.typer.mark_body(before, self.within, at);
+                    }
+                }
             }
             Found::Decl(id)
                 if args.is_empty()
@@ -595,7 +642,11 @@ impl Code<'_> {
         let decl = *self.typer.program.decl(function);
         let at = self.typer.start(callee);
         if decl.kind == DeclKind::Function && decl.flags.has(Flags::DELETED) && !self.typer.reported_in(at, at) {
+            let before = self.typer.reports.len();
             self.typer.refuse_name(at, &DELETED_CALLED, decl.name);
+            if decl.scope == Program::FILE && decl.templates.is_empty() && decl.params.is_empty() {
+                self.typer.mark_body(before, self.within, at);
+            }
         }
     }
 

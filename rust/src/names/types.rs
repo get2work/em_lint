@@ -28,7 +28,13 @@ pub fn rule_unknown_type(unit: &Unit, state: &State) -> Vec<Finding> {
     }
     let mut types = Types::new(unknown);
     types.read_all();
-    types.unknown.findings()
+    let mut findings = types.unknown.findings();
+    for finding in &mut findings {
+        if !finding.advisory && finding.offsets.iter().all(|at| types.missing.contains(at)) {
+            finding.local = Some(crate::base::LocalCheck::MissingType);
+        }
+    }
+    findings
 }
 
 fn concepts(tokens: &TokenIndex) -> HashSet<Symbol> {
@@ -113,13 +119,21 @@ struct Types<'u> {
     type_parameters: HashMap<Symbol, Vec<bool>>,
     concepts: HashSet<Symbol>,
     outer_values: OnceCell<HashSet<Symbol>>,
+    missing: HashSet<usize>,
 }
 
 impl<'u> Types<'u> {
     fn new(unknown: Unknown<'u>) -> Types<'u> {
         let tokens = unknown.tokens;
         let (homes, type_parameters) = (Homes::of(tokens), type_parameters(tokens));
-        Types { unknown, homes, type_parameters, concepts: concepts(tokens), outer_values: OnceCell::new() }
+        Types {
+            unknown,
+            homes,
+            type_parameters,
+            concepts: concepts(tokens),
+            outer_values: OnceCell::new(),
+            missing: HashSet::default(),
+        }
     }
 
     fn read_all(&mut self) {
@@ -322,6 +336,9 @@ impl<'u> Types<'u> {
         let (mut index, mut k) = (0, open + 1);
         while k < close {
             if self.is_any(k - 1, &[Op::Less, Op::Comma]) && kinds.get(index) == Some(&true) {
+                if tokens.is_word(k, Symbol::DECLTYPE) {
+                    self.read_address(k);
+                }
                 self.judge_operand(k);
             }
             index += usize::from(self.is(k, Op::Comma));
@@ -329,10 +346,93 @@ impl<'u> Types<'u> {
         }
     }
 
+    fn read_address(&mut self, i: usize) {
+        let (tokens, facts) = (self.unknown.tokens, self.unknown.facts);
+        if !tokens.is(i + 1, Op::OpenParen)
+            || !tokens.is(i + 2, Op::Amp)
+            || !facts.is_complete()
+            || tokens.context(i) != Block::File
+            || self.is_generic(i)
+            || self.unknown.is_skipped(i)
+        {
+            return;
+        }
+        let Some(close) = tokens.partner(i + 1) else { return };
+        if !self.is_any(close + 1, &[Op::Comma, Op::Greater]) || !self.is(i + 4, Op::Scope) {
+            return;
+        }
+        let mut name = String::new();
+        for k in i + 3..close {
+            if (k - i) % 2 == 0 {
+                if !tokens.is(k, Op::Scope) {
+                    return;
+                }
+            } else {
+                let Some(part) = tokens.name(k) else { return };
+                if facts.is_type(part)
+                    || facts.is_value(part)
+                    || facts.is_space(part)
+                    || self.unknown.is_added(self.unknown.text(part))
+                {
+                    return;
+                }
+            }
+            name.push_str(tokens.text(self.unknown.unit, k));
+        }
+        let Some(model) = crate::model::Analysis::wait(self.unknown.unit).ok().flatten() else { return };
+        let query = name.clone();
+        let ambiguous = model.ask(move |typer| {
+            use crate::model::library::LibraryName;
+            let Some(LibraryName::Function(k)) = typer.library.find(&query) else { return false };
+            let set = typer.library.functions(k, &mut typer.types);
+            let Some(first) = set.list.first() else { return false };
+            let parameters = &typer.types.signature(first.signature).params;
+            set.complete
+                && set.list.iter().all(|one| {
+                    one.templates == 0
+                        && typer.types.signature(one.signature).params.iter().all(|&ty| !typer.is_open(ty))
+                })
+                && set.list.iter().any(|one| &typer.types.signature(one.signature).params != parameters)
+        });
+        if ambiguous == Some(true) {
+            let what = format!(
+                "cannot determine the type of `decltype(&{name})` as a template argument: `{name}` is overloaded"
+            );
+            self.unknown.tell(i, what, true, None);
+        }
+    }
+
+    fn is_type_position(&self, i: usize, word: Symbol) -> bool {
+        let tokens = self.unknown.tokens;
+        let local = matches!(tokens.context(i), Block::Function | Block::Control | Block::Block);
+        let contextual = matches!(word, Symbol::MATCH | Symbol::PROPERTY | Symbol::ALIGNAS)
+            || word == Symbol::FINAL && tokens.context(i) != Block::Type;
+        if tokens.head(i) == i && self.is(i + 2, Op::Semicolon) {
+            return contextual
+                || word == Symbol::FRIEND && tokens.context(i) == Block::File
+                || local && matches!(word, Symbol::FRIEND | Symbol::VIRTUAL | Symbol::INLINE | Symbol::OVERRIDE);
+        }
+        contextual
+            && self.is_any(i.wrapping_sub(1), &[Op::OpenParen, Op::Comma])
+            && self.is_any(i + 2, &[Op::CloseParen, Op::Comma])
+            && tokens.parent(i).is_some_and(|open| self.is(open, Op::OpenParen) && self.heads_a_function(open))
+    }
+
     fn read_name(&mut self, i: usize, word: Symbol) {
         let tokens = self.unknown.tokens;
         let before = i.wrapping_sub(1);
-        if self.is_any(before, &[Op::Scope, Op::Dot, Op::Arrow]) || self.is(i + 1, Op::Scope) || !tokens.is_name(i) {
+        if self.is_any(before, &[Op::Scope, Op::Dot, Op::Arrow]) || self.is(i + 1, Op::Scope) {
+            return;
+        }
+        if !tokens.is_name(i) {
+            if tokens.is_name(i + 1)
+                && self.is_type_position(i, word)
+                && !self.is_generic(i)
+                && !self.unknown.is_type(word)
+                && !self.unknown.is_skipped(i)
+            {
+                self.unknown.tell(i, format!("unknown type `{}`", self.unknown.text(word)), true, None);
+            }
             return;
         }
         if NUMBER_WORDS.contains(self.unknown.text(word))
@@ -462,7 +562,18 @@ impl<'u> Types<'u> {
     }
 
     fn may_multiply(&self, left: usize) -> bool {
-        self.unknown.tokens.name(left).is_some_and(|name| self.unknown.facts.is_value(name))
+        let tokens = self.unknown.tokens;
+        let value = tokens.name(left).is_some_and(|name| self.unknown.facts.is_value(name));
+        let pointer = self.is(left + 1, Op::Star)
+            && tokens.is_name(left + 2)
+            && self.is(left + 3, Op::Assign)
+            && tokens.is_word(left + 4, Symbol::NULLPTR)
+            && self.is(left + 5, Op::Semicolon);
+        value
+            && !(pointer
+                && self.is_generic(left)
+                && self.unknown.facts.is_complete()
+                && crate::base::opinion::is_undeclared(self.unknown.unit, tokens.at(left)))
     }
 
     fn heads_a_function(&self, open: usize) -> bool {
@@ -478,7 +589,10 @@ impl<'u> Types<'u> {
             return false;
         }
         let is_pure = self.is(close + 1, Op::Assign) && self.is(close + 3, Op::Semicolon);
-        if self.is(close + 1, Op::Semicolon) || is_pure {
+        let is_const_method = tokens.context(open) == Block::Type
+            && tokens.is_word(close + 1, Symbol::CONST)
+            && self.is(close + 2, Op::Semicolon);
+        if self.is(close + 1, Op::Semicolon) || is_pure || is_const_method {
             return matches!(tokens.context(open), Block::File | Block::Namespace | Block::Type)
                 && (!self.is_generic(open) || self.is_in_used_class(open));
         }
@@ -559,6 +673,9 @@ impl<'u> Types<'u> {
         }
         if self.may_stay_unread(i) && (self.is_named_somewhere(name) || self.is_local_prototype(i + 1)) {
             return;
+        }
+        if hidden.is_none() && tokens.is_name(i + 1) && !self.is_named_somewhere(name) {
+            self.missing.insert(tokens.at(i));
         }
         let hint = hidden.filter(|space| !space.is_empty()).map(|space| format!("it is declared as `{space}{text}`"));
         self.unknown.tell(i, format!("unknown type `{text}`"), true, hint);

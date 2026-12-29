@@ -1,3 +1,5 @@
+mod deferred;
+
 use super::member::CONST_OBJECT;
 use super::overload::{LINEAR, MOST};
 use super::{Answer, Member, Place, Shape, Typer, Use, Value};
@@ -10,8 +12,7 @@ use crate::model::program::{
 use crate::model::syntax::{ExprId, ExprKind, Part, Path};
 use crate::model::types::{Overloads, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
-
-const REPEATED: usize = 100;
+use crate::model::REPEATED;
 
 pub(super) static NOT_IN_SCOPE: Kind =
     Kind { rule: "undeclared", text: "`{name}` declares no member `{name2}`", live: &[Live::Always], silent: None };
@@ -40,7 +41,7 @@ static METHOD_VALUE: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
-static NO_CALLED_OBJECT: Kind = Kind {
+pub(super) static NO_CALLED_OBJECT: Kind = Kind {
     rule: "member",
     text: "`{name}` of `{name2}` needs an object; it is not static",
     live: &[Live::Always],
@@ -59,6 +60,22 @@ static READ_ONLY: Kind = Kind {
     silent: None,
 };
 static UNDECLARED: Kind = Kind { rule: "undeclared", text: "`{name}` is not declared", live: EVERYWHERE, silent: None };
+
+static ENUM_ASSIGNMENT: Kind = Kind {
+    rule: "undeclared",
+    text: "`{name}` names an enumerator, not a variable; it cannot be assigned to",
+    live: EVERYWHERE,
+    silent: None,
+};
+
+impl Problem {
+    pub(in crate::model) fn undeclared_name(&self) -> Option<Symbol> {
+        match self {
+            Problem::Other { kind, parts } if **kind == UNDECLARED || **kind == ENUM_ASSIGNMENT => Some(parts.names[0]),
+            _ => None,
+        }
+    }
+}
 
 impl Program {
     fn is_constant_copy(&self, variable: DeclId, from: ScopeId) -> bool {
@@ -158,7 +175,7 @@ impl Typer {
                             && (self.library.is_known_somewhere(name) || self.program.decls.iter().any(is_enumerator))
                     };
                     if !usage.called && self.is_undeclared(expr) && !is_hidden() {
-                        self.report_undeclared(part);
+                        self.report_unknown_value(part, &UNDECLARED);
                     }
                     Value::UNKNOWN
                 }
@@ -212,12 +229,20 @@ impl Typer {
         }
     }
 
-    fn report_undeclared(&mut self, part: Part) {
-        let parts = Parts { names: [part.name, Symbol::NONE], ..Parts::default() };
-        let problem = Problem::Other { kind: &UNDECLARED, parts };
-        if !self.reports.iter().rev().take(REPEATED).any(|known| known.problem == problem) {
-            self.report(part.at, problem, &[]);
+    fn report_unknown_value(&mut self, part: Part, kind: &'static Kind) {
+        let seen = |report: &crate::model::problem::Report| report.problem.undeclared_name() == Some(part.name);
+        if !self.reports.iter().rev().take(REPEATED).any(seen) {
+            self.report_name(part, kind);
         }
+    }
+
+    fn report_undeclared(&mut self, part: Part) {
+        self.report_name(part, &UNDECLARED);
+    }
+
+    fn report_name(&mut self, part: Part, kind: &'static Kind) {
+        let parts = Parts { names: [part.name, Symbol::NONE], ..Parts::default() };
+        self.report(part.at, Problem::Other { kind, parts }, &[]);
     }
 
     /// `Box<int32>::make(1)`
@@ -300,7 +325,11 @@ impl Typer {
                 let scope = self.program.scope_of(class.scope).kind;
                 class.templates.is_empty() && matches!(scope, ScopeKind::File | ScopeKind::Namespace)
             });
-        is_plain && !self.static_members.get_or_init(|| self.names_defined_outside()).contains(&field.name)
+        is_plain && !self.defined_outside(field.name)
+    }
+
+    pub(crate) fn defined_outside(&self, name: Symbol) -> bool {
+        self.static_members.get_or_init(|| self.names_defined_outside()).contains(&name)
     }
 
     fn names_defined_outside(&self) -> HashSet<Symbol> {
@@ -380,8 +409,92 @@ impl Typer {
         }
     }
 
+    fn captures_receiver(&self, property: &Decl) -> bool {
+        let (Some(lambda), Some(method)) = (self.context.lambda, self.context.function) else { return false };
+        let method = self.program.decl(method);
+        let lambda = self.program.decl(lambda);
+        method.kind == DeclKind::Function
+            && self.program.extent == Extent::Whole
+            && self.program.stuck.is_empty()
+            && method.scope == property.scope
+            && method.flags.has(Flags::CONST)
+            && method.templates.is_empty()
+            && self.context.live == Live::Always
+            && self.context.arguments.is_none()
+            && !self.context.behind_return
+            && lambda.templates.is_empty()
+            && lambda.params.is_empty()
+            && lambda.inits.len() == 1
+            && self.program.list(lambda.inits).any(|capture| {
+                matches!(
+                    self.program.expr_kind(capture),
+                    ExprKind::Capture { name: Some(Symbol::THIS), by_reference: true, value: None }
+                )
+            })
+    }
+
+    fn local_prototype(&self, decl: &Decl, expr: ExprId, scope: ScopeId) -> Option<Part> {
+        use crate::model::syntax::TypeNode;
+        use crate::model::types::Number;
+
+        let Init::Paren(list) = decl.init else { return None };
+        let p = &self.program;
+        if list.len() != 1 || p.scope_of(decl.scope).kind != ScopeKind::Block {
+            return None;
+        }
+        let TypeNode::Named { path: declared, .. } = p.node(decl.ty?) else { return None };
+        let [result] = p.path(declared) else { return None };
+        let arg = p.list(list).next()?;
+        let ExprKind::Construct { ty, args, braces: false } = p.expr_kind(arg) else { return None };
+        let TypeNode::Named { path, .. } = p.node(ty) else { return None };
+        let [cast] = p.path(path) else { return None };
+        let tokens = &p.tokens;
+        let i = tokens.at_offset(decl.at);
+        if args.len() != 1
+            || path.global
+            || cast.args.is_some()
+            || !tokens.is(i + 1, Op::OpenParen)
+            || tokens.get(i + 2).at != cast.at
+            || !tokens.is(i + 3, Op::OpenParen)
+            || tokens.partner(i + 3)? + 1 != tokens.partner(i + 1)?
+            || !tokens.is(tokens.partner(i + 1)? + 1, Op::Semicolon)
+            || Number::named(tokens.names.text(result.name)).is_none()
+            || Number::named(tokens.names.text(cast.name)).is_none()
+        {
+            return None;
+        }
+        let inner = p.list(args).next()?;
+        let base = match p.expr_kind(inner) {
+            ExprKind::Call { callee, args } if args.is_empty() => callee,
+            ExprKind::Index { base, args } if args.len() == 1 && tokens.partner(i + 5) == Some(i + 7) => base,
+            ExprKind::Name { .. } => inner,
+            _ => return None,
+        };
+        let ExprKind::Name { path, .. } = p.expr_kind(base) else { return None };
+        let [name] = p.path(path) else { return None };
+        let ExprKind::Name { path: read, .. } = p.expr_kind(expr) else { return None };
+        let &[part] = p.path(read) else { return None };
+        (!read.global
+            && !path.global
+            && name.args.is_none()
+            && tokens.get(i + 4).at == name.at
+            && !tokens.is(i + 5, Op::Scope)
+            && self.checked_caller(scope, part.at)
+            && p.find(&[decl.name], false, decl.scope, decl.at, &self.library) == Found::Nothing)
+            .then_some(part)
+    }
+
     fn declared_value(&mut self, expr: ExprId, id: DeclId, scope: ScopeId, usage: Use) -> Value {
         let decl = *self.program.decl(id);
+        if decl.kind == DeclKind::Variable && !usage.called {
+            if let Some(part) = self.local_prototype(&decl, expr, scope) {
+                let name = self.program.tokens.names.text(part.name);
+                let key = usage.assigned
+                    && !self.context.behind_return
+                    && matches!(self.library.find(&format!("vk::{name}")), Some(LibraryName::Enumerator(..)));
+                self.report_unknown_value(part, if key { &ENUM_ASSIGNMENT } else { &UNDECLARED });
+            }
+        }
         if self.is_never_defined(&decl) && self.is_plain_field(id) {
             let parts = Parts { names: [decl.name; 2], ..Parts::default() };
             self.report(self.start(expr), Problem::Other { kind: &NEVER_DEFINED, parts }, &[]);
@@ -414,6 +527,15 @@ impl Typer {
                     self.report(self.start(expr), Problem::Other { kind: &NO_THIS, parts }, &[]);
                     return Value::UNKNOWN;
                 }
+                if usage.wanted.is_some_and(|to| matches!(self.types.kind(to.id), TyKind::Number(_)))
+                    && self.context.this.is_some_and(|this| {
+                        owner.is_some()
+                            && owner != self.context.class
+                            && self.restricted_base(id, this, self.start(expr))
+                    })
+                {
+                    return Value::UNKNOWN;
+                }
                 if !self.may_use_name(expr, id, usage) {
                     return Value::UNKNOWN;
                 }
@@ -435,8 +557,9 @@ impl Typer {
             DeclKind::Property
                 if !usage.written
                     && decl.flags.has(Flags::PLAIN_GETTER)
-                    && self.context.lambda.is_none()
-                    && self.context.this.is_some_and(|this| this.constant) =>
+                    && self.context.this.is_some_and(|this| this.constant)
+                    && (self.context.lambda.is_none()
+                        || !usage.address && !usage.called && self.captures_receiver(&decl)) =>
             {
                 let parts = Parts { names: [decl.name; 2], ..Parts::default() };
                 self.report(self.start(expr), Problem::Other { kind: &CONST_OBJECT, parts }, &[]);

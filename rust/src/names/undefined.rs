@@ -1,7 +1,7 @@
 use super::listed::listed;
 use super::undeclared::skips_names;
 use crate::api::METHODS;
-use crate::base::opinion::means_function;
+use crate::base::opinion::{means_function, requires_body};
 use crate::base::tokens::{Block, Facts, TokenIndex, WordClass};
 use crate::base::{HashMap, State, Unit, KEYWORDS, NUMERIC};
 use crate::flow::{dead_code, in_default_argument, word_index};
@@ -260,7 +260,9 @@ impl Reader<'_> {
                     && start == call.i
                     && first.i < call.i
                     && !means_function(self.unit, self.tokens.at(call.i), |at| at != self.tokens.at(first.i))
-                    && (self.in_local_lambda(call.i, state) || self.in_needed_default(call.i, state))
+                    && (requires_body(self.unit, self.tokens.at(call.i))
+                        || self.in_local_lambda(call.i, state)
+                        || self.in_needed_default(call.i, state))
             };
             uses.prototypes.iter().any(|one| takes(one, call.given))
                 && !uses.definitions.iter().any(|one| is_open(one) && is_body_of(one, call.given))

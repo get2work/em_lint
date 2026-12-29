@@ -1,7 +1,7 @@
 use super::kinds;
 use crate::base::{HashMap, HashSet};
 use crate::model::program::{DeclId, DeclKind, Flags, Init, Live, Program, ScopeKind};
-use crate::model::syntax::{List, StmtId, StmtKind};
+use crate::model::syntax::{ExprKind, List, Literal, StmtId, StmtKind};
 use crate::model::tokens::TokenKind;
 use crate::model::typer::Typer;
 use crate::model::types::{Owner, TyKind};
@@ -35,11 +35,24 @@ pub(super) fn check(typer: &mut Typer) {
             }
             for pair in labels.windows(2) {
                 if pair[0].0 == pair[1].0 {
-                    typer.refuse_name(pair[1].1, &LABEL_TWICE, pair[1].0);
+                    let at = pair[1].1;
+                    let before = typer.reports.len();
+                    typer.refuse_name(at, &LABEL_TWICE, pair[1].0);
+                    if decl.kind == DeclKind::Constructor && direct_labels(typer, body, pair) {
+                        typer.mark_body(before, Some(id), at);
+                    }
                 }
             }
         }
     }
+}
+
+fn direct_labels(typer: &Typer, body: StmtId, pair: &[(Symbol, u32)]) -> bool {
+    let StmtKind::Block(list) = typer.program.stmt_kind(body) else { return false };
+    let statements = &typer.program.lists[list.start as usize..list.end as usize];
+    pair.iter().all(|&(_, at)| {
+        statements.binary_search_by_key(&at, |&stmt| typer.program.stmts[stmt as usize].1.start).is_ok()
+    })
 }
 
 fn handlers(typer: &mut Typer) {
@@ -170,13 +183,26 @@ fn cases(typer: &mut Typer, body: StmtId) {
     let mut skipped = None;
     for k in list.start..list.end {
         let stmt = StmtId(typer.program.lists[k as usize]);
-        if let StmtKind::Case(_) = typer.program.stmt_kind(stmt) {
-            if let Some(name) = skipped {
+        if let StmtKind::Case(label) = typer.program.stmt_kind(stmt) {
+            if let Some((name, checked)) = skipped {
+                let before = typer.reports.len();
                 typer.refuse_name(typer.program.stmts[stmt.0 as usize].1.start, &CASE_SKIPS, name);
+                if checked && typer.reports.len() > before {
+                    let body = label.and_then(|expr| typer.case_bodies.get(&expr));
+                    typer.reports[before].local = body.copied().map(crate::base::LocalCheck::Body);
+                }
                 return;
             }
         }
-        skipped = skipped.or_else(|| initialized(typer, stmt));
+        skipped = skipped.or_else(|| {
+            let name = initialized(typer, stmt)?;
+            let StmtKind::Local(locals) = typer.program.stmt_kind(stmt) else { return None };
+            let checked = locals.len() == 1 && typer.program.list::<DeclId>(locals).any(|id| {
+                let decl = typer.program.decl(id);
+                matches!(decl.init, Init::Value(expr) if matches!(typer.program.expr_kind(expr), ExprKind::Literal(Literal::Number(..))))
+            });
+            Some((name, checked))
+        });
     }
 }
 

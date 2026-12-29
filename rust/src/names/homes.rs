@@ -116,7 +116,7 @@ impl Homes {
             Home::Space(path) => {
                 self.opens_an_alias
                     || space.starts_with(path)
-                    || path.iter().any(|name| self.is_opened(*name, i))
+                    || path.last().is_some_and(|&name| self.is_opened(name, i))
                     || is_out_of_line(tokens, i)
             }
             Home::Class(open, close) => {

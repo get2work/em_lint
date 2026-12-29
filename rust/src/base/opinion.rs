@@ -164,6 +164,47 @@ asked! {
     takes_anything false
 }
 
+#[derive(Default)]
+struct Demand {
+    bodies: HashSet<u32>,
+    required_calls: HashSet<u32>,
+    defaults: HashMap<u32, Vec<u32>>,
+    other_calls: HashMap<(u32, u32), std::sync::Arc<[u32]>>,
+}
+
+fn demand(unit: &Unit) -> &Demand {
+    unit.cached(|| {
+        #[cfg(feature = "model")]
+        if let Ok(Some(analysis)) = crate::model::Analysis::wait(unit) {
+            let read = |typer: &mut crate::model::typer::Typer| Demand {
+                bodies: typer.demanded_bodies(),
+                required_calls: typer.required_calls.clone(),
+                defaults: typer.default_calls(),
+                other_calls: typer.other_default_calls(),
+            };
+            return analysis.ask(read).unwrap_or_default();
+        }
+        Demand::default()
+    })
+}
+
+pub(crate) fn is_demanded(unit: &Unit, at: usize) -> bool {
+    demand(unit).bodies.contains(&(at as u32))
+}
+
+#[cfg(all(feature = "model", feature = "decl"))]
+pub(crate) fn requires_body(unit: &Unit, at: usize) -> bool {
+    demand(unit).required_calls.contains(&(at as u32))
+}
+
+pub(crate) fn calls_using_default(unit: &Unit, at: usize) -> &[u32] {
+    demand(unit).defaults.get(&(at as u32)).map_or(&[], Vec::as_slice)
+}
+
+pub(crate) fn other_default_calls(unit: &Unit, call: u32, at: u32) -> &[u32] {
+    demand(unit).other_calls.get(&(call, at)).map_or(&[], |calls| calls)
+}
+
 pub fn are_in_one_block(unit: &Unit, first: usize, second: usize) -> bool {
     Opinion::of(unit).is_none_or(|known| {
         let (first, second) = (known.blocks.get(&first), known.blocks.get(&second));
