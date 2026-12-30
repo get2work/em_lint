@@ -206,8 +206,12 @@ pub struct TypeCheck;
 fn allowable(typer: &Typer, problem: &Problem) -> Vec<String> {
     let Problem::Other { kind, parts } = problem else { return Vec::new() };
     let about_host = kind.rule == "undeclared" || kind.rule == "redeclared" && kind.text.contains("of the host");
-    let names = if about_host {
+    let names = if *kind == &rules::MISSING_ENUMERATOR {
+        &parts.names[1..]
+    } else if about_host {
         &parts.names[..]
+    } else if *kind == &rules::MISSING_PARAMETER_TYPE {
+        &parts.names[..1]
     } else if *kind == &typer::NO_OPERAND_TYPE && parts.names[1] != Symbol::NONE {
         &parts.names[1..]
     } else {
@@ -271,6 +275,10 @@ impl TypeCheck {
             .mistakes
             .iter()
             .filter(|one| !one.allowable.iter().any(|name| state.allowed.contains(name)))
+            .filter(|one| {
+                !matches!(one.local, Some(LocalCheck::DefinitionLookup { .. }))
+                    || !one.allowable.iter().any(|name| state.macros.contains(name))
+            })
             .filter(|one| {
                 one.unknown.as_deref().is_none_or(|name| ONLY_IN_RENDER.contains(&name) || !state.api.contains(name))
             })

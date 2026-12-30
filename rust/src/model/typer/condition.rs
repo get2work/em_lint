@@ -18,6 +18,9 @@ pub(in crate::model) static NO_OPERAND_TYPE: Kind = Kind {
     silent: None,
 };
 
+static UNKNOWN_QUERY_TYPE: Kind =
+    Kind { rule: "undeclared", text: "unknown type `{name}`", live: &[Live::Always], silent: None };
+
 static POINTER_TO_REFERENCE: Kind = Kind {
     rule: "declaration",
     text: "`decltype` names a reference here, so a pointer to it cannot be declared",
@@ -33,6 +36,17 @@ static UNBOUND_REFERENCE: Kind = Kind {
 
 static UNSIZED_ARRAY: Kind =
     Kind { rule: "stmt", text: "`sizeof` needs a number of elements in {type}", live: &[Live::Always], silent: None };
+
+static ZERO_EXTENT: Kind = Kind {
+    rule: "stmt",
+    text: "`sizeof` needs a positive number of elements in {type}",
+    live: &[Live::Always],
+    silent: None,
+};
+static EMPTY_SIZE: Kind =
+    Kind { rule: "stmt", text: "`sizeof` needs a type or a value", live: &[Live::Always], silent: None };
+static METHOD_SIZE: Kind =
+    Kind { rule: "stmt", text: "`{name}` is a function and has no size", live: &[Live::Always], silent: None };
 
 static SIZE_BEFORE_DEFINITION: Kind =
     Kind { rule: "order", text: "`sizeof` needs the definition of {type} here", live: &[Live::Always], silent: None };
@@ -196,6 +210,111 @@ impl Typer {
         }
     }
 
+    pub(super) fn refused_lambda_condition(
+        &mut self,
+        expr: ExprId,
+        callee: ExprId,
+        lambda: DeclId,
+        args: &[Value],
+    ) -> Option<QTy> {
+        let decl = *self.program.decl(lambda);
+        let test = decl.constraint?;
+        let [arg] = args else { return None };
+        if !decl.templates.is_empty()
+            || decl.params.len() != 1
+            || decl.flags.has(Flags::VARIADIC)
+            || !decl.inits.is_empty()
+            || self.asked != 0
+            || self.context.behind_return
+            || !self.checked_call(callee)
+        {
+            return None;
+        }
+        let body = self.program.decl(self.context.function?).body?;
+        let StmtKind::Block(list) = self.program.stmt_kind(body) else { return None };
+        let statements = &self.program.lists[list.start as usize..list.end as usize];
+        let start = |&stmt: &u32| self.program.stmts[stmt as usize].1.start;
+        let k = statements.binary_search_by_key(&self.start(expr), start).ok()?;
+        if self.program.stmt_kind(StmtId(statements[k])) != StmtKind::Expr(expr) {
+            return None;
+        }
+        let Found::Decl(id) = self.program.found(callee, &self.library) else { return None };
+        let local = self.program.decl(id);
+        let Init::Value(init) = local.init else { return None };
+        let block = self.program.scope_of(local.scope);
+        if local.kind != DeclKind::Variable
+            || block.kind != ScopeKind::Block
+            || !block.named(local.name).eq([id])
+            || self.program.node(local.ty?) != TypeNode::Auto
+            || self.program.expr_kind(init) != ExprKind::Lambda(lambda)
+            || local.at >= self.start(callee)
+        {
+            return None;
+        }
+        let param = self.program.list(decl.params).next()?;
+        let parameter = self.program.decl(param);
+        let node = parameter.ty?;
+        if self.program.node(node) != TypeNode::Auto
+            || parameter.flags != Flags::default()
+            || parameter.init != Init::None
+            || self.program.constrained.contains_key(&node)
+            || self.program.scope_of(parameter.scope).unsure
+        {
+            return None;
+        }
+        match self.program.expr_kind(arg.expr?) {
+            ExprKind::Literal(Literal::Number(..)) => {}
+            ExprKind::Construct { args, braces: false, .. } if args.is_empty() => {}
+            _ => return None,
+        }
+        let ty = self.deduce_auto(node, arg);
+        if self.is_open(ty) || self.number_of(ty).is_none() && !self.is_of(ty, "std::string") {
+            return None;
+        }
+        let concept = self.parameter_concept(test, param)?;
+        (self.concept(&concept, &[ty]) == Some(false)).then_some(ty)
+    }
+
+    fn parameter_concept(&self, test: ExprId, param: DeclId) -> Option<Decl> {
+        let ExprKind::Name { path, .. } = self.program.expr_kind(test) else { return None };
+        let [part] = self.program.path(path) else { return None };
+        let written = part.args.filter(|args| args.len() == 1)?;
+        let TypeNode::Decltype(operand) = self.program.node(self.program.list(written).next()?) else { return None };
+        let Found::Decl(id) = self.program.found(test, &self.library) else { return None };
+        let concept = *self.program.decl(id);
+        if self.decltype_name(operand)? != param
+            || concept.kind != DeclKind::Concept
+            || concept.scope != Program::FILE
+            || concept.at >= part.at
+            || !self.program.scope_of(concept.scope).named(part.name).eq([id])
+            || concept.templates.len() != 1
+        {
+            return None;
+        }
+        let own = self.program.list(concept.templates).next()?;
+        let check = concept.constraint?;
+        if self.program.decl(own).kind != DeclKind::TypeParameter {
+            return None;
+        }
+        let unary = |expr| {
+            let ExprKind::Name { path, .. } = self.program.expr_kind(expr) else { return false };
+            let [space, name] = self.program.path(path) else { return false };
+            let Some(args) = name.args.filter(|args| args.len() == 1) else { return false };
+            let Some(node) = self.program.list(args).next() else { return false };
+            let TypeNode::Named { path, scope } = self.program.node(node) else { return false };
+            space.name == Symbol::STD
+                && space.args.is_none()
+                && matches!(self.program.found(expr, &self.library), Found::Library(LibraryName::Constant(_)))
+                && matches!(self.program.path(path), [part] if part.args.is_none())
+                && self.program.find_path(path, scope, &self.library) == Found::Decl(own)
+        };
+        let closed = match self.program.expr_kind(check) {
+            ExprKind::Binary { op: Op::Or, left, right } => unary(left) && unary(right),
+            _ => unary(check),
+        };
+        closed.then_some(concept)
+    }
+
     pub(super) fn refused_auto(&mut self, lambda: DeclId, args: &[Value]) -> Option<QTy> {
         let decl = *self.program.decl(lambda);
         let params: Vec<DeclId> = self.program.list(decl.params).collect();
@@ -259,7 +378,77 @@ impl Typer {
         if !is_only || explicit || args.iter().any(is_elsewhere) {
             return None;
         }
-        self.pack_refuses(&decl, args)?
+        if let Some(ty) = self.pack_refuses(&decl, args) {
+            return ty;
+        }
+        self.refused_disjunction(callee, &decl, args)
+    }
+
+    fn refused_disjunction(&mut self, callee: ExprId, decl: &Decl, args: &[Value]) -> Option<QTy> {
+        let test = decl.constraint?;
+        if decl.templates.len() != 1 || decl.params.len() != 1 || decl.scope != Program::FILE || decl.body.is_none() {
+            return None;
+        }
+        let program = &self.program;
+        let pack = program.decl(program.list(decl.templates).next()?);
+        let param = program.decl(program.list(decl.params).next()?);
+        let node = *program.expanded.get(&param.ty?)?;
+        let TypeNode::Reference(of, Binding::Lvalue) = program.node(node) else { return None };
+        let TypeNode::Const(inner) = program.node(of) else { return None };
+        let TypeNode::Named { path, .. } = program.node(inner) else { return None };
+        if pack.kind != DeclKind::TypeParameter
+            || pack.constraint.is_some()
+            || !pack.flags.has(Flags::PACK)
+            || !param.flags.has(Flags::PACK)
+            || !matches!(program.path(path), [p] if p.name == pack.name && p.args.is_none())
+            || self.asked != 0
+            || self.instances.querying
+            || self.context.behind_return
+            || !self.checked_call(callee)
+            || program.may_find_by_argument(decl.name, None)
+        {
+            return None;
+        }
+        let tokens = &program.tokens;
+        let span = program.expr_span(test);
+        let start = tokens.at_offset(span.start);
+        if !tokens.is(start, Op::OpenParen)
+            || tokens.partner(start)? != start + 7
+            || tokens.get(start + 6).end != span.end
+            || !tokens.is(start + 2, Op::Less)
+            || tokens.name(start + 3) != Some(pack.name)
+            || !tokens.is(start + 4, Op::Greater)
+            || !tokens.is(start + 5, Op::Or)
+            || !tokens.is(start + 6, Op::Ellipsis)
+        {
+            return None;
+        }
+        let name = tokens.name(start + 1)?;
+        let scope = *program.homes.get(&test)?;
+        let Found::Decl(id) = program.find(&[name], false, scope, span.start, &self.library) else { return None };
+        let concept = *program.decl(id);
+        let ExprKind::Name { path, .. } = program.expr_kind(concept.constraint?) else { return None };
+        if concept.kind != DeclKind::Concept
+            || concept.scope != Program::FILE
+            || concept.at >= span.start
+            || program.scope_of(concept.scope).named(name).count() != 1
+            || !matches!(program.path(path), [space, test] if space.name == Symbol::STD && test.args.is_some_and(|a| a.len() == 1))
+            || self.has_library_function(decl.name)
+        {
+            return None;
+        }
+        let mut refused = None;
+        for arg in args {
+            if arg.place != Place::Object || !matches!(self.program.expr_kind(arg.expr?), ExprKind::Name { .. }) {
+                return None;
+            }
+            let ty = self.pack_element(node, arg);
+            if self.is_open(ty) || self.concept(&concept, &[ty]) != Some(false) {
+                return None;
+            }
+            refused = Some(ty);
+        }
+        refused
     }
 
     /// `template<std::integral... T> int64 total(T... all)`: here the concept is read as the type of values.
@@ -1069,6 +1258,183 @@ impl Typer {
         }
     }
 
+    pub(super) fn check_formed_local(&mut self, decl: &Decl, node: TypeNodeId) {
+        if decl.live != Live::Always || decl.flags.has(Flags::EXTERN) || self.context.behind_return {
+            return;
+        }
+        if decl.kind == DeclKind::Field {
+            let (Some(class), Init::Value(expr)) = (self.context.class, decl.init) else { return };
+            let owner = self.program.decl(class);
+            if self.context.this.is_some()
+                && owner.scope == Program::FILE
+                && owner.templates.is_empty()
+                && owner.arguments.is_none()
+                && self.program.expr_kind(expr) == ExprKind::SizeOf
+            {
+                self.formed_operand(expr, true);
+            }
+            return;
+        }
+        if decl.kind != DeclKind::Variable || self.program.scope_of(decl.scope).kind != ScopeKind::Block {
+            return;
+        }
+        if let TypeNode::Array(_, Some(size)) = self.program.node(node) {
+            self.check_size_argument(size);
+            return;
+        }
+        let Init::Value(expr) = decl.init else { return };
+        match self.program.expr_kind(expr) {
+            ExprKind::SizeOf | ExprKind::Opaque | ExprKind::Binary { op: Op::Comma, .. }
+                if self.checked_caller(decl.scope, decl.at) =>
+            {
+                self.formed_operand(expr, false)
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn check_size_argument(&mut self, expr: ExprId) {
+        if self.program.expr_kind(expr) == ExprKind::SizeOf
+            && self.program.homes.get(&expr).is_some_and(|&scope| self.checked_caller(scope, self.start(expr)))
+        {
+            self.formed_operand(expr, true);
+        }
+    }
+
+    fn formed_operand(&mut self, expr: ExprId, argument_only: bool) {
+        if self.program.extent != Extent::Whole
+            || self.context.live != Live::Always
+            || self.context.behind_return
+            || self.instances.querying
+            || !self.program.unread.is_empty()
+            || self.condition_steps >= STEPS
+        {
+            return;
+        }
+        let tokens = &self.program.tokens;
+        let at = self.start(expr);
+        let head = tokens.at_offset(at);
+        let Some(word @ (Symbol::SIZEOF | Symbol::TYPEID | Symbol::NOEXCEPT)) = tokens.name(head) else { return };
+        if argument_only && word != Symbol::SIZEOF {
+            return;
+        }
+        let end = self.program.expr_span(expr).end;
+        let missing = if !tokens.is(head + 1, Op::OpenParen) {
+            if word != Symbol::SIZEOF || argument_only {
+                return;
+            }
+            let Some(operand) = self.size_operand(expr, head + 1) else { return };
+            self.formation_type(operand, word, false)
+        } else {
+            let Some(close) = tokens.partner(head + 1).filter(|&k| tokens.get(k).end == end) else { return };
+            let start = head + 2;
+            if word == Symbol::NOEXCEPT {
+                let ExprKind::Binary { op: Op::Comma, left, .. } = self.program.expr_kind(expr) else { return };
+                if self.start(left) != tokens.get(start).at
+                    || self.program.expr_span(left).end != tokens.get(close - 1).end
+                {
+                    return;
+                }
+                self.formation_type(left, word, true)
+            } else {
+                let Some(&scope) = self.program.homes.get(&expr) else { return };
+                let allocation = tokens.is(start + 1, Op::OpenParen) && tokens.name(start + 2) == Some(Symbol::NEW);
+                let cast = !argument_only
+                    && tokens.is(start + 1, Op::Plus)
+                    && tokens.name(start + 2) == Some(Symbol::STATIC_CAST);
+                if !(allocation || cast)
+                    || close - start > 9
+                    || !(start..close).all(|k| match tokens.get(k).kind {
+                        TokenKind::Name(name) => !name.is_reserved() || k == start + 2,
+                        TokenKind::Number
+                        | TokenKind::Op(Op::OpenParen | Op::CloseParen | Op::Plus | Op::Less | Op::Greater) => true,
+                        _ => false,
+                    })
+                {
+                    return;
+                }
+                let stops = self.program.stuck.len();
+                let part = self.without_instances(|typer| {
+                    typer.read_more(
+                        start,
+                        close,
+                        scope,
+                        |parser| Some(parser.expression()),
+                        |typer, operand| typer.formation_type(operand, word, true),
+                    )
+                });
+                self.program.stuck.truncate(stops);
+                part.flatten()
+            }
+        };
+        if let Some(part) = missing {
+            self.report_formation(at, part);
+        }
+    }
+
+    fn formation_type(&mut self, expr: ExprId, word: Symbol, nested: bool) -> Option<Part> {
+        if !self.program.stuck.is_empty() {
+            return None;
+        }
+        let (operand, cast) = match self.program.expr_kind(expr) {
+            ExprKind::Call { callee, args } if args.len() == 1 => {
+                let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
+                let [part] = self.program.path(path) else { return None };
+                let Found::Functions(ids) = self.program.found(callee, &self.library) else { return None };
+                let [id] = ids[..] else { return None };
+                let decl = self.program.decl(id);
+                if path.global
+                    || part.args.is_some()
+                    || decl.scope != Program::FILE
+                    || decl.at >= part.at
+                    || decl.body.is_none()
+                    || !decl.templates.is_empty()
+                    || decl.params.len() != 1
+                    || decl.flags.has(Flags::VARIADIC.with(Flags::SPECIALIZED))
+                    || decl.constraint.is_some()
+                {
+                    return None;
+                }
+                (self.program.list(args).next()?, false)
+            }
+            ExprKind::Binary { op: Op::Plus, left, right }
+                if nested
+                    && word != Symbol::NOEXCEPT
+                    && matches!(self.program.expr_kind(left), ExprKind::Literal(Literal::Number(..))) =>
+            {
+                (right, true)
+            }
+            ExprKind::New { .. } if !nested => (expr, false),
+            ExprKind::Cast { .. } if word == Symbol::DECLTYPE => (expr, true),
+            _ => return None,
+        };
+        let (ty, offset) = match (cast, self.program.expr_kind(operand)) {
+            (false, ExprKind::New { ty, args: Some(init), braces: false, size: None }) if init.is_empty() => (ty, 1),
+            (true, ExprKind::Cast { kind: super::CastKind::Static, ty, value })
+                if matches!(self.program.expr_kind(value), ExprKind::Literal(Literal::Number(..))) =>
+            {
+                (ty, 2)
+            }
+            _ => return None,
+        };
+        let TypeNode::Named { scope, .. } = self.program.node(ty) else { return None };
+        let part = self.absent_argument(ty)?;
+        let tokens = &self.program.tokens;
+        let index = tokens.at_offset(self.start(operand)) + offset;
+        (tokens.get(index).at == part.at
+            && tokens.name(index) == Some(part.name)
+            && !self.program.reaches(scope, |s| self.program.scope_of(s).unsure))
+        .then_some(part)
+    }
+
+    fn report_formation(&mut self, at: u32, part: Part) {
+        let parts = Parts { names: [part.name, Symbol::NONE], ..Parts::default() };
+        let problem = Problem::Other { kind: &UNKNOWN_QUERY_TYPE, parts };
+        if self.report(at, problem, &[]) {
+            self.defer_field_operand(at, problem);
+        }
+    }
+
     pub(super) fn check_query(&mut self, expr: ExprId) {
         let Some(&scope) = self.program.homes.get(&expr) else { return };
         let Some(function) = self.context.function else { return };
@@ -1098,14 +1464,29 @@ impl Typer {
         if tokens.get(close).end != self.program.expr_span(expr).end || self.condition_steps >= STEPS {
             return;
         }
-        if word == Symbol::SIZEOF
+        let requested = word == Symbol::SIZEOF
+            && !self.instances.querying
+            && self.instances.active_default.is_none()
+            && self.context.arguments.is_some_and(|args| self.instances.direct.contains(&(function, args)));
+        if requested
+            && decl.scope == Program::FILE
+            && first > 0
+            && tokens.name(first - 1) == Some(Symbol::RETURN)
+            && start + 2 < close
+            && tokens.name(start + 2) == Some(Symbol::NEW)
+        {
+            self.formed_operand(expr, true);
+            return;
+        }
+        if requested && close == start {
+            self.report(at, Problem::Other { kind: &EMPTY_SIZE, parts: Parts::default() }, &[]);
+            return;
+        }
+        if requested
             && close == start + 3
             && tokens.name(start).is_some()
             && tokens.is(start + 1, Op::OpenBracket)
             && tokens.is(start + 2, Op::CloseBracket)
-            && !self.instances.querying
-            && self.instances.active_default.is_none()
-            && self.context.arguments.is_some_and(|args| self.instances.direct.contains(&(function, args)))
         {
             let Some(ty) =
                 self.read_more(start, close, scope, |parser| parser.sized_type(), |typer, node| typer.resolve(node))
@@ -1115,6 +1496,62 @@ impl Typer {
             if matches!(self.types.kind(ty.id), TyKind::Array(_, None)) && !self.is_open(ty) {
                 let parts = Parts { types: [Some(ty), None], ..Parts::default() };
                 self.report(at, Problem::Other { kind: &UNSIZED_ARRAY, parts }, &[]);
+            }
+            return;
+        }
+        if word == Symbol::SIZEOF
+            && close == start + 4
+            && tokens.is(start + 1, Op::OpenBracket)
+            && tokens.get(start + 2).kind == TokenKind::Number
+            && tokens.is(start + 3, Op::CloseBracket)
+            && self.checked_caller(scope, at)
+        {
+            let Some(number) = tokens.name(start).and_then(|name| Number::named(tokens.names.text(name))) else {
+                return;
+            };
+            let Some(ty) =
+                self.read_more(start, close, scope, |parser| parser.sized_type(), |typer, node| typer.resolve(node))
+            else {
+                return;
+            };
+            if self.types.kind(ty.id) == TyKind::Array(QTy::number(number), Some(0)) {
+                let parts = Parts { types: [Some(ty), None], ..Parts::default() };
+                self.report(at, Problem::Other { kind: &ZERO_EXTENT, parts }, &[]);
+            }
+            return;
+        }
+        if word == Symbol::SIZEOF
+            && close == start + 1
+            && self.context.arguments.is_none()
+            && decl.templates.is_empty()
+            && tokens.is(tokens.at_offset(decl.at) + 1, Op::OpenParen)
+            && self.context.class.is_some_and(|id| {
+                let class = self.program.decl(id);
+                class.scope == Program::FILE
+                    && class.inner == Some(decl.scope)
+                    && class.templates.is_empty()
+                    && class.arguments.is_none()
+                    && self.program.bases_of(id).is_empty()
+            })
+            && decl.body.is_some_and(|body| self.program.stmts[body.0 as usize].1.start < at)
+        {
+            let Some(name) = tokens.name(start) else { return };
+            let Found::Functions(ids) = self.program.find(&[name], false, scope, at, &self.library) else { return };
+            let [id] = ids[..] else { return };
+            let sibling = self.program.decl(id);
+            if sibling.scope == decl.scope
+                && sibling.kind == DeclKind::Function
+                && sibling.body.is_some()
+                && sibling.at < at
+                && sibling.templates.is_empty()
+                && sibling.arguments.is_none()
+                && tokens.is(tokens.at_offset(sibling.at) + 1, Op::OpenParen)
+                && self.program.scope_of(decl.scope).kind == ScopeKind::Class
+                && self.program.scope_of(decl.scope).named(name).eq([id])
+                && !self.program.reaches(scope, |id| self.program.scope_of(id).unsure)
+            {
+                let parts = Parts { names: [name, Symbol::NONE], ..Parts::default() };
+                self.report(tokens.get(start).at, Problem::Other { kind: &METHOD_SIZE, parts }, &[]);
             }
             return;
         }
@@ -1243,6 +1680,12 @@ impl Typer {
             return;
         }
         let at = tokens.get(head).at;
+        if self.program.scope_of(decl.scope).kind == ScopeKind::Block && !self.instances.querying {
+            if let Some(part) = self.formation_type(expr, Symbol::DECLTYPE, false) {
+                self.report_formation(at, part);
+                return;
+            }
+        }
         let kind = match self.program.expr_kind(expr) {
             ExprKind::Construct { braces: true, .. } | ExprKind::Call { .. } | ExprKind::Member { .. } => {
                 let simple = !matches!(self.program.expr_kind(expr), ExprKind::Construct { .. });
@@ -1306,12 +1749,15 @@ impl Typer {
         (!self.is_open(ty)).then_some(Value::object(ty, Shape::Name))
     }
 
-    fn untyped_size(&self, expr: ExprId, first: u32) -> Option<Symbol> {
+    fn size_operand(&self, expr: ExprId, first: u32) -> Option<ExprId> {
         let operand = ExprId(expr.0.checked_sub(1)?);
         let span = self.program.expr_span(operand);
-        if span.start != self.program.tokens.get(first).at || span.end != self.program.expr_span(expr).end {
-            return None;
-        }
+        (span.start == self.program.tokens.get(first).at && span.end == self.program.expr_span(expr).end)
+            .then_some(operand)
+    }
+
+    fn untyped_size(&self, expr: ExprId, first: u32) -> Option<Symbol> {
+        let operand = self.size_operand(expr, first)?;
         match self.program.expr_kind(operand) {
             ExprKind::Unary { op: Op::Minus | Op::Star, value, postfix: false } => {
                 let ExprKind::Call { callee, args } = self.program.expr_kind(value) else { return None };
@@ -1608,7 +2054,7 @@ impl Typer {
         Some((Constant::Int(size.into()), Number::Uint64))
     }
 
-    fn read_more<T, R>(
+    pub(super) fn read_more<T, R>(
         &mut self,
         from: u32,
         end: u32,

@@ -3,7 +3,7 @@ use crate::model::index::ARGUMENT_DEPENDENT;
 use crate::model::library::LibraryName;
 use crate::model::problem::{Callee, Kind, Parts, Problem};
 use crate::model::program::{Access, Decl, DeclId, DeclKind, Extent, Flags, Found, Live, Program, ScopeKind};
-use crate::model::syntax::{Constant, ExprId, ExprKind, Literal, TypeNode};
+use crate::model::syntax::{Constant, ExprId, ExprKind, Literal, StmtKind, TypeNode};
 use crate::model::types::{Binding, Candidate, Number, Overloads, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -51,6 +51,12 @@ impl Typer {
                 return Some((self.start(callee), problem));
             }
             if let [one] = &set.list[..] {
+                if let Some(problem) = self.copied_argument(callee, one, call.args) {
+                    return Some(problem);
+                }
+                if let Some(refusal) = self.empty_reference_argument(callee, one, call.args) {
+                    return Some(refusal);
+                }
                 if let Some(name) = self.lost_before_defaults(callee, one, call.args) {
                     let parts = Parts { names: [name; 2], numbers: [1, 0], ..Parts::default() };
                     return Some((self.start(callee), Problem::Other { kind: &UNDEDUCED, parts }));
@@ -198,6 +204,120 @@ impl Typer {
         Some((at, Problem::Other { kind: &UNDEDUCED, parts }))
     }
 
+    pub(super) fn undeduced_lambda_field(&mut self, callee: ExprId, lambda: DeclId, args: &[Value]) -> Option<Problem> {
+        let [arg] = args else { return None };
+        let expr = arg.expr?;
+        let ExprKind::Conditional { test, yes, no } = self.program.expr_kind(expr) else { return None };
+        if !arg.ty.is_unknown()
+            || self.instances.querying
+            || self.asked != 0
+            || self.context.behind_return
+            || !self.checked_call(callee)
+            || self.local_number(test) != Some(QTy::number(Number::Bool))
+            || !self.is_local_name(yes)
+            || !self.is_local_name(no)
+            || !self.is_local_name(callee)
+        {
+            return None;
+        }
+        let Found::Decl(id) = self.program.found(callee, &self.library) else { return None };
+        let local = *self.program.decl(id);
+        let Start::Value(init) = local.init else { return None };
+        let decl = self.program.decl(lambda);
+        if self.program.expr_kind(init) != ExprKind::Lambda(lambda)
+            || self.program.node(local.ty?) != TypeNode::Auto
+            || !decl.inits.is_empty()
+            || !decl.templates.is_empty()
+            || decl.constraint.is_some()
+            || decl.flags.has(Flags::VARIADIC)
+            || decl.params.len() != 1
+        {
+            return None;
+        }
+        let param = self.program.list(decl.params).next()?;
+        let parameter = self.program.decl(param);
+        let TypeNode::Reference(inner, Binding::Lvalue) = self.program.node(parameter.ty?) else { return None };
+        let StmtKind::Block(body) = self.program.stmt_kind(decl.body?) else { return None };
+        let stmt = self.program.list(body).next().filter(|_| body.len() == 1)?;
+        let StmtKind::Return(Some(value)) = self.program.stmt_kind(stmt) else { return None };
+        let ExprKind::Member { base, path, arrow: false } = self.program.expr_kind(value) else { return None };
+        let &[field] = self.program.path(path) else { return None };
+        if self.program.node(inner) != TypeNode::Auto
+            || self.program.constrained.contains_key(&inner)
+            || parameter.flags != Flags::default()
+            || parameter.init != Start::None
+            || field.args.is_some()
+            || self.program.found(base, &self.library) != Found::Decl(param)
+        {
+            return None;
+        }
+        let (a, b, parent) = self.sibling_arms(expr)?;
+        let owner = self.class_of(parent)?.0;
+        for ty in [a, b] {
+            let member = self.public_field(&Value::object(ty, Shape::Name), field.name, false)?;
+            if ty.constant || self.program.scope_of(member.scope).owner != Some(owner) {
+                return None;
+            }
+        }
+        let parts = Parts { names: [local.name; 2], numbers: [1, 0], ..Parts::default() };
+        Some(Problem::Other { kind: &UNDEDUCED, parts })
+    }
+
+    fn copied_argument(&mut self, callee: ExprId, one: &Candidate, args: &[Value]) -> Option<(u32, Problem)> {
+        let id = one.decl?;
+        let [arg] = args else { return None };
+        let [to] = self.types.signature(one.signature).params[..] else { return None };
+        let function = *self.program.decl(id);
+        if !matches!(self.types.kind(to.id), TyKind::Pointer(_) | TyKind::Class(Owner::Library(_), _))
+            || one.templates != 0
+            || function.kind != DeclKind::Function
+            || function.scope != Program::FILE
+            || function.constraint.is_some()
+            || self.context.behind_return
+            || self.instances.querying
+            || self.single_function(callee) != Some(one.signature)
+            || !self.checked_call(callee)
+            || !matches!(self.program.found(callee, &self.library), Found::Functions(ids) if ids == [id])
+            || self.program.may_find_by_argument(function.name, None)
+            || self.has_library_function(function.name)
+            || self.is_loosely_typed(arg, false)
+            || !self.refuses_parameter_copy(to, arg)
+        {
+            return None;
+        }
+        let param = self.program.decl(self.program.list(function.params).next()?).name;
+        let problem =
+            Problem::Argument { callee: Callee::Script(id), member: Symbol::NONE, index: 0, param, from: arg.ty, to };
+        Some((self.start(arg.expr?), problem))
+    }
+
+    fn empty_reference_argument(&self, callee: ExprId, one: &Candidate, args: &[Value]) -> Option<(u32, Problem)> {
+        let target = one.library?;
+        let sig = self.types.signature(one.signature);
+        if one.templates != 0 || sig.variadic || sig.params.len() != args.len() || self.context.behind_return {
+            return None;
+        }
+        for (arg, &to) in args.iter().zip(&sig.params) {
+            let (ty, Some(Binding::Lvalue)) = self.types.referred(to) else { continue };
+            if ty.constant || !self.is_value_of_host(ty) || self.is_open(ty) {
+                continue;
+            }
+            let expr = arg.expr?;
+            let ExprKind::Braces { items, designated: false } = self.program.expr_kind(expr) else { continue };
+            let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
+            let &[part] = self.program.path(path) else { return None };
+            if items.is_empty()
+                && self.checked_call(callee)
+                && self.program.found(callee, &self.library) == Found::Library(target)
+                && self.program.scope_of(Program::FILE).named(part.name).next().is_none()
+                && !self.program.may_find_by_argument(part.name, None)
+            {
+                return Some((self.start(expr), Problem::BindTemporary { to }));
+            }
+        }
+        None
+    }
+
     fn lost_before_defaults(&mut self, callee: ExprId, one: &Candidate, args: &[Value]) -> Option<Symbol> {
         let [arg] = args else { return None };
         let id = one.decl?;
@@ -303,8 +423,150 @@ impl Typer {
         self.plain_property(arg).is_some() || arg.expr.is_some_and(|expr| self.delegate_text(expr))
     }
 
+    fn captured_property(&self, callee: ExprId, arg: &Value) -> Option<()> {
+        let lambda = self.context.lambda?;
+        let closure = self.program.decl(lambda);
+        let caller = self.program.decl(self.context.function?);
+        let Found::Decl(id) = self.program.found(arg.expr?, &self.library) else { return None };
+        let capture = self.program.decl(id);
+        let Start::Value(init) = capture.init else { return None };
+        let value = self.values[init.0 as usize]?;
+        if capture.kind != DeclKind::Variable
+            || Some(capture.scope) != closure.inner
+            || self.program.node(capture.ty?) != TypeNode::Auto
+            || !matches!(self.program.expr_kind(init), ExprKind::Member { arrow: false, .. })
+            || self.plain_property(&value).is_none()
+            || value.ty.id != arg.ty.id
+            || self.number_of(arg.ty).is_none()
+            || closure.live != Live::Always
+            || !closure.templates.is_empty()
+            || self.program.extent != Extent::Whole
+            || !self.program.unread.is_empty()
+            || !self.has_main()
+            || self.context.class.is_some()
+            || self.context.arguments.is_some()
+            || self.context.live != Live::Always
+            || caller.kind != DeclKind::Function
+            || caller.scope != Program::FILE
+            || !caller.templates.is_empty()
+            || caller.flags.has(Flags::SPECIALIZED)
+            || self.is_unused_default(self.start(callee))
+        {
+            return None;
+        }
+        let block = self.program.scope_of(closure.scope);
+        (block.kind == ScopeKind::Block && block.decls().any(|id| {
+            let local = self.program.decl(id);
+            local.kind == DeclKind::Variable
+                && matches!(local.init, Start::Value(expr) if self.program.expr_kind(expr) == ExprKind::Lambda(lambda))
+        }))
+        .then_some(())
+    }
+
+    fn single_source(&mut self, callee: ExprId, one: &Candidate, arg: &Value) -> Option<Symbol> {
+        let id = one.decl?;
+        let captured = self.context.lambda.is_some();
+        let sum = match self.program.expr_kind(arg.expr?) {
+            ExprKind::Binary { op: Op::Plus, left, right } if !captured => Some((left, right)),
+            ExprKind::Name { .. } if captured && one.templates == 1 => None,
+            _ => return None,
+        };
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return None };
+        let &[part] = self.program.path(path) else { return None };
+        let [param] = self.types.signature(one.signature).params[..] else { return None };
+        if path.global
+            || part.args.is_some()
+            || self.context.behind_return
+            || self.asked != 0
+            || self.instances.querying
+            || self.types.signature(one.signature).required != 1
+            || one.first != 0
+            || self.has_follower(one)
+            || self.is_constrained(one)
+            || !matches!(self.program.found(callee, &self.library), Found::Functions(ids) if ids == [id])
+            || self.simple_template(id, part.name, one.templates.into(), 1)?.ty.is_some()
+        {
+            return None;
+        }
+        let Some((left, right)) = sum else {
+            self.captured_property(callee, arg)?;
+            return (self.plain_parameters(id, false)
+                && !self.program.reaches(scope, |id| {
+                    let here = self.program.scope_of(id);
+                    here.unsure || here.opened.iter().any(|&(_, at)| at != ARGUMENT_DEPENDENT)
+                }))
+            .then_some(part.name);
+        };
+        let (pattern, Some(Binding::Lvalue)) = self.types.referred(param) else { return None };
+        let (class, slots) = self.class_of(pattern)?;
+        let a = self.values[left.0 as usize]?;
+        let b = self.values[right.0 as usize]?;
+        let (actual, bound) = self.class_of(arg.ty)?;
+        if !pattern.constant
+            || actual != class
+            || slots.len() != usize::from(one.templates)
+            || slots.len() != bound.len()
+            || self.is_open(arg.ty)
+            || a.ty.id != arg.ty.id
+            || b.ty.id != arg.ty.id
+            || a.shape != Shape::Name
+            || b.shape != Shape::Name
+            || !self.checked_call(callee)
+        {
+            return None;
+        }
+        let function = *self.program.decl(id);
+        let mut has_extent = false;
+        for (index, template) in self.program.list(function.templates).enumerate() {
+            let decl = self.program.decl(template);
+            if self.types.kind(slots[index].id) != TyKind::Parameter(index as u16)
+                || decl.init != Start::None
+                || decl.flags.has(Flags::PACK)
+                || !decl.templates.is_empty()
+            {
+                return None;
+            }
+            match (decl.kind, self.types.kind(bound[index].id)) {
+                (DeclKind::TypeParameter, TyKind::Number(_)) if decl.ty.is_none() => {}
+                (DeclKind::ValueParameter, TyKind::Constant(_)) => has_extent = true,
+                _ => return None,
+            }
+        }
+        if !has_extent
+            || self.program.decl(class).scope != Program::FILE
+            || self.program.is_specialised(class)
+            || !self.program.bases_of(class).is_empty()
+            || !self.has_no_conversions(a.ty)
+        {
+            return None;
+        }
+        let operators = self.operators(Op::Plus, a.ty, Some(b.ty));
+        let [plus] = operators.list[..] else { return None };
+        let operator = self.program.decl(plus.decl?);
+        let signature = self.types.signature(plus.signature);
+        if !operators.complete
+            || plus.on_object
+            || operator.body.is_none()
+            || plus.templates != one.templates
+            || operator.flags.has(Flags::VARIADIC.with(Flags::SPECIALIZED).with(Flags::DELETED).with(Flags::FRIEND))
+            || self.is_constrained(&plus)
+            || signature.required != 2
+            || signature.params[..] != [param, param]
+            || signature.result != pattern.without_const()
+        {
+            return None;
+        }
+        Some(function.name)
+    }
+
     fn missing_source(&mut self, callee: ExprId, one: &Candidate, args: &[Value]) -> Option<(Symbol, usize)> {
-        if args.len() < 2 || one.templates == 0 || one.decl.is_none() || args.iter().any(|arg| self.is_open(arg.ty)) {
+        if one.templates == 0 || one.decl.is_none() {
+            return None;
+        }
+        if let [arg] = args {
+            return self.single_source(callee, one, arg).map(|name| (name, 0));
+        }
+        if args.is_empty() || args.iter().any(|arg| self.is_open(arg.ty)) {
             return None;
         }
         let missing: Vec<bool> = args.iter().map(|arg| self.missing_input(arg)).collect();
@@ -428,7 +690,6 @@ impl Typer {
         if value.place != Place::Object
             || value.shape != Shape::Name
             || self.is_open(value.ty)
-            || pattern.constant
             || sig.variadic
             || function.scope != Program::FILE
             || function.kind != DeclKind::Function
@@ -443,6 +704,19 @@ impl Typer {
             return None;
         }
         match binding? {
+            Binding::Lvalue
+                if pattern.constant && one.templates == 0 && self.local_number(object) == Some(value.ty) =>
+            {
+                let TyKind::Class(Owner::Script(class), args) = self.types.kind(pattern.id) else { return None };
+                if !self.types.args(args).is_empty() || !self.gives_nothing(class) {
+                    return None;
+                }
+                let constructors = self.constructors(pattern);
+                if !constructors.complete || !constructors.list.is_empty() {
+                    return None;
+                }
+            }
+            _ if pattern.constant => return None,
             Binding::Lvalue if self.local_number(object) == Some(value.ty) => {
                 if pattern.id != value.ty.id
                     && !(one.templates == 1 && self.types.kind(pattern.id) == TyKind::Parameter(0))
@@ -713,6 +987,43 @@ impl Typer {
                 && self.program.list::<ExprId>(items).all(|id| {
                     matches!(self.program.expr_kind(id), ExprKind::Literal(Literal::Number(Number::Int32, _)))
                 })
+    }
+
+    pub(in crate::model::typer) fn copied_enumerator(&mut self, expr: ExprId) -> Option<QTy> {
+        let call = self.auto_source(expr)?;
+        let ExprKind::Call { callee, args } = self.program.expr_kind(call) else { return None };
+        if args.len() != 1 || self.context.behind_return || self.instances.querying || !self.checked_call(callee) {
+            return None;
+        }
+        let ExprKind::Lambda(id) = self.program.expr_kind(self.auto_source(callee)?) else { return None };
+        let lambda = self.program.decl(id);
+        if lambda.params.len() != 1
+            || !lambda.inits.is_empty()
+            || !lambda.templates.is_empty()
+            || lambda.constraint.is_some()
+            || lambda.ty.is_some_and(|node| self.program.node(node) != TypeNode::Auto)
+        {
+            return None;
+        }
+        let param = self.program.list::<DeclId>(lambda.params).next()?;
+        let StmtKind::Block(list) = self.program.stmt_kind(lambda.body?) else { return None };
+        if list.len() != 1 || self.program.node(self.program.decl(param).ty?) != TypeNode::Auto {
+            return None;
+        }
+        let StmtKind::Return(Some(result)) = self.program.stmt_kind(self.program.list(list).next()?) else {
+            return None;
+        };
+        let arg = self.program.list::<ExprId>(args).next()?;
+        let ExprKind::Name { .. } = self.program.expr_kind(arg) else { return None };
+        let Found::Decl(item) = self.program.found(arg, &self.library) else { return None };
+        if self.program.decl(item).kind != DeclKind::Enumerator
+            || !matches!(self.program.expr_kind(result), ExprKind::Name { .. })
+            || self.program.found(result, &self.library) != Found::Decl(param)
+        {
+            return None;
+        }
+        let ty = self.declared(item);
+        matches!(self.types.kind(ty.id), TyKind::Enum(owner) if self.is_scoped(owner) == Some(false)).then_some(ty)
     }
 
     fn auto_source(&self, expr: ExprId) -> Option<ExprId> {

@@ -265,6 +265,81 @@ impl Typer {
         }
     }
 
+    pub(in crate::model) fn failed_comparison(&mut self, test: ExprId) -> bool {
+        let ExprKind::Binary { op: Op::Equal, left, right } = self.program.expr_kind(test) else { return false };
+        match self.program.expr_kind(right) {
+            ExprKind::Literal(Literal::Text { wide: false, .. }) => {
+                let Found::Decl(id) = self.program.found(left, &self.library) else { return false };
+                let decl = *self.program.decl(id);
+                let Init::Value(init) = decl.init else { return false };
+                if decl.kind != DeclKind::Variable
+                    || !decl.flags.has(Flags::CONSTEXPR)
+                    || !decl.templates.is_empty()
+                    || !matches!(self.program.expr_kind(init), ExprKind::Literal(Literal::Text { wide: false, .. }))
+                {
+                    return false;
+                }
+                let ty = self.declared(id);
+                self.is_of(ty, "std::string_view")
+                    && self.plain_text(init).zip(self.plain_text(right)).is_some_and(|(a, b)| a != b)
+                    && !self.program.decls.iter().any(|decl| decl.kind == DeclKind::Operator(Op::Equal))
+            }
+            ExprKind::Literal(Literal::Number(kind, Some(value))) => {
+                let Some(result) = self.lambda_number(left) else { return false };
+                arithmetic(Op::Equal, result, (value, kind)).is_ok_and(|(value, _)| !is_true(value))
+            }
+            _ => false,
+        }
+    }
+
+    fn lambda_number(&mut self, expr: ExprId) -> Option<Typed> {
+        let ExprKind::Call { callee, args } = self.program.expr_kind(expr) else { return None };
+        let Found::Decl(id) = self.program.found(callee, &self.library) else { return None };
+        let variable = self.program.decl(id);
+        let Init::Value(init) = variable.init else { return None };
+        let ExprKind::Lambda(id) = self.program.expr_kind(init) else { return None };
+        let function = *self.program.decl(id);
+        if variable.kind != DeclKind::Variable
+            || variable.scope != Program::FILE
+            || !variable.flags.has(Flags::CONSTEXPR)
+            || !variable.templates.is_empty()
+            || self.program.node(variable.ty?) != TypeNode::Auto
+            || function.live != Live::Always
+            || !function.inits.is_empty()
+            || !function.templates.is_empty()
+            || function.flags.has(Flags::VARIADIC)
+            || function.params.len() != args.len()
+        {
+            return None;
+        }
+        let StmtKind::Block(body) = self.program.stmt_kind(function.body?) else { return None };
+        let first = self.program.list(body).next().filter(|_| body.len() == 1)?;
+        let StmtKind::Return(Some(result)) = self.program.stmt_kind(first) else { return None };
+        let ExprKind::Binary { left, right, .. } = self.program.expr_kind(result) else { return None };
+        let params: Vec<DeclId> = self.program.list(function.params).collect();
+        let items: Vec<ExprId> = self.program.list(args).collect();
+        for (&arg, &param) in items.iter().zip(&params) {
+            let ExprKind::Literal(Literal::Number(kind, Some(Constant::Int(_)))) = self.program.expr_kind(arg) else {
+                return None;
+            };
+            if self.declared(param) != QTy::number(kind) {
+                return None;
+            }
+        }
+        for operand in [left, right] {
+            if !matches!(self.program.expr_kind(operand), ExprKind::Literal(Literal::Number(..)))
+                && !matches!(self.program.found(operand, &self.library), Found::Decl(id) if params.contains(&id))
+            {
+                return None;
+            }
+        }
+        let mut run = Run { frames: vec![Frame::default()], steps: STEPS, depth: DEPTH };
+        match self.invoke(&function, &items, None, None, &mut run).ok()? {
+            Datum::Number(value, kind) => Some((value, kind)),
+            _ => None,
+        }
+    }
+
     fn plain_text(&self, expr: ExprId) -> Option<Rc<str>> {
         let span = self.program.expr_span(expr);
         let text = self.program.tokens.source.get(span.start as usize..span.end as usize)?;

@@ -1,5 +1,5 @@
 use super::{kinds, named};
-use crate::model::program::{DeclId, DeclKind, Flags, Found, Init, Live, ScopeKind};
+use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeKind};
 use crate::model::syntax::{ExprId, ExprKind, List, Part, TypeNodeId};
 use crate::model::typer::{Answer, Typer};
 use crate::model::types::{Owner, QTy, TyKind};
@@ -16,8 +16,25 @@ pub(super) fn call(typer: &mut Typer, callee: ExprId, args: List) {
     match typer.program.expr_kind(callee) {
         ExprKind::Member { base, path, .. } => {
             let &[part] = typer.program.path(path) else { return };
-            if typer.program.tokens.names.text(part.name) == "erase" && erases_list(typer, base, args) {
-                typer.refuse(part.at, &ERASED_LIST, named(part.name));
+            match typer.program.tokens.names.text(part.name) {
+                "erase" => {
+                    if erases_list(typer, base, args) {
+                        typer.refuse(part.at, &ERASED_LIST, named(part.name));
+                    }
+                }
+                "push_back" if part.args.is_none() && args.len() == 1 => {
+                    let Some(arg) = typer.program.list(args).next() else { return };
+                    let Some(items) = listed_arguments(typer, arg) else { return };
+                    let ty = typer.quiet(base).ty;
+                    let ty = typer.types.referred(ty).0;
+                    let TyKind::Class(Owner::Library(k), list) = typer.types.kind(ty.id) else { return };
+                    if typer.library.type_name(k) == "std::vector" {
+                        if let [element] = typer.types.args(list)[..] {
+                            listed_constructor(typer, element, items);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         ExprKind::Name { .. } if args.is_empty() => own_pointer(typer, callee),
@@ -65,6 +82,13 @@ fn is_own_pointer(typer: &Typer, callee: ExprId) -> Option<(DeclId, Part)> {
     if matches!(typer.program.found(callee, &typer.library), Found::Decl(_) | Found::Functions(_)) {
         return None;
     }
+    let here = typer.program.scope_of(scope);
+    if here.kind == ScopeKind::Class && typer.program.extent == Extent::Whole {
+        let class = here.owner?;
+        if typer.program.decl(class).scope == Program::FILE && typer.is_plain_class(class) {
+            return Some((class, part));
+        }
+    }
     let scopes = std::iter::successors(Some(scope), |&scope| typer.program.scope_of(scope).parent);
     let owners = scopes.map(|scope| typer.program.scope_of(scope)).filter(|scope| scope.kind == ScopeKind::Function);
     let mut functions = owners.filter_map(|scope| scope.owner).map(|owner| *typer.program.decl(owner));
@@ -72,6 +96,51 @@ fn is_own_pointer(typer: &Typer, callee: ExprId) -> Option<(DeclId, Part)> {
     let around = typer.program.scope_of(method.scope);
     let class = around.owner.filter(|&class| around.kind == ScopeKind::Class && typer.is_plain_class(class))?;
     (method.kind == DeclKind::Function && method.live == Live::Always).then_some((class, part))
+}
+
+pub(super) fn captured(typer: &mut Typer, lambda: &Decl) {
+    if typer.program.extent != Extent::Whole || !lambda.templates.is_empty() {
+        return;
+    }
+    for capture in typer.program.list::<ExprId>(lambda.inits).collect::<Vec<_>>() {
+        let ExprKind::Capture { value: Some(value), by_reference: false, .. } = typer.program.expr_kind(capture) else {
+            continue;
+        };
+        if let ExprKind::Call { callee, args } = typer.program.expr_kind(value) {
+            if args.is_empty() {
+                own_pointer(typer, callee);
+            }
+        }
+    }
+}
+
+fn listed_arguments(typer: &Typer, value: ExprId) -> Option<List> {
+    let ExprKind::Braces { items, designated: false } = typer.program.expr_kind(value) else { return None };
+    let inner = |expr| matches!(typer.program.expr_kind(expr), ExprKind::Call { args, .. } if args.is_empty());
+    (typer.program.extent == Extent::Whole && typer.program.list(items).any(inner)).then_some(items)
+}
+
+pub(super) fn returned(typer: &mut Typer, function: DeclId, value: ExprId) {
+    let Some(items) = listed_arguments(typer, value) else { return };
+    let decl = typer.program.decl(function);
+    if decl.kind == DeclKind::Function && decl.live == Live::Always && decl.templates.is_empty() {
+        let ty = typer.declared(function);
+        listed_constructor(typer, ty, items);
+    }
+}
+
+fn listed_constructor(typer: &mut Typer, ty: QTy, items: List) {
+    let Some(class) = typer.plain_class(ty) else { return };
+    let constructors = typer.constructors(ty);
+    if typer.is_plain_class(class)
+        && constructors.complete
+        && constructors.list.iter().any(|one| {
+            let sig = typer.types.signature(one.signature);
+            one.templates == 0 && !sig.variadic && sig.params.len() == items.len()
+        })
+    {
+        constructed(typer, ty, items);
+    }
 }
 
 fn own_pointer(typer: &mut Typer, callee: ExprId) {
@@ -124,7 +193,10 @@ pub(super) fn initialized(typer: &mut Typer, ty: QTy, init: Init) {
 pub(super) fn constructed(typer: &mut Typer, ty: QTy, args: List) {
     let is_known = match typer.types.kind(ty.id) {
         TyKind::Class(Owner::Script(_), _) => typer.plain_class(ty).is_some(),
-        TyKind::Class(Owner::Library(k), _) => matches!(typer.library.type_name(k), "std::pair" | "std::weak_ptr"),
+        TyKind::Class(Owner::Library(k), _) => {
+            matches!(typer.library.type_name(k), "std::pair" | "std::weak_ptr")
+                || typer.program.extent == Extent::Whole && typer.library.type_name(k) == "std::shared_ptr"
+        }
         _ => false,
     };
     if !is_known {

@@ -1,10 +1,11 @@
 use std::rc::Rc;
 
 use super::access::ClassText;
-use super::{Answer, Context, Typer};
+use super::{Answer, Call, Context, Init, Known, Shape, Typer};
 use crate::base::{HashMap, HashSet};
 use crate::model::library::{LibraryMember, LibraryName};
 use crate::model::program::{Access, DeclId, DeclKind, Extent, Flags, ScopeId, ScopeKind};
+use crate::model::syntax::{ExprId, List, TypeNode};
 use crate::model::types::{Overloads, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -346,6 +347,50 @@ impl Typer {
 
     pub fn constructors(&mut self, class: QTy) -> Overloads {
         self.remembered((Symbol::CONSTRUCTOR, class.id, None), |typer| typer.find_constructors(class))
+    }
+
+    pub(in crate::model) fn selected_constructor(
+        &mut self,
+        local: DeclId,
+        args: List,
+        open: &HashSet<DeclId>,
+    ) -> Option<QTy> {
+        let Known::Yes(ty) = self.declared[local.0 as usize] else { return None };
+        let TyKind::Class(Owner::Script(class), types) = self.types.kind(ty.id) else { return None };
+        let TypeNode::Named { path, .. } = self.program.node(self.program.decl(local).ty?) else { return None };
+        let [part] = self.program.path(path) else { return None };
+        let owner = self.program.decl(class);
+        let set = self.members.sets.get(&(Symbol::CONSTRUCTOR, ty.id, None))?.clone();
+        let [one] = set.list[..] else { return None };
+        let id = one.decl?;
+        let sig = self.types.signature(one.signature);
+        if !open.contains(&id)
+            || owner.inner != Some(self.program.decl(id).scope)
+            || owner.name != part.name
+            || part.args?.len() != owner.templates.len()
+            || self.types.args(types).iter().any(|&ty| self.number_of(ty).is_none())
+            || !set.complete
+            || one.templates != 0
+            || self.is_open(ty)
+            || sig.variadic
+            || sig.params.len() != args.len()
+            || !sig.params.iter().all(|&param| self.number_of(param).is_some())
+        {
+            return None;
+        }
+        let mut values = Vec::new();
+        for arg in self.program.list::<ExprId>(args) {
+            let value = self.values[arg.0 as usize]?;
+            if value.shape != Shape::Literal || self.number_of(value.ty).is_none() {
+                return None;
+            }
+            values.push(value);
+        }
+        let call = Call::constructor(&values, Init::Direct);
+        let previous = self.unsatisfied;
+        let selected = self.rank_call(&set, call, None).1;
+        self.unsatisfied = previous;
+        (selected == Some(id)).then_some(ty)
     }
 
     pub fn conversions(&mut self, class: QTy) -> Overloads {

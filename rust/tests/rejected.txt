@@ -9511,3 +9511,3548 @@ int64 main() {
 int64 main() {
     return sizeof -missing_call(1);
 }
+== local_field_missing_call_after_return 3: undeclared: there is no function `next_total`
+void sample() {
+    return;
+    struct Row { int32 total = next_total(3); };
+}
+int64 main() { return 0; }
+== discarded_field_function_signature 5: convert: a function `int32 (std::vector<uint32>)` does not fit `int32 (std::vector<int64>)`
+using Reader = int32(std::vector<int64>);
+int32 read_items(std::vector<uint32> items) { return 1; }
+int64 main() {
+    if constexpr (false) {
+        struct Row { Reader* read = &read_items; };
+    }
+    return 0;
+}
+== stored_generic_field_function_signature 5: convert: a function `int32 (std::vector<int32>)` does not fit `int32 (std::vector<int64>)`
+using Reader = int32(std::vector<int64>);
+int32 read_items(std::vector<int32> items) { return 1; }
+int64 main() {
+    auto idle = [](auto value) -> void {
+        struct Row { Reader* read = &read_items; };
+    };
+    return 0;
+}
+== template_object_needs_dependent_field_call 2: undeclared: `next_item` is not declared
+struct Item { int32 count; };
+template<class T> struct Row { T item = next_item(); };
+void sample() { Row<Item> row; }
+int64 main() { return 0; }
+== method_branch_field_narrows 4: convert: `float64` does not fit `int32` in braces without loss
+struct Table {
+    void update() {
+        if constexpr (sizeof(int32) > 4) {
+            struct Row { int32 count{1.5}; };
+        }
+    }
+};
+int64 main() { Table table; table.update(); return 0; }
+== method_branch_vector_field_value 4: convert: cannot convert `std::vector<int32>` to `bool`
+struct Table {
+    void update() {
+        if constexpr (sizeof(int32) > 4) {
+            struct Row { bool ready = std::vector<int32>{1}; };
+        }
+    }
+};
+int64 main() { Table table; table.update(); return 0; }
+== field_invocation_calls_main 3: declaration: `main` cannot be called
+int64 main() {
+    struct Item { int64 id = []() -> int64 {
+        return main();
+    }(); };
+    Item item;
+    return 0;
+}
+== field_invocation_case_without_switch 3: stmt: `case` and `default` stand only inside a `switch`
+int64 main() {
+    struct Step { int32 count = []() -> int32 {
+        case 2: return 1;
+    }(); };
+    Step step;
+    return 0;
+}
+== field_invocation_static_capture 4: scope: `rate` is static and needs no capture
+int64 rate = 3;
+int64 main() {
+    struct Price { int64 fee = []() -> int64 {
+        auto read = [&rate]() { return rate; };
+        return 1;
+    }(); };
+    Price price;
+    return 0;
+}
+== field_invocation_reads_missing 5: member: no field `cost` on type `Entry`
+struct Entry { int64 price; };
+int64 main() {
+    struct Bill { int64 sum = []() -> int64 {
+        Entry part;
+        int64 n = part.cost;
+        return n;
+    }(); };
+    Bill bill;
+    return 0;
+}
+== field_invocation_calls_number 5: member: `width` of `Line` is a field and cannot be called
+struct Line { int32 width; };
+int64 main() {
+    struct Paper { int32 width = []() -> int32 {
+        Line row;
+        return row.width();
+    }(); };
+    Paper paper;
+    return 0;
+}
+== field_invocation_reads_method 5: member: `height` of `Box` is a method
+struct Box { int32 height() { return 1; } };
+int64 main() {
+    struct Screen { int32 size = []() -> int32 {
+        Box rect;
+        int32 h = rect.height;
+        return h;
+    }(); };
+    Screen screen;
+    return 0;
+}
+== field_invocation_private_read 5: access: `total` of `Account` is private
+class Account { int64 total = 0; };
+int64 main() {
+    struct Bill { int64 sum = []() -> int64 {
+        Account account;
+        return account.total;
+    }(); };
+    Bill bill;
+    return 0;
+}
+== field_invocation_const_call 5: const: `clear` is not a const method
+struct Buffer { int64 size; void clear() { size = 0; } };
+int64 main() {
+    struct Record { int64 key = []() -> int64 {
+        const Buffer data{};
+        data.clear();
+        return 1;
+    }(); };
+    Record record;
+    return 0;
+}
+== field_invocation_const_iterator 6: const: cannot change a const object
+int64 main() {
+    struct Tag { int64 id = []() -> int64 {
+        std::set<int64> ids;
+        ids.insert(3);
+        int64 first = *ids.begin();
+        *ids.begin() = first + 1;
+        return first;
+    }(); };
+    Tag tag;
+    return 0;
+}
+== field_invocation_copy 4: class: `mutex` cannot be copied
+int64 main() {
+    struct Task { int32 count = []() -> int32 {
+        mutex first;
+        mutex second = first;
+        return 1;
+    }(); };
+    Task task;
+    return 0;
+}
+== field_invocation_assignment 5: class: `mutex` cannot be assigned from another object
+int64 main() {
+    struct Job { int32 state = []() -> int32 {
+        mutex first;
+        mutex second;
+        second = first;
+        return 1;
+    }(); };
+    Job job;
+    return 0;
+}
+== field_invocation_copies_capture 4: class: `guard` cannot be captured by copy
+int64 main() {
+    struct Work { int64 result = []() -> int64 {
+        mutex guard;
+        auto done = [guard]() { };
+        return 1;
+    }(); };
+    Work work;
+    return 0;
+}
+== field_invocation_dual_capture 4: scope: `sum` is captured twice
+int64 main() {
+    struct Score { int64 points = []() -> int64 {
+        int64 sum = 2;
+        auto read = [sum, &sum]() { return sum; };
+        return read();
+    }(); };
+    Score score;
+    return 0;
+}
+== field_invocation_hides_capture 4: scope: `id` is captured, so no parameter can have this name
+int64 main() {
+    struct Record { int64 size = []() -> int64 {
+        int64 id = 2;
+        auto select = [&id](int64 id) { return id; };
+        return 1;
+    }(); };
+    Record record;
+    return 0;
+}
+== forward_method_abstract_object 3: class: `Shape` is abstract
+struct Shape { virtual int32 size() = 0; };
+template<typename T> struct View;
+template<> struct View<int64> { void show() { Shape item; } };
+int64 main() { return 0; }
+== forward_method_format_count 2: constant: this format needs 2 values, but only 1 are given
+template<typename T> struct Printer;
+template<> struct Printer<int32> { void show() { std::string s = std::format("{}:{}", 4); } };
+int64 main() { return 0; }
+== forward_method_format_specifier 2: constant: this format has a specifier that does not fit
+template<typename T> struct Printer;
+template<> struct Printer<int64> { void show() { std::string s = std::format("{:q}", 4); } };
+int64 main() { return 0; }
+== forward_method_catch_order 2: stmt: `catch (...)` must be the last handler
+template<typename T> struct Action;
+template<> struct Action<int32> { void run() { try { } catch (...) { } catch (int32 code) { } } };
+int64 main() { return 0; }
+== forward_method_fractional_argument 3: constant: the template parameter `Size` needs a whole number
+template<int64 Size> struct Frame { };
+template<typename T> struct View;
+template<> struct View<int32> { void show() { Frame<2.5> item; } };
+int64 main() { return 0; }
+== forward_method_unbound_reference 3: class: `item` needs values in braces
+struct Link { int32& value; };
+template<typename T> struct View;
+template<> struct View<int32> { void show() { Link item; } };
+int64 main() { return 0; }
+== forward_method_deleted_call 3: class: `reset` is deleted and cannot be called
+void reset() = delete;
+template<typename T> struct Action;
+template<> struct Action<int32> { void run() { reset(); } };
+int64 main() { return 0; }
+== forward_method_global_capture 3: scope: `total` is static and needs no capture
+int32 total = 0;
+template<typename T> struct Action;
+template<> struct Action<int32> { void run() { auto read = [&total]() { return total; }; } };
+int64 main() { return 0; }
+== forward_method_throw_void 3: operand: `throw` needs a value, but this gives none
+void notify() { }
+template<typename T> struct Action;
+template<> struct Action<int32> { void run() { throw notify(); } };
+int64 main() { return 0; }
+== forward_method_format_brace 3: constant: this format has an open or wrong brace
+template<typename T> struct Printer;
+template<> struct Printer<int32> {
+    void show() { std::string s = std::format("value: {", 4); }
+};
+int64 main() { return 0; }
+== forward_method_runtime_test 3: constant: `if constexpr` needs a constant, but `ready` is no `constexpr` function
+bool ready() { return true; }
+template<typename T> struct Action;
+template<> struct Action<int32> { void run() { if constexpr (ready()) { } } };
+int64 main() { return 0; }
+== forward_method_constexpr_vector 2: constant: `values` cannot be `constexpr`
+template<typename T> struct View;
+template<> struct View<int32> { void show() { constexpr std::vector<int32> values; } };
+int64 main() { return 0; }
+== forward_method_runtime_argument 4: constant: a template argument must be a constant, but `width` is no `constexpr` function
+int64 width() { return 2; }
+template<int64 Size> struct Frame { };
+template<typename T> struct View;
+template<> struct View<int32> { void show() { Frame<width()> item; } };
+int64 main() { return 0; }
+== forward_method_new_without_values 3: class: `Limit` needs values
+struct Limit { const int32 width; };
+template<typename T> struct View;
+template<> struct View<int32> { void show() { Limit* item = new Limit(); } };
+int64 main() { return 0; }
+== forward_method_bool_argument 3: constant: the template argument 3 does not fit `Wide`
+template<bool Wide> struct Frame { };
+template<typename T> struct View;
+template<> struct View<int32> { void show() { Frame<3> item; } };
+int64 main() { return 0; }
+== forward_method_format_choice 2: constant: the format of `std::format` must be one string literal
+template<typename T> struct Printer;
+template<> struct Printer<int32> { void show() { std::string s = std::format(false ? "{}" : "{}", 4); } };
+int64 main() { return 0; }
+== forward_method_case 2: stmt: `case` and `default` stand only inside a `switch`
+template<typename T> struct Action;
+template<> struct Action<int32> { void run() { case 2: return; } };
+int64 main() { return 0; }
+== forward_method_type_argument 3: declaration: the template parameter `Size` needs a value, not the type `int32`
+template<int64 Size> struct Frame { };
+template<typename T> struct View;
+template<> struct View<int32> { void show() { Frame<int32> item; } };
+int64 main() { return 0; }
+== forward_method_empty_constant 4: class: the constant `item` needs an initializer
+struct Size { int32 width; };
+struct Frame { Size size; };
+template<typename T> struct View;
+template<> struct View<int32> { void show() { const Frame item; } };
+int64 main() { return 0; }
+== forward_method_owner_from_new 3: convert: `item` cannot be set from `new` with `=`
+struct Frame { int32 width; };
+template<typename T> struct View;
+template<> struct View<int32> { void show() { std::unique_ptr<Frame> item = new Frame(); } };
+int64 main() { return 0; }
+== match_arm_out_of_range 3: constant: this value does not fit `index`, which is `uint8`
+int64 main() {
+    match (2) {
+        2 => { constexpr uint8 index = 256.0; },
+        _ => { }
+    };
+    return 0;
+}
+== match_deferred_product_overflows 3: constant: this calculation leaves the range of `int32`, so it is no constant
+int64 main() {
+    match (3) {
+        3 => { defer { constexpr int64 area = 47000 * 47000; } },
+        _ => { }
+    };
+    return 0;
+}
+== local_setter_product_overflows 5: constant: this calculation leaves the range of `int32`, so it is no constant
+void save() {
+    struct Counter {
+        property int64 count {
+            get { return 0; }
+            set { constexpr int64 limit = 50000 * 50000; }
+        }
+    };
+}
+int64 main() { save(); return 0; }
+== called_specialized_immediate_jump 3: constant: `read` runs at compile time, but `meter` is known only at run time
+template<typename T> struct Measure {};
+template<> struct Measure<int64> { consteval int64 read() { goto done; done: ; return 1; } };
+int64 main() { Measure<int64> meter; meter.read(); return 0; }
+== called_specialized_immediate_static 3: constant: `read` runs at compile time, but `meter` is known only at run time
+template<typename T> struct Measure {};
+template<> struct Measure<int64> { consteval int64 read() { static int64 n = 1; return n; } };
+int64 main() { Measure<int64> meter; meter.read(); return 0; }
+== assertion_unknown_flag 1: undeclared: `enabled` is not declared
+static_assert(enabled);
+void main() {}
+== assertion_unknown_call 1: undeclared: there is no function `enabled`
+static_assert(enabled());
+void main() {}
+== assertion_different_view 2: constant: this `static_assert` is false
+constexpr std::string_view label = "north";
+static_assert(label == "south");
+int64 main() { return 0; }
+== assertion_wrong_lambda_product 2: constant: this `static_assert` is false
+constexpr auto triple = [](int32 n) { return n * 3; };
+static_assert(triple(4) == 4);
+int64 main() { return 0; }
+== enumerator_calculated_before_source 1: constant: an enumerator needs a constant, but `width` is declared after it
+enum class Page { half = width / 2, width = 8 };
+int64 main() { return 0; }
+== floating_constant_product 2: constant: `radius` is `float64` and no constant for the compiler
+const float64 radius = 2.5;
+constexpr float64 diameter = radius * 2;
+int64 main() { return 0; }
+== later_constant_function 1: constant: a `constexpr` variable calls `round` before its definition
+int64 main() { constexpr int64 width = round(5); return width; }
+constexpr int64 round(int64 n) { return n / 2 * 2; }
+== later_constant_method 2: constant: a `constexpr` variable calls `min` before its definition
+struct Bounds {
+    int64 read() { constexpr int64 width = min(4, 6); return width; }
+    static constexpr int64 min(int64 a, int64 b) { return a < b ? a : b; }
+};
+int64 main() { Bounds b; return b.read(); }
+== constant_call_needs_library_result 2: constant: a `constexpr` variable needs a constant, but `sqrt` is no `constexpr` function
+constexpr float64 root(float64 x) { return sqrt(x); }
+void use() { constexpr float64 scale = root(9.0); }
+int64 main() { return 0; }
+== constant_pair_factory 1: constant: a `constexpr` variable needs a constant, but `std::make_pair` is no `constexpr` function
+void build() { constexpr auto limits = std::make_pair(3, 7); }
+int64 main() { return 0; }
+== constant_maximum_of_list 1: constant: a `constexpr` variable cannot use the initializer list overload of `std::max`
+void build() { constexpr auto limit = std::max({3, 7}); }
+int64 main() { return 0; }
+== constant_string_length 2: constant: a `constexpr` variable cannot read the length of a `std::string`
+constexpr std::string title = "title";
+constexpr int64 length = title.length();
+int64 main() { return 0; }
+== constant_temporary_string_size 1: constant: a `constexpr` variable cannot read the length of a `std::string`
+void build() { constexpr int64 length = std::string("size").size(); }
+int64 main() { return 0; }
+== constant_index_on_parameter 2: constant: a `constexpr` variable needs a constant, but `row` is known only at run time
+struct Row { int32 n = 0; constexpr int32 operator[](int32 offset) const { return offset; } };
+void read(const Row& row) { constexpr int32 position = row[2]; }
+int64 main() { return 0; }
+== constant_static_table_read 3: constant: a `constexpr` variable needs a constant, but `data` is known only at run time
+struct Table { static const int32 data[2]; };
+const int32 Table::data[2] = {1, 4};
+void read() { constexpr int32 last = Table::data[1]; }
+int64 main() { return 0; }
+== constant_static_table_size 3: constant: a `constexpr` variable needs a constant, but `data` is known only at run time
+struct Table { static const std::array<int32, 2> data; };
+const std::array<int32, 2> Table::data = {1, 4};
+void read() { constexpr int64 width = Table::data.size(); }
+int64 main() { return 0; }
+== size_branch_returns_only_in_discarded_arm 1: return: control reaches the end of `choose`
+template<class T> int64 choose(T n) {
+    if constexpr (sizeof(int32) == 4) { } else { return 1; }
+}
+int64 main() { return choose(2); }
+== switch_only_generic_comparison 3: operand: `switch` has no usable comparison for `Level`
+struct Level { int32 number; };
+template<class T> bool operator==(const T& a, const T& b) { return true; }
+int64 main() { Level l; switch (l) { default: break; } return 0; }
+== switch_only_member_template 2: operand: `switch` has no usable comparison for `Level`
+struct Level { template<typename T> bool operator==(const T& x) const { return true; } };
+int64 main() { Level l; switch (l) { default: break; } return 0; }
+== switch_only_generic_comparison_of_instances 3: operand: `switch` has no usable comparison for `Box<int64>`
+template<typename T> struct Box { T value; };
+template<typename T> bool operator==(const Box<T>& a, const Box<T>& b) { return true; }
+int64 main() { Box<int64> box; switch (box) { default: break; } return 0; }
+== return_pair_for_separate_results 2: return: the function returns 2 values, but this `return` gives 1
+(int64, bool) status(int64 code) {
+    return std::make_pair(code, true);
+}
+int64 main() { return 0; }
+== scalar_parameter_cannot_expand 1: declaration: `values` does not expand a template parameter pack
+void gather(int64... values) { }
+int64 main() { return 0; }
+== auto_parameter_cannot_expand 1: declaration: `items` does not expand a template parameter pack
+int32 gather(auto&&... items) { return (int32)sizeof...(items); }
+int64 main() { return gather(1, 2); }
+== follower_overload_numeric_tie 3: call-type: call to `combine` is ambiguous: more than one overload fits equally well
+template<class T> int64 combine(T left, T right) { return 1; }
+template<class U> int64 combine(U first, decltype(first) second) { return 2; }
+int64 main() { int64 r = combine(1, 3); return r; }
+== no_element_satisfies_disjunction 4: call-type: the constraint of the template `record`
+template<class T> concept Numeric = std::is_arithmetic_v<T>;
+template<class... T> requires (Numeric<T> || ...) void record(const T&... values) { }
+struct Packet { int32 n; };
+int64 main() { Packet p; std::string s; record(p, s); return 0; }
+== member_requirement_private_method 3: call-type: the constraint of the template `count`
+struct Buffer { private: int64 size() const { return 1; } };
+template<class T> requires requires(const T& x) { x.size(); } void count(const T& a) { }
+int64 main() { Buffer b; count(b); return 0; }
+== member_requirement_missing_on_text 2: call-type: the constraint of the template `extend`
+template<class T> requires requires(T x) { x.add(1); } void extend(T& a) { }
+int64 main() { std::string s; extend(s); return 0; }
+== member_requirement_missing_on_sequence 2: call-type: the constraint of the template `extend`
+template<class T> requires requires(T x) { x.add(1); } void extend(T& a) { }
+int64 main() { std::vector<int32> v; extend(v); return 0; }
+== named_zero_as_pointer_argument 3: call-type: argument 1 (`data`) of `inspect` is `const int64`, but `int64*` is wanted
+const int64 empty = 0;
+void inspect(int64* data) { }
+void test() { inspect(empty); }
+int64 main() { return 0; }
+== cast_zero_as_pointer_argument 2: call-type: argument 1 (`data`) of `inspect` is `int64`, but `int64*` is wanted
+void inspect(int64* data) { }
+void test() { inspect((int64)0); }
+int64 main() { return 0; }
+== plain_object_as_optional_number_argument 3: call-type: argument 1 (`count`) of `inspect` is `Entry`, but `std::optional<int64>` is wanted
+struct Entry { int64 amount = 1; };
+void inspect(std::optional<int64> count) { }
+void test() { Entry row; inspect(row); }
+int64 main() { return 0; }
+== json_as_optional_number_argument 2: call-type: argument 1 (`count`) of `inspect` is `json_value`, but `std::optional<int64>` is wanted
+void inspect(std::optional<int64> count) { }
+void test() { json_value item; inspect(item); }
+int64 main() { return 0; }
+== null_key_in_subscript_address 2: operand: `nullptr` cannot be an index into `Table`
+struct Table { int32 cell; int32& operator[](int32 key) { return cell; } };
+void test() { Table table; int32* slot = &table[nullptr]; }
+int64 main() { return 0; }
+== numeric_key_in_text_subscript_address 2: operand: `int32` cannot be an index into `Table`
+struct Table { int32 cell; int32& operator[](const std::string& key) { return cell; } };
+void test() { Table table; int32* slot = &table[1]; }
+int64 main() { return 0; }
+== scoped_key_in_text_subscript_address 3: operand: `Slot` cannot be an index into `Table`
+enum class Slot { low, high };
+struct Table { int32 cell; int32& operator[](const std::string& key) { return cell; } };
+void test() { Table table; Slot key = Slot::low; int32* slot = &table[key]; }
+int64 main() { return 0; }
+== conditional_parameter_product_with_null 2: operand: the results `int32` and `nullptr`
+void choose(bool flag, int32 n) {
+    auto result = flag ? n * 0 : nullptr;
+}
+int64 main() { return 0; }
+== conditional_parameter_difference_with_null 2: operand: the results `int32` and `nullptr`
+void choose(bool flag, int32 n) {
+    auto result = flag ? n - n : nullptr;
+}
+int64 main() { return 0; }
+== conditional_size_with_null 2: operand: the results `uint64` and `nullptr`
+void choose(bool flag) {
+    auto result = flag ? sizeof(int32) : nullptr;
+}
+int64 main() { return 0; }
+== conditional_false_with_text 2: operand: the results `bool` and a string literal
+void choose(bool flag) {
+    auto result = flag ? false : "a";
+}
+int64 main() { return 0; }
+== address_of_promoted_conditional 3: operand: `&` needs a variable
+int64 main() {
+    bool flag = true; int64 wide = 1; int32 small = 2;
+    int64* p = &(flag ? wide : small);
+    return *p;
+}
+== conditional_number_or_object_deduced_rvalue 4: operand: the results
+struct Entry { int64 count = 0; };
+int64 main() {
+    bool flag = true; int64 n = 1; Entry entry;
+    auto&& result = flag ? n : entry;
+    return 0;
+}
+== conditional_array_element_update 3: operand: `float64` cannot be an index
+int64 main() {
+    bool flag = true; int32 items[5]; float64 pos = 1.0;
+    (flag ? items[pos] : items[0]) += 1;
+    return 0;
+}
+== fixed_row_assigned_number 3: convert: an array cannot be assigned
+int64 main() {
+    int64 items[2][3];
+    items[1, 2] = 3;
+    return 0;
+}
+== allocated_row_assigned_number 3: convert: an array cannot be assigned
+int64 main() {
+    auto items = new int64[2][3];
+    items[1] = 4;
+    delete[] items;
+    return 0;
+}
+== empty_list_to_host_reference 2: const: `zydis_req_t&` needs an object with a name, not a temporary value
+void encode() {
+    zydis_encode({});
+}
+int64 main() { return 0; }
+== empty_list_before_host_input 3: const: `zydis_builder_t&` needs an object with a name, not a temporary value
+void build() {
+    std::vector<uint8> bytes;
+    push_bytes({}, bytes);
+}
+int64 main() { return 0; }
+== const_object_index_step 4: const: `operator[]` is not a const method
+struct Cells { int32 values[2]; int32& operator[](int32 i) { return values[i]; } };
+void step(int32 i) {
+    const Cells cells = Cells{};
+    cells[i]++;
+}
+int64 main() { return 0; }
+== const_map_index_step 3: const: `operator[]` is not a const method
+int64 main() {
+    const std::map<int32, int32> counts = {{1, 2}};
+    counts[1]++;
+    return 0;
+}
+== deduced_bit_field_reference 4: operand: `level` is a bit-field and has no address of its own
+struct Flags { uint32 level : 4; };
+int64 main() {
+    Flags flags;
+    auto& item = flags.level;
+    return 0;
+}
+== formatted_pair_text_pointer 4: convert: a `T&&` parameter cannot take this value
+int64 main() {
+    std::vector<std::pair<const char*, const char*>> pairs = {{"a", "b"}};
+    for (const auto& [key, value] : pairs) {
+        println(std::format("{}", key));
+    }
+    return 0;
+}
+== formatted_array_pair_text_pointer 4: convert: a `T&&` parameter cannot take this value
+int64 main() {
+    std::pair<const char*, const char*> pairs[] = {{"a", "b"}};
+    for (const auto& [key, value] : pairs) {
+        println(std::format("{}", key));
+    }
+    return 0;
+}
+== formatted_array_of_const_shared_object 3: convert: a `T&&` parameter cannot take this value
+struct Block { std::array<uint8, 4> bytes; };
+void show(std::shared_ptr<const Block> block) {
+    println(std::format("{}", block->bytes[1]));
+}
+int64 main() { return 0; }
+== formatted_field_of_const_base_member 4: convert: a `T&&` parameter cannot take this value
+struct Count { int32 total = 0; };
+struct Base { Count stats; };
+struct Summary : Base {
+    std::string text() const { return std::format("{}", stats.total); }
+};
+int64 main() { return 0; }
+== moved_number_to_unrelated_const_reference 5: call-type: argument 1
+struct Block { int32 number = 0; };
+void read(const Block& block) { }
+int64 main() {
+    int32 number = 1;
+    read(std::move(number));
+    return 0;
+}
+== later_vector_of_maps_in_move 2: convert: `tables` is declared below this method
+struct Catalog {
+    void read() { auto last = std::move(tables.back()); }
+    std::vector<std::map<int64, int64>> tables;
+};
+int64 main() { return 0; }
+== later_vector_of_sets_in_move 2: convert: `groups` is declared below this method
+struct Catalog {
+    void read() { auto last = std::move(groups.back()); }
+    std::vector<std::set<int64>> groups;
+};
+int64 main() { return 0; }
+== later_vector_of_optionals_in_move 2: convert: `entries` is declared below this method
+struct Catalog {
+    void read() { auto last = std::move(entries.back()); }
+    std::vector<std::optional<int64>> entries;
+};
+int64 main() { return 0; }
+== later_vector_of_integer_owners_in_move 2: convert: `owners` is declared below this method
+struct Catalog {
+    void read() { auto last = std::move(owners.back()); }
+    std::vector<std::unique_ptr<int64>> owners;
+};
+int64 main() { return 0; }
+== later_vector_of_integer_owners_in_pair 2: convert: `owners` is declared below this method
+struct Catalog {
+    void read() { auto last = std::make_pair(*owners.back(), 1); }
+    std::vector<std::unique_ptr<int64>> owners;
+};
+int64 main() { return 0; }
+== dereference_later_integer_owner_for_move 2: convert: `owners` is declared below this method
+struct Catalog {
+    void read() { auto last = std::move(*owners.back()); }
+    std::vector<std::unique_ptr<int64>> owners;
+};
+int64 main() { return 0; }
+== vector_back_after_returning_loop_reference 4: return: the compiler cannot return `back()`
+struct Entry { int64 id = 0; };
+Entry& find(std::vector<Entry>& entries) {
+    for (Entry& entry : entries) if (entry.id == 1) return entry;
+    return entries.back();
+}
+int64 main() { return 0; }
+== vector_back_after_loop_and_push 5: return: the compiler cannot return `back()`
+struct Entry { int64 id = 0; };
+Entry& find(std::vector<Entry>& entries) {
+    for (Entry& entry : entries) if (entry.id == 1) return entry;
+    entries.push_back(Entry{1});
+    return entries.back();
+}
+int64 main() { return 0; }
+== free_operator_returns_value_parameter_by_reference 2: return: `step` ends with this function
+struct Step { int64 count; };
+int64& operator+=(int64& total, Step step) { total += step.count; return step; }
+int64 main() { int64 total = 0; total += Step{1}; return total; }
+== capture_file_number_by_copy 2: scope: `counter` is static and needs no capture
+int64 counter = 1;
+int64 main() { auto read = [counter]() { return counter; }; return read(); }
+== move_integer_from_vector_member 2: convert: this integer belongs to its container
+struct Row { std::vector<int16> values; };
+int16 first(Row row) { return std::move(row.values[0]); }
+int64 main() { return 0; }
+== move_integer_from_map_entry 3: convert: this integer belongs to its container
+auto counts = std::map<int32, int64>{{3, int64(42)}};
+int64 main() {
+    for (int64 n = std::move(counts[1]); n < counts[1]; n += 2) { }
+    return 0;
+}
+== repeated_file_operator 4: redeclared: `operator*` has two definitions with the same signature
+struct Weight { int64 grams; };
+using Mass = Weight;
+int64 operator*(const Mass& item, int64 count) { return item.grams * count; }
+int64 operator*(const Mass& item, int64 count) { return count * item.grams; }
+int64 main() { Mass m{5}; return m * 2; }
+== static_and_const_method_same_signature 4: class: `offset` is declared static and not static with the same parameters
+struct Gauge {
+    int64 base = 1;
+    static int64 offset(int64 value) { return value; }
+    int64 offset(int64 value) const { return value + base; }
+};
+int64 main() { const Gauge g; return g.offset(2); }
+== inherited_constructor_missing_body 2: undeclared: the constructor of `Base` for this object is declared but never defined
+struct Base { Base(int32 value); int32 n; };
+struct Entry : Base { using Base::Base; };
+void insert() { Entry e(5); }
+int64 main() { return 0; }
+== imported_function_outside_friend_scope 6: undeclared: `scale` is declared but never defined
+namespace units { int64 scale(int64); }
+using namespace units;
+template<class T> struct Box { friend int64 scale(int64 n) { return n * 2; } };
+int64 main() {
+    Box<int32> b;
+    return scale(5);
+}
+== instance_method_defined_in_unnamed_namespace 3: class: the compiler treats this definition of `adjust` in an unnamed namespace as static, but the method is not static
+namespace {
+    struct Dial { int32 adjust(int32 step); };
+    int32 Dial::adjust(int32 step) { return step; }
+}
+int64 main() { Dial d; return d.adjust(1); }
+== qualified_defaulted_static_beside_instance 3: call-type: call to `Gauge::level` is ambiguous
+struct Gauge {
+    int32 level() { return 2; }
+    static int32 get_level() { return Gauge::level(); }
+    static int32 level(int32 n = 0) { return n; }
+};
+int64 main() { return 0; }
+== deleted_const_method_hides_base 5: class: `count` is deleted
+struct Root { virtual int64 count() { return 1; } virtual ~Root() {} };
+struct Leaf : Root { int64 count() const = delete; };
+int64 main() {
+    Leaf value;
+    return value.count();
+}
+== deleted_overloads_hide_base 8: class: `write` is deleted
+struct Output { void write(int32 n) {} };
+struct Pipe : Output {
+    void write(float64 n) = delete;
+    void write(const std::string& text) = delete;
+};
+int64 main() {
+    Pipe p;
+    p.write(3);
+    return 0;
+}
+== implicit_owner_in_shared_construction 3: overload: `shared_from_this()` is ambiguous as the argument of a constructor
+struct Entry : std::enable_shared_from_this<Entry> {
+    std::shared_ptr<Entry> copy() {
+        return std::shared_ptr<Entry>(shared_from_this());
+    }
+};
+int64 main() { return 0; }
+== implicit_owner_in_field_construction 2: overload: `shared_from_this()` is ambiguous as the argument of a constructor
+struct Entry : std::enable_shared_from_this<Entry> {
+    std::weak_ptr<Entry> owner = std::weak_ptr<Entry>(shared_from_this());
+};
+int64 main() { return 0; }
+== implicit_owner_in_field_with_interface 3: overload: `shared_from_this()` is ambiguous in a class with a second base
+interface Key { int64 key(); };
+struct Entry : std::enable_shared_from_this<Entry>, Key {
+    std::shared_ptr<Entry> owner = shared_from_this();
+    int64 key() { return 0; }
+};
+int64 main() { return 0; }
+== implicit_owner_in_capture_with_second_base 4: overload: `shared_from_this()` is ambiguous in a class with a second base
+struct Root { virtual ~Root() {} };
+struct Entry : Root, std::enable_shared_from_this<Entry> {
+    void show() {
+        auto later = [owner = shared_from_this()]() { return owner.get(); };
+        later();
+    }
+};
+int64 main() { return 0; }
+== implicit_owner_in_listed_result 4: overload: `weak_from_this()` is ambiguous as the argument of a constructor
+struct Entry;
+struct Link { Link(std::weak_ptr<Entry> owner, int64 index) {} };
+struct Entry : std::enable_shared_from_this<Entry> {
+    Link connect() { return {weak_from_this(), 1}; }
+};
+int64 main() { return 0; }
+== implicit_owner_in_listed_element 6: overload: `weak_from_this()` is ambiguous as the argument of a constructor
+struct Entry;
+struct Link { Link(std::weak_ptr<Entry> owner, int64 index) {} };
+struct Entry : std::enable_shared_from_this<Entry> {
+    void connect() {
+        std::vector<Link> links;
+        links.push_back({weak_from_this(), 1});
+    }
+};
+int64 main() { return 0; }
+== arity_after_file_using 3: arity: call to `metrics::record` passes 2 argument(s), but it takes 1
+namespace metrics { void record(int32 value) { } }
+using metrics::record;
+void log_pair() { record(1, 2); }
+namespace metrics { void record(int32 key, int32 value) { } }
+int64 main() { return 0; }
+== arity_in_namespace_with_directive 3: arity: call to `ledger::record` passes 2 argument(s), but it takes 1
+namespace metrics { void record(int32 key, int32 value) { } }
+namespace ledger { using namespace metrics; void record(int32 value) { } }
+void log_pair() { ledger::record(1, 2); }
+int64 main() { return 0; }
+== arity_inside_namespace_before_directive 4: arity: call to `ledger::record` passes 2 argument(s), but it takes 1
+namespace metrics { void record(int32 key, int32 value) { } }
+namespace ledger {
+    void record(int32 value) { }
+    void log_pair() { record(1, 2); }
+    using namespace metrics;
+}
+int64 main() { return 0; }
+== arity_before_file_directive 3: arity: call to `record` passes 2 argument(s), but it takes 1
+namespace metrics { void record(int32 key, int32 value) { } }
+void record(int32 value) { }
+void log_pair() { record(1, 2); }
+using namespace metrics;
+int64 main() { return 0; }
+== omitted_constructor_argument_in_braces 2: undeclared: undefined function 'next_width'
+struct Tile {
+    Tile(int32 row, int32 width = next_width()) { }
+};
+void draw() { Tile item{1}; }
+int64 main() { return 0; }
+== omitted_constructor_argument_in_copy 2: undeclared: undefined function 'next_width'
+struct Tile {
+    Tile(int32 row, int32 width = next_width()) { }
+};
+void draw() { Tile item = 1; }
+int64 main() { return 0; }
+== omitted_constructor_argument_in_call 2: undeclared: undefined function 'next_width'
+struct Tile {
+    Tile(int32 row, int32 width = next_width()) { }
+};
+void draw(Tile item) { }
+int64 main() { draw(1); return 0; }
+== omitted_call_operator_argument 2: undeclared: undefined function 'next_width'
+struct Index {
+    int32 operator()(int32 row, int32 width = next_width()) { return row * width; }
+};
+void read_index() { Index item; item(1); }
+int64 main() { return 0; }
+== repeated_fields_in_function_specialization 3: redeclared: redefinition of index
+template<typename T> void run() { }
+template<> void run<int64>() {
+    struct Step { int32 index; int64 index; };
+}
+int64 main() { return 0; }
+== repeated_local_declarator_in_constexpr_arm 3: redeclared: redefinition of code
+int64 main() {
+    if constexpr (sizeof(int64) > 4) {
+        struct Record { int32 code, code; };
+    }
+    return 0;
+}
+== field_and_enumerator_in_constexpr_arm 4: redeclared: `ok` is declared twice in this scope
+int64 main() {
+    if constexpr (sizeof(int64) > 4) {
+        struct Result { int32 ok;
+            enum Status { ok };
+        };
+    }
+    return 0;
+}
+== mismatched_definition_in_deferred_class 4: class: `read` is declared without `noexcept` in its class
+struct Source { int64 read(); };
+int64 main() {
+    defer {
+        struct Adapter { int64 Source::read() noexcept { return 1; } };
+    }
+    return 0;
+}
+== generic_lambda_negative_width 3: class: `flags` needs at least 1 bit
+int64 main() {
+    auto idle = [](auto value) {
+        struct Bits { int32 flags : -1; };
+        return 0;
+    };
+    return 0;
+}
+== generic_capture_nonvirtual_pure 5: class: `read` is `= 0` but not `virtual`
+int64 main() {
+    int64 seen = 1;
+    auto idle = [&](auto value, int64 more) -> void {
+        seen += more;
+        struct Item { int64 read() = 0; };
+    };
+    return seen;
+}
+== generic_capture_method_annotation 5: declaration: `[[fast]]` is no attribute of a function
+int64 main() {
+    int64 seen = 1;
+    auto idle = [&](auto value, int64 more) -> void {
+        seen += more;
+        struct Item { [[fast]] int64 read() { return 1; } };
+    };
+    return seen;
+}
+== loop_local_redeclares_counter 3: redeclared: redefinition of index
+int64 main() {
+    for (int64 index = 0; index < 1; index++) {
+        int64 index = 2;
+    }
+    return 0;
+}
+== branch_local_redeclares_condition 3: redeclared: redefinition of ready
+int64 main() {
+    if (int64 ready = 1) {
+        int64 ready = 2;
+    }
+    return 0;
+}
+== handler_local_redeclares_exception 3: redeclared: redefinition of code
+int64 main() {
+    try { throw 1; } catch (int32 code) {
+        int32 code = 2;
+    }
+    return 0;
+}
+== parenthesized_pointer_redeclaration 4: redeclared: redefinition of item
+struct Item { int32 id; };
+void read() {
+    Item* item = nullptr;
+    Item(*item);
+}
+int64 main() { return 0; }
+== field_empty_offset 1: declaration: `[[offset]]` needs a value in parentheses
+struct Header { [[offset()]] uint32 tag; };
+int64 main() { return 0; }
+== field_empty_alignment 1: declaration: `[[align]]` needs a value in parentheses
+struct Header { [[align()]] uint32 tag; };
+int64 main() { return 0; }
+== field_signed_offset 1: declaration: `[[offset]]` needs a plain number
+struct Header { [[offset(+8)]] int64 tag; };
+int64 main() { return 0; }
+== field_alignment_digit_separator 1: declaration: an alignment must be a power of two and at most 4096, not 1000
+struct Header { [[align(1'000)]] uint32 tag; };
+int64 main() { return 0; }
+== offset_overlaps_base_gap 2: declaration: `extra` at offset 8 overlaps the base class `Header`
+struct Header { [[offset(0x10)]] uint32 tag; };
+struct Packet : Header { [[offset(8)]] uint32 extra; };
+int64 main() { return 0; }
+== offset_overlaps_base_padding 2: declaration: `extra` at offset 12 overlaps the base class `Header`
+struct Header { [[offset(0)]] int64 id; [[offset(8)]] int32 tag; };
+struct Packet : Header { [[offset(12)]] int32 extra; };
+int64 main() { return 0; }
+== offset_overlaps_inherited_storage 3: declaration: `extra` at offset 12 overlaps the base class `Header`
+struct Base { uint64 id; };
+struct Header : Base { uint64 tag; };
+struct Packet : Header { [[offset(12)]] uint32 extra; };
+int64 main() { return 0; }
+== overlap_after_octal_offset 1: declaration: `tag` at offset 12 overlaps the field `id`
+struct Header { [[offset(010)]] uint64 id; [[offset(12)]] int32 tag; };
+int64 main() { return 0; }
+== weak_field_alignment_in_used_specialization 2: declaration: `value` needs an alignment of at least 8
+template<typename T> struct Cell { };
+template<> struct Cell<int64> { alignas(1) int64 value = 1; };
+int64 main() { Cell<int64> slot; return 0; }
+== odd_field_alignment_in_used_specialization 2: declaration: an alignment must be a power of two, not 3
+template<typename T> struct Cell { };
+template<> struct Cell<int64> { alignas(3) int64 value = 1; };
+int64 main() { Cell<int64> slot; return 0; }
+== negative_width_in_type_after_return 3: class: `code` needs at least 1 bit
+void check() {
+    return;
+    struct Record { int32 code : -1; };
+}
+int64 main() { check(); return 0; }
+== concept_in_unused_lambda_class 3: declaration: the concept `Valid` cannot be declared inside a class
+int64 main() {
+    auto check = [](auto input) -> void {
+        struct Record { template<class T> concept Valid = true; };
+    };
+    return 0;
+}
+== constinit_field_in_unused_specialization 3: class: `cost` is a field; `constinit` needs `static` here
+int64 price = 1;
+template<class T> struct Entry { };
+template<> struct Entry<int64> { constinit int64 cost = price; };
+int64 main() { return 0; }
+== constinit_field_in_used_specialization 3: class: `cost` is a field; `constinit` needs `static` here
+int64 price() { return 1; }
+template<class T> struct Entry { };
+template<> struct Entry<int64> { constinit int64 cost = price(); };
+int64 main() { Entry<int64> item; return 0; }
+== elaborated_incomplete_parameter 1: class: `Record` is incomplete
+int64 inspect(struct Record) { return 1; }
+int64 main() { return 0; }
+== qualified_unnamed_parameter 1: undeclared: unknown type `missing_t`
+int64 inspect(const missing_t) { return 1; }
+int64 main() { return 0; }
+== global_unnamed_parameter 1: undeclared: unknown type `missing_t`
+int64 inspect(::missing_t) { return 1; }
+int64 main() { return 0; }
+== several_results_type_parameter 1: undeclared: unknown type `Item`
+template<typename Item> (Item, Item) split(Item n) { return (n, n); }
+void run() { auto (first, second) = split(3); }
+int64 main() { return 0; }
+== template_direct_delegate_unused 1: undeclared: unknown type `Listener`
+template<typename Item> class Channel { public: delegate void Listener(Item v); Listener active; };
+int64 main() { return 0; }
+== template_direct_delegate_local 1: undeclared: unknown type `Listener`
+template<typename Item> class Channel { public: delegate void Listener(Item v); void reset() { Listener cb; } };
+int64 main() { return 0; }
+== class_pointer_member_parameter 1: undeclared: unknown type `absent_t`
+template<typename Item> struct Group { Item value; void add(absent_t entry); };
+void use(Group<int32>* group) { }
+int64 main() { return 0; }
+== class_pointer_member_alias 1: undeclared: unknown type `absent_t`
+template<typename Item> struct Group { Item value; using entry_t = absent_t; };
+void use(Group<int32>* group) { }
+int64 main() { return 0; }
+== scoped_namespace_alias_method_parameter 3: undeclared: `dim` is an alias inside `ui`
+namespace data { namespace units { struct Length { int32 value; }; } }
+namespace ui { namespace dim = data::units; }
+struct View { void draw(const ui::dim::Length& len) { } };
+int64 main() { return 0; }
+== scoped_namespace_alias_repeated 3: undeclared: `dim` is an alias inside `ui`
+namespace data { namespace units { struct Length { int32 value; }; } }
+namespace ui { namespace dim = data::units; namespace dim = data::units; }
+int64 main() { ui::dim::Length len; return 0; }
+== std_directive_missing_local 2: undeclared: unknown type `absent_t`
+using namespace std;
+void run() { absent_t value; }
+int64 main() { return 0; }
+== std_directive_missing_template 2: undeclared: unknown type `vectro`
+using namespace std;
+void run() { vectro<int32> values; }
+int64 main() { return 0; }
+== std_directive_missing_field 2: undeclared: unknown type `strng`
+using namespace std;
+struct Batch { strng label; };
+int64 main() { return 0; }
+== friend_unknown_std_return 1: undeclared: unknown type `std::missing_t`
+struct Entry { friend std::missing_t read(Entry item); };
+int64 main() { return 0; }
+== std_unknown_using_name 1: undeclared: `missing_name` is not declared there
+void run() { using std::missing_name; }
+int64 main() { return 0; }
+== alias_unknown_std_in_instance 1: undeclared: unknown type `std::missing_t`
+template<typename Item> struct Group { Item value; typedef std::missing_t Other; };
+void run() { Group<int32> items; }
+int64 main() { return 0; }
+== lambda_default_new_unknown 1: undeclared: unknown type `absent_t`
+void run() { auto read = [](int64 n, int64 k = new absent_t()) { return n; }; }
+int64 main() { return 0; }
+== forward_template_field 4: declaration: the class template `Entry` is only declared
+template<typename Item> struct Entry;
+template<> struct Entry<int64> { int64 field; };
+template<typename Item> struct Entry<std::vector<Item>> { int64 field; };
+void run() { int64 n = Entry<bool>::field; }
+int64 main() { return 0; }
+== scoped_using_type_leak 3: undeclared: unknown type `Length`
+namespace units { struct Length { int32 value; }; }
+void read() { using units::Length; }
+void draw() { Length len; }
+int64 main() { return 0; }
+== scoped_namespace_alias_discarded 3: undeclared: `dim` is not declared
+namespace data { namespace units { int32 count() { return 1; } } }
+namespace ui { namespace dim = data::units; }
+void draw() { if constexpr (false) { ui::dim::count(); } }
+int64 main() { return 0; }
+== namespace_discarded_late 1: undeclared: `units` is not declared
+void run() { if constexpr (false) { units::draw(); } }
+namespace units { void draw() { } }
+int64 main() { return 0; }
+== late_template_direct_local 1: type-order: `Tag` is used before its declaration
+void run() { Tag t(1); }
+template<typename Item> struct Tag { Item value; };
+int64 main() { return 0; }
+== scoped_alias_opened_target 3: undeclared: unknown type `Length`
+namespace data { namespace units { struct Length { int32 value; }; int32 count() { return 1; } } }
+namespace ui { namespace dim = data::units; }
+void draw() { using namespace ui::dim; Length len; }
+int64 main() { return 0; }
+== scoped_alias_opened_owner 3: undeclared: unknown type `dim::Length`
+namespace data { namespace units { struct Length { int32 value; }; int32 count() { return 1; } } }
+namespace ui { namespace dim = data::units; }
+void draw() { using namespace ui; dim::Length len; }
+int64 main() { return 0; }
+== second_qualified_declarator 3: stmt: expected `;` before `::`
+struct Counts { static int64 first; static int64 second; };
+int64 Counts::first = 1,
+    Counts::second = 2;
+int64 main() { return Counts::first + Counts::second - 3; }
+== bare_template_function_head 1: stmt: expected `;` before `<`
+int64 score<T>(T n) { return 1; }
+int64 main() { return 0; }
+== file_identifier_with_text 1: stmt: expected a name before
+include "part.em";
+int64 main() { return 0; }
+== ellipsis_after_finished_call 3: stmt: expected `;` before `n`
+int64 n = 3;
+int64 f(int64 a) { return a; }
+int64 main() { f(n) ... n; return 0; }
+== register_before_local_type 2: stmt: expected `;` before `s`
+struct Item { int64 value; };
+int64 main() { register Item s; return 0; }
+== sizeof_function_declaration 2: stmt: `int64` cannot stand here
+int64 main() {
+    int64 n = sizeof(int64 f<typename T>(T v) { return 1; } return 0);
+    return 0;
+}
+== match_arms_in_an_extra_block 3: stmt: `{` cannot stand here
+int64 main() {
+    match (1) {
+        { 1 => { return 1; }, _ => { } }
+    };
+    return 0;
+}
+== unfinished_template_default 1: stmt: expected `>` before `;`
+template<class T, class = 'c';
+int64 main() { return 0; }
+== lambda_word_operator_capture 3: stmt: expected a name before `and`
+int64 main() {
+    int64 n = 1;
+    auto f = [and = n]() { return and; };
+    return f();
+}
+== decltype_parenthesized_empty_list 3: stmt: `{` cannot stand here
+int64 main() {
+    int64 n = 9;
+    return decltype(n)({});
+}
+== unnamed_lambda_function_parameter 2: stmt: expected a name before `(`
+int64 main() {
+    auto f = [](int64 n, std::vector<int64>()) { return n; };
+    return 0;
+}
+== separated_reference_marks 3: stmt: expected a name before `&`
+struct Item { int64 value; };
+Item item{1};
+const Item& & ref = item;
+int64 main() { return ref.value; }
+== lambda_parameter_with_storage 2: stmt: `static` cannot stand here
+int64 main() {
+    auto f = [](char a, static color b) mutable -> char { return a; };
+    return 0;
+}
+== joined_return_statements 3: stmt: expected `;` before `return`
+template<int64 N> struct Count { static constexpr int64 value = N; };
+int64 main() {
+    return [&](int32 x) { return Count<1>::value return ; }(1);
+}
+== second_delegate_parameter_default 2: stmt: a parameter of a delegate cannot have a default value
+delegate int64 Reader(int64 n)
+delegate int64 Apply(Reader f, int64 n = 2);
+int64 main() { return 0; }
+== enumerator_with_call_syntax 1: stmt: expected `}` before `(`
+enum class Color { ITEMS(ITEM) last };
+int64 main() { return 0; }
+== elaborated_function_pointer_result 3: stmt: expected a name before `(`
+struct Item { int32 value; };
+struct Item* keep(struct Item* item) { return item; }
+struct Item* (*pick())(struct Item*) { return keep; }
+int64 main() { return 0; }
+== delegate_elaborated_result 2: stmt: expected a name before `struct`
+struct Item { int32 value; };
+delegate struct Item* Reader(struct Item* item);
+int64 main() { return 0; }
+== member_after_match_in_condition 2: stmt: expected `)` before `.`
+int64 main() {
+    if (match (1) { 1 => std::string("yes"), _ => std::string("no") }.empty()) return 1;
+    return 0;
+}
+== field_invocation_enumerator_address 4: operand: `ready` is an enumerator and has no address
+enum class Phase { ready };
+int64 main() {
+    struct Task { int64 state = []() -> int64 {
+        auto ptr = &Phase::ready;
+        return 0;
+    }(); };
+    Task task;
+    return 0;
+}
+== field_invocation_deleted_default 4: convert: the constructor of `Record` for these values is deleted
+struct Record { Record() = delete; };
+int64 main() {
+    struct Task { int64 state = []() -> int64 {
+        Record record;
+        return 1;
+    }(); };
+    Task task;
+    return 0;
+}
+== field_invocation_deleted_copy 5: class: `Record` can be neither copied nor moved
+struct Record { Record() { } Record(const Record& other) = delete; };
+int64 main() {
+    struct Task { int64 state = []() -> int64 {
+        Record first;
+        Record second = std::move(first);
+        return 0;
+    }(); };
+    Task task;
+    return 0;
+}
+== field_invocation_fixed_elements 5: class: a `std::vector` cannot build elements of `Record`
+struct Record { mutex guard; };
+int64 main() {
+    struct Task { int64 state = []() -> int64 {
+        std::vector<Record> rows;
+        rows.resize(3);
+        return 0;
+    }(); };
+    Task task;
+    return 0;
+}
+== field_invocation_match_arms 4: operand: the results `int32` and a string literal of `match` have no common type
+int64 main() {
+    struct Task { int64 state = []() -> int64 {
+        int64 n = 3;
+        auto score = match (n) { 3 => 5, _ => "none" };
+        return 0;
+    }(); };
+    Task task;
+    return 0;
+}
+== field_invocation_arrow_parameter 3: scope: a lambda with `=>` takes no `const` parameter
+int64 main() {
+    struct Task { int64 state = []() -> int64 {
+        auto read = (const int64 count) => count;
+        return read(2);
+    }(); };
+    Task task;
+    return 0;
+}
+== field_invocation_ambiguous_call 3: call-type: call to `std::to_string` is ambiguous
+int64 main() {
+    struct Task { int64 state = []() -> int64 {
+        std::to_string(nullptr);
+        return 1;
+    }(); };
+    Task task;
+    return 0;
+}
+== field_invocation_return_function 4: return: returns a function, but the result is `int64`
+void finish() { }
+int64 main() {
+    struct Task { int64 state = []() -> int64 {
+        return finish;
+    }(); };
+    Task task;
+    return 0;
+}
+== field_invocation_read_only 5: const: the property `amount` has no `set`
+struct Record { int64 n; property int64 amount { get { return n; } } };
+int64 main() {
+    struct Task { int64 state = []() -> int64 {
+        Record row;
+        row.amount = 3;
+        return 0;
+    }(); };
+    Task task;
+    return 0;
+}
+== field_invocation_write_only 5: const: the property `amount` has no `get`
+struct Record { int64 n; property int64 amount { set { n = value; } } };
+int64 main() {
+    struct Task { int64 state = []() -> int64 {
+        Record row;
+        defer (void)(row.amount);
+        return 0;
+    }(); };
+    Task task;
+    return 0;
+}
+== field_invocation_catch_order 4: stmt: `catch (...)` must be the last handler
+int64 main() {
+    struct Task { int64 state = []() -> int64 {
+        try { }
+        catch (...) { }
+        catch (int32 error) { }
+        return 0;
+    }(); };
+    Task task;
+    return 0;
+}
+== field_invocation_numeric_list 3: call-type: no overload of `std::vector<int32>` takes arguments of these types
+int64 main() {
+    struct Task { int64 state = []() -> int64 {
+        std::vector<int32> values = {1, std::string("two")};
+        return 0;
+    }(); };
+    Task task;
+    return 0;
+}
+== local_unsized_field_in_idle_lambda 3: constant: the array `items` needs a size or values in braces
+int64 main() {
+    auto idle = [](auto input) {
+        struct Buffer { int64 used; int32 items[]; };
+        return 0;
+    };
+    return 0;
+}
+== local_negative_extent_in_capturing_lambda 5: constant: the size of an array must be positive, not -3
+int64 main() {
+    int32 count = 0;
+    auto idle = [&](auto input) -> void {
+        count++;
+        struct Buffer { int64 data[-3]; };
+    };
+    return count;
+}
+== local_zero_extent_in_capturing_lambda 4: constant: the size of an array must be positive, not 0
+int64 main() {
+    int32 count = 0;
+    auto idle = [&](auto input) -> void {
+        struct Buffer { int32 cells[0]; };
+        count++;
+    };
+    return count;
+}
+== local_runtime_bit_width_in_capturing_lambda 5: class: the number of bits of `bits` is not known at compile time
+int32 width = 3;
+int64 main() {
+    int32 count = 0;
+    auto idle = [&](auto input) -> void {
+        struct Flags { uint32 bits : width; };
+        count++;
+    };
+    return count;
+}
+== local_typed_conversion_in_conditional 3: stmt: a conversion function has no return type; write `operator int64()`
+void check() {
+    if constexpr (sizeof(int32) > 4) {
+        struct Price { auto operator int64() { return 1; } };
+    }
+}
+int64 main() { check(); return 0; }
+== local_conversion_parameter_in_conditional 3: stmt: a conversion function takes no parameters
+void check() {
+    if constexpr (sizeof(int64) > 4) {
+        struct Price { operator int32(int32 value) { return value; } };
+    }
+}
+int64 main() { check(); return 0; }
+== local_field_type_after_return 4: undeclared: unknown type `absent_t`
+void check() {
+    return;
+    struct Item { int64 count;
+        absent_t data;
+    };
+}
+int64 main() { return 0; }
+== local_field_type_in_discarded_template_arm 4: undeclared: unknown type `absent_t`
+template<typename T> void check(T input) {
+    if constexpr (false) {
+        class Item { public: int32 size() { return 0; }
+            absent_t data;
+        };
+    }
+}
+int64 main() { check(1); return 0; }
+== local_method_call_after_return 3: undeclared: there is no function `make_total`
+void check() {
+    return;
+    struct Row { int64 read() { return make_total(2); } };
+}
+int64 main() { return 0; }
+== local_method_ambiguous_return 7: undeclared: `count` is a variable of more than one namespace opened here
+namespace alpha { int32 count = 1; }
+namespace beta { int32 count = 2; }
+using namespace alpha;
+using namespace beta;
+int64 main() {
+    if constexpr (false) {
+        struct Row { int32 read() { return count; } };
+    }
+    return 0;
+}
+== local_method_private_return 4: access: `value` of `Record` is private
+class Record { int32 value; };
+int64 main() {
+    auto idle = [](auto input) -> void {
+        struct Row : Record { int32 read() { return value; } };
+    };
+    return 0;
+}
+== constant_local_method_jump_in_function_specialization 4: declaration: a `constexpr` function cannot use `goto`
+template<typename T> void check() { }
+template<> void check<int64>() {
+    struct Step { consteval int32 run() {
+        goto done;
+        done: ; return 1;
+    } };
+}
+int64 main() { return 0; }
+== constant_local_method_storage_in_function_specialization 4: declaration: a `constexpr` function cannot have the static local `saved`
+template<typename T> void check() { }
+template<> void check<int32>() {
+    struct Step { constexpr int64 run() {
+        static int64 saved = 3;
+        return saved;
+    } };
+}
+int64 main() { return 0; }
+== local_method_result_count_in_function_specialization 4: return: the function returns 2 values, but this `return` gives 1
+template<typename T> void check() { }
+template<> void check<int32>() {
+    struct Pair { (int32, bool) read() {
+        return 1;
+    } };
+}
+int64 main() { check<int32>(); return 0; }
+== local_method_dangling_capture_in_function_specialization 5: return: this lambda keeps a reference to `total`
+template<typename T> void check() { }
+template<> void check<uint32>() {
+    struct Step { auto run() {
+        int64 total = 3;
+        return [&total]() { return total; };
+    } };
+}
+int64 main() { return 0; }
+== local_bare_getter_return 2: return: non-void function `count` must return a value
+int64 main() {
+    struct Row { property int32 count { get { return; } } };
+    return 0;
+}
+== called_lambda_bare_getter_return 3: return: non-void function `count` must return a value
+int64 main() {
+    auto work = [](auto input) -> void {
+        struct Row { property int32 count { get { return; } } };
+    };
+    work(3);
+    return 0;
+}
+== stored_lambda_setter_array 3: constant: the array `items` needs a size or values in braces
+int64 main() {
+    auto work = [&](auto input) -> void {
+        struct Row { property int32 count { get { return 0; } set { int32 items[]; } } };
+    };
+    return 0;
+}
+== stored_lambda_getter_array 3: constant: the size of an array must be a constant
+int64 main() {
+    auto work = [&](auto input) -> void {
+        struct Row { property int32 count { get { int32 n; int32 items[n]; return 0; } } };
+    };
+    return 0;
+}
+== stored_lambda_setter_overflow 3: constant: this calculation leaves the range
+int64 main() {
+    auto work = [&](auto input) -> void {
+        struct Row { property int64 count { get { return 0; } set { constexpr int64 size = 65536 * 65536; } } };
+    };
+    return 0;
+}
+== called_lambda_setter_extent 4: constant: the size of an array must be a constant
+int32 rows() { return 2; }
+int64 main() {
+    auto work = [&](auto input) -> void {
+        struct Row { property int32 count { get { return 0; } set { int32 items[rows()]; } } };
+    };
+    work(3);
+    return 0;
+}
+== called_lambda_setter_throw 4: operand: `throw` needs a value
+void reset() { }
+int64 main() {
+    auto work = [&](auto input) -> void {
+        struct Row { property int32 count { get { return 0; } set { throw reset(); } } };
+    };
+    work(3);
+    return 0;
+}
+== called_lambda_setter_argument 4: declaration: the template parameter `Count` needs a value
+template<int32 Count> struct Batch { };
+int64 main() {
+    auto work = [&](auto input) -> void {
+        struct Row { property int32 count { get { return 0; } set { Batch<int32> batch; } } };
+    };
+    work(3);
+    return 0;
+}
+== local_setter_capture_default 3: scope: `=` or `&` for all names must be the first capture
+int64 main() {
+    struct Row { property int32 count { get { return 0; } set {
+        int32 n = 1; auto f = [n, &]() { return n; };
+    } } };
+    return 0;
+}
+== nested_setter_address_of_literal 2: operand: `&` needs a variable
+struct Table {
+    struct Row { property int32 count { get { return 0; } set { int32* ptr = &3; } } };
+};
+int64 main() { return 0; }
+== nested_setter_owner_copy 4: convert: `std::unique_ptr<int64>` cannot be copied
+struct Table {
+    struct Row { property int32 count { get { return 0; } set {
+        std::unique_ptr<int64> first = std::make_unique<int64>(1);
+        std::unique_ptr<int64> second = first;
+    } } };
+};
+int64 main() { return 0; }
+== nested_setter_goto_initialization 2: stmt: `goto` skips the initialization of `size`
+struct Table {
+    struct Row { property int32 count { get { return 0; } set { goto end; auto size = 1; end: ; } } };
+};
+int64 main() { return 0; }
+== nested_getter_repeated_label 2: stmt: the label `start` is used twice
+struct Table {
+    struct Row { property int32 count { get { start: ; start: ; return 0; } } };
+};
+int64 main() { return 0; }
+== nested_setter_handler_order 2: stmt: `catch (...)` must be the last handler
+struct Table {
+    struct Row { property int32 count { get { return 0; } set { try { } catch (...) { } catch (int32 e) { } } } };
+};
+int64 main() { return 0; }
+== nested_getter_reference_capture 2: scope: `n` cannot be a reference to a value
+struct Table {
+    struct Row { property int32 count { get { auto f = [&n = 3]() { return n; }; return f(); } } };
+};
+int64 main() { return 0; }
+== nested_setter_capture_parameter 2: scope: `n` is captured, so no parameter can have this name
+struct Table {
+    struct Row { property int32 count { get { return 0; } set { int32 n = 1; auto f = [n](int32 n) { return n; }; } } };
+};
+int64 main() { return 0; }
+== called_lambda_getter_uninitialized_field 5: class: `item` needs values in braces
+enum State { idle };
+struct Record { const State state; };
+int64 main() {
+    auto work = [](auto input) -> void {
+        struct Row { property int32 count { get { Record item; return 1; } } };
+    };
+    work(2);
+    return 0;
+}
+== called_lambda_getter_const_read 4: const: the property `size` cannot be read from a constant object
+struct Batch { int32 n = 1; property int32 size { get { return n; } } };
+int64 main() {
+    auto work = [&](auto input) -> void {
+        struct Row { property int32 count { get { const Batch item; int32 n = item.size; return 0; } } };
+    };
+    work(2);
+    return 0;
+}
+== discarded_setter_address_of_literal 3: operand: `&` needs a variable
+void check() {
+    if constexpr (false) {
+        struct Row { property int32 count { get { return 0; } set { int32* ptr = &3; } } };
+    }
+}
+int64 main() { check(); return 0; }
+== selected_getter_function_size 2: stmt: `compute` is a function and has no size
+int64 compute() { return 1; }
+struct Entry { property int64 size { get { return sizeof(compute); } } };
+int64 main() { Entry item; return item.size; }
+== selected_setter_value_alignment 3: stmt: `alignof` needs a type, not `n`
+struct Entry { property int64 size { get { return 0; } set {
+    int64 n = 1;
+    auto align = alignof(n);
+} } };
+int64 main() { Entry item; item.size = 3; return 0; }
+== nested_getter_empty_size 2: stmt: `sizeof` needs a type or a value
+struct Table {
+    struct Row { property int32 size { get { return sizeof(); } } };
+};
+int64 main() { return 0; }
+== alias_template_shadows_host_type 2: redeclared: `list_t` is a function or type of the host
+template<typename T>
+using list_t = std::vector<T>;
+int64 main() { return 0; }
+== concrete_type_for_template_parameter 3: declaration: the template parameter `Store` needs a class template, not `std::string`
+template<template<typename> class Store, typename Item> struct Collection { Store<Item> items; };
+int64 main() {
+    Collection<std::string, char> letters;
+    return 0;
+}
+== vector_direct_list_from_namespace_results 8: convert: `low` has no type in this list
+namespace bounds {
+    struct Point { int64 x = 0; };
+    (Point, Point) limits() { Point p; return (p, p); }
+}
+int64 main() {
+    auto (low, high) = bounds::limits();
+    std::vector<bounds::Point> points{
+        low, high
+    };
+    return 0;
+}
+== vector_copy_list_from_one_namespace_result 7: convert: `first` has no type in this list
+namespace samples {
+    struct Reading { float64 n = 0.0; };
+    (Reading, Reading) read() { Reading a; return (a, a); }
+}
+int64 main() {
+    auto (first, last) = samples::read();
+    std::vector<samples::Reading> batch = {first};
+    return 0;
+}
+== vector_count_uses_private_default 3: access: the constructor of `Ticket` for these values is private
+class Ticket { Ticket() { } int64 id = 0; };
+int64 main() {
+    std::vector<Ticket> tickets(3);
+    return 0;
+}
+== union_default_with_text_member 3: convert: `Payload` needs constructor arguments
+union Payload { std::string label; int32 count; };
+int64 main() {
+    Payload item;
+    return 0;
+}
+== optional_pair_assigned_separate_values 3: call-type: no overload of `std::optional<std::pair<int32, int32>>` takes arguments of these types
+int64 main() {
+    std::optional<std::pair<int32, int32>> range;
+    range = {3, 7};
+    return 0;
+}
+== constant_object_with_unset_array 3: class: the constant `sample` needs an initializer: `Frame` leaves members without a value
+struct Frame { int32 id = 0; std::string label; int32 data[4]; };
+int64 main() {
+    const Frame sample;
+    return sample.id;
+}
+== pair_list_assigned_through_back 4: convert: a list with several values cannot be assigned through this call
+struct History {
+    std::vector<std::pair<int64, int32>> entries;
+    History() : entries(1) {
+        entries.back() = {3, 8};
+    }
+};
+int64 main() { History history; return 0; }
+== vector_list_assigned_through_at 3: convert: a list with several values cannot be assigned through this call
+int64 main() {
+    std::vector<std::vector<float32>> rows(2);
+    rows.at(1) = {0.5f, 1.5f};
+    return 0;
+}
+== vector_list_assigned_through_front 3: convert: a list with several values cannot be assigned through this call
+int64 main() {
+    std::list<std::vector<float64>> rows(1);
+    rows.front() = {0.5, 1.5, 2.5};
+    return 0;
+}
+== moved_list_given_by_value 5: class: passing `std::vector<std::unique_ptr<Item>>` by value copies its elements
+struct Item { int64 id; };
+template<typename T> void store(T values) { }
+int64 main() {
+    std::vector<std::unique_ptr<Item>> items;
+    store(std::move(items));
+    return 0;
+}
+== moved_list_element_deduced 5: class: passing `std::vector<std::unique_ptr<Item>>` by value copies its elements
+struct Item { int64 id; };
+template<typename T> void collect(std::vector<T> values) { }
+int64 main() {
+    std::vector<std::unique_ptr<Item>> items;
+    collect(std::move(items));
+    return 0;
+}
+== moved_list_beside_deduced_parameter 5: class: passing `std::vector<std::unique_ptr<Item>>` by value copies its elements
+struct Item { int64 id; };
+template<typename T> void collect(std::vector<std::unique_ptr<Item>> values, T limit) { }
+void send_items() {
+    std::vector<std::unique_ptr<Item>> items;
+    collect(std::move(items), 3);
+}
+int64 main() { return 0; }
+== moved_list_given_to_specialized_receiver 6: class: passing `std::vector<std::unique_ptr<Item>>` by value copies its elements
+struct Item { int64 id; };
+template<typename T> struct Batch { T limit; void store(std::vector<std::unique_ptr<Item>> values) { } };
+int64 main() {
+    Batch<int32> batch;
+    std::vector<std::unique_ptr<Item>> items;
+    batch.store(std::move(items));
+    return 0;
+}
+== copied_range_of_records 3: class: `Item` cannot be copied
+struct Item { std::unique_ptr<int64> slot; };
+void append(std::vector<Item>& dest, std::vector<Item>& source) {
+    dest.insert(dest.end(), source.begin(), source.end());
+}
+int64 main() { return 0; }
+== copied_record_for_map_entry 3: class: `Item` cannot be copied
+struct Item { std::unique_ptr<int64> slot; };
+void create_entry(std::map<int32, Item>& entries, Item& item) {
+    entries.try_emplace(5, item);
+}
+int64 main() { return 0; }
+== assigned_record_for_map_entry 3: class: `Item` cannot be assigned from another object: `slot` cannot be copied or changed
+struct Item { std::unique_ptr<int64> slot; };
+void replace_entry(std::map<int32, Item>& entries, Item& item) {
+    entries.insert_or_assign(5, item);
+}
+int64 main() { return 0; }
+== record_copied_into_tuple 3: class: `Item` cannot be copied
+struct Item { std::unique_ptr<int64> slot; };
+void package(Item& item) {
+    auto result = std::make_tuple(5, item);
+}
+int64 main() { return 0; }
+== return_named_record_with_mutex 4: class: `Counter` can be neither copied nor moved
+struct Counter { mutex guard; int32 n = 1; };
+Counter make_counter() {
+    Counter value;
+    return value;
+}
+int64 main() { return make_counter().n; }
+== capture_record_with_mutex 3: class: `value` cannot be captured by value
+struct Counter { mutex guard; int32 n = 1; };
+int64 main() {
+    auto read_count = [value = Counter()]() { return value.n; };
+    return read_count();
+}
+== assign_owner_list_to_vector 3: class: `std::vector<std::unique_ptr<int32>>` cannot be filled from a list
+void reset_items() {
+    std::vector<std::unique_ptr<int32>> values;
+    values = {std::make_unique<int32>(9)};
+}
+int64 main() { return 0; }
+== vector_reserve_with_only_writable_template 8: class: `std::vector` cannot relocate `Entry`
+struct Entry {
+    int64 code = 0;
+    Entry() { }
+    Entry(const Entry& source) = delete;
+    template<typename U> Entry(U& source) : code(1) { }
+};
+void expand(std::vector<Entry>& rows) {
+    rows.reserve(8);
+}
+int64 main() { return 0; }
+== vector_count_with_only_writable_template 8: class: `std::vector` cannot relocate `Entry`
+struct Entry {
+    int64 code = 0;
+    Entry() { }
+    Entry(const Entry& source) = delete;
+    template<typename U> Entry(U& source) : code(1) { }
+};
+int64 main() {
+    std::vector<Entry> rows(4);
+    return rows.size();
+}
+== copy_of_move_only_instance 4: class: `Packet<int64>` cannot be copied
+template<typename T> struct Packet { Packet() { } Packet(Packet&& source) { } };
+int64 main() {
+    Packet<int64> original;
+    Packet<int64> duplicate = original;
+    return 0;
+}
+== private_copy_of_local 4: access: the copy constructor of `Badge` is private
+class Badge { Badge(const Badge& source) { } public: Badge() { } };
+int64 main() {
+    Badge original;
+    Badge duplicate = original;
+    return 0;
+}
+== deduction_from_value_parameter 2: call-type: no overload of `std::max`
+template<int64 Count> int64 capacity() {
+    constexpr int64 total = std::max(Count, 2);
+    return total;
+}
+int64 main() { return capacity<3>(); }
+== deduction_from_limit 2: call-type: no overload of `std::max`
+void check(float64 value) {
+    float64 high = std::max(value, std::numeric_limits<int64>::max());
+}
+int64 main() { return 0; }
+== lambda_requires_parameter_type 4: call-type: the constraint of the template `scale` does not take `std::string`
+template<typename T> concept Numeric = std::is_integral_v<T> || std::is_floating_point_v<T>;
+void run() {
+    auto scale = [](auto value) requires Numeric<decltype(value)> { return value; };
+    scale(std::string());
+}
+int64 main() { return 0; }
+== ref_qualified_override_of_plain_method 2: class: `read` is marked `override`
+struct Reader { virtual int64 read() { return 1; } };
+struct Text : Reader { int64 read() && override { return 2; } };
+int64 main() { return 0; }
+== local_member_function_template 3: stmt: a template cannot stand inside a function
+void send() {
+    struct Sink {
+        template<typename T> static void write(const T& value) {}
+    };
+    Sink::write(3);
+}
+int64 main() { send(); return 0; }
+== mutable_statement 3: stmt: `mutable` applies only to a data member
+int64 value = 1;
+int64 main() {
+    mutable value;
+    return 0;
+}
+== template_local_constinit 2: declaration: `count` is a local; `constinit` needs `static` here
+template<typename Item> int64 read() {
+    constinit int64 count(3);
+    return count;
+}
+int64 main() { return read<int32>(); }
+== assign_nested_constant 8: class: `Record` cannot be assigned from another object
+struct Key {
+    const int64 number;
+    Key(int64 n) : number(n) { }
+    Key(const Key& other) : number(other.number) { }
+    Key& operator=(const Key& other) { return *this; }
+};
+struct Record { Key key{1}; };
+int64 main() { Record a, b; a = b; return 0; }
+== assign_inherited_reference 7: class: `Row` cannot be assigned from another object
+struct Link {
+    int32& slot;
+    Link(int32& n) : slot(n) { }
+    Link& operator=(const Link& other) { slot = other.slot; return *this; }
+};
+struct Row : Link { Row(int32& n) : Link(n) { } };
+int64 main() { int32 n = 0; Row a(n), b(n); a = b; return 0; }
+== moved_into_optional_with_owner 2: class: `Packet` cannot be copied
+struct Packet { std::unique_ptr<int64> data; };
+void keep(Packet& packet) { std::optional<Packet> next = std::move(packet); }
+int64 main() { return 0; }
+== clear_optional_with_owner 2: class: `Packet` cannot be copied
+struct Packet { std::unique_ptr<int64> data; };
+void clear(std::optional<Packet>& next) { next = std::nullopt; }
+int64 main() { return 0; }
+== optional_with_owner_fallback 2: class: `Packet` cannot be copied
+struct Packet { std::unique_ptr<int64> data; };
+void read(std::optional<Packet>& next) { auto packet = next.value_or(Packet()); }
+int64 main() { return 0; }
+== tuple_get_owner_by_value 3: class: `std::unique_ptr<Entry>` cannot be copied
+struct Entry { int64 n = 0; };
+using Item = std::unique_ptr<Entry>;
+void read(std::tuple<int32, Item>& entries) { auto item = std::get<1>(entries); }
+int64 main() { return 0; }
+== conditional_moves_and_constructs 5: class: `Token` cannot be copied
+struct Token { Token() { } Token(Token&& other) { } };
+struct Source {
+    Token saved;
+    Token pick(bool first) {
+        return first ? std::move(saved) : Token{};
+    }
+};
+int64 main() { Source s; return 0; }
+== conditional_temporary_or_move 6: class: `Token` cannot be copied
+struct Token { Token() { } Token(Token&& other) { } };
+Token make() { return Token(); }
+int64 main() {
+    Token saved;
+    bool first = true;
+    Token value = first ? make() : std::move(saved);
+    return 0;
+}
+== missing_query_cast_type 3: stmt: expected `)` or an operator before `7`
+int64 main() {
+    return sizeof((MissingCount)
+        7);
+}
+== missing_decltype_cast_type 2: stmt: expected `)` or an operator before `41`
+void read() {
+    decltype((LostIndex)41)* index = nullptr;
+}
+int64 main() { return 0; }
+== missing_field_cast_type 2: stmt: expected `;` or an operator before `8`
+struct Bin {
+    static inline int64 capacity = (SizeHint)8;
+};
+int64 main() { Bin bin; return 0; }
+== missing_deferred_cast_type 3: stmt: expected `;` or an operator before `5`
+int64 main() {
+    return 0;
+    defer { (MissingId)5; }
+}
+== typed_function_as_comparison 3: stmt: expected a value before `int64`
+void run() {
+    bool ok = std::abs<
+        int64>;
+}
+int64 main() { return 0; }
+== typed_constant_as_comparison 2: stmt: expected a value before `uint32`
+void run() {
+    auto state = std::nullopt<uint32>::value;
+}
+int64 main() { return 0; }
+== incomplete_numeric_comparison 5: stmt: expected a value before `;`
+struct Sample { int64 id; };
+float32 check = 2.5f;
+template<class T> void check(T item) { }
+void run() {
+    auto valid = check<Sample>;
+}
+int64 main() { return 0; }
+== missing_trait_in_initializer 2: stmt: expected a value before `;`
+template<typename Elem>
+constexpr bool readable = std::can_read<Elem>;
+int64 main() { return 0; }
+== parameter_is_global_value 3: stmt: expected ; got {
+int64 amount = 1;
+void store(amount)
+{ }
+int64 main() { return 0; }
+== parameter_is_free_call 2: stmt: expected ; got {
+int64 next_amount() { return 1; }
+void store(next_amount()) { }
+int64 main() { return 0; }
+== namespace_parameter_braced_argument 5: stmt: expected , got {
+template<typename T> struct Box { T value; Box(T x) : value(x) {} T get() const { return value; } };
+namespace data {
+    struct Item { int64 id; };
+    Item first(Box<Item>(Item
+        {1}).get());
+}
+int64 main() { return 0; }
+== namespace_parameter_cast_argument 4: stmt: expected , got keyword
+template<typename T> struct Box { T value; Box(T x) : value(x) {} T get() const { return value; } };
+namespace data {
+    uint32 first(Box<uint32>((
+        uint32)42).get());
+}
+int64 main() { return 0; }
+== template_comparison_closes_argument 4: stmt: expected identifier got integer
+template<bool Test> struct Flag { bool value = Test; };
+constexpr int32 limit = 4;
+Flag<limit == 4 && limit >
+    2> flag;
+int64 main() { return 0; }
+== attribute_after_function_name 2: stmt: an attribute cannot follow the function name
+int64 count_items
+    [[nodiscard]] () { return 1; }
+int64 main() { return count_items(); }
+== attribute_after_parameter_name 2: stmt: an attribute cannot follow the parameter name
+void select_item([[maybe_unused]] int64 left, int64 right
+                 [[maybe_unused]]) {}
+int64 main() { select_item(2, 3); return 0; }
+== joined_lambda_index_on_group 3: stmt: `[[` starts an attribute
+int64 main() {
+    std::vector<int64> values;
+    auto first = (values)[[]() { return 0; }()];
+    return first;
+}
+== names_array_unbound_extent_argument 2: undeclared: `capacity` is not declared
+void fill() {
+    std::array<int32, capacity> slots;
+}
+int64 main() { return 0; }
+== names_template_query_enum_sum 3: undeclared: cannot form this `decltype` template argument: `Level` declares no member `medium`
+enum class Level { low, high };
+void fill() {
+    std::vector<decltype(1 + Level::medium)> values;
+}
+int64 main() { return 0; }
+== names_template_query_allocated_type 3: undeclared: cannot form this `decltype` template argument: unknown type `Item`
+int32 score(int32 x) { return x; }
+void fill() {
+    std::vector<decltype(score(new Item()))> values;
+}
+int64 main() { return 0; }
+== template_name_before_field 2: member: `publish` is a function template
+template<typename T> void publish(T item) { }
+void run() { int64 value = publish.count; }
+int64 main() { return 0; }
+== template_name_before_method 2: member: `publish` is a function template
+template<typename T> void publish(T item) { }
+void run() { publish.send(1); }
+int64 main() { return 0; }
+== plain_function_this_value 1: member: there is no `this` outside of a class
+void run() { auto self = this; }
+int64 main() { return 0; }
+== plain_function_this_increment 2: member: there is no `this` outside of a class
+int64 main() {
+    for (int64 i = 0; i < 2; this) { }
+    return 0;
+}
+== names_nested_alias_local_use 4: undeclared: unknown type `Cell`
+namespace data { namespace rows { struct Row { int32 id; }; } }
+namespace table { namespace src = data::rows; }
+using Cell = table::src::Row;
+void read() { Cell row; }
+int64 main() { return 0; }
+== names_using_through_opened_parent 5: undeclared: `width` is not visible
+namespace root { namespace units { template<class T> int64 width() { return sizeof(T); } } }
+using namespace root;
+namespace view {
+    using units::width;
+    int64 size() { return width<int32>(); }
+}
+int64 main() { return view::size(); }
+== names_opened_namespace_with_using 7: undeclared: `pick` is not visible
+namespace root {
+    namespace one { template<class T> int64 pick(T) { return 1; } }
+    namespace two { int64 pick(int64) { return 2; } }
+    using two::pick;
+}
+using namespace root;
+struct App { int64 go() { return pick(5); } };
+int64 main() { App app; return app.go(); }
+== overload_name_before_field 3: member: `record` names more than one function
+void record(int64 count) { }
+void record(float64 size) { }
+void run() { int64 value = record.count; }
+int64 main() { return 0; }
+== overload_name_before_method 3: member: `record` names more than one function
+void record(int64 count) { }
+void record(float64 size) { }
+void run() { record.append(1); }
+int64 main() { return 0; }
+== primary_auto_field_constructed 2: class: `apply` is a field and cannot be `auto`
+template<typename T> struct Record {
+    auto apply = []() { return 1; };
+};
+int64 main() { Record<int64> row; return 0; }
+== specialized_auto_field_constructed 3: class: `apply` is a field and cannot be `auto`
+template<typename T> struct Handler {};
+template<> struct Handler<int64> {
+    auto apply = [](int32 value) { return value; };
+};
+int64 main() { Handler<int64> h; return 0; }
+== specialized_auto_field_after_data 4: class: `apply` is a field and cannot be `auto`
+template<typename T> class Handler {};
+template<> class Handler<std::string> {
+public: std::string label;
+    auto apply = [](int32 value) -> int32 { value++; };
+};
+int64 main() { Handler<std::string> h; return 0; }
+== generic_lambda_local_field_type 3: undeclared: unknown type `absent_t`
+void store() {
+    auto build = [](auto value) {
+        struct Row { absent_t data; };
+    };
+}
+int64 main() { return 0; }
+== generic_lambda_local_field_after_method 5: undeclared: unknown type `absent_t`
+void store() {
+    auto build = [](auto value) {
+        class Row {
+        public: int64 get() { return 1; }
+            absent_t data;
+        };
+    };
+}
+int64 main() { return 0; }
+== method_missing_call_with_field 3: undeclared: `deliver` is not declared
+template<typename T> struct Sender {
+    T item;
+    void send() { deliver<T>(item); }
+};
+int64 main() { return 0; }
+== names_container_type_as_boolean 2: undeclared: `vector` is a type, not a value
+void inspect() {
+    bool ready = std::vector<int32>;
+}
+int64 main() { return 0; }
+== names_plain_class_with_arguments_as_boolean 2: undeclared: `string` is a type, not a value
+void check() {
+    bool present = std::string<int32>;
+}
+int64 main() { return 0; }
+== pair_reads_converted_integer_field 3: member: `Entry` is not a pointer
+struct Entry { int32 id; };
+Entry item;
+void check() { std::pair<int64, int32> row(item->id, 1); }
+int64 main() { return 0; }
+== pair_reads_converted_integer_through_pointer 4: member: `Entry*` is a pointer
+struct Entry { int32 id; };
+Entry item;
+Entry* current = &item;
+void check() { std::pair<int64, int32> row(current.id, 1); }
+int64 main() { return 0; }
+== pair_reads_converted_second 2: member: `const std::pair<int32, int64>` is not a pointer
+const std::pair<int32, int64> sample = {1, 2};
+std::pair<int32, int32> row(1, sample->second);
+int64 main() { return 0; }
+== vector_reads_converted_fill 2: member: `const std::pair<int32, int64>` is not a pointer
+const std::pair<int32, int64> sample = {1, 2};
+std::vector<int32> row(2, sample->second);
+int64 main() { return 0; }
+== temporary_vector_reads_integer_element 3: member: `Entry` is not a pointer
+struct Entry { int32 id; };
+Entry item;
+void check() { std::vector<int32>{item->id}; }
+int64 main() { return 0; }
+== lambda_reads_field_by_value 5: member: `Entry` is not a pointer
+struct Entry { int32 id; };
+void check() {
+    Entry item;
+    auto copy = [](auto n) { return n; };
+    auto id = copy(item->id);
+}
+int64 main() { return 0; }
+== missing_method_on_captured_reference 4: member: no method `adjust` on type `Entry`
+struct Entry { int32 id; };
+void check() {
+    Entry item;
+    auto reset = [&item]() { item->adjust(1); };
+    reset();
+}
+int64 main() { return 0; }
+== missing_field_in_global_row_index 4: member: no field `row` on type `Cursor`
+struct Cursor { int32 column; int32 position() { return column; } };
+Cursor cursor;
+int32 cells[2][2];
+void check() { cells[cursor.row][0] = 1; }
+int64 main() { return 0; }
+== missing_method_in_global_row_index 4: member: no method `row` on type `Cursor`
+struct Cursor { int32 column; int32 position() { return column; } };
+Cursor cursor;
+int32 cells[2][2];
+void check() { cells[cursor.row()][0] = 1; }
+int64 main() { return 0; }
+== weak_reference_to_field_without_lock 5: member: no field `id` on type `std::weak_ptr<Entry>`
+struct Entry { int64 id = 1; };
+void check() {
+    auto owner = std::make_shared<Entry>();
+    std::weak_ptr<Entry> link = owner;
+    int64& id = link->id;
+}
+int64 main() { return 0; }
+== protected_static_through_sibling 3: access: `count` is protected
+struct Source { protected: static const int64 count = 2; };
+struct View : Source { };
+struct Other : Source { int64 size() { return View::count + Source::count; } };
+int64 main() { Other o; return o.size(); }
+== protected_static_through_derived_from_friend_of_base 4: access: `count` is protected
+class Source { friend class Reader; protected: static int64 count; };
+int64 Source::count = 2;
+class View : public Source { };
+class Reader { public: int64 size() const { return Source::count + View::count; } };
+int64 main() { Reader r; return r.size(); }
+== protected_base_return_in_capturing_lambda 3: access: `count` is protected
+struct Source { protected: int64 count = 1; };
+struct View : Source {
+    int64 size() { auto read = [this]() { return Source::count; }; return read(); }
+};
+int64 main() { return 0; }
+== private_destructor_on_local 2: access: the destructor of `Guard` is private
+class Guard { ~Guard() { } };
+int64 main() { Guard g; return 0; }
+== operator_with_different_friend_parameter 6: access: `amount` of `Length` is private
+class Length {
+    float64 amount;
+    friend Length operator+(const Length& a, const Length& b) { return a; }
+};
+struct Offset { float64 delta; };
+float64 operator+(const Length& a, const Offset& b) { return a.amount + b.delta; }
+int64 main() { return 0; }
+== private_field_copied_to_auto_parameter 2: access: `value` of `Record` is private
+class Record { int32 value = 0; public: int32 seen = 0; };
+void run(Record& r) { auto take = [](auto item) { }; take(r.value); }
+int64 main() { return 0; }
+== private_global_field_read_in_called_lambda 3: access: `value` of `Record` is private
+class Record { int32 value = 0; public: int32 seen = 0; };
+Record record;
+void run() { auto inspect = [](auto item) { record.value; }; inspect(1); }
+int64 main() { return 0; }
+== undefined_static_field_through_local 4: class: the static field `total` is declared but never defined
+struct Counter { static int64 total; };
+int64 main() {
+    Counter counter;
+    int64 snapshot = counter.total;
+    return snapshot;
+}
+== undefined_static_field_returned_to_free_function 4: class: the static field `amount` is declared but never defined
+class Counts {
+    static int64 amount;
+public:
+    static int64 read() { return amount; }
+};
+void inspect() { auto n = Counts::read(); }
+int64 main() { return 0; }
+== undefined_static_pointer_returned_to_free_function 4: class: the static field `current` is declared but never defined
+class Link {
+    static Link* current;
+public:
+    static Link* active() { return current; }
+};
+void inspect() { auto link = Link::active(); }
+int64 main() { return 0; }
+== competing_product_with_wider_multiplier 6: operand: `operator*` is ambiguous
+struct Weight {
+    int64 grams = 1;
+    operator int64() const { return grams; }
+};
+Weight operator*(const Weight& item, int64 count) { return item; }
+int64 main() { Weight part; auto total = part * 2; return 0; }
+== product_with_smaller_vector 1: operand: `operator*` is ambiguous
+int64 main() { vec3 input; vec2 scale; auto out = input * scale; return 0; }
+== product_with_matrix_on_right 1: operand: `operator*` is ambiguous
+int64 main() { vec3 input; mat4 transform = mat4_identity(); auto out = input * transform; return 0; }
+== allocated_array_for_vector 1: convert: cannot convert `int64*` to `std::vector<int64>`
+int64 main() { std::vector<int64> cells; cells = new int64[3]; return 0; }
+== unrelated_friend_order 3: operand: no `>` for `Point` and `Point`
+struct Point { int32 x; };
+struct Ordering { friend bool operator>(const Point& a, const Point& b) { return a.x > b.x; } };
+void check(Point a, Point b) { bool result = a > b; }
+int64 main() { return 0; }
+== indirect_template_friend_order 6: operand: no `>` for `Leaf` and `Leaf`
+template<typename T> struct Order {
+    friend bool operator>(const T& a, const T& b) { return true; }
+};
+struct Root : Order<Root> { int32 value; };
+struct Leaf : Root { int32 x; };
+void check(Leaf a, Leaf b) { bool result = a > b; }
+int64 main() { return 0; }
+== template_base_shift_friend 5: operand: no `<<` for `Writer` and `int32`
+template<typename T> struct Output {
+    friend T& operator<<(T& out, int32 n) { return out; }
+};
+struct Writer : Output<Writer> { int32 n; };
+int64 main() { Writer w; w << 2; return 0; }
+== different_pairs_need_element_equality 3: operand: no `==` for `Entry` and `Entry`
+struct Entry { int32 value; };
+void compare(std::pair<int32, Entry> a, std::pair<int64, Entry> b) {
+    bool result = a == b;
+}
+int64 main() { return 0; }
+== variant_alternative_needs_equality 4: operand: no `==` for `First` and `First`
+struct First { int32 x; };
+struct Second { int32 y; };
+bool check(std::variant<First, Second> value) {
+    return value == First{1};
+}
+int64 main() { return 0; }
+== map_inequality_values 3: operand: no `!=` for `std::map<int32, Entry>`
+struct Entry { int32 n; bool operator==(const Entry& e) const { return n == e.n; } };
+void compare(std::map<int32, Entry>& a, std::map<int32, Entry>& b) {
+    bool result = a != b;
+}
+int64 main() { return 0; }
+== map_greater_values 3: operand: no `>` for `std::map<int32, Entry>`
+struct Entry { int32 n; bool operator<(const Entry& e) const { return n < e.n; } };
+void compare(std::map<int32, Entry>& a, std::map<int32, Entry>& b) {
+    bool result = a > b;
+}
+int64 main() { return 0; }
+== optional_number_and_null 2: operand: no `==` for `int32` and `nullptr`
+void check(std::optional<int32> n) {
+    bool result = nullptr == n;
+}
+int64 main() { return 0; }
+== optional_text_and_object_pointer 3: operand: no `==` for `std::string` and `Item*`
+struct Item { int32 x; };
+void check(std::optional<std::string>& text, Item*& item) {
+    auto result = text == item;
+}
+int64 main() { return 0; }
+== object_before_optional_number 3: operand: no `<` for `Item` and `int32`
+struct Item { int32 x; };
+void check(std::optional<int32> n) {
+    auto result = Item{1} < n;
+}
+int64 main() { return 0; }
+== text_for_narrow_index 3: cannot be an index
+struct Shelf { int32 operator[](int32 slot) const { return slot; } };
+int64 main() {
+    Shelf shelf; auto item = shelf["left"];
+    return 0;
+}
+== two_required_indexes 3: one index
+struct Sheet { int64 operator[](int64 row, int64 col) const { return row + col; } };
+int64 read(const Sheet& sheet) {
+    return sheet[1, 2];
+}
+int64 main() { return 0; }
+== two_required_indexes_write 3: one index
+struct Sheet { float64 cells[4]; float64& operator[](int64 row, int64 col) { return cells[row * 2 + col]; } };
+int64 main() {
+    Sheet sheet; sheet[1, 0] = 1.0;
+    return 0;
+}
+== null_offset_in_pointer_update 2: cannot be an index
+void add(float64* data, float64 delta) {
+    data[nullptr] += delta;
+}
+int64 main() { return 0; }
+== null_offset_in_array_update 3: cannot be an index
+struct Buffer {
+    float64 data[4];
+    void add(float64 delta) { data[nullptr] += delta; }
+};
+int64 main() { return 0; }
+== text_fill_reads_element 3: cannot be an index
+enum class Slot { first };
+void make(Slot slot) {
+    int32 letters[4]; std::string text(3, letters[slot]);
+}
+int64 main() { return 0; }
+== text_comparison_reads_pointer 3: cannot be an index
+void compare(float64 slot) {
+    const char* names[3]; std::string expected[2];
+    bool same = names[slot] == expected[0];
+}
+int64 main() { return 0; }
+== append_text_reads_row 3: cannot be an index
+void append(float64 slot) {
+    std::string labels[3][2];
+    labels[slot][1] += "x";
+}
+int64 main() { return 0; }
+== map_member_write_reads_key 4: cannot be an index
+struct Item { int32 count; };
+void store(float64 slot) {
+    int32 keys[3]; std::map<int32, Item> items;
+    items[keys[slot]].count = 1;
+}
+int64 main() { return 0; }
+== append_with_enumerator_key 4: first store
+enum class Stage { first, last };
+void add() {
+    std::map<Stage, std::string> labels;
+    labels[Stage::first] += "x";
+}
+int64 main() { return 0; }
+== step_with_enum_member_key 5: first store
+struct Change { enum Kind { add, drop }; Kind kind; };
+int64 main() {
+    std::vector<Change> changes;
+    std::map<Change::Kind, int32> counts;
+    for (const Change& entry : changes) ++counts[entry.kind];
+    return 0;
+}
+== range_host_type 2: operand: a loop needs a range value
+void visit() {
+    for (const auto& part : vec3) { }
+}
+int64 main() { return 0; }
+== range_missing_element 2: operand: cannot loop over
+void visit(const std::vector<>& items) {
+    for (const auto& item : items) { }
+}
+int64 main() { return 0; }
+== address_postfix_value 3: operand: `&` needs a variable
+int64 main() {
+    int64 count = 0;
+    int64* old = &(count++);
+    return 0;
+}
+== address_sequence_value 2: operand: `&` needs a variable
+void use(int64 left, int64 right) {
+    int64* total = &(left, right + 1);
+}
+int64 main() { return 0; }
+== address_negated_value 2: operand: `&` needs a variable
+void use(int64 count) {
+    int64* opposite = &(-count);
+}
+int64 main() { return 0; }
+== address_property_value 4: operand: `&` needs a variable
+struct Item { int64 n = 1; property int64 count { get { return n; } } };
+int64 main() {
+    Item item;
+    int64* value = &item.count;
+    return 0;
+}
+== address_complement_result 4: operand: `&` needs a variable
+struct Bits { int64 total = 0; int64& operator~() { return total; } };
+int64 main() {
+    Bits bits;
+    int64* value = &(~bits);
+    return 0;
+}
+== address_member_pointer 3: operand: this is no object with an address
+struct Point { float64 height; };
+int64 main() {
+    float64 Point::* field = & &Point::height;
+    return 0;
+}
+== empty_deduced_copy_list 2: convert: `marks` is `auto`, but an empty list gives no element type
+int64 main() {
+    auto marks = {};
+    return 0;
+}
+== narrow_text_for_wide_array 2: convert: a `wchar` array needs a wide string literal
+int64 main() {
+    wchar title[] = "sky";
+    return 0;
+}
+== nested_list_for_two_results 3: call-type: `bounds` returns several values
+(int32, int32) bounds(const std::vector<int32>& values) { return (0, 1); }
+int64 main() {
+    auto (a, b) = bounds({{7, 8}});
+    return 0;
+}
+== scalar_overload_beside_two_results 4: call-type: `bounds` returns several values
+(int32, int32) bounds(const std::vector<int32>& values) { return (0, 1); }
+int32 bounds(int32 value) { return value; }
+int64 main() {
+    auto (a, b) = bounds({7, 8});
+    return 0;
+}
+== join_one_nested_list 2: call-type: `std::join` takes no list in braces
+int64 main() {
+    std::string text = std::join({{"a", "b"}}, "-");
+    return 0;
+}
+== later_field_forwarded_to_constructor 4: convert: `amount_` is declared below this method
+struct Entry { template<typename T> Entry(T&& value) {} };
+using Record = Entry;
+struct Table {
+    void add() { Record row(amount_); }
+    int32 amount_ = 0;
+};
+int64 main() { return 0; }
+== constructor_reference_key 4: convert: the compiler takes `left` here for a constant
+struct Pane {
+    int32 left = 1;
+    int32& position;
+    Pane() : position(left) {}
+};
+int64 main() { Pane pane; return 0; }
+== default_reference_key 3: convert: the compiler takes `a` here for a constant
+struct Pair {
+    int64 a{}, b{};
+    int64& first = a;
+};
+int64 main() { Pair values; return 0; }
+== unrelated_reference_member 6: convert
+struct Source { int64 count = 0; };
+struct Target { int64 total = 0; };
+using View = const Target&;
+struct Reader {
+    View data;
+    Reader(const Source& input) : data(input) {}
+};
+int64 main() { return 0; }
+== delegated_constructor_object_choice 6: operand: the results
+struct Node { int64 count = 0; };
+struct Leaf : Node {};
+struct Branch : Node {};
+struct Tree {
+    Tree(Node& item) {}
+    Tree(bool choose, Leaf& one, Branch& two) : Tree(choose ? one : two) {}
+};
+int64 main() { Leaf one; Branch two; Tree tree(true, one, two); return 0; }
+== unique_owner_from_a_property 3: call-type: a template finds no type for the property `size`
+struct Record { int64 n; property int64 size { get { return n; } set { n = value; } } };
+void save(Record& item) {
+    auto count = std::make_unique<int64>(item.size);
+}
+int64 main() { return 0; }
+== shared_owner_from_a_text_property 4: call-type: a template finds no type for the property `title`
+struct Entry { std::string text; property std::string title { get { return text; } } };
+int64 main() {
+    Entry item;
+    auto label = std::make_shared<std::string>(item.title);
+    return label->size();
+}
+== shared_owner_from_a_global_property 4: call-type: a template finds no type for the property `total`
+struct Ledger { property int64 total { get { return 1; } } };
+Ledger book;
+int64 main() {
+    return *std::make_shared<int64>(book.total);
+}
+== unique_owner_from_untyped_list 3: call-type: `make_unique` cannot forward several values in one braced argument
+struct Entry { Entry(const std::string& key, int64 n) { } };
+void save() {
+    auto item = std::make_unique<Entry>({"one", 3});
+}
+int64 main() { return 0; }
+== shared_owner_from_untyped_list 3: call-type: `make_shared` cannot forward several values in one braced argument
+struct Batch { Batch(const std::vector<int32>& rows) { } };
+void save() {
+    auto batch = std::make_shared<Batch>({1, 3});
+}
+int64 main() { return 0; }
+== append_untyped_list 4: call-type: `emplace_back` cannot forward several values in one braced argument
+struct Row { int64 n; std::string label; };
+int64 main() {
+    std::vector<Row> rows;
+    rows.emplace_back({3, "three"});
+    return 0;
+}
+== find_number_in_scoped_values 4: operand: no `==` for `Phase` and `int32`
+enum class Phase { waiting, ready };
+void search() {
+    std::vector<Phase> phases;
+    std::find(phases.begin(), phases.end(), 1);
+}
+int64 main() { return 0; }
+== accumulate_number_and_scoped_values 4: operand: no `+` for `int32` and `Phase`
+enum class Phase { waiting, ready };
+void sum() {
+    std::vector<Phase> phases;
+    std::accumulate(phases.begin(), phases.end(), 0);
+}
+int64 main() { return 0; }
+== scoped_default_of_numeric_reference_used 2: convert: cannot convert `Phase` to `const int32&`
+enum class Phase { waiting, ready };
+void select_phase(const int32& index = Phase::ready) { }
+void run() { select_phase(); }
+int64 main() { return 0; }
+== const_results_given_to_format 4: call-type: `format` finds no type for `count`, which comes from a function with several results
+(int64, bool) status() { return (7, true); }
+void show() {
+    const auto [count, valid] = status();
+    println(std::format("{} {}", count, valid));
+}
+int64 main() { return 0; }
+== captured_aliased_map_key_in_format 4: call-type: `std::format` cannot take `player` from a loop over a map declared through an alias
+using Scores = std::unordered_map<int32, int32>;
+void show(Scores entries) {
+    for (const auto& [player, score] : entries) {
+        auto describe = [=]() { return std::format("{}", player); };
+    }
+}
+int64 main() { return 0; }
+== assign_number_to_enum_returned_by_identity 5: convert: cannot convert `int32` to `Phase`
+enum Phase { waiting, ready };
+int64 main() {
+    auto identity = [](auto item) { return item; };
+    auto result = identity(ready);
+    result = 1;
+    return 0;
+}
+== called_integer_sum 3: operand: `int64` cannot be called
+int64 main() {
+    int64 size = 4;
+    int64 area = (size + 1)(size - 1);
+    return area;
+}
+== called_number_cast 2: operand: `float64` cannot be called
+void use_count(int64 count) {
+    static_cast<float64>(count)(1);
+}
+int64 main() { return 0; }
+== called_record_temporary 3: operand: `Cell` cannot be called
+struct Cell { int32 value = 0; };
+int64 main() {
+    Cell()(1);
+    return 0;
+}
+== called_selected_record 4: operand: `Cell` cannot be called
+struct Cell { int32 value = 0; };
+struct Line { Cell left; Cell right; };
+void choose(bool flag, Line& row) {
+    (flag ? row.left : row.right)(1);
+}
+int64 main() { return 0; }
+== conditional_const_sibling 7: const: `Root&` would lose the const of
+struct Root { int64 value = 0; };
+struct First : Root { };
+struct Second : Root { };
+int64 main() {
+    bool flag = true;
+    First one; const Second two{};
+    Root& item = flag ? one : two;
+    return item.value;
+}
+== conditional_static_siblings 8: operand: the results `First` and `Second`
+struct Root { int64 value = 0; };
+struct First : Root { };
+struct Second : Root { };
+First one;
+Second two;
+int64 main() {
+    bool flag = true;
+    static Root& item = flag ? one : two;
+    return item.value;
+}
+== conditional_siblings_rebound 7: convert: cannot bind
+struct Root { int64 value = 0; };
+struct First : Root { };
+struct Second : Root { };
+int64 main() {
+    bool flag = true; First one; Second two;
+    auto& selected = flag ? one : two;
+    Root& item = selected;
+    return item.value;
+}
+== conditional_siblings_forwarded 7: operand: the results `First` and `Second`
+struct Root { int64 value = 0; };
+struct First : Root { };
+struct Second : Root { };
+struct Owner { Owner(Root& item) { } };
+int64 main() {
+    bool flag = true; First one; Second two;
+    auto owner = std::make_unique<Owner>(flag ? one : two);
+    return 0;
+}
+== conditional_void_pointer_reference 5: convert: cannot convert `void*` to `Root*&`
+struct Root { int64 value = 0; };
+int64 main() {
+    bool flag = true; Root item; int64 n = 0;
+    Root* p = &item; void* q = &n;
+    Root*& selected = flag ? p : q;
+    return 0;
+}
+== conditional_numeric_pointer_first 5: convert: cannot convert `int64*` to `Root*&`
+struct Root { int64 value = 0; };
+int64 main() {
+    bool flag = true; Root item; int64 n = 0;
+    Root* p = &item; int64* q = &n;
+    Root*& selected = flag ? q : p;
+    return 0;
+}
+== conditional_null_delegate_result 4: convert: a function
+delegate int64* Fetch();
+int64 main() {
+    bool enabled = true;
+    Fetch read_one = [&]() { return enabled ? nullptr : nullptr; };
+    return 0;
+}
+== literal_null_delegate_result 3: convert: a lambda returning `nullptr`
+delegate std::nullptr_t Empty();
+int64 main() {
+    Empty get_empty = []() { return nullptr; };
+    return 0;
+}
+== forwarded_bit_field_into_vector 3: operand: `level` is a bit-field
+struct Flags { uint32 level : 3; };
+void append(Flags& flags, std::vector<uint32>& rows) {
+    rows.push_back(flags.level);
+}
+int64 main() { return 0; }
+== forwarded_later_bit_field 2: operand: `level` is a bit-field
+struct Flags {
+    std::string text() const { return std::format("{}", level); }
+    int32 level : 3;
+};
+int64 main() { return 0; }
+== forwarded_variable_template 3: convert: a `T&&` parameter cannot take
+template<typename T> int64 count = 0;
+int64 main() {
+    std::format("{}", count<int32>);
+    return 0;
+}
+== formatted_limit_constant 2: convert: a `T&&` parameter cannot take
+void display() {
+    std::format("{}", std::numeric_limits<int32>::is_signed);
+}
+int64 main() { return 0; }
+== formatted_subscript_of_json 3: convert: a `T&&` parameter cannot take
+void show() {
+    json_value data;
+    println(std::format("{}", data["size"]));
+}
+int64 main() { return 0; }
+== formatted_from_opened_anonymous_namespace 3: convert: `total` comes from another namespace
+namespace store { namespace { int32 total = 1; } }
+using namespace store;
+void show() { auto text = std::format("{}", total); }
+int64 main() { return 0; }
+== formatted_in_called_template 3: convert: `total` comes from another namespace
+namespace store { int32 total = 1; }
+using namespace store;
+template<typename T> void show(T x) { auto text = std::format("{}", total); }
+void run() { show(1); }
+int64 main() { return 0; }
+== range_of_pointer_entries 2: convert: `std::map<int32, const char*>` cannot be built from a range of pairs
+void duplicate(std::map<int32, const char*>& source) {
+    std::map<int32, const char*> copy(source.begin(), source.end());
+}
+int64 main() { return 0; }
+== assigned_pointer_entries 3: convert: `std::map<int32, const char*>` cannot be built from a list of pairs
+using Rows = std::map<int32, std::map<int32, const char*>>;
+void reset(Rows& rows) {
+    rows = {{1, {{2, "item"}}}};
+}
+int64 main() { return 0; }
+== initialized_pointer_entries 4: convert: `std::map<int32, const char*>` cannot be built from a list of pairs
+using Rows = std::map<int32, std::map<int32, const char*>>;
+struct Table {
+    Rows rows;
+    Table() : rows({{1, {{2, "item"}}}}) { }
+};
+int64 main() { return 0; }
+== pack_forwarding_later_field 2: convert: `units` is declared below
+template<typename... T> void collect(T&&... values) { }
+struct Meter { void show() { collect(units, 1); } int32 units = 1; };
+int64 main() { return 0; }
+== formatted_field_in_default 2: convert: `units` is declared below
+struct Meter {
+    std::string text = std::format("{}", units);
+    int32 units = 1;
+};
+int64 main() { return 0; }
+== formatted_field_in_called_closure 3: convert: `units` is declared below
+struct Meter {
+    void show() {
+        auto read = [this](auto key) { return std::format("{}", units); };
+        read(1);
+    }
+    int32 units = 1;
+};
+int64 main() { return 0; }
+== formatted_inherited_static_constant 3: convert: a `T&&` parameter cannot take
+struct Base { static constexpr int32 limit = 4; };
+struct Meter : Base {
+    void show() { std::format("{}", this->limit); }
+};
+int64 main() { return 0; }
+== formatted_property_as_named_value 5: convert: a `T&&` parameter cannot take
+struct Reading { property float64 amount { get { return 2.0; } } };
+int64 main() {
+    Reading reading;
+    auto total = 2 + reading.amount;
+    std::format<float64>("{}", total);
+    return 0;
+}
+== fill_number_range_with_text 3: convert: cannot convert a string literal to `int32`
+void reset() {
+    std::vector<int32> ids;
+    std::fill(ids.begin(), ids.end(), "bad");
+}
+int64 main() { return 0; }
+== vector_assigned_allocated_elements 3: convert: cannot convert `int64*` to `std::vector<int64>`
+int64 main() {
+    std::vector<int64> samples;
+    samples = new int64[6];
+    return 0;
+}
+== heap_text_copied_to_value 2: convert: cannot convert `std::string*` to `std::string`
+int64 main() {
+    std::string label = new std::string("ready");
+    return 0;
+}
+== text_returned_as_signed_bytes 2: return: returns a string literal, but the result is `const int8*`
+const int8* label_bytes() {
+    return "name";
+}
+int64 main() { return 0; }
+== assign_record_through_integer 5: convert: cannot convert `Entry` to `int64`
+struct Entry { int64 count; };
+int64 main() {
+    int64 slot = 3;
+    Entry item;
+    *slot = item;
+    return 0;
+}
+== requirement_returned_as_position 2: return: returns `bool`, but the result is `vec2`
+template<typename T> vec2 locate(T item) {
+    return requires { check(1, 2); };
+}
+int32 check(int32 value) { return value; }
+int64 main() { locate(1); return 0; }
+== requirement_returned_as_pair 2: return: returns `bool`, but the result is `std::pair<int32, int64>`
+template<typename T> std::pair<int32, int64> limits(T item) {
+    return requires { check(1, 2); };
+}
+int32 check(int32 value) { return value; }
+int64 main() { limits(1); return 0; }
+== identity_returned_text_as_number 2: return: returns `const char*`, but the result is `int64`
+int64 main() {
+    return [](auto&& sample) { return sample; }("units");
+}
+== identity_returned_number_as_text 2: return: returns `int64`, but the result is `std::string`
+std::string label(int64 count) {
+    return [](auto value) { return value; }(count + 1);
+}
+int64 main() { label(2); return 0; }
+== missing_template_constructor_body 2: undeclared: the constructor of `Batch<int64>` for this object is declared but never defined
+template<class Item> struct Batch { Batch(int32 count); Item first; };
+void open_batch() { Batch<int64> rows(3); }
+int64 main() { return 0; }
+== omitted_reference_to_record 3: convert: cannot convert `Stamp` to `const int32&`
+struct Stamp { int32 units; };
+Stamp previous;
+void record(const int32& count = previous) { }
+void save() { record(); }
+int64 main() { return 0; }
+== omitted_reference_to_enumerator 2: convert: cannot convert `Phase` to `const int32&`
+enum class Phase { start, end };
+void record(const int32& count = Phase::start) { }
+void save() { record(); }
+int64 main() { return 0; }
+== enabled_result_beside_auto 3: call-type: call to `convert_number` is ambiguous
+template<typename T> std::enable_if_t<std::is_arithmetic_v<T>, float64> convert_number(T v) { return v; }
+float64 convert_number(auto v) { return 0.0; }
+int64 main() { convert_number(3); return 0; }
+== constrained_auto_method_beside_reference 7: call-type: call to `Writer::add` is ambiguous
+template<typename T> concept Numeric = std::is_arithmetic_v<T>;
+struct Writer {
+    void add(Numeric auto v) { }
+    void add(const std::string& v) { }
+    void add(const auto& v) { }
+};
+int64 main() { Writer out; out.add(3); return 0; }
+== qualified_later_arity_result_type 2: convert: cannot convert `int64` to `std::string`
+namespace sample { std::string read(int64 offset) { return ""; } }
+void check() { std::string value = sample::read(4, 5); }
+namespace sample { int64 read(int32 row, int32 column) { return row + column; } }
+int64 main() { return 0; }
+== qualified_later_arity_argument 2: call-type: argument 1 (`code`) of `sample::write`
+namespace sample { void write(int32 code) { } }
+void check() { sample::write("bad", 3); }
+namespace sample { void write(int32 code, int32 count) { } }
+int64 main() { return 0; }
+== numeric_argument_cannot_deduce_pointer_pack 3: call-type: no overload of `peek_item` takes arguments of these types
+template<typename... Items> Items peek_item(Items* item) { return *item; }
+int64 main() {
+    return peek_item(0);
+}
+== names_prototype_outside_local_callable 7: undeclared: function 'estimate' is declared at rejected.em:1 but never defined
+int32 estimate();
+void preview() {
+    auto estimate = []() { return 4; };
+    estimate();
+}
+int64 main() {
+    estimate();
+    return 0;
+}
+== names_prototype_after_local_block 7: undeclared: function 'estimate' is declared at rejected.em:1 but never defined
+int32 estimate(int32 n);
+int64 main() {
+    {
+        auto estimate = [](int32 n) { return n; };
+        estimate(1);
+    }
+    return estimate(2);
+}
+== names_prototype_outside_parameter 4: undeclared: function 'estimate' is declared at rejected.em:1 but never defined
+int32 estimate();
+int32 preview(int32 estimate) { return estimate; }
+int64 main() {
+    int32 total = estimate();
+    return total;
+}
+== multi_assignment_not_binding 4: return: `halves` returns 2 values, but one is needed here
+(int64, int64) halves(int64 n) { return (n / 2, n % 2); }
+int64 main() {
+    int64 a = 0, b = 0;
+    (a, b) = halves(5);
+    return 0;
+}
+== multi_result_in_sum 4: return: `halves` returns 2 values, but one is needed here
+(int64, int64) halves(int64 n) { return (n / 2, n % 2); }
+int64 main() {
+    int64 a = 0, b = 0, total = 0;
+    total = halves(5, a, b) + 1;
+    return total;
+}
+== multi_result_as_scalar_argument 5: return: `halves` returns 2 values, but one is needed here
+(int64, int64) halves(int64 n) { return (n / 2, n % 2); }
+int64 twice(int64 n) { return n + n; }
+int64 main() {
+    int64 a = 0, b = 0, total = 0;
+    total = twice(halves(5, a, b));
+    return total;
+}
+== multi_result_hidden_overloads 3: call-type: the compiler counts the results of `std::get`
+(int64, int64) get(int64 n) { return (n, n); }
+(int64, int64) get(std::string label) { return (0, 0); }
+void read() { auto (a, b) = get(3); }
+int64 main() { return 0; }
+== noreturn_constructor_does_not_end_path 2: return: control reaches the end of `parse`
+struct Failure { [[noreturn]] Failure() { throw 1; } };
+int32 parse() { Failure error; }
+int64 main() { return 0; }
+== local_enum_integer_overflow 2: constant: this calculation leaves the range of `int32`
+int64 main() {
+    struct Limits { enum Size { top = 2147483647 + 1 }; };
+    return 0;
+}
+== local_enum_runtime_source 3: constant: an enumerator needs a constant, but `width` is known only at run time
+int64 width = 6;
+int64 main() {
+    struct Layout { enum Column { last = width }; };
+    return 0;
+}
+== local_enum_floating_source 3: constant: `scale` is `float64` and no constant for the compiler
+const float64 scale = 3.5;
+int64 main() {
+    struct Units { enum Step { stride = scale }; };
+    return 0;
+}
+== local_enum_runtime_method 4: constant: an enumerator needs a constant, but `count` is no `constexpr` function
+int64 main() {
+    struct Limits {
+        int64 count() { return 3; }
+        enum Size { top = count() };
+    };
+    return 0;
+}
+== match_branch_runtime_test 3: constant: `if constexpr` needs a constant, but `ready` is no `constexpr` function
+int64 ready() { return 1; }
+int64 main() {
+    match (1) { 1 => { if constexpr (ready()) { } }, _ => { } };
+    return 0;
+}
+== match_assert_runtime_call 4: constant: `static_assert` needs a constant, but `count` is no `constexpr` function
+int64 count() { return 3; }
+int64 main() {
+    match (2) {
+        2 => { static_assert(count() == 3); },
+        _ => { }
+    };
+    return 0;
+}
+== match_format_choice 3: constant: the format of `std::format` must be one string literal
+int64 main() {
+    match (2) {
+        2 => { std::string text = std::format(true ? "{}" : "{}", 2); },
+        _ => { }
+    };
+    return 0;
+}
+== match_format_missing_value 3: constant: this format needs 2 values, but only 1 are given
+int64 main() {
+    match (2) {
+        2 => { std::string text = std::format("{} {}", 2); },
+        _ => { }
+    };
+    return 0;
+}
+== local_constexpr_format_pointer 3: constant: the format of `std::format` must be a string literal
+int64 main() {
+    constexpr const char* pattern = "{}!";
+    println(std::format(pattern, 7));
+    return 0;
+}
+== floating_percent_specification 2: constant: this format has a specifier that does not fit
+int64 main() {
+    println(std::format("{:%}", 0.25));
+    return 0;
+}
+== match_runtime_format_condition 5: constant: the format of `std::format` must be known at compile time
+int64 main() {
+    match (2) {
+        2 => {
+            int64 n = 5;
+            std::string text = std::format(n > 0 ? "{}" : "{}!", 5);
+        },
+        _ => { }
+    };
+    return 0;
+}
+== field_defer_reference 2: convert: `slot` is a reference and needs an initializer
+int64 main() {
+    struct Box { int32 count = []() -> int32 { defer { int32& slot; } return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_defer_empty_auto 2: convert: `item` is `auto` and needs an initializer
+int64 main() {
+    struct Box { int64 count = []() -> int64 { defer { auto item; } return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_defer_auto_list 2: convert: `item` is `auto`, so its list takes exactly one value
+int64 main() {
+    struct Box { int64 count = []() -> int64 { defer { auto item{2, 4}; } return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_defer_binding 2: convert: `int32` has no fields or elements to bind names to
+int64 main() {
+    struct Box { int64 count = []() -> int64 { defer { auto [low, high] = 8; } return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_defer_range 2: operand: cannot loop over `int32`
+int64 main() {
+    struct Box { int64 count = []() -> int64 { defer { for (auto item : 7) { } } return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_defer_switch 2: operand: `switch` needs an integer or enum
+int64 main() {
+    struct Box { int64 count = []() -> int64 { defer { switch (2.5) { case 2: break; } } return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_defer_array_delete 2: operand: `int32[3]` is not a pointer, so it cannot be deleted
+int64 main() {
+    struct Box { int64 count = []() -> int64 { defer { int32 buffer[3]; delete buffer; } return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_defer_scalar_call 2: operand: `item` is `int32` and cannot be called
+int64 main() {
+    struct Box { int64 count = []() -> int64 { int32 item = 2; defer { item(); } return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_defer_scalar_member 2: member: `int32` has no members
+int64 main() {
+    struct Box { int64 count = []() -> int64 { auto item = 2; defer { item.size; } return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_return_function_size 3: stmt: `next_count` is a function and has no size
+int64 next_count() { return 3; }
+int64 main() {
+    struct Box { int64 count = []() -> int64 { return sizeof(next_count); }(); };
+    Box box;
+    return box.count;
+}
+== field_return_value_alignment 2: stmt: `alignof` needs a type, not `item`
+int64 main() {
+    struct Box { int64 count = []() -> int64 { int32 item; return alignof(item); }(); };
+    Box box;
+    return box.count;
+}
+== field_return_empty_size 2: stmt: `sizeof` needs a type or a value
+int64 main() {
+    struct Box { int64 count = []() -> int64 { return (void)sizeof(); }(); };
+    Box box;
+    return box.count;
+}
+== field_defer_empty_size 2: stmt: `sizeof` needs a type or a value
+int64 main() {
+    struct Box { int64 count = []() -> int64 { defer (void)(sizeof()); return 1; }(); };
+    Box box;
+    return box.count;
+}
+== selected_getter_value_alignment 2: stmt: `alignof` needs a type, not `item`
+struct Counter {
+    property int64 count { get { int32 item; return alignof(item); } }
+};
+int64 main() { Counter box; return box.count; }
+== field_defer_empty_base 4: class: the first value for `Item` goes to its empty base
+struct Tag { };
+struct Item : Tag { };
+int64 main() {
+    struct Box { int64 count = []() -> int64 { defer { Item item{1, 2}; } return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_defer_mixed_initializers 3: convert: a list in braces names all fields
+struct Item { int32 low; int32 high; };
+int64 main() {
+    struct Box { int64 count = []() -> int64 { defer { Item{.low = 1, 2}; } return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_nested_array_write 2: convert: an array cannot be assigned
+int64 main() {
+    struct Box { int64 count = []() -> int64 { int32 slots[3]; [&]() { slots = slots; }(); return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_nested_function_write 3: operand: a function cannot be assigned to
+int32 read_slot() { return 3; }
+int64 main() {
+    struct Box { int64 count = []() -> int64 { [&]() { read_slot = read_slot; }(); return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_nested_property_read 3: const: the property `size` has no `get`
+struct Item { int32 n; property int32 size { set { n = value; } } };
+int64 main() {
+    struct Box { int64 count = []() -> int64 { Item item; [&]() { int32 n = item.size; }(); return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_nested_template_value 3: constant: the template parameter `N` needs a whole number
+template<int32 N> struct Buffer { };
+int64 main() {
+    struct Box { int64 count = []() -> int64 { [&]() { Buffer<2.5> buf; return 0; }(); return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_stored_typed_lambda 2: return: control reaches the end of this lambda
+int64 main() {
+    struct Box { int64 count = []() -> int64 { auto add = [](int32 n) -> int32 { n++; }; return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_defer_typed_arrow_read 3: const: the lambda holds a constant copy here, and the property `size` cannot be read
+struct Item { int32 n; property int32 size { get { return n; } } };
+int64 main() {
+    struct Box { int64 count = []() -> int64 { defer { Item item; auto read = (int32 i) => item.size; } return 1; }(); };
+    Box box;
+    return box.count;
+}
+== read_getter_fixed_vector 3: class: a `std::vector` cannot build elements of `mutex`
+struct Count {
+    property int32 size { get {
+        std::vector<mutex> locks; locks.emplace_back();
+        return 0;
+    } }
+};
+int64 main() { Count count; return count.size; }
+== written_setter_fixed_vector 4: class: a `std::vector` cannot build elements of `Entry`
+struct Entry { mutex lock; };
+struct Cache {
+    property int32 size { get { return 0; } set {
+        std::vector<Entry> entries; entries.resize(3);
+    } }
+};
+int64 main() { Cache cache; cache.size = 3; return 0; }
+== read_getter_unary_comparison 4: call-type: the comparison is called with 2 elements, but it takes 1 argument
+struct Table {
+    property int32 size { get {
+        std::vector<int32> data;
+        std::sort(data.begin(), data.end(), [](int32 n) { return n > 0; });
+        return 0;
+    } }
+};
+int64 main() { Table table; int32 count = table.size; return count; }
+== written_setter_unary_comparison 4: call-type: the comparison is called with 2 elements, but it takes 1 argument
+struct Table {
+    property int32 size { get { return 0; } set {
+        std::vector<int32> data;
+        std::sort(data.begin(), data.end(), [](int32 n) { return n == 1; });
+    } }
+};
+int64 main() { Table table; table.size = 1; return 0; }
+== read_getter_lambda_or_number 4: operand: the results a lambda and `int32` of `?:` have no common type
+bool active = true;
+struct Gauge {
+    property int64 level { get {
+        auto measure = active ? [&]() { return 1; } : 2;
+        return 0;
+    } }
+};
+int64 main() { Gauge gauge; return gauge.level; }
+== written_setter_lambda_arguments 4: operand: the results a lambda and a lambda of `?:` have no common type
+bool active = true;
+struct Gauge {
+    property int64 level { get { return 0; } set {
+        auto measure = active ? [](int32 n) { return n; } : [](int64 n) { return n; };
+    } }
+};
+int64 main() { Gauge gauge; gauge.level = 2; return 0; }
+== read_getter_function_arguments 6: operand: the results a function and a function of `?:` have no common type
+int32 narrow_step(int32 n) { return n; }
+int64 wide_step(int64 n) { return n; }
+bool active = true;
+struct Gauge {
+    property int64 level { get {
+        auto step = active ? narrow_step : wide_step;
+        return 0;
+    } }
+};
+int64 main() { Gauge gauge; return gauge.level; }
+== written_setter_uninitialized_constant 4: class: the constant `origin` needs an initializer
+struct Point { int32 x; };
+struct Surface {
+    property int32 width { get { return 0; } set {
+        const Point origin;
+    } }
+};
+int64 main() { Surface tile; tile.width = 3; return 0; }
+== written_setter_default_allocation 4: class: `Point` needs values
+struct Point { const int32 x; };
+struct Surface {
+    property int32 width { get { return 0; } set {
+        Point* origin = new Point();
+    } }
+};
+int64 main() { Surface tile; tile.width = 3; return 0; }
+== read_getter_empty_base 5: class: the first value for `Point` goes to its empty base
+struct Tag { };
+struct Point : Tag { };
+struct Surface {
+    property int32 width { get {
+        Point origin{ 2, 3 };
+        return 1;
+    } }
+};
+int64 main() { Surface tile; return tile.width; }
+== read_getter_falling_lambda 3: return: control reaches the end of this lambda
+struct Gauge {
+    property int64 level { get {
+        auto next = [](int32 n) -> int32 { n++; };
+        return 0;
+    } }
+};
+int64 main() { Gauge gauge; return gauge.level; }
+== match_fractional_bound 3: constant: the size of an array must be a whole number
+int64 main() {
+    match (3) {
+        3 => { uint8 bytes[1.5]; },
+        _ => { }
+    };
+    return 0;
+}
+== match_runtime_bound 3: constant: the size of an array must be a constant, but `width` is known only at run time
+int64 width = 8;
+int64 main() {
+    match (2) { 2 => { int32 row[width]; }, _ => { } };
+    return 0;
+}
+== match_call_bound 3: constant: the size of an array must be a constant, but `width` is no `constexpr` function
+int64 width() { return 8; }
+int64 main() {
+    match (2) { 2 => { int32 row[width()]; }, _ => { } };
+    return 0;
+}
+== sizeof_zero_extent 2: stmt: `sizeof` needs a positive number of elements in `uint16[0]`
+void inspect() {
+    int64 width = sizeof(uint16[0]);
+}
+int64 main() { return 0; }
+== sizeof_empty_explicit_call 2: stmt: `sizeof` needs a type or a value
+template<class T> int64 width() {
+    return sizeof();
+}
+int64 main() { width<int32>(); return 0; }
+== sizeof_empty_returned_call 2: stmt: `sizeof` needs a type or a value
+template<class T> int64 width(T item) {
+    int64 bytes = sizeof();
+    return bytes;
+}
+int64 main() { return width(4); }
+== sizeof_array_in_requested_method 2: stmt: `sizeof` needs a number of elements in `uint8[]`
+template<class T> struct Packet {
+    int64 width() { return sizeof(uint8[]); }
+};
+int64 main() { Packet<int32> packet; packet.width(); return 0; }
+== sizeof_sibling_method 3: stmt: `width` is a function and has no size
+struct Packet {
+    int64 width() const { return 3; }
+    void inspect() { int64 bytes = sizeof(width); }
+};
+int64 main() { return 0; }
+== local_constructor_braced_return_in_closure 4: return: returns a list in braces, but the result is `void`
+int64 main() {
+    auto make = [](auto item) -> void {
+        struct Ticket {
+            Ticket() { return {}; }
+        };
+    };
+    return 0;
+}
+== local_constructor_braced_return_in_discarded_arm 4: return: returns a list in braces, but the result is `void`
+void run() {
+    if constexpr (false) {
+        struct Ticket {
+            Ticket() { return {}; }
+        };
+    }
+}
+int64 main() { return 0; }
+== local_constructor_braced_return_in_conditional 4: return: returns a list in braces, but the result is `void`
+void run() {
+    if constexpr (sizeof(int64) > 4) {
+        struct Ticket {
+            Ticket() { return {}; }
+        };
+    }
+}
+int64 main() { return 0; }
+== local_constructor_value_in_match_arm 5: return: returns `int32`, but the result is `void`
+int64 main() {
+    int64 choice = 1;
+    match (choice) {
+        1 => {
+            struct Token { Token() { return 1; } };
+        },
+        _ => { }
+    };
+    return 0;
+}
+== local_static_method_bare_return_in_specialization 4: return: non-void function `count` must return a value
+template<typename T> void run() { }
+template<> void run<int64>() {
+    struct Table {
+        static int64 count() { return; }
+    };
+}
+int64 main() { return 0; }
+== local_method_deduced_after_return 5: return: this returns `float64`, but an earlier `return` gives `int32`
+int64 main() {
+    struct Sample {
+        auto value() {
+            return 1;
+            return 2.5;
+        }
+    };
+    return 0;
+}
+== invoked_field_const_elements 4: declaration: the elements of a `std::vector` cannot be `const`
+int64 main() {
+    struct Batch {
+        int64 total = []() -> int64 {
+            std::vector<const int64> values;
+            return 0;
+        }();
+    };
+    Batch batch;
+    return 0;
+}
+== any_of_iterator_pair_without_predicate 2: call-type: the constraint of the template `any_of` does not take `std::vector_iterator<int32>`
+void search(std::vector<int32>& entries) {
+    std::any_of(entries.begin(), entries.end());
+}
+int64 main() { return 0; }
+== all_of_iterator_pair_without_predicate 2: call-type: the constraint of the template `all_of` does not take `std::vector_iterator<int32>`
+void search(std::vector<int32>& entries) {
+    std::all_of(entries.begin(), entries.end());
+}
+int64 main() { return 0; }
+== accumulate_const_records_without_addition 3: operand: no `+` for `int32` and `const Entry`
+struct Entry { int32 value; };
+void total(const std::vector<Entry>& entries) {
+    auto n = std::accumulate(entries.begin(), entries.end(), 0);
+}
+int64 main() { return 0; }
+== map_iteration_mutable_key 2: convert: cannot convert `std::pair<const int32, int32>` to `std::pair<int32, int32>`
+void visit(std::map<int32, int32>& values) {
+    for (std::pair<int32, int32> row : values) { }
+}
+int64 main() { return 0; }
+== format_found_beside_a_vector 3: call-type: `std::format` cannot write
+int64 main() {
+    std::vector<int32> list;
+    auto s = format("{}", list);
+    return 0;
+}
+== format_found_beside_an_optional 3: call-type: `std::format` cannot write
+int64 main() {
+    std::optional<int32> number;
+    auto s = format("{}", number);
+    return 0;
+}
+== format_found_beside_the_address_of_text 3: call-type: `std::format` cannot write
+int64 main() {
+    std::string word = "north";
+    auto s = format("{}", &word);
+    return 0;
+}
+== format_an_object_with_unrelated_text 6: call-type: `std::format` cannot write
+struct Line { std::string to_string() const { return "line"; } };
+struct Angle { int32 degrees = 0; };
+std::string to_string(const Angle& a) { return "angle"; }
+int64 main() {
+    Line line;
+    auto s = std::format("{}", line);
+    return 0;
+}
+== format_pointer_with_text_for_pointee 5: call-type: `std::format` cannot write
+struct Item { int32 key = 0; };
+std::string to_string(const Item& i) { return "item"; }
+int64 main() {
+    Item* current = nullptr;
+    auto s = std::format("{}", current);
+    return 0;
+}
+== format_the_function_pointer 3: call-type: `std::format` cannot write
+int64 main() {
+    int64 (*step)(int64) = nullptr;
+    auto s = std::format("{}", step);
+    return 0;
+}
+== names_definition_nested_call 3: undeclared: `read_port` is not declared
+int32 scale(int32 n) { return n + n; }
+template<typename Item> int64 bytes(Item item) {
+    return sizeof(scale(read_port(3)));
+}
+int64 main() { bytes(4); return 0; }
+== names_definition_query_sum 2: undeclared: `load_row` is not declared
+template<class Row> int64 width(Row row) {
+    return sizeof(8 + load_row(2));
+}
+int64 main() { return width(9); }
+== names_definition_query_comparison 2: undeclared: `capacity` is not declared
+template<class Key> int64 width(Key key) {
+    return sizeof(capacity(7) < 5);
+}
+int64 main() { return width(1); }
+== names_definition_query_negation 2: undeclared: `is_empty` is not declared
+template<class Key> int64 width(Key key) {
+    return sizeof(!is_empty(9));
+}
+int64 main() { return width(2); }
+== names_definition_query_logic 2: undeclared: `enabled_at` is not declared
+template<class Key> int64 width(Key key) {
+    return sizeof(true && enabled_at(4));
+}
+int64 main() { return width(3); }
+== names_definition_query_inner_size 2: undeclared: `row_count` is not declared
+template<class Key> int64 width(Key key) {
+    return sizeof(sizeof(row_count) == 8);
+}
+int64 main() { return width(7); }
+== names_definition_namespace_call 4: undeclared: `load_index` is not declared
+namespace storage { int32 offset = 5; }
+int32 adjust(int32 n) { return n + 1; }
+template<class Index> int64 measure(Index index) {
+    return sizeof(adjust(storage::load_index(6)));
+}
+int64 main() { return measure(8); }
+== names_definition_namespace_arm 3: undeclared: `small_count` is not declared
+namespace bins { int64 large_count = 3; }
+template<class Grain> int64 choose(Grain input) {
+    if constexpr (sizeof(Grain) == 2) { bins::small_count; }
+    return 0;
+}
+int64 main() { return choose((int64)7); }
+== names_definition_namespace_partial 4: undeclared: `total_rows` is not declared
+namespace metrics { int64 rows = 4; }
+template<class Row> struct Page { };
+template<class Row> struct Page<Row*> {
+    void inspect() { metrics::total_rows; }
+};
+int64 main() { return 0; }
+== names_definition_suffix_partial 3: undeclared: `_steps` is not declared
+template<class Node> struct Span { };
+template<class Node> struct Span<Node*> {
+    void reset() { int64 length = 12_steps; }
+};
+int64 main() { return 0; }
+== names_definition_split_partial 3: undeclared: `_250` is not declared
+template<class Node> struct Span { };
+template<class Node> struct Span<Node*> {
+    void reset() { int64 length = 1_250; }
+};
+int64 main() { return 0; }
+== names_definition_suffix_arm 2: undeclared: `_ticks` is not declared
+template<class Clock> void start(Clock clock) {
+    if constexpr (false) { int64 pause = 7_ticks; }
+}
+int64 main() { start(2); return 0; }
+== names_definition_split_arm 2: undeclared: `_125` is not declared
+template<class Clock> void start(Clock clock) {
+    if constexpr (false) { int64 pause = 8_125; }
+}
+int64 main() { start(2); return 0; }
+== value_default_function_as_text 2: convert: cannot convert a function to `std::string`
+float64 square(float64 n) { return n * n; }
+int64 label(int64 id, std::string title = square) { return id; }
+int64 main() { return 0; }
+== value_default_function_as_optional 2: convert: cannot convert a function to `std::optional<int64>`
+float64 area(float64 w, float64 h) { return w * h; }
+int64 tile(int64 id, std::optional<int64> size = area) { return id; }
+int64 main() { return 0; }
+== value_default_closure_as_optional 1: convert: cannot convert a lambda to `std::optional<int64>`
+int64 tile(int64 id, std::optional<int64> size = [](float64 w, float64 h) { return w; }) { return id; }
+int64 main() { return 0; }
+== value_default_scoped_as_optional 2: convert: cannot convert `Edge` to `std::optional<int64>`
+enum class Edge { left, right };
+int64 tile(int64 id, std::optional<int64> side = Edge::right) { return id; }
+int64 main() { return 0; }
+== bound_inherited_field 5: convert: `Interval` has 2 fields, but 3 names are bound to it
+struct Start { int64 low; };
+struct Interval : Start { int64 high; };
+int64 main() {
+    struct Limits { int64 width = []() -> int64 {
+        auto [left, middle, right] = Interval{3, 8};
+        return 0;
+    }(); };
+    Limits limits;
+    return 0;
+}
+== bound_inherited_method 6: convert: `Ticket` has 2 fields, but 3 names are bound to it
+struct Event { int32 date; };
+struct Ticket : Event { int32 seat; };
+int64 main() {
+    if constexpr (false) {
+        struct Order { bool operator<(const Order& other) const {
+            auto [day, row, seat] = Ticket{4, 6};
+            return false;
+        } };
+    }
+    return 0;
+}
+== owner_storage_member_range 5: return: the compiler cannot return `pixel` as a reference, because the loop runs over a fixed array
+struct Pixel { bool lit = false; };
+struct Strip {
+    Pixel lights[5];
+    Pixel& active() {
+        for (Pixel& pixel : this->lights) if (pixel.lit) return pixel;
+        return lights[1];
+    }
+};
+int64 main() { return 0; }
+== owner_storage_member_row 4: return: the compiler cannot return an element of an inner list as a reference
+struct Pixel { bool lit = false; };
+struct Screen {
+    Pixel lights[5][6];
+    Pixel& center() { return this->lights[2][3]; }
+};
+int64 main() { return 0; }
+== owner_storage_text_array 3: return: the compiler cannot return a part of the `static` local `colors` as a reference
+const std::string& color_name(int32 index) {
+    static const std::string colors[2] = {"green", "blue"};
+    return colors[index];
+}
+int64 main() { return 0; }
+== owner_storage_address_this 4: return: `frame` ends with this function, so its address cannot be returned
+struct Frame { int64 size; const Frame* operator&() const { return this; } };
+const Frame* current_frame() {
+    Frame frame;
+    return &frame;
+}
+int64 main() { return 0; }
+== qualified_owner_result 5: redeclared: `origin` has a different return type
+namespace geometry {
+    struct Point { int64 x; };
+    Point origin();
+}
+Point geometry::origin() { return Point{0}; }
+int64 main() { return 0; }
+== qualified_owner_conversion 5: class: `operator Length` has no matching declaration
+namespace units {
+    struct Length { int64 value; };
+    struct Width { operator Length() const; };
+}
+units::Width::operator Length() const { return Length{2}; }
+int64 main() { return 0; }
+== source_free_operator_sum 5: call-type: `mirror` cannot deduce the type of argument 1
+template<typename T, int64 N> struct Block { T cells[N]; };
+template<typename T, int64 N> Block<T, N> operator+(const Block<T, N>& x, const Block<T, N>& y) { return x; }
+template<typename T, int64 N> Block<T, N> mirror(const Block<T, N>& x) { return x; }
+void compute(const Block<float64, 3>& a, const Block<float64, 3>& b) {
+    auto result = mirror(a + b);
+}
+int64 main() { return 0; }
+== source_property_init_capture 4: call-type: `measure` cannot deduce the type of argument 1
+struct Meter { int64 n = 0; property int64 reading { get { return n; } set { n = value; } } };
+template<typename T> int64 measure(T x) { return 1; }
+void run(Meter& m) {
+    auto sample = [snapshot = m.reading]() { measure(snapshot); };
+}
+int64 main() { return 0; }
+== bare_template_local_unrelated_base 4: declaration: class template `Parcel` needs its template arguments
+template<typename T> struct Parcel { T value; Parcel() : value() {} };
+struct Root {};
+struct Reader : Root {
+    int64 read() { Parcel item; return item.value; }
+};
+int64 main() { return 0; }
+== bare_template_local_dependent_base 3: declaration: class template `Parcel` needs its template arguments
+template<typename T> struct Parcel { T value; Parcel() : value() {} int64 size() const { return 1; } };
+template<typename U> struct Reader : Parcel<U> {
+    int64 read() { Parcel item; return item.size(); }
+};
+int64 main() { Reader<int64> r; return r.read(); }
+== generic_lambda_field_from_siblings 8: call-type: `read_value` cannot deduce the type of argument 1
+struct Root { int64 value = 0; };
+struct First : Root { };
+struct Second : Root { };
+int64 main() {
+    bool flag = true; First one; Second two;
+    auto read_value = [](auto& item) { return item.value; };
+    int64 result = 0;
+    result = read_value(flag ? one : two);
+    return result;
+}
+== variadic_pointer_float_result 5: call-type: a call through a variadic function pointer cannot return a floating-point value
+float64 scale(int64 count, ...) { return 1.0; }
+using Scale = float64 (*)(int64, ...);
+int64 main() {
+    Scale compute = &scale;
+    float64 result = compute(2, 0.5, 1.5);
+    return 0;
+}
+== void_before_value 3: return: this returns `int32`, but an earlier `return` gives `void`
+auto next_number() {
+    return;
+    return 7;
+}
+int64 main() { return 0; }
+== tuple_comma_expression 2: return: returns `int64`, but the result is `std::tuple<int64, int64>`
+std::tuple<int64, int64> split(int64 n) {
+    return (n / 10, n % 10);
+}
+int64 main() { return 0; }
+== static_text_element 3: return: the compiler cannot return a part of the `static` local `labels` as a reference
+const std::string& label(int32 pos) {
+    static const std::string labels[2] = {"low", "high"};
+    return labels[pos];
+}
+int64 main() { return 0; }
+== vector_alias_after_search 6: return: the compiler cannot return an element of `rows` by reference after returning a loop reference
+struct Row { int32 id; std::string title; };
+struct Book { std::vector<Row> entries; };
+Row& lookup(Book& book, int32 key) {
+    std::vector<Row>& rows = book.entries;
+    for (Row& row : rows) if (row.id == key) return row;
+    return rows[0];
+}
+int64 main() { return 0; }
+== map_vector_element 5: return: the compiler cannot return a struct from a nested vector by reference
+struct Entry { int32 code; std::string name; };
+struct Shelf {
+    std::map<int32, std::vector<Entry>> groups;
+    Entry& get_entry(int32 group, int32 index) {
+        return groups[group][index];
+    }
+};
+int64 main() { return 0; }
+== vector_row_element 6: return: the compiler cannot return a struct from a nested vector by reference
+struct Entry { int32 code; std::string name; };
+struct Shelf {
+    std::vector<std::vector<Entry>> groups;
+    Entry& get_entry(int32 group, int32 index) {
+        auto& entries = groups[group];
+        return entries[index];
+    }
+};
+int64 main() { return 0; }
+== friend_bare_return 3: return: non-void function `score` must return a value
+class Card {
+    friend float64 score(const Card& item) {
+        return;
+    }
+};
+int64 main() { return 0; }
+== tuple_element_writable_from_temporary 2: const: `int32&` needs an object with a name
+int64 main() {
+    auto& count = std::get<1>(std::make_tuple(4, 9));
+    return 0;
+}
+== format_pack_temporary_argument 2: const: `int32&` needs an object with a name
+int64 main() {
+    std::make_format_args(42);
+    return 0;
+}

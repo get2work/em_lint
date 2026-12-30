@@ -1,9 +1,9 @@
-use super::{code, copies};
-use crate::base::HashSet;
-use crate::model::problem::{Problem, Report};
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Init, Live, ScopeId, ScopeKind};
-use crate::model::syntax::ExprKind;
-use crate::model::typer::{Typer, DELETED, DELETED_OVERLOAD, NO_COPY};
+use super::{classes, code, copies, method, templates};
+use crate::base::{HashMap, HashSet, LocalCheck};
+use crate::model::problem::{Kind, Problem, Report};
+use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
+use crate::model::syntax::{ExprId, ExprKind, Literal, StmtId, StmtKind, TypeNode};
+use crate::model::typer::{Typer, ARRAYS, DELETED, DELETED_OVERLOAD, FUNCTION_TARGET, NO_COPY, NO_GETTER};
 use crate::model::types::TyKind;
 use crate::model::words::{Op, Symbol};
 
@@ -151,5 +151,180 @@ impl Typer {
             _ => field.at,
         };
         (field.at, end + 1)
+    }
+
+    pub(crate) fn field_result(&self, lambda: DeclId, stmt: StmtId) -> Option<u32> {
+        let p = &self.program;
+        let StmtKind::Local(list) = p.stmt_kind(stmt) else { return None };
+        let decl = self.field_variable(lambda, p.decl(p.list(list).next()?).at)?;
+        let Init::Value(value) = decl.init else { return None };
+        let ExprKind::Lambda(id) = p.expr_kind(value) else { return None };
+        let closure = p.decl(id);
+        method::number(p, closure.ty?)?;
+        let StmtKind::Block(stmts) = p.stmt_kind(closure.body?) else { return None };
+        let update = |stmt| {
+            let StmtKind::Expr(expr) = p.stmt_kind(stmt) else { return false };
+            matches!(p.expr_kind(expr), ExprKind::Unary { op: Op::Increment | Op::Decrement, .. })
+        };
+        (p.node(decl.ty?) == TypeNode::Auto
+            && closure.live == Live::Always
+            && closure.inits.is_empty()
+            && closure.templates.is_empty()
+            && closure.constraint.is_none()
+            && self.bodies.contains_key(&id)
+            && p.list(closure.params).all(|param| p.decl(param).ty.and_then(|ty| method::number(p, ty)).is_some())
+            && p.list(stmts).all(update))
+        .then_some(closure.at)
+    }
+}
+
+fn nested(typer: &Typer, lambda: DeclId, expr: ExprId) -> Option<(u32, u32, &'static Kind)> {
+    let p = &typer.program;
+    let ExprKind::Call { callee, args } = p.expr_kind(expr) else { return None };
+    let ExprKind::Lambda(id) = p.expr_kind(callee) else { return None };
+    let inner = p.decl(id);
+    if !args.is_empty() || !inner.params.is_empty() || inner.inits.len() != 1 {
+        return None;
+    }
+    let capture = p.list(inner.inits).next()?;
+    if !matches!(p.expr_kind(capture), ExprKind::Capture { name: None, by_reference: true, value: None }) {
+        return None;
+    }
+    let StmtKind::Block(list) = p.stmt_kind(inner.body?) else { return None };
+    let stmt = p.list(list).next()?;
+    let source = |value| {
+        let ExprKind::Name { path, .. } = p.expr_kind(value) else { return None };
+        let Found::Decl(id) = p.found(value, &typer.library) else { return None };
+        let decl = p.decl(id);
+        let local = typer.field_variable(lambda, decl.at)?;
+        (decl.at < inner.at && decl.at == local.at && !path.global && p.path(path).len() == 1).then_some(local)
+    };
+    let (at, expected) = match p.stmt_kind(stmt) {
+        StmtKind::Expr(value) => {
+            let ExprKind::Assign { op: Op::Assign, target, value: right } = p.expr_kind(value) else { return None };
+            if !matches!(p.expr_kind(target), ExprKind::Name { .. })
+                || !matches!(p.expr_kind(right), ExprKind::Name { .. })
+            {
+                return None;
+            }
+            let kind = if let Some(local) = source(target) {
+                let TypeNode::Array(ty, Some(_)) = p.node(local.ty?) else { return None };
+                method::number(p, ty)?;
+                let TypeNode::Array(ty, Some(_)) = p.node(source(right)?.ty?) else { return None };
+                method::number(p, ty)?;
+                &ARRAYS
+            } else {
+                typer.single_function(target)?;
+                typer.single_function(right)?;
+                &FUNCTION_TARGET
+            };
+            (typer.start(value), kind)
+        }
+        StmtKind::Local(locals) if locals.len() == 1 => {
+            let decl = p.decl(p.list(locals).next()?);
+            if decl.kind != DeclKind::Variable
+                || decl.live != Live::Always
+                || p.scope_of(decl.scope).unsure
+                || decl.flags != Flags::default()
+            {
+                return None;
+            }
+            match decl.init {
+                Init::None => {
+                    let (at, matches) = method::argument(typer, p.node(decl.ty?))?;
+                    matches(&templates::VALUE_WHOLE).then_some((at, &templates::VALUE_WHOLE))?
+                }
+                Init::Value(value) => {
+                    let ExprKind::Member { base, path, arrow: false } = p.expr_kind(value) else { return None };
+                    let [part] = p.path(path) else { return None };
+                    method::number(p, decl.ty?)?;
+                    let TypeNode::Named { path, scope } = p.node(source(base)?.ty?) else { return None };
+                    let Found::Decl(owner) = p.find_path(path, scope, &typer.library) else { return None };
+                    (typer.is_plain_class(owner)
+                        && p.decl(owner).scope == Program::FILE
+                        && p.bases_of(owner).is_empty())
+                    .then_some((part.at, &NO_GETTER))?
+                }
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some((at, typer.visited_body(id, at)?, expected))
+}
+
+fn deferred_base(typer: &Typer, inner: StmtId) -> Option<(u32, u32, &'static Kind)> {
+    let p = &typer.program;
+    let StmtKind::Block(list) = p.stmt_kind(inner) else { return None };
+    let StmtKind::Local(locals) = p.stmt_kind(p.list(list).next()?) else { return None };
+    let decl = p.decl(p.list(locals).next()?);
+    if locals.len() != 1
+        || decl.kind != DeclKind::Variable
+        || decl.live != Live::Always
+        || decl.flags != Flags::default()
+        || p.scope_of(decl.scope).unsure
+    {
+        return None;
+    }
+    let Init::Braces(expr) = decl.init else { return None };
+    let ExprKind::Braces { items, designated: false } = p.expr_kind(expr) else { return None };
+    let first = p.list(items).next()?;
+    matches!(p.expr_kind(first), ExprKind::Literal(Literal::Number(_, Some(_)))).then_some((
+        typer.start(first),
+        p.stmts[inner.0 as usize].1.start,
+        &classes::EMPTY_BASE,
+    ))
+}
+
+pub(super) fn operations(typer: &mut Typer) {
+    let p = &typer.program;
+    let supported = [&ARRAYS, &FUNCTION_TARGET, &NO_GETTER, &templates::VALUE_WHOLE, &classes::EMPTY_BASE];
+    if p.extent != Extent::Whole
+        || !p.unread.is_empty()
+        || !p.stuck.is_empty()
+        || !typer.reports.iter().any(|r| matches!(r.problem, Problem::Other { kind, .. } if supported.contains(&kind)))
+    {
+        return;
+    }
+    let mut sites = HashMap::default();
+    for &id in typer.bodies.keys() {
+        let lambda = p.decl(id);
+        if lambda.kind != DeclKind::Lambda || p.scope_of(lambda.scope).kind != ScopeKind::Class {
+            continue;
+        }
+        let Some(body) = lambda.body else { continue };
+        let StmtKind::Block(list) = p.stmt_kind(body) else { continue };
+        let body = p.stmts[body.0 as usize].1.start;
+        for stmt in p.list(list) {
+            let kind = p.stmt_kind(stmt);
+            let site = match kind {
+                StmtKind::Expr(value) => nested(typer, id, value),
+                StmtKind::Defer(inner) => deferred_base(typer, inner),
+                StmtKind::Return(_) | StmtKind::Throw(_) | StmtKind::Opaque | StmtKind::Quiet => break,
+                _ => None,
+            };
+            let Some((at, block, expected)) = site else { continue };
+            if typer.field_statement(id, at) == Some(kind) {
+                let proof = if matches!(kind, StmtKind::Defer(_)) {
+                    LocalCheck::DeferredField { body, block }
+                } else {
+                    LocalCheck::NestedField { body, block }
+                };
+                sites.insert(at, (expected, proof));
+            }
+        }
+    }
+    if sites.is_empty() {
+        return;
+    }
+    for report in &mut typer.reports {
+        let Some(&(expected, proof)) = sites.get(&report.at) else { continue };
+        if report.live == Live::Always
+            && report.local.is_none()
+            && !report.in_instance
+            && matches!(report.problem, Problem::Other { kind, .. } if kind == expected)
+        {
+            report.local = Some(proof);
+        }
     }
 }

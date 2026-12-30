@@ -5,7 +5,7 @@ use super::bases::Lookup;
 use super::{Answer, Context, Typer};
 use crate::base::HashSet;
 use crate::model::program::{Access, Decl, DeclId, DeclKind, Extent, Flags, Live, ScopeKind};
-use crate::model::types::{Owner, QTy, TyKind};
+use crate::model::types::{Binding, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
 #[derive(Default)]
@@ -141,7 +141,19 @@ impl Typer {
     fn is_unlike_friends(&mut self, class: DeclId, function: DeclId) -> bool {
         let own = *self.program.decl(function);
         let free = matches!(self.program.scope_of(own.scope).kind, ScopeKind::File | ScopeKind::Namespace);
-        if own.kind != DeclKind::Function || !free || !own.templates.is_empty() || own.flags.has(Flags::FRIEND) {
+        let operator = own.kind == DeclKind::Operator(Op::Plus)
+            && self.program.extent == Extent::Whole
+            && self.context.lambda.is_none()
+            && self.context.arguments.is_none()
+            && self.context.class.is_none()
+            && self.program.decl(class).templates.is_empty()
+            && self.program.decl(class).arguments.is_none()
+            && self.class_text(class).friends.contains(&own.name);
+        if !(own.kind == DeclKind::Function || operator)
+            || !free
+            || !own.templates.is_empty()
+            || own.flags.has(Flags::FRIEND)
+        {
             return false;
         }
         let start = self.head_with_body(class);
@@ -154,10 +166,39 @@ impl Typer {
             .copied()
             .collect();
         let named = self.class_text(class).friends.iter().filter(|&&name| name == own.name).count();
+        if operator {
+            let [friend] = friends.as_slice() else { return false };
+            if named != 1 || friend.kind != own.kind || friend.body.is_none() || !friend.templates.is_empty() {
+                return false;
+            }
+            let Some([left, right]) = self.operator_classes(&own) else { return false };
+            return left == class && right != class && self.operator_classes(friend) == Some([class, class]);
+        }
         named == friends.len()
             && friends.iter().all(|one| {
                 one.kind == DeclKind::Function && one.templates.is_empty() && self.takes_other_values(one, &own)
             })
+    }
+
+    fn operator_classes(&mut self, decl: &Decl) -> Option<[DeclId; 2]> {
+        if decl.params.len() != 2 || decl.constraint.is_some() || decl.flags.has(Flags::VARIADIC) {
+            return None;
+        }
+        let params: Vec<DeclId> = self.program.list(decl.params).collect();
+        let mut class = |id| {
+            let ty = self.declared(id);
+            let (of, Some(Binding::Lvalue)) = self.types.referred(ty) else { return None };
+            let (owner, args) = self.class_of(of)?;
+            let class = self.program.decl(owner);
+            (of.constant
+                && args.is_empty()
+                && class.inner.is_some()
+                && class.templates.is_empty()
+                && class.arguments.is_none()
+                && self.program.bases_of(owner).is_empty())
+            .then_some(owner)
+        };
+        Some([class(params[0])?, class(params[1])?])
     }
 
     fn takes_other_values(&mut self, one: &Decl, other: &Decl) -> bool {

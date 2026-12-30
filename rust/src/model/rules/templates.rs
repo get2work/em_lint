@@ -2,18 +2,27 @@ use std::rc::Rc;
 
 use super::code::is_true;
 use super::{kinds, typed, CONSTANT, DECLARATION};
+use crate::api::{is_global_name, is_host_enumerator, is_key_name};
 use crate::base::HashMap;
 use crate::model::library::LibraryName;
-use crate::model::problem::Parts;
+use crate::model::problem::{Kind, Parts};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{Constant, ExprId, ExprKind, List, Literal, Part, Path, TypeNode, TypeNodeId};
 use crate::model::typer::{Fault, Typer};
 use crate::model::types::{Binding, Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
+pub(in crate::model) static MISSING_ENUMERATOR: Kind = Kind {
+    rule: "undeclared",
+    text: "cannot form this `decltype` template argument: `{name}` declares no member `{name2}`",
+    live: &[Live::Always],
+    silent: None,
+};
+
 kinds! {
     DEFAULT_MISSING DECLARATION, "the template parameter `{name}` needs a default, because the one before it has one";
     PARAMETER_TWICE DECLARATION, "the template has two parameters `{name}`";
+    NO_PACK DECLARATION, "`{name}` does not expand a template parameter pack";
     PACK_FIRST DECLARATION, "the parameter pack `{name}` must be the last template parameter";
     CONCEPT_IN_CLASS DECLARATION, "the concept `{name}` cannot be declared inside a class";
     CONSTRAINT_ALONE DECLARATION, "`{name}` is no template, so `requires` has nothing to apply to";
@@ -21,6 +30,8 @@ kinds! {
     REQUIRES_NOT DECLARATION, "`!` after `requires` needs parentheses around the condition";
     NO_PRIMARY DECLARATION, "`{name}` is specialized here, but no template of this name is declared above";
     UNFORMED_TYPE DECLARATION, "cannot form this `decltype` template argument: `{name}` is not declared";
+    MISSING_EXTENT "undeclared", "`{name}` is not declared";
+    MISSING_ALLOCATION "undeclared", "cannot form this `decltype` template argument: unknown type `{name}`";
     VALUE_RANGE CONSTANT, "the template argument {number} does not fit `{name}`, which is {type}";
     VALUE_WHOLE CONSTANT, "the template parameter `{name}` needs a whole number";
     PACK_CONSTANT CONSTANT, "the template parameter pack `{name}` needs a constant of type {type} here";
@@ -30,6 +41,7 @@ kinds! {
     TYPE_FOR_VALUE DECLARATION, "the template parameter `{name}` needs a value, not the type {type}";
     BARE_MEMBER DECLARATION, "the type of `{name}` lacks its template arguments, so it has no members here; write `{name2}<...>`";
     BARE DECLARATION, "class template `{name}` needs its template arguments";
+    TEMPLATE_REQUIRED DECLARATION, "the template parameter `{name}` needs a class template, not {type}";
     NO_TEMPLATE DECLARATION, "`{name}` is no template, so `<...>` cannot stand behind it";
     ASSERT_FOR CONSTANT, "this `static_assert` is false for {type}";
     UNFULFILLED DECLARATION, "the constraint of the class template `{name}` does not take the arguments of {type}";
@@ -97,6 +109,9 @@ pub(super) fn check(typer: &mut Typer) {
             DeclKind::Variable | DeclKind::Field | DeclKind::Parameter | DeclKind::Function
                 if decl.live == Live::Always && decl.templates.is_empty() =>
             {
+                if let Some(param) = invalid_expansion(typer, &decl) {
+                    typer.refuse_name(param.at, &NO_PACK, param.name);
+                }
                 if let Some(ty) = decl.ty {
                     arguments(typer, ty);
                     if decl.kind == DeclKind::Variable {
@@ -139,6 +154,7 @@ pub(super) fn check(typer: &mut Typer) {
         }
     }
     stored_fields(typer);
+    signature_classes(typer);
     for k in 0..if bare.is_empty() { 0 } else { typer.program.exprs.len() } {
         let (ExprKind::Member { base, .. }, span) = typer.program.exprs[k] else { continue };
         let ExprKind::Name { .. } = typer.program.expr_kind(base) else { continue };
@@ -171,7 +187,20 @@ impl Typer {
         if is_open_place(self, scope) {
             return;
         }
-        let Found::Library(LibraryName::Type(k)) = self.program.find_path(path, scope, &self.library) else { return };
+        let k = match self.program.find_path(path, scope, &self.library) {
+            Found::Library(LibraryName::Type(k)) => k,
+            Found::Decl(id) if !pointer => {
+                if let Some((name, at, arg)) = self.non_template_argument(id, part) {
+                    let ty = self.resolve(arg);
+                    let library = matches!(self.types.kind(ty.id), TyKind::Class(Owner::Library(_), _));
+                    if library && self.whole_for_arguments() {
+                        self.refuse(at, &TEMPLATE_REQUIRED, typed(ty, name));
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
         let (required, _) = self.library.parameter_count(k);
         let Some(args) = part.args else {
             if pointer && required > 0 && self.whole_for_arguments() {
@@ -183,6 +212,12 @@ impl Typer {
         if k != class {
             return;
         }
+        if !pointer && self.library.type_name(k) == "std::array" && args.len() == 2 {
+            let count = self.program.list(args).nth(1);
+            if let Some(part) = count.and_then(|node| self.absent_argument(node)) {
+                self.refuse_name(part.at, &MISSING_EXTENT, part.name);
+            }
+        }
         let types = self.types.args(given).clone();
         let slots = self.program.list::<TypeNodeId>(args).zip(types.iter()).take(required);
         for (node, &ty) in slots.collect::<Vec<_>>() {
@@ -192,8 +227,137 @@ impl Typer {
             }
             if let Some((at, name)) = self.unformed_type(expr) {
                 self.refuse_name(at, &UNFORMED_TYPE, name);
+            } else if !pointer
+                && args.len() == 1
+                && self.library.type_name(k) == "std::vector"
+                && self.whole_for_arguments()
+            {
+                self.query_argument(expr);
             }
         }
+    }
+
+    pub(in crate::model) fn absent_argument(&mut self, node: TypeNodeId) -> Option<Part> {
+        let (path, scope) = match self.program.node(node) {
+            TypeNode::Named { path, scope } => (path, scope),
+            TypeNode::Value(value) => {
+                let ExprKind::Name { path, scope } = self.program.expr_kind(value) else { return None };
+                (path, scope)
+            }
+            _ => return None,
+        };
+        let &[part] = self.program.path(path) else { return None };
+        let text = self.program.tokens.names.text(part.name);
+        (!path.global
+            && part.args.is_none()
+            && !part.name.is_reserved()
+            && part.name != Symbol::NULL
+            && !text.starts_with("__")
+            && Number::named(text).is_none()
+            && self.program.find_path(path, scope, &self.library) == Found::Nothing
+            && self.decls_named(part.name).next().is_none()
+            && !is_global_name(text)
+            && !is_host_enumerator(text)
+            && !is_key_name(text)
+            && !self.library.is_known_somewhere(text)
+            && self.whole_for_arguments())
+        .then_some(part)
+    }
+
+    fn query_argument(&mut self, expr: ExprId) {
+        let tokens = &self.program.tokens;
+        let Some(head) = tokens.at_offset(self.start(expr)).checked_sub(2) else { return };
+        if tokens.name(head) != Some(Symbol::DECLTYPE) {
+            return;
+        }
+        let at = tokens.get(head).at;
+        match self.program.expr_kind(expr) {
+            ExprKind::Binary { op: Op::Plus, left, right }
+                if matches!(self.program.expr_kind(left), ExprKind::Literal(Literal::Number(..))) =>
+            {
+                let ExprKind::Name { path, scope } = self.program.expr_kind(right) else { return };
+                let &[owner, item] = self.program.path(path) else { return };
+                if path.global
+                    || owner.args.is_some()
+                    || item.args.is_some()
+                    || self.program.found(right, &self.library) != Found::Nothing
+                {
+                    return;
+                }
+                let Found::Decl(id) = self.program.find(&[owner.name], false, scope, owner.at, &self.library) else {
+                    return;
+                };
+                let decl = self.program.decl(id);
+                if decl.kind == DeclKind::Enum
+                    && decl.flags.has(Flags::SCOPED)
+                    && decl.scope == Program::FILE
+                    && decl.at < at
+                    && decl.inner.is_some()
+                    && self.decls_named(item.name).next().is_none()
+                    && !self.library.is_known_somewhere(tokens.names.text(item.name))
+                {
+                    let parts = Parts { names: [owner.name, item.name], ..Parts::default() };
+                    self.refuse(at, &MISSING_ENUMERATOR, parts);
+                }
+            }
+            ExprKind::Call { callee, args } if args.len() == 1 => {
+                let Some(arg) = self.program.list(args).next() else { return };
+                let ExprKind::New { ty, args: Some(init), braces: false, size: None } = self.program.expr_kind(arg)
+                else {
+                    return;
+                };
+                let Found::Functions(ids) = self.program.found(callee, &self.library) else { return };
+                let &[id] = ids.as_slice() else { return };
+                let decl = self.program.decl(id);
+                if init.is_empty()
+                    && decl.scope == Program::FILE
+                    && decl.templates.is_empty()
+                    && decl.body.is_some()
+                    && decl.params.len() == 1
+                    && decl.at < at
+                {
+                    if let Some(part) = self.absent_argument(ty) {
+                        self.refuse_name(at, &MISSING_ALLOCATION, part.name);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn non_template_argument(&self, id: DeclId, part: Part) -> Option<(Symbol, u32, TypeNodeId)> {
+        let decl = self.program.decl(id);
+        let args = part.args?;
+        if decl.kind != DeclKind::Class
+            || decl.scope != Program::FILE
+            || decl.at >= part.at
+            || decl.flags.has(Flags::SPECIALIZED)
+            || decl.templates.len() != args.len()
+            || decl.inner.is_none()
+            || !self.program.scope_of(Program::FILE).named(part.name).eq([id])
+        {
+            return None;
+        }
+        let pairs = self.program.list::<DeclId>(decl.templates).zip(self.program.list::<TypeNodeId>(args));
+        for (param, arg) in pairs {
+            let param = self.program.decl(param);
+            if param.flags.has(Flags::PACK) {
+                return None;
+            }
+            if param.kind != DeclKind::TypeParameter || param.templates.is_empty() || param.name == Symbol::NONE {
+                continue;
+            }
+            let TypeNode::Named { path, .. } = self.program.node(arg) else { continue };
+            let &[space, item] = self.program.path(path) else { continue };
+            if space.name == Symbol::STD
+                && space.args.is_none()
+                && item.args.is_none()
+                && plain_library_type(self, path).is_some()
+            {
+                return Some((param.name, item.at, arg));
+            }
+        }
+        None
     }
 
     fn unformed_type(&mut self, expr: ExprId) -> Option<(u32, Symbol)> {
@@ -243,6 +407,100 @@ fn bare_template(typer: &Typer, templates: &[Symbol], node: TypeNodeId) -> Optio
         })
     });
     (decl.kind == DeclKind::Class && is_whole && !is_inside).then_some((decl.name, last.at))
+}
+
+pub(super) fn derived_local(typer: &mut Typer, local: &Decl, within: Option<DeclId>) {
+    let p = &typer.program;
+    let Some(TypeNode::Named { path, scope }) = local.ty.map(|node| p.node(node)) else { return };
+    let &[part] = p.path(path) else { return };
+    let Some(method) = within else { return };
+    let function = p.decl(method);
+    let inner = p.scope_of(function.scope);
+    let Some(owner) = inner.owner.filter(|_| inner.kind == ScopeKind::Class) else { return };
+    let derived = p.decl(owner);
+    let word = typer.token_of(local);
+    if part.args.is_some()
+        || path.global
+        || local.kind != DeclKind::Variable
+        || local.live != function.live
+        || p.scope_of(local.scope).parent != function.inner
+        || word == 0
+        || p.tokens.get(word - 1).at != part.at
+        || !p.tokens.is(word + 1, Op::Semicolon)
+    {
+        return;
+    }
+    let bases = p.bases_of(owner);
+    let file = p.scope_of(Program::FILE);
+    if bases.is_empty()
+        || derived.scope != Program::FILE
+        || derived.name == part.name
+        || derived.arguments.is_some()
+        || derived.constraint.is_some()
+        || !file.named(derived.name).eq([owner])
+        || inner.unsure
+        || function.kind != DeclKind::Function
+        || function.flags.has(Flags::FRIEND)
+        || function.constraint.is_some()
+        || !function.templates.is_empty()
+        || !inner.named(function.name).eq([method])
+        || p.extent != Extent::Whole
+        || !p.stuck.is_empty()
+        || !file.opened.is_empty()
+    {
+        return;
+    }
+    let Found::Decl(id) = p.find_path(path, scope, &typer.library) else { return };
+    let class = p.decl(id);
+    let required = |param| {
+        let param = p.decl(param);
+        param.kind == DeclKind::TypeParameter
+            && !param.flags.has(Flags::PACK)
+            && param.templates.is_empty()
+            && param.constraint.is_none()
+            && param.ty.is_none()
+            && param.init == Init::None
+    };
+    if class.kind != DeclKind::Class
+        || class.scope != Program::FILE
+        || class.at >= derived.at
+        || class.inner.is_none_or(|scope| p.scope_of(scope).unsure)
+        || class.flags.has(Flags::UNION.with(Flags::INTERFACE))
+        || class.constraint.is_some()
+        || class.templates.is_empty()
+        || !p.list(class.templates).all(required)
+        || !p.tokens.is(typer.token_of(class) + 1, Op::OpenBrace)
+        || !file.named(part.name).eq([id])
+    {
+        return;
+    }
+    if derived.templates.is_empty() {
+        let inherited = p.find(&[derived.name, part.name], true, Program::FILE, part.at, &typer.library);
+        if inherited != Found::Nothing || function.live != Live::Always {
+            return;
+        }
+    } else {
+        let [base] = bases else { return };
+        let TypeNode::Named { path, scope } = p.node(base.ty) else { return };
+        let [name] = p.path(path) else { return };
+        let Some(args) = name.args else { return };
+        let parameter = |node| {
+            let TypeNode::Named { path, scope } = p.node(node) else { return false };
+            let Found::Decl(param) = p.find_path(path, scope, &typer.library) else { return false };
+            p.list::<DeclId>(derived.templates).any(|own| own == param)
+        };
+        if function.live != Live::WhenInstantiated
+            || p.find_path(path, scope, &typer.library) != Found::Decl(id)
+            || !p.list(derived.templates).all(required)
+            || args.len() != class.templates.len()
+            || !p.list(args).all(parameter)
+        {
+            return;
+        }
+    }
+    if typer.whole_for_arguments() {
+        typer.refuse_name(part.at, &BARE, part.name);
+    }
 }
 
 fn bare_parameter(typer: &Typer, templates: &[Symbol], id: DeclId) -> Option<(DeclId, Symbol)> {
@@ -390,6 +648,186 @@ fn missing_outer_type(typer: &Typer, name: Symbol) -> bool {
         })
 }
 
+fn signature_classes(typer: &mut Typer) {
+    let p = &typer.program;
+    let file = p.scope_of(Program::FILE);
+    if p.extent != Extent::Whole || !file.opened.is_empty() || !p.stuck.is_empty() || !typer.is_whole() {
+        return;
+    }
+    let mut classes = crate::base::HashSet::default();
+    for id in file.decls() {
+        let decl = p.decl(id);
+        if decl.kind != DeclKind::Function
+            || decl.body.is_none()
+            || !decl.templates.is_empty()
+            || decl.live != Live::Always
+        {
+            continue;
+        }
+        for param in p.list::<DeclId>(decl.params) {
+            let Some(TypeNode::Pointer(inner)) = p.decl(param).ty.map(|ty| p.node(ty)) else { continue };
+            let TypeNode::Named { path, scope } = p.node(inner) else { continue };
+            let [name] = p.path(path) else { continue };
+            let Some(args) = name.args else { continue };
+            let Found::Decl(class) = p.find_path(path, scope, &typer.library) else { continue };
+            let ty = p.decl(class);
+            if ty.kind == DeclKind::Class
+                && ty.scope == Program::FILE
+                && ty.at < name.at
+                && file.named(name.name).eq([class])
+                && ty.constraint.is_none()
+                && !ty.templates.is_empty()
+                && ty.templates.len() == args.len()
+                && p.bases_of(class).is_empty()
+                && p.list::<DeclId>(ty.templates).all(|id| p.decl(id).kind == DeclKind::TypeParameter)
+                && p.list(args).all(|node| {
+                    matches!(p.node(node), TypeNode::Named { path, .. }
+                    if matches!(p.path(path), [part] if Number::named(p.tokens.names.text(part.name)).is_some()))
+                })
+            {
+                classes.extend(ty.inner);
+            }
+        }
+    }
+    let mut missing = Vec::new();
+    for scope in classes {
+        let inner = p.scope_of(scope);
+        if inner.unsure || !inner.opened.is_empty() {
+            continue;
+        }
+        for id in inner.decls() {
+            let member = p.decl(id);
+            if !member.templates.is_empty() || member.constraint.is_some() || member.flags.has(Flags::FRIEND) {
+                continue;
+            }
+            let mut check = |node| {
+                let TypeNode::Named { path, .. } = p.node(node) else { return };
+                let &[part] = p.path(path) else { return };
+                let name = p.tokens.names.text(part.name);
+                if !part.name.is_reserved()
+                    && !name.starts_with('_')
+                    && part.args.is_none()
+                    && !path.global
+                    && Number::named(name).is_none()
+                    && typer.decls_named(part.name).next().is_none()
+                    && !typer.library.is_known_somewhere(name)
+                {
+                    missing.push(part);
+                }
+            };
+            match member.kind {
+                DeclKind::Alias => member.ty.into_iter().for_each(check),
+                DeclKind::Constructor | DeclKind::Function | DeclKind::Operator(_) if member.body.is_none() => {
+                    for param in p.list::<DeclId>(member.params) {
+                        let Some(ty) = p.decl(param).ty else { continue };
+                        match p.node(ty) {
+                            TypeNode::Reference(inner, _) => {
+                                if let TypeNode::Const(inner) = p.node(inner) {
+                                    check(inner);
+                                }
+                            }
+                            _ => check(ty),
+                        }
+                    }
+                }
+                DeclKind::Field => {
+                    let Some(TypeNode::Named { path, scope }) = member.ty.map(|ty| p.node(ty)) else { continue };
+                    let [root, holder] = p.path(path) else { continue };
+                    let Found::Library(LibraryName::Type(k)) = p.find_path(path, scope, &typer.library) else {
+                        continue;
+                    };
+                    if root.name == Symbol::STD && typer.library.type_name(k) == "std::vector" {
+                        if let Some(args) = holder.args {
+                            p.list(args).for_each(check);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    missing.sort_unstable_by_key(|part| part.at);
+    for part in missing {
+        typer.refuse_name(part.at, &UNKNOWN_FIELD, part.name);
+    }
+}
+
+fn unused_delegates(typer: &Typer) -> Vec<Part> {
+    let p = &typer.program;
+    let file = p.scope_of(Program::FILE);
+    let mut delegates = HashMap::default();
+    for decl in p.decls.iter().filter(|d| d.kind == DeclKind::Delegate) {
+        let scope = p.scope_of(decl.scope);
+        let Some(id) = scope.owner.filter(|_| scope.kind == ScopeKind::Class) else { continue };
+        let class = p.decl(id);
+        if class.scope != Program::FILE
+            || class.templates.is_empty()
+            || class.arguments.is_some()
+            || class.constraint.is_some()
+            || !p.bases_of(id).is_empty()
+            || !file.named(class.name).eq([id])
+            || scope.unsure
+            || !scope.opened.is_empty()
+            || !missing_outer_type(typer, decl.name)
+            || typer.is_named_outside(decl.name)
+        {
+            continue;
+        }
+        let dependent = p.list::<DeclId>(decl.params).any(|id| {
+            let Some(TypeNode::Named { path, .. }) = p.decl(id).ty.map(|ty| p.node(ty)) else { return false };
+            let [arg] = p.path(path) else { return false };
+            p.list::<DeclId>(class.templates).any(|id| p.decl(id).name == arg.name)
+        });
+        if dependent {
+            delegates.insert((decl.scope, decl.name), class.name);
+        }
+    }
+    if delegates.is_empty() {
+        return Vec::new();
+    }
+    let mut counts = HashMap::default();
+    for k in 0..p.tokens.len() {
+        if let Some(name) = p.tokens.name(k) {
+            *counts.entry(name).or_insert(0usize) += 1;
+        }
+    }
+    let mut out = Vec::new();
+    for decl in &p.decls {
+        if !matches!(decl.kind, DeclKind::Field | DeclKind::Function | DeclKind::Variable | DeclKind::Parameter) {
+            continue;
+        }
+        let Some(node) = decl.ty else { continue };
+        let plain = match p.node(node) {
+            TypeNode::Pointer(inner) if decl.kind == DeclKind::Field => inner,
+            _ => node,
+        };
+        let TypeNode::Named { path, scope } = p.node(plain) else { continue };
+        let &[part] = p.path(path) else { continue };
+        let mut owner = decl.scope;
+        if p.scope_of(owner).kind == ScopeKind::Block {
+            let Some(parent) = p.scope_of(owner).parent else { continue };
+            owner = parent;
+        }
+        if p.scope_of(owner).kind == ScopeKind::Function {
+            let Some(method) = p.scope_of(owner).owner else { continue };
+            let method = p.decl(method);
+            if method.kind != DeclKind::Function || method.body.is_none() || !method.templates.is_empty() {
+                continue;
+            }
+            owner = method.scope;
+        }
+        let Some(class) = delegates.get(&(owner, part.name)) else { continue };
+        if path.global || part.args.is_some() || counts.get(class) != Some(&1) {
+            continue;
+        }
+        let Found::Decl(id) = p.find_path(path, scope, &typer.library) else { continue };
+        if p.decl(id).kind == DeclKind::Delegate && p.decl(id).scope == owner {
+            out.push(part);
+        }
+    }
+    out
+}
+
 fn stored_fields(typer: &mut Typer) {
     let program = &typer.program;
     if program.extent != Extent::Whole
@@ -401,7 +839,7 @@ fn stored_fields(typer: &mut Typer) {
     {
         return;
     }
-    let mut nested = Vec::new();
+    let mut nested = unused_delegates(typer);
     let mut held = Vec::new();
     for decl in &program.decls {
         if decl.kind != DeclKind::Field
@@ -568,6 +1006,35 @@ fn same_names(typer: &mut Typer, template: &Decl) {
     }
 }
 
+fn invalid_expansion(typer: &Typer, function: &Decl) -> Option<Decl> {
+    if function.kind != DeclKind::Function
+        || function.scope != Program::FILE
+        || function.body.is_none()
+        || function.params.len() != 1
+        || function.flags.has(Flags::SPECIALIZED)
+        || typer.is_qualified(function)
+    {
+        return None;
+    }
+    let param = *typer.program.decl(typer.program.list(function.params).next()?);
+    if !param.flags.has(Flags::PACK) || param.name == Symbol::NONE {
+        return None;
+    }
+    let element = *typer.program.expanded.get(&param.ty?)?;
+    match typer.program.node(element) {
+        TypeNode::Reference(inner, Binding::Rvalue) if typer.program.node(inner) == TypeNode::Auto => Some(param),
+        TypeNode::Named { path, scope } if !path.global => {
+            let [part] = typer.program.path(path) else { return None };
+            (part.args.is_none()
+                && part.name.is_reserved()
+                && Number::named(typer.program.tokens.names.text(part.name)).is_some()
+                && typer.program.find_path(path, scope, &typer.library) == Found::Nothing)
+                .then_some(param)
+        }
+        _ => None,
+    }
+}
+
 fn parameters(typer: &mut Typer, class: &Decl) {
     let params: Vec<Decl> = typer.program.list::<DeclId>(class.templates).map(|id| *typer.program.decl(id)).collect();
     let is_given = |param: &Decl| match param.kind {
@@ -644,7 +1111,27 @@ fn arguments(typer: &mut Typer, node: TypeNodeId) {
             let Some(element) = typer.types.args(given).first().copied() else { return };
             let at = typer.first_part(node).unwrap_or(0);
             if element.constant {
+                let before = typer.reports.len();
                 typer.refuse_name(at, &ELEMENT_CONST, Symbol::NONE);
+                if let Some(lambda) = typer.field_closure(scope) {
+                    let p = &typer.program;
+                    let direct = typer.field_variable(lambda, at).is_some_and(|local| {
+                        local.ty == Some(node) && local.init == Init::None && local.flags == Flags::default()
+                    });
+                    if direct
+                        && p.unread.is_empty()
+                        && p.stuck.is_empty()
+                        && matches!(typer.types.kind(element.id), TyKind::Number(_))
+                        && matches!(p.path(path), [root, _] if root.name == Symbol::STD)
+                        && p.find_path(path, scope, &typer.library) == Found::Library(LibraryName::Type(k))
+                        && args.len() == 1
+                        && p.list(args).all(|arg| matches!(p.node(arg), TypeNode::Const(_)))
+                    {
+                        if let Some(report) = typer.reports.get_mut(before) {
+                            report.local = Some(crate::base::LocalCheck::FieldLocal);
+                        }
+                    }
+                }
             } else if matches!(typer.types.kind(element.id), TyKind::Void | TyKind::Reference(..)) {
                 typer.refuse(at, &ELEMENT, typed(element, Symbol::NONE));
             }

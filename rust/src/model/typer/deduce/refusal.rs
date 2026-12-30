@@ -5,7 +5,7 @@ use super::{
 use crate::model::index::ARGUMENT_DEPENDENT;
 use crate::model::problem::{Callee, Problem};
 use crate::model::program::{Access, DeclKind, Extent, Found, Live, Program, ScopeKind};
-use crate::model::syntax::Literal;
+use crate::model::syntax::{Literal, StmtId, StmtKind};
 use crate::model::typer::{Call, Init as Conversion, Rank, Relation};
 use crate::model::types::{Overloads, Owner};
 use crate::model::words::{Op, Symbol};
@@ -55,15 +55,16 @@ impl Typer {
         if template.kind != DeclKind::TypeParameter
             || template.ty.is_some()
             || template.init != Init::None
-            || template.flags.has(Flags::PACK)
             || template.constraint.is_some()
             || !template.templates.is_empty()
         {
             return None;
         }
-        let failed = match call.args {
-            [arg] => self.undeduced_parameter(one, parameter, arg),
-            args => self.refused_follower(one, args) || self.refused_member_type(one, parameter, args),
+        let failed = match (template.flags.has(Flags::PACK), call.args) {
+            (true, [arg]) => self.pointer_pack_mismatch(callee, id, parameter, arg.expr?),
+            (true, _) => false,
+            (false, [arg]) => self.undeduced_parameter(one, parameter, arg),
+            (false, args) => self.refused_follower(one, args) || self.refused_member_type(one, parameter, args),
         };
         if !failed {
             return None;
@@ -95,6 +96,45 @@ impl Typer {
             return None;
         }
         Some(Problem::NoOverload { callee: Callee::Script(id), member: Symbol::NONE, given: call.args.len() as u16 })
+    }
+
+    fn pointer_pack_mismatch(&self, callee: ExprId, id: DeclId, pack: DeclId, arg: ExprId) -> bool {
+        let program = &self.program;
+        let function = program.decl(id);
+        if self.instances.querying
+            || self.instances.element.is_some()
+            || self.instances.active_default.is_some()
+            || self.asked != 0
+            || self.context.behind_return
+            || !matches!(program.expr_kind(arg), ExprKind::Literal(Literal::Number(..)))
+            || !self.checked_call(callee)
+            || function.flags.has(Flags::FRIEND.with(Flags::DELETED))
+            || function.at >= self.start(callee)
+            || !program.scope_of(Program::FILE).named(function.name).eq([id])
+        {
+            return false;
+        }
+        let Some(param) = program.list(function.params).next().map(|id| program.decl(id)) else { return false };
+        let Some(TypeNode::Pointer(inner)) = param.ty.map(|node| program.node(node)) else { return false };
+        let TypeNode::Named { path, scope } = program.node(inner) else { return false };
+        if param.flags.has(Flags::PACK)
+            || path.global
+            || !matches!(program.path(path), [part] if part.args.is_none())
+            || program.find_path(path, scope, &self.library) != Found::Decl(pack)
+        {
+            return false;
+        }
+        let Some(body) = self.context.function.and_then(|id| program.decl(id).body) else { return false };
+        let StmtKind::Block(list) = program.stmt_kind(body) else { return false };
+        let statements = &program.lists[list.start as usize..list.end as usize];
+        let k = statements.partition_point(|&stmt| program.stmts[stmt as usize].1.start <= self.start(callee));
+        let Some(&stmt) = statements[..k].last() else { return false };
+        let expr = match program.stmt_kind(StmtId(stmt)) {
+            StmtKind::Expr(expr) | StmtKind::Return(Some(expr)) => expr,
+            _ => return false,
+        };
+        let ExprKind::Call { callee: target, args } = program.expr_kind(expr) else { return false };
+        target == callee && program.list::<ExprId>(args).eq([arg])
     }
 
     fn undeduced_parameter(&mut self, one: &Candidate, parameter: DeclId, arg: &Value) -> bool {

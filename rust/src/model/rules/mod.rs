@@ -20,9 +20,12 @@ mod imports;
 mod jumps;
 mod lambdas;
 mod lifetime;
+mod method;
 mod operators;
 mod places;
+mod property_ops;
 mod qualified;
+mod selected;
 mod storage;
 mod sums;
 mod templates;
@@ -30,6 +33,9 @@ mod templates;
 mod tests;
 mod too_early;
 mod undecided;
+
+pub(super) use templates::MISSING_ENUMERATOR;
+pub(super) use too_early::MISSING_PARAMETER_TYPE;
 
 use super::problem::{Kind, Parts, Problem};
 use super::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
@@ -76,14 +82,19 @@ pub fn check(typer: &mut Typer) {
     bodiless::check(typer);
     early::check(typer);
     drop_unread(typer, known);
+    method::check(typer, known);
+    field_defaults::operations(typer);
+    property_ops::check(typer);
 }
 
 pub fn check_instances(typer: &mut Typer) {
     let known = typer.reports.len();
+    lambdas::transfers(typer);
     code::check_instances(typer, &mut classes::Classes::default());
     drop_unread(typer, known);
     field_defaults::drop_unused(typer);
     accessors::check(typer);
+    selected::check(typer);
 }
 
 fn drop_unread(typer: &mut Typer, known: usize) {
@@ -112,6 +123,21 @@ impl Typer {
         if report.at == at && !report.in_instance && report.local.is_none() {
             self.reports[before].local = self.visited_body(function, at).map(LocalCheck::Body);
         }
+    }
+
+    fn field_closure(&self, scope: ScopeId) -> Option<DeclId> {
+        let block = self.program.scope_of(scope);
+        if block.kind != ScopeKind::Block || block.unsure {
+            return None;
+        }
+        let function = self.program.scope_of(block.parent?);
+        let id = function.owner?;
+        let lambda = self.program.decl(id);
+        (function.kind == ScopeKind::Function
+            && !function.unsure
+            && lambda.kind == DeclKind::Lambda
+            && self.program.scope_of(lambda.scope).kind == ScopeKind::Class)
+            .then_some(id)
     }
 
     fn refuse_local(&mut self, decl: &Decl, at: u32, kind: &'static Kind, parts: Parts) {

@@ -1,8 +1,12 @@
+mod demand;
+
 use super::kinds;
 use crate::base::{in_span, merge_spans, span_index, HashMap, HashSet, SpanIndex};
 use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts};
-use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
+use crate::model::program::{
+    Access, Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind,
+};
 use crate::model::syntax::{ExprId, ExprKind, List, StmtId, StmtKind};
 use crate::model::typer::{Call, Init as How, Place, Shape, Typer, Value};
 use crate::model::types::{Overloads, Owner, QTy, TyKind};
@@ -96,6 +100,7 @@ pub(super) fn check(typer: &mut Typer) {
         })
     });
     let bodies = Bodies::new(open, functions.collect(), &typer.template_spans());
+    let before = typer.reports.len();
     objects(typer, &bodies);
     parts_of_classes(typer, &bodies);
     evaluated(typer, &bodies);
@@ -106,6 +111,7 @@ pub(super) fn check(typer: &mut Typer) {
         }
     }
     addresses(typer, &bodies);
+    demand::mark(typer, &bodies, before);
 }
 
 fn plain_template(typer: &Typer, decl: &Decl, body: crate::model::syntax::StmtId) -> bool {
@@ -136,6 +142,7 @@ fn without_body(typer: &mut Typer) -> HashSet<DeclId> {
             defined.entry((decl.scope, decl.name, decl.params.len())).or_default().push(id);
         }
     }
+    template_constructors(typer, &forward);
     forward.retain(|&id| may_be_called(typer, id));
     let mut open = HashSet::default();
     for id in forward {
@@ -146,6 +153,86 @@ fn without_body(typer: &mut Typer) -> HashSet<DeclId> {
         }
     }
     open
+}
+
+fn template_constructors(typer: &mut Typer, forward: &[DeclId]) {
+    let mut open = HashSet::default();
+    for &id in forward {
+        let decl = typer.program.decl(id);
+        if decl.kind != DeclKind::Constructor
+            || decl.live != Live::WhenInstantiated
+            || decl.access != Access::Public
+            || !decl.templates.is_empty()
+            || decl.constraint.is_some()
+            || decl.flags != Flags::FORWARD
+            || has_attribute(typer, decl)
+        {
+            continue;
+        }
+        let scope = typer.program.scope_of(decl.scope);
+        let Some(class) = scope.owner else { continue };
+        let owner = typer.program.decl(class);
+        if owner.kind == DeclKind::Class
+            && owner.scope == Program::FILE
+            && !owner.templates.is_empty()
+            && owner.arguments.is_none()
+            && owner.constraint.is_none()
+            && owner.flags == Flags::default()
+            && typer.program.list(owner.templates).all(|param| {
+                let param = typer.program.decl(param);
+                param.kind == DeclKind::TypeParameter && param.constraint.is_none() && !param.flags.has(Flags::PACK)
+            })
+            && !scope.unsure
+            && typer.program.bases_of(class).is_empty()
+            && scope.named(Symbol::CONSTRUCTOR).eq([id])
+            && typer.program.scope_of(Program::FILE).named(owner.name).eq([class])
+        {
+            open.insert(id);
+        }
+    }
+    if open.is_empty()
+        || !typer.program.stuck.is_empty()
+        || typer.program.decls.iter().any(|decl| decl.kind == DeclKind::Constructor && typer.is_qualified(decl))
+    {
+        return;
+    }
+    for id in typer.all_decls() {
+        let function = typer.program.decl(id);
+        let Some(body) = function.body else { continue };
+        if function.kind != DeclKind::Function
+            || function.scope != Program::FILE
+            || function.live != Live::Always
+            || !function.templates.is_empty()
+            || function.flags.has(Flags::SPECIALIZED.with(Flags::FRIEND))
+            || function.constraint.is_some()
+            || function.inner.is_none_or(|scope| typer.program.scope_of(scope).unsure)
+            || !typer.bodies.contains_key(&id)
+        {
+            continue;
+        }
+        let StmtKind::Block(stmts) = typer.program.stmt_kind(body) else { continue };
+        for k in stmts.start..stmts.end {
+            let stmt = StmtId(typer.program.lists[k as usize]);
+            let StmtKind::Local(locals) = typer.program.stmt_kind(stmt) else { continue };
+            for index in locals.start..locals.end {
+                let local = DeclId(typer.program.lists[index as usize]);
+                let decl = *typer.program.decl(local);
+                let Init::Paren(args) = decl.init else { continue };
+                if decl.kind != DeclKind::Variable
+                    || args.is_empty()
+                    || decl.live != Live::Always
+                    || decl.flags.has(Flags::EXTERN)
+                    || typer.inactive_locals.contains(&local)
+                    || typer.program.scope_of(decl.scope).unsure
+                {
+                    continue;
+                }
+                if let Some(ty) = typer.selected_constructor(local, args, &open) {
+                    refuse(typer, decl.at, &CONSTRUCTOR, Symbol::NONE, ty);
+                }
+            }
+        }
+    }
 }
 
 fn may_be_called(typer: &Typer, id: DeclId) -> bool {
@@ -247,6 +334,37 @@ fn initial_values(typer: &mut Typer, init: Init) -> Option<Vec<Value>> {
     }
 }
 
+fn numeric_literals(typer: &Typer, args: &[Value]) -> bool {
+    let literal = |arg: &Value| arg.shape == Shape::Literal && matches!(typer.types.kind(arg.ty.id), TyKind::Number(_));
+    !args.is_empty() && args.iter().all(literal)
+}
+
+fn numeric_body(typer: &mut Typer, bodies: &Bodies, set: &Overloads, args: &[Value]) -> Option<DeclId> {
+    let [one] = &set.list[..] else { return None };
+    let sig = typer.types.signature(one.signature);
+    if !set.complete
+        || one.templates != 0
+        || sig.variadic
+        || sig.params.len() != args.len()
+        || !sig.params.iter().all(|param| matches!(typer.types.kind(param.id), TyKind::Number(_)))
+    {
+        return None;
+    }
+    chosen(typer, set, args, bodies)
+}
+
+fn inherited(typer: &mut Typer, bodies: &Bodies, ty: QTy, args: &[Value]) {
+    if !numeric_literals(typer, args) {
+        return;
+    }
+    let Some((base, at)) = typer.constructor_base(ty) else { return };
+    let set = typer.constructors(base);
+    let Some(id) = numeric_body(typer, bodies, &set, args) else { return };
+    if typer.program.decl(id).access == Access::Public {
+        refuse(typer, at, &CONSTRUCTOR, Symbol::NONE, base);
+    }
+}
+
 fn objects(typer: &mut Typer, bodies: &Bodies) {
     let mut locals: Vec<DeclId> = Vec::new();
     for (stmt, _) in &typer.program.stmts {
@@ -268,10 +386,23 @@ fn objects(typer: &mut Typer, bodies: &Bodies) {
             continue;
         };
         if !is_param {
-            let built = initial_values(typer, decl.init).is_some_and(|args| builds(typer, bodies, ty, &args));
-            if built {
-                refuse(typer, decl.at, &CONSTRUCTOR, decl.name, ty);
-                continue;
+            if let Some(args) = initial_values(typer, decl.init) {
+                if builds(typer, bodies, ty, &args) {
+                    refuse(typer, decl.at, &CONSTRUCTOR, Symbol::NONE, ty);
+                    continue;
+                }
+                if matches!(decl.init, Init::Paren(_))
+                    && decl.live == Live::Always
+                    && !typer.inactive_locals.contains(&id)
+                    && bodies.around(decl.at).is_some_and(|function| function.is_free && !function.instantiated)
+                    && typer.program.scope_of(decl.scope).parent.is_some_and(|scope| {
+                        let scope = typer.program.scope_of(scope);
+                        scope.kind == ScopeKind::Function
+                            && scope.owner.is_some_and(|id| typer.program.decl(id).kind == DeclKind::Function)
+                    })
+                {
+                    inherited(typer, bodies, ty, &args);
+                }
             }
             if decl.init == Init::None
                 && decl.live == Live::Always
@@ -812,6 +943,39 @@ fn expression(typer: &mut Typer, bodies: &Bodies, expr: ExprId) {
     }
 }
 
+fn imported(typer: &mut Typer, bodies: &Bodies, at: u32, args: List, list: &[DeclId]) {
+    let &[a, b] = list else { return };
+    let (id, other) = if bodies.open.contains(&a) { (a, b) } else { (b, a) };
+    let decl = *typer.program.decl(id);
+    let friend = *typer.program.decl(other);
+    let scope = typer.program.scope_of(decl.scope);
+    let file = typer.program.scope_of(Program::FILE);
+    if scope.kind != ScopeKind::Namespace
+        || scope.owner.is_none()
+        || scope.unsure
+        || scope.named(decl.name).count() != 1
+        || !file.opened.iter().any(|&(space, pos)| space == decl.scope && pos < at)
+        || file.named(decl.name).count() != 1
+        || friend.scope != Program::FILE
+        || !friend.flags.has(Flags::FRIEND)
+        || !friend.templates.is_empty()
+        || friend.constraint.is_some()
+        || friend.live != Live::WhenInstantiated
+        || friend.tokens.is_none()
+        || decl.at >= at
+        || typer.same_parameters(id, other) != Some(true)
+    {
+        return;
+    }
+    let Some(values) = plain_values(typer, args) else { return };
+    if numeric_literals(typer, &values) {
+        let set = typer.functions(&[id]);
+        if numeric_body(typer, bodies, &set, &values) == Some(id) {
+            typer.refuse_name(at, &CALL, decl.name);
+        }
+    }
+}
+
 fn overload(typer: &mut Typer, bodies: &Bodies, callee: ExprId, args: List, list: &[DeclId]) {
     let ExprKind::Name { path, .. } = typer.program.expr_kind(callee) else { return };
     let &[part] = typer.program.path(path) else { return };
@@ -822,7 +986,11 @@ fn overload(typer: &mut Typer, bodies: &Bodies, callee: ExprId, args: List, list
         let decl = typer.program.decl(id);
         decl.scope == Program::FILE && decl.name == part.name
     };
-    if !list.iter().all(file) || typer.program.may_find_by_argument(part.name, None) {
+    if !list.iter().all(file) {
+        imported(typer, bodies, part.at, args, list);
+        return;
+    }
+    if typer.program.may_find_by_argument(part.name, None) {
         return;
     }
     let plain = |arg| match typer.program.expr_kind(arg) {

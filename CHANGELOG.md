@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.3 (2026-12-29)
+
+### New lint checks
+
+- `undeclared` catches more calls to an overload that has no definition, even when another overload has a body.
+- The linter checks more default arguments used by calls to function templates and distinguishes property reads from writes when checking getters and setters. For example, it can report a bare `return;` in a non-void getter without flagging it in the setter.
+
+### Fixed
+
+- `--allow NAME` now covers more missing parameter types and names in `sizeof`, `decltype` and `typeid`. Allowing a local variable's name no longer hides a missing constructor definition.
+
+### Documentation
+
+- The [Windows x64 installation instructions](README.md#windows-x64-installer) now include a single command for Command Prompt or PowerShell that verifies the installer's SHA-256 before running it.
+
 ## 0.4.2 (2026-12-28)
 
 ### Changed

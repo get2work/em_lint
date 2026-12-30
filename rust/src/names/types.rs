@@ -213,6 +213,7 @@ impl<'u> Types<'u> {
                 self.judge(i + 1);
             }
             Symbol::OFFSETOF if self.is(i + 1, Op::OpenParen) => self.judge_operand(i + 2),
+            Symbol::NEW if self.is_lambda_default(i) => self.judge_where(i + 1, true),
             Symbol::NEW => self.judge_operand(i + 1),
             Symbol::USING if self.is(i + 2, Op::Assign) => {
                 if !self.is(before, Op::Greater)
@@ -285,6 +286,19 @@ impl<'u> Types<'u> {
             && tokens.partner(open).is_some_and(|close| self.is(close + 1, Op::OpenBrace))
             && !self.takes_auto(open)
             && self.unknown.is_unused(i)
+            && !in_generic_lambda(self.unknown.unit, tokens.at(open))
+    }
+
+    fn is_lambda_default(&self, i: usize) -> bool {
+        let tokens = self.unknown.tokens;
+        let Some(open) = tokens.parent(i).filter(|&up| self.is(up, Op::OpenParen)) else { return false };
+        self.is(i.wrapping_sub(1), Op::Assign)
+            && self.is(open.wrapping_sub(1), Op::CloseBracket)
+            && tokens.partner(open).is_some_and(|close| self.is(close + 1, Op::OpenBrace))
+            && self.unknown.facts.is_complete()
+            && !self.takes_auto(open)
+            && !self.unknown.is_unused(i)
+            && !self.is_generic(i)
             && !in_generic_lambda(self.unknown.unit, tokens.at(open))
     }
 

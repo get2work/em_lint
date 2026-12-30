@@ -932,6 +932,16 @@ fn deduced_parameter<'u>(text: &'u str, node: &Node) -> Option<Deduced<'u>> {
     (is_name(value.trim_start()) && !result.contains('<')).then_some(Deduced { name, by_pointer })
 }
 
+pub(super) fn size_test(condition: &str) -> Option<bool> {
+    let inside = condition.strip_prefix("sizeof")?.trim_start().strip_prefix('(')?;
+    let (ty, comparison) = inside.split_once(')')?;
+    let digits = comparison.trim().trim_start_matches(['=', '!', '<', '>']).trim_start();
+    if !matches!(digits.as_bytes(), [b'0'..=b'9']) {
+        return None;
+    }
+    holds(condition, ty.trim(), ty.trim())
+}
+
 fn holds(condition: &str, parameter: &str, argument: &str) -> Option<bool> {
     let compact: String = condition.split_whitespace().collect();
     let size = SIZES.iter().find(|one| one.0 == argument).map(|one| one.1);

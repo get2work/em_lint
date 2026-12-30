@@ -21,10 +21,16 @@ kinds! {
 }
 
 pub(super) fn check(typer: &mut Typer) {
-    handlers(typer);
+    let misplaced = handlers(typer);
     for id in typer.all_decls() {
         let decl = *typer.program.decl(id);
         if let Some(body) = decl.body.filter(|_| decl.live == Live::Always && decl.kind != DeclKind::Concept) {
+            if !misplaced.is_empty()
+                && decl.kind == DeclKind::Lambda
+                && typer.program.scope_of(decl.scope).kind == ScopeKind::Class
+            {
+                field_handlers(typer, id, body, &misplaced);
+            }
             let mut labels = Vec::new();
             statement(typer, body, &mut labels);
             labels.sort_unstable();
@@ -47,6 +53,25 @@ pub(super) fn check(typer: &mut Typer) {
     }
 }
 
+fn field_handlers(typer: &mut Typer, id: DeclId, body: StmtId, misplaced: &HashMap<u32, usize>) {
+    let p = &typer.program;
+    let StmtKind::Block(list) = p.stmt_kind(body) else { return };
+    for stmt in p.list::<StmtId>(list) {
+        let kind = p.stmt_kind(stmt);
+        if matches!(kind, StmtKind::Return(_) | StmtKind::Throw(_) | StmtKind::Opaque | StmtKind::Quiet) {
+            break;
+        }
+        let StmtKind::Try { handlers, .. } = kind else { continue };
+        for handler in p.list::<StmtId>(handlers).take(handlers.len().saturating_sub(1)) {
+            let Some(catch) = first_token(typer, handler).checked_sub(1) else { continue };
+            let at = p.tokens.get(catch).at;
+            if let Some(&index) = misplaced.get(&at) {
+                typer.reports[index].local = typer.visited_body(id, at).map(crate::base::LocalCheck::Body);
+            }
+        }
+    }
+}
+
 fn direct_labels(typer: &Typer, body: StmtId, pair: &[(Symbol, u32)]) -> bool {
     let StmtKind::Block(list) = typer.program.stmt_kind(body) else { return false };
     let statements = &typer.program.lists[list.start as usize..list.end as usize];
@@ -55,7 +80,8 @@ fn direct_labels(typer: &Typer, body: StmtId, pair: &[(Symbol, u32)]) -> bool {
     })
 }
 
-fn handlers(typer: &mut Typer) {
+fn handlers(typer: &mut Typer) -> HashMap<u32, usize> {
+    let mut misplaced = HashMap::default();
     let templates = typer.template_spans();
     for k in 0..typer.program.tokens.len() {
         let tokens = &typer.program.tokens;
@@ -80,12 +106,17 @@ fn handlers(typer: &mut Typer) {
                 let Some(end) = tokens.partner(body).filter(|_| tokens.is(body, Op::OpenBrace)) else { continue };
                 let is_all = tokens.is(k + 2, Op::Ellipsis) && !in_template;
                 if is_all && tokens.name(end + 1) == Some(Symbol::CATCH) {
+                    let before = typer.reports.len();
                     typer.refuse_name(at, &CATCH_ALL_FIRST, Symbol::NONE);
+                    if typer.reports.len() > before {
+                        misplaced.insert(at, before);
+                    }
                 }
             }
             _ => {}
         }
     }
+    misplaced
 }
 
 fn first_token(typer: &Typer, stmt: StmtId) -> u32 {

@@ -1,3 +1,5 @@
+mod attributes;
+
 use super::Forms;
 use crate::base::tokens::{Block, WordClass};
 use crate::base::{Finding, State, Unit};
@@ -9,6 +11,10 @@ pub fn rule_statement_syntax(unit: &Unit, state: &State) -> Vec<Finding> {
     let mut forms = Forms::new(unit, state, "stmt");
     let ways = Ways::of(&forms);
     for i in 0..forms.tokens.len() {
+        if let Some((at, message)) = attributes::misplaced(&forms, i) {
+            forms.report(at, message.to_string());
+            continue;
+        }
         if let Some((at, message)) = foreign(&forms, i) {
             forms.report_token(at, message);
             continue;
@@ -65,6 +71,9 @@ fn misplaced_specifier(forms: &Forms, i: usize, word: Symbol) -> Found {
     }
     let name = forms.text(i);
     if tokens.head(i) == i && tokens.is(i + 2, Op::Semicolon) {
+        if word == Symbol::MUTABLE && forms.is_in_code(i) && starts(forms, i) && forms.is_checked(i) {
+            return Some((i, "`mutable` applies only to a data member".to_string()));
+        }
         let member = tokens.context(i) == Block::Type;
         if (member && word == Symbol::FINAL || (member || tokens.context(i) == Block::File) && word == Symbol::OVERRIDE)
             && forms.is_checked(i)
@@ -196,8 +205,32 @@ impl Place {
 }
 
 fn template_in_code(forms: &Forms, i: usize) -> Found {
-    let in_code = forms.is_in_code(i) && starts(forms, i) && forms.tokens.is(i + 1, Op::Less);
-    (in_code && !forms.is_in_dead_arm(i)).then(|| (i, "a template cannot stand inside a function".to_string()))
+    let tokens = forms.tokens;
+    if !starts(forms, i) || !tokens.is(i + 1, Op::Less) {
+        return None;
+    }
+    if !forms.is_in_code(i) {
+        let class = tokens.parent(i)?;
+        let end = tokens.angle(i + 1)?;
+        if !forms.facts.is_complete()
+            || !forms.is_in_class(i)
+            || !forms.is_checked(class)
+            || tokens.context(class) != Block::Function
+            || !tokens.is_word(end + 1, Symbol::STATIC)
+            || !tokens.is_word(end + 2, Symbol::VOID)
+            || !tokens.is_name(end + 3)
+            || !tokens.is(end + 4, Op::OpenParen)
+            || !tokens.is_word(end + 5, Symbol::CONST)
+            || !tokens.is_name(end + 6)
+            || tokens.name(end + 6) != tokens.name(end - 1)
+            || !tokens.is(end + 7, Op::Amp)
+            || !tokens.is_name(end + 8)
+            || !tokens.is(end + 9, Op::CloseParen)
+        {
+            return None;
+        }
+    }
+    (!forms.is_in_dead_arm(i)).then(|| (i, "a template cannot stand inside a function".to_string()))
 }
 
 fn is_outside(forms: &Forms, i: usize) -> bool {
@@ -217,6 +250,13 @@ fn operator_in_code(forms: &Forms, i: usize, op: Op) -> Found {
     let tokens = forms.tokens;
     let last = i.wrapping_sub(1);
     match op {
+        Op::CloseParen if tokens.is(i + 1, Op::OpenBracket) && forms.facts.is_complete() => {
+            let before = tokens.partner(i)?.checked_sub(1)?;
+            if tokens.is(before, Op::Assign) || tokens.is_word(before, Symbol::RETURN) {
+                return joined_brackets(forms, i);
+            }
+            None
+        }
         Op::Scope if tokens.is(last, Op::OpenBracket) && tokens.word(i + 1).is_none() => {
             Some((i + 1, "expected a name after `::`".to_string()))
         }
@@ -379,7 +419,10 @@ fn name_in_code(forms: &Forms, i: usize) -> Found {
 fn at_file_level(forms: &Forms, i: usize, word: Symbol) -> Found {
     let tokens = forms.tokens;
     let next = i + 1;
-    if !starts(forms, i) {
+    let next_delegate = word == Symbol::DELEGATE
+        && tokens.is(i.wrapping_sub(1), Op::CloseParen)
+        && tokens.is_word(tokens.head(i), Symbol::DELEGATE);
+    if !starts(forms, i) && !next_delegate {
         return None;
     }
     match word {

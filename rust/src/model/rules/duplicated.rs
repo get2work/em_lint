@@ -1,4 +1,4 @@
-use super::copies::{How, COPIED};
+use super::copies::{How, ASSIGNED, COPIED};
 use super::typed;
 use crate::model::library::LibraryName;
 use crate::model::program::{DeclId, DeclKind, Flags, Found, Init, ScopeKind};
@@ -205,9 +205,15 @@ pub(super) fn script_init(typer: &mut Typer, ty: QTy, args: List, braces: bool, 
 }
 
 pub(super) fn filled(typer: &mut Typer, callee: ExprId, args: List) {
-    let ExprKind::Member { base, path, .. } = typer.program.expr_kind(callee) else { return };
+    let ExprKind::Member { base, path, arrow } = typer.program.expr_kind(callee) else { return };
     let Some(part) = typer.program.path(path).last().copied() else { return };
     let method = typer.program.tokens.names.text(part.name).to_string();
+    if matches!((method.as_str(), args.len()), ("insert", 3) | ("try_emplace" | "insert_or_assign", 2)) {
+        if !arrow && part.args.is_none() && typer.program.path(path).len() == 1 && typer.local_object(base) {
+            inserted(typer, base, &method, args);
+        }
+        return;
+    }
     let is_insert = method == "insert" && args.len() == 1;
     let erase = method == "erase" && args.len() == 1;
     if !is_insert && !erase && !FILLING.iter().any(|one| one.1 == method && one.2 == args.len()) {
@@ -246,6 +252,48 @@ pub(super) fn filled(typer: &mut Typer, callee: ExprId, args: List) {
     }
 }
 
+fn inserted(typer: &mut Typer, base: ExprId, method: &str, args: List) {
+    let list = typer.quiet(base).ty;
+    if list.constant || typer.is_open(list) {
+        return;
+    }
+    let Some((name, given)) = typer.library_parts(list) else { return };
+    let values: Vec<ExprId> = typer.program.list(args).collect();
+    match (name, method, &given[..], &values[..]) {
+        ("std::vector", "insert", &[element], &[position, first, last]) => {
+            if typer.implicit_copy_field(element, "std::unique_ptr").is_none() {
+                return;
+            }
+            let iter = typer.quiet(first).ty;
+            if matches!(typer.library_parts(iter), Some(("std::vector_iterator", parts)) if parts == given)
+                && typer.quiet(position).ty == iter
+                && typer.quiet(last).ty == iter
+            {
+                typer.refuse_copy(typer.start(first), element);
+            }
+        }
+        ("std::map", "try_emplace" | "insert_or_assign", &[key, element], &[k, value]) => {
+            if !typer.local_object(value) || typer.quiet(k).ty.id != key.id {
+                return;
+            }
+            let source = typer.quiet(value);
+            if source.ty.id != element.id || source.place != Place::Object {
+                return;
+            }
+            let Some(field) = typer.implicit_copy_field(element, "std::unique_ptr") else { return };
+            let at = typer.start(value);
+            if method == "try_emplace" {
+                typer.refuse_copy(at, element);
+            } else if matches!(typer.no_copy(element, How::Assign), Answer::Yes(name) if name == field)
+                && !typer.reported_in(at, at)
+            {
+                typer.refuse(at, &ASSIGNED, typed(element, field));
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn made(typer: &mut Typer, name: LibraryName, callee: ExprId, args: List) {
     let LibraryName::Function(k) = name else { return };
     let values: Vec<ExprId> = typer.program.list(args).collect();
@@ -278,6 +326,19 @@ pub(super) fn made(typer: &mut Typer, name: LibraryName, callee: ExprId, args: L
                 parts[0]
             };
             typer.check_relocation(ty, typer.start(callee), true);
+        }
+        ("std::make_tuple", _) => {
+            let ExprKind::Name { path, .. } = typer.program.expr_kind(callee) else { return };
+            if matches!(typer.program.path(path), [space, part] if space.name == Symbol::STD && part.args.is_none()) {
+                for value in values {
+                    if typer.local_object(value) {
+                        let ty = typer.quiet(value).ty;
+                        if typer.implicit_copy_field(ty, "std::unique_ptr").is_some() {
+                            typer.check_copy(value, ty);
+                        }
+                    }
+                }
+            }
         }
         ("std::make_pair", &[_, _]) => {
             for value in values {

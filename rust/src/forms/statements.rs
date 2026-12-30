@@ -33,6 +33,21 @@ pub fn rule_statement_forms(unit: &Unit, state: &State) -> Vec<Finding> {
         }
         if let Some((at, message)) = found.filter(|_| forms.is_checked(i)) {
             forms.report_token(at, message);
+            if forms.tokens.is_any_word(i, &[Symbol::ALIGNOF, Symbol::SIZEOF]) {
+                let site = forms.tokens.parent(i).and_then(|up| {
+                    let query = forms.tokens.at(i);
+                    if up > 0 && matches!(forms.text(up - 1), "get" | "set") {
+                        Some(crate::base::LocalCheck::AccessorQuery(query))
+                    } else {
+                        let body = if forms.tokens.is(up, Op::OpenParen) { forms.tokens.parent(up)? } else { up };
+                        (forms.tokens.block(body) == Some(Block::Lambda))
+                            .then_some(crate::base::LocalCheck::FieldQuery(query))
+                    }
+                });
+                if let Some(finding) = forms.out.last_mut() {
+                    finding.local = site;
+                }
+            }
         }
     }
     for at in memchr::memmem::find_iter(unit.source_text.as_bytes(), FALLTHROUGH) {

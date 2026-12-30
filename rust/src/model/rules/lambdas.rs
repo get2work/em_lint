@@ -2,10 +2,14 @@ use super::{kinds, lifetime, DECLARATION};
 use crate::base::HashMap;
 use crate::model::library::LibraryName;
 use crate::model::problem::Parts;
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, ScopeId, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, List, Part, Span, TypeNode, TypeNodeId};
+use crate::model::program::{
+    Access, Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind,
+};
+use crate::model::syntax::{
+    Constant, ExprId, ExprKind, List, Literal, Part, Span, StmtId, StmtKind, TypeNode, TypeNodeId,
+};
 use crate::model::typer::{Place, Typer};
-use crate::model::types::{Binding, TyKind};
+use crate::model::types::{ArgsId, Binding, Number, TyKind};
 use crate::model::words::{Op, Symbol};
 
 kinds! {
@@ -208,6 +212,112 @@ fn is_written_tuple(typer: &Typer, ty: TypeNodeId) -> bool {
     }
 }
 
+impl Typer {
+    pub(in crate::model) fn algorithm_operand(&mut self, id: DeclId, name: &str) -> Option<ExprId> {
+        let p = &self.program;
+        let lambda = p.decl(id);
+        let arity = if name == "std::count_if" { 1 } else { 2 };
+        if lambda.live != Live::WhenInstantiated
+            || !lambda.templates.is_empty()
+            || !lambda.inits.is_empty()
+            || lambda.constraint.is_some()
+            || lambda.flags.has(Flags::VARIADIC)
+            || p.node(lambda.ty?) != TypeNode::Auto
+            || !p.tokens.is(p.tokens.at_offset(lambda.at), Op::OpenBracket)
+            || lambda.params.len() != arity
+            || p.scope_of(lambda.inner?).unsure
+        {
+            return None;
+        }
+        let StmtKind::Block(body) = p.stmt_kind(lambda.body?) else { return None };
+        let params: Vec<DeclId> = p.list(lambda.params).collect();
+        for &param in &params {
+            let decl = p.decl(param);
+            if decl.flags.has(Flags::PACK) || decl.init != Init::None || decl.name == Symbol::NONE {
+                return None;
+            }
+            match p.node(decl.ty?) {
+                TypeNode::Auto => {}
+                TypeNode::Reference(inner, Binding::Lvalue) if name == "std::sort" && body.len() == 1 => {
+                    let TypeNode::Const(ty) = p.node(inner) else { return None };
+                    if p.node(ty) != TypeNode::Auto {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        if !(1..=3).contains(&body.len()) {
+            return None;
+        }
+        let StmtKind::Return(Some(result)) = p.stmt_kind(p.list(body).last()?) else { return None };
+        let parameter = |expr| matches!(p.found(expr, &self.library), Found::Decl(id) if params.contains(&id));
+        let value = match (name, body.len(), p.expr_kind(result)) {
+            ("std::sort", 1, ExprKind::Binary { op: Op::Less, left, right }) if parameter(right) => left,
+            ("std::count_if", 1, ExprKind::Binary { op: Op::Equal, left, right }) if parameter(left) => right,
+            ("std::accumulate", 1, ExprKind::Name { .. }) => result,
+            ("std::sort", 2..=3, ExprKind::Binary { op: Op::Equal, left, right }) => {
+                let names = self.copied_max(body, &params, left, right)?;
+                self.refuse(self.start(left), &TYPELESS, Parts { names, ..Parts::default() });
+                return None;
+            }
+            _ => return None,
+        };
+        let ExprKind::Name { path, .. } = p.expr_kind(value) else { return None };
+        let [part] = p.path(path) else { return None };
+        (!path.global
+            && part.args.is_none()
+            && part.name != Symbol::NULL
+            && p.found(value, &self.library) == Found::Nothing
+            && self.decls_named(part.name).next().is_none()
+            && !self.library.is_known_somewhere(p.tokens.names.text(part.name)))
+        .then_some(value)
+    }
+
+    fn copied_max(&mut self, body: List, params: &[DeclId], left: ExprId, right: ExprId) -> Option<[Symbol; 2]> {
+        let p = &self.program;
+        let ExprKind::Call { callee, args } = p.expr_kind(left) else { return None };
+        let ExprKind::Name { path, .. } = p.expr_kind(callee) else { return None };
+        let &[space, part] = p.path(path) else { return None };
+        let Found::Library(LibraryName::Function(k)) = p.found(callee, &self.library) else { return None };
+        if path.global
+            || space.name != Symbol::STD
+            || space.args.is_some()
+            || part.args.is_some()
+            || args.len() != 2
+            || self.library.function_name(k) != "std::max"
+            || !self.library.functions(k, &mut self.types).complete
+        {
+            return None;
+        }
+        let mut copies = Vec::new();
+        for stmt in p.list(body).take(body.len() - 1) {
+            let StmtKind::Local(locals) = p.stmt_kind(stmt) else { return None };
+            let local = p.list(locals).next()?;
+            let decl = p.decl(local);
+            let Init::Value(source) = decl.init else { return None };
+            if locals.len() != 1
+                || decl.kind != DeclKind::Variable
+                || decl.flags.has(Flags::STATIC)
+                || p.node(decl.ty?) != TypeNode::Auto
+                || !matches!(p.expr_kind(source), ExprKind::Name { .. })
+            {
+                return None;
+            }
+            copies.push((local, lost_part(self, source, params)?));
+        }
+        let origin = |arg| {
+            let Found::Decl(id) = p.found(arg, &self.library) else { return None };
+            copies.iter().find(|&&(local, _)| local == id).map(|&(_, name)| name)
+        };
+        let mut inputs = p.list(args);
+        let first = origin(inputs.next()?)?;
+        origin(inputs.next()?)?;
+        origin(right)?;
+        Some([first, part.name])
+    }
+}
+
 const NEED_ALL: &[&str] = &["max", "min"];
 const NEED_ANY: &[&str] = &["get", "make_pair", "tie", "move", "swap", "format"];
 
@@ -287,6 +397,233 @@ fn called_method(typer: &mut Typer, callee: ExprId, name: Symbol) -> Option<(Dec
         Found::Decl(base) if typer.is_plain_class(base) => found(base),
         _ => None,
     }
+}
+
+pub(super) fn transfers(typer: &mut Typer) {
+    if typer.program.extent != Extent::Whole
+        || !typer.program.stuck.is_empty()
+        || !typer.program.unread.is_empty()
+        || !typer.program.decls.iter().any(|decl| decl.kind == DeclKind::Lambda && decl.live == Live::WhenInstantiated)
+        || !typer.is_whole()
+        || !typer.program.scope_of(Program::FILE).named(Symbol::MAIN).any(|id| typer.program.decl(id).body.is_some())
+    {
+        return;
+    }
+    for id in typer.all_decls() {
+        let caller = typer.program.decl(id);
+        if caller.kind != DeclKind::Function
+            || caller.scope != Program::FILE
+            || caller.live != Live::Always
+            || !caller.templates.is_empty()
+            || caller.arguments.is_some()
+            || typer.is_qualified(caller)
+            || !typer.bodies.contains_key(&id)
+        {
+            continue;
+        }
+        let Some(body) = caller.body else { continue };
+        let StmtKind::Block(list) = typer.program.stmt_kind(body) else { continue };
+        let mut previous = None;
+        for k in list.start..list.end {
+            match typer.program.stmt_kind(StmtId(typer.program.lists[k as usize])) {
+                StmtKind::Local(locals) => previous = Some(locals),
+                StmtKind::Expr(call) => {
+                    if let Some((at, name)) = transferred_name(typer, call, previous.filter(|_| k + 1 == list.end)) {
+                        typer.refuse_name(at, &LOST, name);
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+    }
+}
+
+fn auto_copy(typer: &Typer, locals: List) -> Option<(DeclId, ExprId)> {
+    let id = typer.program.list(locals).next()?;
+    let local = typer.program.decl(id);
+    let Init::Value(value) = local.init else { return None };
+    (locals.len() == 1
+        && local.kind == DeclKind::Variable
+        && typer.program.node(local.ty?) == TypeNode::Auto
+        && !local.flags.has(Flags::STATIC)
+        && !typer.inactive_locals.contains(&id))
+    .then_some((id, value))
+}
+
+fn refers_to(typer: &Typer, expr: ExprId, id: DeclId) -> bool {
+    let ExprKind::Name { path, .. } = typer.program.expr_kind(expr) else { return false };
+    !path.global
+        && matches!(typer.program.path(path), [part] if part.args.is_none())
+        && typer.program.found(expr, &typer.library) == Found::Decl(id)
+}
+
+fn transferred_name(typer: &mut Typer, expr: ExprId, previous: Option<List>) -> Option<(u32, Symbol)> {
+    let (method, closure, bound) = typer.callback_instance(expr)?;
+    let ExprKind::Call { callee, args } = typer.program.expr_kind(expr) else { return None };
+    let arg = typer.program.list(args).next()?;
+    let stored = typer.program.expr_kind(arg) != ExprKind::Lambda(closure);
+    if stored {
+        let (local, value) = auto_copy(typer, previous?)?;
+        if !refers_to(typer, arg, local) || typer.program.expr_kind(value) != ExprKind::Lambda(closure) {
+            return None;
+        }
+    }
+    let function = typer.program.decl(method);
+    let class = typer.program.scope_of(function.scope).owner?;
+    let owner = typer.program.decl(class);
+    let lambda = *typer.program.decl(closure);
+    let block = typer.program.scope_of(lambda.scope);
+    if !typer.is_plain_class(class)
+        || owner.scope != Program::FILE
+        || function.access != Access::Public
+        || !typer.program.bases_of(class).is_empty()
+        || block.kind != ScopeKind::Block
+        || block.unsure
+        || !block.opened.is_empty()
+        || scopes_around(typer, lambda.scope).any(|scope| typer.program.scope_of(scope).owner == Some(class))
+    {
+        return None;
+    }
+    let qualified = match typer.program.expr_kind(callee) {
+        ExprKind::Name { path, .. } => {
+            let [first, last] = typer.program.path(path) else { return None };
+            if stored
+                || first.name != owner.name
+                || first.args.is_some()
+                || last.args.is_some()
+                || !function.flags.has(Flags::STATIC)
+            {
+                return None;
+            }
+            true
+        }
+        ExprKind::Member { arrow: false, .. } if typer.local_template_method(callee) == Some(method) => false,
+        _ => return None,
+    };
+    let name = captured_update(typer, &lambda)?;
+    let number = callback_input(typer, method, bound, stored || qualified)?;
+    typer.invoked_with_number(closure, number).then_some((typer.start(arg), name))
+}
+
+fn captured_update(typer: &mut Typer, lambda: &Decl) -> Option<Symbol> {
+    let param = typer.program.list::<DeclId>(lambda.params).next()?;
+    let input = typer.program.decl(param);
+    let capture = typer.program.list(lambda.inits).next()?;
+    let ExprKind::Capture { name: None, by_reference: true, value: None } = typer.program.expr_kind(capture) else {
+        return None;
+    };
+    if lambda.live != Live::WhenInstantiated
+        || lambda.inits.len() != 1
+        || !lambda.templates.is_empty()
+        || lambda.params.len() != 1
+        || lambda.constraint.is_some()
+        || lambda.flags.has(Flags::VARIADIC)
+        || typer.program.node(lambda.ty?) != TypeNode::Auto
+        || typer.program.node(input.ty?) != TypeNode::Auto
+        || input.init != Init::None
+        || input.flags.has(Flags::PACK)
+    {
+        return None;
+    }
+    let StmtKind::Block(body) = typer.program.stmt_kind(lambda.body?) else { return None };
+    let stmt = typer.program.list(body).next()?;
+    let StmtKind::Expr(update) = typer.program.stmt_kind(stmt) else { return None };
+    let ExprKind::Assign { op: Op::PlusAssign, target, value } = typer.program.expr_kind(update) else { return None };
+    let Found::Decl(local) = typer.program.found(target, &typer.library) else { return None };
+    let decl = typer.program.decl(local);
+    if body.len() != 1
+        || !refers_to(typer, value, param)
+        || !refers_to(typer, target, local)
+        || decl.kind != DeclKind::Variable
+        || decl.scope != lambda.scope
+        || decl.live != Live::Always
+        || decl.flags.has(Flags::STATIC)
+        || typer.inactive_locals.contains(&local)
+    {
+        return None;
+    }
+    let ty = typer.declared(local);
+    if ty.constant || !matches!(typer.types.kind(ty.id), TyKind::Number(_)) {
+        return None;
+    }
+    lost_name(typer, lambda)
+}
+
+fn callback_input(typer: &mut Typer, method: DeclId, bound: ArgsId, direct: bool) -> Option<Number> {
+    let (param, body) = callback_body(typer, method)?;
+    let first = typer.program.stmt_kind(typer.program.list(body).next()?);
+    let (call, invoked) = match first {
+        StmtKind::Local(locals) if body.len() == 2 && !direct => {
+            let (copy, source) = auto_copy(typer, locals)?;
+            let StmtKind::Expr(call) = typer.program.stmt_kind(typer.program.list(body).nth(1)?) else { return None };
+            if !refers_to(typer, source, param) {
+                return None;
+            }
+            (call, copy)
+        }
+        StmtKind::Expr(call) if body.len() == 1 && direct => (call, param),
+        StmtKind::Expr(call) if body.len() == 1 => forwarded_call(typer, method, param, bound, call)?,
+        _ => return None,
+    };
+    let ExprKind::Call { callee, args } = typer.program.expr_kind(call) else { return None };
+    let input = typer.program.list(args).next()?;
+    let ExprKind::Literal(Literal::Number(number, Some(Constant::Int(_)))) = typer.program.expr_kind(input) else {
+        return None;
+    };
+    (args.len() == 1 && refers_to(typer, callee, invoked)).then_some(number)
+}
+
+fn callback_body(typer: &Typer, method: DeclId) -> Option<(DeclId, List)> {
+    let decl = typer.program.decl(method);
+    let template = typer.program.list::<DeclId>(decl.templates).next()?;
+    let own = typer.program.decl(template);
+    let id = typer.program.list(decl.params).next()?;
+    let param = typer.program.decl(id);
+    let TypeNode::Named { path, .. } = typer.program.node(param.ty?) else { return None };
+    let StmtKind::Block(body) = typer.program.stmt_kind(decl.body?) else { return None };
+    (decl.kind == DeclKind::Function
+        && decl.live == Live::WhenInstantiated
+        && decl.templates.len() == 1
+        && decl.params.len() == 1
+        && decl.constraint.is_none()
+        && !decl.flags.has(Flags::VARIADIC.with(Flags::SPECIALIZED))
+        && typer.program.scope_of(decl.scope).named(decl.name).eq([method])
+        && own.kind == DeclKind::TypeParameter
+        && own.init == Init::None
+        && !own.flags.has(Flags::PACK)
+        && param.init == Init::None
+        && !param.flags.has(Flags::PACK)
+        && !path.global
+        && matches!(typer.program.path(path), [part] if part.name == own.name && part.args.is_none()))
+    .then_some((id, body))
+}
+
+fn forwarded_call(
+    typer: &mut Typer,
+    method: DeclId,
+    param: DeclId,
+    bound: ArgsId,
+    call: ExprId,
+) -> Option<(ExprId, DeclId)> {
+    let ExprKind::Call { callee, args } = typer.program.expr_kind(call) else { return None };
+    let ExprKind::Name { path, .. } = typer.program.expr_kind(callee) else { return None };
+    let [part] = typer.program.path(path) else { return None };
+    let Found::Functions(list) = typer.program.found(callee, &typer.library) else { return None };
+    let [helper] = list[..] else { return None };
+    if args.len() != 1
+        || !refers_to(typer, typer.program.list(args).next()?, param)
+        || part.args.is_some()
+        || path.global
+        || helper == method
+        || typer.program.decl(helper).scope != typer.program.decl(method).scope
+        || !typer.callback_demanded(helper, bound)
+    {
+        return None;
+    }
+    let (id, body) = callback_body(typer, helper)?;
+    let StmtKind::Expr(expr) = typer.program.stmt_kind(typer.program.list(body).next()?) else { return None };
+    (body.len() == 1).then_some((expr, id))
 }
 
 fn is_auto(typer: &Typer, ty: TypeNodeId) -> bool {
@@ -404,6 +741,22 @@ fn functions_between(typer: &Typer, from: ScopeId, to: ScopeId) -> usize {
     count
 }
 
+fn mark_capture(typer: &mut Typer, lambda: &Decl, before: usize, at: u32, name: Symbol, global: bool) {
+    let Some(owner) = typer.field_closure(lambda.scope) else { return };
+    let Found::Decl(id) = typer.program.find(&[name], false, lambda.scope, lambda.at, &typer.library) else { return };
+    let source = typer.program.decl(id);
+    if source.kind == DeclKind::Variable
+        && source.scope == if global { Program::FILE } else { lambda.scope }
+        && source.live == Live::Always
+        && source.at < lambda.at
+        && lambda.templates.is_empty()
+        && !lambda.flags.has(Flags::VARIADIC)
+        && lambda.constraint.is_none()
+    {
+        typer.mark_body(before, Some(owner), at);
+    }
+}
+
 pub(super) fn check(typer: &mut Typer) {
     for id in typer.all_decls() {
         let decl = *typer.program.decl(id);
@@ -432,7 +785,9 @@ pub(super) fn check(typer: &mut Typer) {
                 continue;
             }
             if own.contains(&name) && value.is_none() {
+                let before = typer.reports.len();
                 typer.refuse_name(at, &TWICE, name);
+                mark_capture(typer, &decl, before, at, name, false);
                 break;
             }
             if all_by_copy == Some(!by_reference) && value.is_none() {
@@ -444,9 +799,26 @@ pub(super) fn check(typer: &mut Typer) {
                     let captured = typer.program.decl(id);
                     let kind = typer.program.scope_of(captured.scope).kind;
                     let of_block = kind == ScopeKind::Block && captured.flags.has(Flags::STATIC);
-                    let global = by_reference && kind == ScopeKind::File && captured.kind == DeclKind::Variable;
+                    let global = kind == ScopeKind::File
+                        && captured.kind == DeclKind::Variable
+                        && (by_reference
+                            || captured.at < at
+                                && captured.live == Live::Always
+                                && typer.program.extent == Extent::Whole
+                                && functions_between(typer, decl.scope, captured.scope) == 1
+                                && typer.decls_named(name).take(2).count() == 1
+                                && captured.ty.is_some_and(|node| {
+                                    let TypeNode::Named { path, .. } = typer.program.node(node) else { return false };
+                                    let &[part] = typer.program.path(path) else { return false };
+                                    let text = typer.program.tokens.names.text(part.name);
+                                    crate::model::types::Number::named(text).is_some()
+                                }));
                     if of_block || global {
+                        let before = typer.reports.len();
                         typer.refuse_name(at, &STATIC_CAPTURED, name);
+                        if global {
+                            mark_capture(typer, &decl, before, at, name, true);
+                        }
                         break;
                     }
                 }
@@ -485,7 +857,10 @@ pub(super) fn check(typer: &mut Typer) {
         for param in typer.program.list::<DeclId>(decl.params).collect::<Vec<_>>() {
             let param = typer.program.decl(param);
             if own.contains(&param.name) {
-                typer.refuse_name(param.at, &PARAMETER, param.name);
+                let (at, name) = (param.at, param.name);
+                let before = typer.reports.len();
+                typer.refuse_name(at, &PARAMETER, name);
+                mark_capture(typer, &decl, before, at, name, false);
                 break;
             }
         }

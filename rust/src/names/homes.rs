@@ -70,6 +70,13 @@ impl Homes {
                     }
                 }
                 Some(Symbol::USING) if tokens.is(i + 2, Op::Assign) => add(tokens.name(i + 1), home(tokens, i)),
+                Some(Symbol::USING)
+                    if tokens.context(i) == Block::Function
+                        && tokens.is(i + 2, Op::Scope)
+                        && tokens.is(i + 4, Op::Semicolon) =>
+                {
+                    add(tokens.name(i + 3), home(tokens, i));
+                }
                 Some(Symbol::USING | Symbol::TYPEDEF | Symbol::DELEGATE) => {
                     aliases_end = (i..tokens.len()).find(|&k| tokens.is(k, Op::Semicolon)).unwrap_or(i);
                 }

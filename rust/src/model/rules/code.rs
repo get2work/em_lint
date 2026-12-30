@@ -3,9 +3,12 @@ use super::{
     ambiguous, classes, constants, copies, duplicated, format, forwarded, kinds, lambdas, lifetime, named, operators,
     qualified, storage, templates, undecided, CLASS, DECLARATION,
 };
-use crate::model::library::LibraryName;
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
-use crate::model::syntax::{Constant, ExprId, ExprKind, List, Path, StmtId, StmtKind, TypeNode};
+use crate::model::library::{LibraryName, TypeForm};
+use crate::model::problem::Parts;
+use crate::model::program::{
+    Access, Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind,
+};
+use crate::model::syntax::{Constant, ExprId, ExprKind, List, Path, StmtId, StmtKind, TypeNode, TypeNodeId};
 use crate::model::typer::Typer;
 use crate::model::types::{QTy, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -19,6 +22,7 @@ kinds! {
     CATCH_INCOMPLETE CLASS, "a handler cannot catch `{name}` by value before its definition";
     THROW_INCOMPLETE CLASS, "cannot throw an object of `{name}` before its definition";
     THROW_VOID "operand", "`throw` needs a value, but this gives none";
+    PRIVATE_DESTRUCTOR "access", "the destructor of {type} is private";
     DELETE_VOID "operand", "a `void*` cannot be deleted, because its type is not known";
     OWN_VALUE "convert", "`{name}` is `auto` and cannot be used in its own initializer";
     TYPE_AS_VALUE "undeclared", "`{name}` is a type, not a value";
@@ -117,6 +121,41 @@ impl Code<'_> {
         })
     }
 
+    fn local_destructor(&mut self, decl: &Decl, ty: QTy) {
+        let Some(class) = self.typer.plain_class(ty) else { return };
+        let Some(function) = self.within.map(|id| self.typer.program.decl(id)) else { return };
+        let owner = self.typer.program.decl(class);
+        if self.typer.program.extent != Extent::Whole
+            || decl.kind != DeclKind::Variable
+            || decl.live != Live::Always
+            || decl.flags.has(Flags::EXTERN.with(Flags::STATIC))
+            || function.scope != Program::FILE
+            || function.kind != DeclKind::Function
+            || function.live != Live::Always
+            || !function.templates.is_empty()
+            || function.flags.has(Flags::FRIEND.with(Flags::SPECIALIZED))
+            || owner.scope != Program::FILE
+            || owner.at >= decl.at
+            || owner.flags.has(Flags::UNION)
+            || !self.typer.is_plain_class(class)
+            || !self.typer.program.bases_of(class).is_empty()
+        {
+            return;
+        }
+        let [id] = self.typer.members_named(class, Symbol::DESTRUCTOR)[..] else { return };
+        let destructor = self.typer.program.decl(id);
+        if destructor.kind == DeclKind::Destructor
+            && destructor.access == Access::Private
+            && destructor.body.is_some()
+            && destructor.params.is_empty()
+            && destructor.live == Live::Always
+            && !self.typer.has_friends(class)
+        {
+            let parts = Parts { types: [Some(ty), None], ..Parts::default() };
+            self.typer.refuse(decl.at, &PRIVATE_DESTRUCTOR, parts);
+        }
+    }
+
     fn variable(&mut self, id: DeclId) {
         self.classes.variable(self.typer, id);
         constants::variable(self.typer, id);
@@ -129,15 +168,30 @@ impl Code<'_> {
         }
         if local {
             let ty = self.typer.declared(id);
+            if ty.is_unknown() {
+                operators::auto_reference(self.typer, &decl);
+                if decl.init == Init::None && !self.typer.inactive_locals.contains(&id) {
+                    templates::derived_local(self.typer, &decl, self.within);
+                }
+            } else if decl.init == Init::None {
+                self.local_destructor(&decl, ty);
+            }
             operators::initialized(self.typer, decl.init, ty);
             ambiguous::initialized(self.typer, ty, decl.init);
             if let Init::Paren(args) = decl.init {
                 operators::locked(self.typer, ty, None, args);
+                if decl.live == Live::Always && !self.typer.inactive_locals.contains(&id) {
+                    forwarded::constructor(self.typer, ty, args);
+                }
             }
             templates::bound_result(self.typer, &decl);
+            if let Init::Value(value) = decl.init {
+                storage::moved_element(self.typer, self.within, value, Some(ty));
+            }
         }
         if let (true, Init::Value(value)) = (local, decl.init) {
             undecided::initialized(self.typer, self.within, &decl, value);
+            self.library_initializer(&decl, value);
             self.type_as_value(value);
         }
         if self.compile_time && decl.flags.has(Flags::STATIC) {
@@ -152,6 +206,7 @@ impl Code<'_> {
             && !self.is_known_outside(&decl);
         if is_auto {
             lambdas::own_name(self.typer, id);
+            forwarded::deduced_from_element(self.typer, decl.init);
         }
         let deduced = std::mem::replace(&mut self.deduced, is_auto.then_some(id));
         self.init(decl.init);
@@ -212,14 +267,22 @@ impl Code<'_> {
                 duplicated::binding(self.typer, locals, value);
                 self.expression(value);
             }
-            StmtKind::Expr(value) => self.expression(value),
+            StmtKind::Expr(value) if matches!(self.typer.program.expr_kind(value), ExprKind::Opaque) => {
+                constants::match_blocks(self.typer, value);
+            }
+            StmtKind::Expr(value) => {
+                self.expression(value);
+                constants::immediate_statement(self.typer, value, self.within);
+            }
             StmtKind::Return(value) => {
                 if let Some(value) = value {
                     self.type_as_value(value);
                     if let Some(within) = self.within {
                         undecided::returned(self.typer, within, value);
+                        ambiguous::returned(self.typer, within, value);
                         copies::returned(self.typer, within, value);
                         duplicated::returned(self.typer, within, value);
+                        storage::moved_element(self.typer, self.within, value, None);
                     }
                     self.expression(value);
                 }
@@ -290,7 +353,11 @@ impl Code<'_> {
             }
             StmtKind::Case(value) => {
                 if !self.in_switch {
+                    let before = self.typer.reports.len();
                     self.typer.refuse(span.start, &CASE_ALONE, Default::default());
+                    if value.is_some_and(|id| matches!(self.typer.program.expr_kind(id), ExprKind::Literal(_))) {
+                        self.mark_lambda(before, span.start);
+                    }
                 } else if let Some(value) = value {
                     constants::label(self.typer, value);
                 }
@@ -314,6 +381,43 @@ impl Code<'_> {
                 }
             }
             StmtKind::Throw(None) | StmtKind::Opaque => {}
+        }
+    }
+
+    fn library_initializer(&mut self, decl: &Decl, value: ExprId) {
+        let program = &self.typer.program;
+        let ExprKind::Name { path, .. } = program.expr_kind(value) else { return };
+        let &[space, part] = program.path(path) else { return };
+        let Some(args) = part.args.filter(|args| args.len() == 1) else { return };
+        let Some(TypeNode::Named { path: ty, .. }) = decl.ty.map(|node| program.node(node)) else { return };
+        let arg = TypeNodeId(program.lists[args.start as usize]);
+        if path.global
+            || space.name != Symbol::STD
+            || space.args.is_some()
+            || !matches!(program.path(ty), [one] if one.name == Symbol::BOOL)
+            || super::method::number(program, arg).is_none()
+            || program.extent != Extent::Whole
+            || !program.stuck.is_empty()
+            || !program.unread.is_empty()
+        {
+            return;
+        }
+        let Some(function) = self.within.map(|id| program.decl(id)) else { return };
+        let Found::Library(name @ LibraryName::Type(k)) = program.found(value, &self.typer.library) else { return };
+        if function.kind == DeclKind::Function
+            && function.scope == Program::FILE
+            && function.live == Live::Always
+            && function.templates.is_empty()
+            && function.arguments.is_none()
+            && !self.compile_time
+            && !self.typer.is_qualified(function)
+            && self.typer.library.form(k) == TypeForm::Class
+            && self.typer.library.is_complete(name)
+            && program.scope_of(Program::FILE).named(Symbol::STD).next().is_none()
+            && *self.whole.get_or_insert_with(|| self.typer.is_whole())
+            && !self.typer.reported_in(space.at, part.at)
+        {
+            self.typer.refuse_name(space.at, &TYPE_AS_VALUE, part.name);
         }
     }
 
@@ -493,6 +597,7 @@ impl Code<'_> {
             ExprKind::Lambda(id) => {
                 let decl = *self.typer.program.decl(id);
                 if decl.live == Live::Always {
+                    ambiguous::captured(self.typer, &decl);
                     copies::captures(self.typer, &decl);
                     self.function(id, &decl);
                 }
@@ -508,6 +613,9 @@ impl Code<'_> {
     }
 
     fn name(&mut self, expr: ExprId, path: Path, scope: ScopeId) {
+        if matches!(self.typer.program.path(path), [owner, field] if owner.args.is_some() && field.args.is_none()) {
+            templates::only_declared(self.typer, path, scope);
+        }
         let Found::Decl(id) = self.typer.program.found(expr, &self.typer.library) else { return };
         let decl = *self.typer.program.decl(id);
         let at = self.typer.start(expr);
@@ -565,6 +673,11 @@ impl Code<'_> {
         false
     }
 
+    fn mark_lambda(&mut self, before: usize, at: u32) {
+        let lambda = self.within.filter(|&id| self.typer.program.decl(id).kind == DeclKind::Lambda);
+        self.typer.mark_body(before, lambda, at);
+    }
+
     fn called(&mut self, call: ExprId, callee: ExprId, args: List) {
         if let Some(method) = self.only_method(callee) {
             self.type_arguments(args);
@@ -585,7 +698,12 @@ impl Code<'_> {
                     decl.name == Symbol::MAIN && decl.scope == Program::FILE && !decl.flags.has(Flags::FRIEND)
                 };
                 if list.iter().all(is_main) {
-                    self.typer.refuse(self.typer.start(callee), &MAIN_CALLED, Default::default());
+                    let before = self.typer.reports.len();
+                    let at = self.typer.start(callee);
+                    self.typer.refuse(at, &MAIN_CALLED, Default::default());
+                    if matches!(list[..], [id] if self.typer.program.decl(id).body.is_some()) && args.is_empty() {
+                        self.mark_lambda(before, at);
+                    }
                 }
                 self.type_arguments(args);
                 if let [only] = list[..] {

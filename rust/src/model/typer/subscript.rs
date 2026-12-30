@@ -1,14 +1,21 @@
 use super::operator::{is_stored, Converted};
 use super::{Answer, Call, Candidate, Choice, Init, Overloads, Place, Shape, Typer, Use, Value};
 use crate::model::problem::{Kind, Parts, Problem};
-use crate::model::program::{Extent, Live};
-use crate::model::syntax::{ExprId, ExprKind, List};
+use crate::model::program::{Access, Extent, Live};
+use crate::model::syntax::{ExprId, ExprKind, List, Literal};
 use crate::model::types::{Binding, Number, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
 static NO_HASH: Kind = Kind {
     rule: "operand",
     text: "{type} has no `std::hash`, so it cannot be a key here",
+    live: &[Live::Always],
+    silent: None,
+};
+
+static SINGLE_INDEX: Kind = Kind {
+    rule: "operand",
+    text: "`[]` passes one index, but `operator[]` on {type} requires two",
     live: &[Live::Always],
     silent: None,
 };
@@ -189,6 +196,16 @@ impl Typer {
         reads && self.refuse_index(expr)
     }
 
+    pub(super) fn read_array_index(&mut self, expr: ExprId) -> bool {
+        let Some((Problem::Subscript { .. }, [base, index])) = self.unread_indexes.get(&expr) else { return false };
+        base.shape == Shape::Name
+            && matches!(self.types.kind(base.ty.id), TyKind::Array(_, Some(_)))
+            && index.shape == Shape::Name
+            && matches!(self.types.kind(index.ty.id), TyKind::Number(Number::Float64) | TyKind::Enum(Owner::Script(_)))
+            && self.plain_operator_body()
+            && self.refuse_index(expr)
+    }
+
     fn is_index(&mut self, index: &Value) -> Answer<()> {
         if self.is_open(index.ty) {
             return Answer::Unknown;
@@ -255,6 +272,26 @@ impl Typer {
         (!own_hash).then_some(Problem::Other { kind: &NO_HASH, parts })
     }
 
+    fn fixed_index(&mut self, object: &Value, set: &Overloads) -> bool {
+        let [one] = &set.list[..] else { return false };
+        let Some((class, args)) = self.class_of(object.ty) else { return false };
+        set.complete
+            && object.shape == Shape::Name
+            && args.is_empty()
+            && self.program.decl(class).templates.is_empty()
+            && self.program.bases_of(class).is_empty()
+            && one.on_object
+            && one.templates == 0
+            && self.fixed_signature(one.signature)
+            && !self.is_constrained(one)
+            && one.decl.is_some_and(|id| {
+                let method = self.program.decl(id);
+                method.body.is_some() && method.access == Access::Public && !self.program.scope_of(method.scope).unsure
+            })
+            && self.plain_operator_body()
+            && self.has_no_conversions(object.ty)
+    }
+
     fn class_element(&mut self, expr: ExprId, object: &Value, indexes: &[Value], usage: Use, at: u32) -> Value {
         let changed = usage.written && !usage.assigned;
         let set = self.operators(Op::Index, object.ty, None);
@@ -283,6 +320,18 @@ impl Typer {
             let passed = self.decayed_type(index.ty);
             match self.choose(&set, call) {
                 Choice::One { result, candidate } => {
+                    if indexes.len() == 2
+                        && !usage.address
+                        && !changed
+                        && indexes.iter().all(|v| v.shape == Shape::Literal && v.ty == QTy::INT32)
+                        && self.fixed_index(object, &set)
+                    {
+                        let sig = self.types.signature(candidate.signature);
+                        if sig.required == 2 && sig.params[..] == [QTy::INT64; 2] {
+                            let parts = Parts { types: [Some(object.ty), None], ..Parts::default() };
+                            self.report(at, Problem::Other { kind: &SINGLE_INDEX, parts }, &[*object, index]);
+                        }
+                    }
                     self.need_instance(&set, &candidate, call);
                     let made = self.types.referred(result).0;
                     if self.is_of(object.ty, "std::map") || self.is_of(object.ty, "std::unordered_map") {
@@ -294,9 +343,28 @@ impl Typer {
                     return self.value_of(result, Shape::Index);
                 }
                 // `m[1] += 1` compiles for a const map.
-                Choice::Const if changed => return Value::UNKNOWN,
+                Choice::Const if changed => {
+                    if set.complete && indexes.len() == 1 && self.reads_const_element(object, &index, &set) {
+                        let problem = Problem::ConstCall { base: object.ty, name: Symbol::operator(Op::Index) };
+                        self.unread_indexes.insert(expr, (problem, [*object, index]));
+                    }
+                    return Value::UNKNOWN;
+                }
                 Choice::Const if set.complete => {
                     Problem::ConstCall { base: object.ty, name: Symbol::operator(Op::Index) }
+                }
+                Choice::Argument { candidate, to, .. }
+                    if to == QTy::INT32
+                        && !usage.written
+                        && !usage.address
+                        && indexes.len() == 1
+                        && index.expr.is_some_and(|expr| {
+                            matches!(self.program.expr_kind(expr), ExprKind::Literal(Literal::Text { wide: false, .. }))
+                        })
+                        && self.types.signature(candidate.signature).result == QTy::INT32
+                        && self.fixed_index(object, &set) =>
+                {
+                    Problem::Subscript { base: object.ty, index: index.ty, written: false }
                 }
                 // `s["a"]` compiles for an own `operator[](int64)`.
                 Choice::Argument { .. } | Choice::Nothing
@@ -324,6 +392,28 @@ impl Typer {
                 {
                     Problem::Subscript { base: object.ty, index: index.ty, written: usage.assigned }
                 }
+                Choice::Argument { candidate, to, .. }
+                    if usage.address
+                        && self.plain_operator_body()
+                        && set.complete
+                        && set.list.len() == 1
+                        && indexes.len() == 1
+                        && candidate.on_object
+                        && candidate.templates == 0
+                        && self.fixed_signature(candidate.signature)
+                        && !self.is_constrained(&candidate)
+                        && candidate.decl.is_some_and(|id| self.program.decl(id).body.is_some())
+                        && object.shape == Shape::Name
+                        && matches!(self.types.kind(object.ty.id), TyKind::Class(Owner::Script(id), _)
+                            if self.program.decl(id).templates.is_empty() && self.program.bases_of(id).is_empty())
+                        && matches!(
+                            self.types.referred(to),
+                            (_, None) | (QTy { constant: true, .. }, Some(Binding::Lvalue))
+                        )
+                        && self.refuses_read_key(object, &index, to) =>
+                {
+                    Problem::Subscript { base: object.ty, index: index.ty, written: false }
+                }
                 Choice::Argument { to, .. }
                     if set.complete
                         && indexes.len() == 1
@@ -348,6 +438,30 @@ impl Typer {
         };
         self.report(at, problem, &[*object, index]);
         Value::UNKNOWN
+    }
+
+    fn reads_const_element(&mut self, object: &Value, index: &Value, set: &Overloads) -> bool {
+        if !object.ty.constant
+            || object.shape != Shape::Name
+            || !matches!(index.shape, Shape::Literal | Shape::Name)
+            || !self.number_of(index.ty).is_some_and(|n| !n.is_float())
+            || !self.plain_operator_body()
+        {
+            return false;
+        }
+        if self.is_of(object.ty, "std::map") {
+            return self.key_of(object.ty).is_some_and(|key| key.id == index.ty.id);
+        }
+        let [one] = &set.list[..] else { return false };
+        let sig = self.types.signature(one.signature);
+        one.on_object
+            && one.templates == 0
+            && !self.is_constrained(one)
+            && matches!(sig.params[..], [ty] if ty.id == index.ty.id)
+            && self.number_of(self.types.referred(sig.result).0).is_some()
+            && one.decl.is_some_and(|id| self.program.decl(id).body.is_some())
+            && self.is_script_class(object.ty)
+            && self.has_no_conversions(object.ty)
     }
 
     fn refuses_read_key(&mut self, object: &Value, index: &Value, to: QTy) -> bool {

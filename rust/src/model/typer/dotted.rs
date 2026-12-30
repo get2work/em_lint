@@ -2,8 +2,8 @@ use super::{Typer, Value};
 use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts, Problem};
 use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found, Live, Program, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, Path};
-use crate::model::types::TyKind;
+use crate::model::syntax::{ExprId, ExprKind, Path, TypeNode};
+use crate::model::types::{Number, TyKind};
 use crate::model::words::Op;
 
 static TYPE_BEFORE_DOT: Kind = Kind {
@@ -15,6 +15,18 @@ static TYPE_BEFORE_DOT: Kind = Kind {
 static SPACE_BEFORE_DOT: Kind = Kind {
     rule: "member",
     text: "`{name}` is a namespace; write `{name}::{name2}`",
+    live: &[Live::Always],
+    silent: None,
+};
+static OVERLOAD_BEFORE_DOT: Kind = Kind {
+    rule: "member",
+    text: "`{name}` names more than one function, not an object with a member `{name2}`",
+    live: &[Live::Always],
+    silent: None,
+};
+static TEMPLATE_BEFORE_DOT: Kind = Kind {
+    rule: "member",
+    text: "`{name}` is a function template, not an object; it has no `{name2}`",
     live: &[Live::Always],
     silent: None,
 };
@@ -40,6 +52,14 @@ impl Typer {
             },
             Found::Library(LibraryName::Type(_)) => &TYPE_BEFORE_DOT,
             Found::Functions(list) if list.iter().all(|&id| self.is_written_in_code(id)) => &FUNCTION_BEFORE_DOT,
+            Found::Functions(list)
+                if part.args.is_none()
+                    && self.program.path(path).len() == 1
+                    && self.program.tokens.is(self.program.tokens.at_offset(own.at) + 1, Op::Dot) =>
+            {
+                let Some(kind) = self.bare_functions(base, &list) else { return false };
+                kind
+            }
             _ => return false,
         };
         let parts = Parts { names: [own.name, part.name], ..Parts::default() };
@@ -100,6 +120,47 @@ impl Typer {
         }
         let parts = Parts { names: [name.name, field.name], ..Parts::default() };
         self.report(name.at, Problem::Other { kind: &FUNCTION_BEFORE_DOT, parts }, &[object])
+    }
+
+    fn bare_functions(&self, base: ExprId, list: &[DeclId]) -> Option<&'static Kind> {
+        let p = &self.program;
+        let first = p.decl(*list.first()?);
+        let number = |id| {
+            let decl = p.decl(id);
+            if !decl.templates.is_empty() || decl.params.len() != 1 || decl.flags.has(Flags::VARIADIC) {
+                return None;
+            }
+            let param = p.decl(p.list(decl.params).next()?);
+            let TypeNode::Named { path, .. } = p.node(param.ty?) else { return None };
+            let [part] = p.path(path) else { return None };
+            Number::named(p.tokens.names.text(part.name))
+        };
+        let kind = match *list {
+            [_] if !first.templates.is_empty() => &TEMPLATE_BEFORE_DOT,
+            [a, b] if number(a)? != number(b)? => &OVERLOAD_BEFORE_DOT,
+            _ => return None,
+        };
+        let caller = p.decl(self.context.function?);
+        let span = p.stmts[caller.body?.0 as usize].1;
+        let at = self.start(base);
+        let defined = |&id| {
+            let decl = p.decl(id);
+            decl.kind == DeclKind::Function
+                && decl.scope == Program::FILE
+                && decl.name == first.name
+                && decl.constraint.is_none()
+                && !decl.flags.has(Flags::SPECIALIZED.with(Flags::FRIEND))
+                && decl.body.is_some()
+                && decl.at < at
+        };
+        (list.iter().all(defined)
+            && p.scope_of(Program::FILE).named(first.name).count() == list.len()
+            && !self.library.is_known_somewhere(p.tokens.names.text(first.name))
+            && p.stuck.is_empty()
+            && !self.context.behind_return
+            && (span.start..span.end).contains(&at)
+            && self.checked_call(base))
+        .then_some(kind)
     }
 
     fn is_written_in_code(&self, function: DeclId) -> bool {

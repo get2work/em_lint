@@ -2,11 +2,11 @@ use super::constants::run_time_name;
 use super::{kinds, named, typed, CONSTANT};
 use crate::model::library::LibraryName;
 use crate::model::problem::Parts;
-use crate::model::program::{Decl, DeclKind, Flags, Found, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, List, Literal};
+use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeKind};
+use crate::model::syntax::{ExprId, ExprKind, List, Literal, TypeNode};
 use crate::model::tokens::TokenKind;
-use crate::model::typer::Typer;
-use crate::model::types::{Number, Owner, QTy, TyId, TyKind};
+use crate::model::typer::{Answer, Init as Conversion, Typer, Value};
+use crate::model::types::{Binding, Number, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
 kinds! {
@@ -126,9 +126,21 @@ fn is_text_variable(typer: &mut Typer, expr: ExprId) -> bool {
     let Found::Decl(id) = typer.program.found(expr, &typer.library) else { return false };
     let decl = *typer.program.decl(id);
     let ty = typer.declared(id);
-    decl.kind == DeclKind::Variable
-        && !decl.flags.has(Flags::CONSTEXPR)
-        && matches!(typer.types.kind(ty.id), TyKind::Pointer(to) if to.id == QTy::number(Number::Char).id)
+    let TyKind::Pointer(to) = typer.types.kind(ty.id) else { return false };
+    if decl.kind != DeclKind::Variable || to.id != QTy::number(Number::Char).id {
+        return false;
+    }
+    if !decl.flags.has(Flags::CONSTEXPR) {
+        return true;
+    }
+    let Init::Value(value) = decl.init else { return false };
+    typer.program.extent == Extent::Whole
+        && decl.live == Live::Always
+        && !decl.flags.has(Flags::STATIC)
+        && typer.program.scope_of(decl.scope).kind == ScopeKind::Block
+        && decl.ty.is_some_and(|node| matches!(typer.program.node(node), TypeNode::Pointer(_)))
+        && matches!(typer.program.expr_kind(value), ExprKind::Literal(Literal::Text { wide: false, .. }))
+        && typer.is_whole()
 }
 
 fn is_no_format(typer: &Typer, ty: QTy) -> bool {
@@ -162,14 +174,124 @@ fn has_text(typer: &Typer, ty: QTy) -> bool {
         return !typer.is_whole() || typer.program.decls.iter().any(own);
     }
     let Some(class) = typer.plain_class(ty).filter(|&class| typer.is_plain_class(class)) else { return true };
-    let converts = |kind| matches!(kind, DeclKind::Conversion | DeclKind::Unsure | DeclKind::Using);
     let names = &typer.program.tokens.names;
-    !typer.program.bases_of(class).is_empty()
-        || typer.members_of(class).iter().any(|&id| converts(typer.program.decl(id).kind))
+    typer.may_convert_to_text(class)
         || !typer.is_whole()
         || typer.program.decls.iter().any(|decl| {
             own(decl) || names.text(decl.name) == "format" || matches!(decl.kind, DeclKind::Operator(Op::ShiftLeft))
         })
+}
+
+impl Typer {
+    fn may_convert_to_text(&self, class: DeclId) -> bool {
+        let converts = |kind| matches!(kind, DeclKind::Conversion | DeclKind::Unsure | DeclKind::Using);
+        !self.program.bases_of(class).is_empty()
+            || self.members_of(class).iter().any(|&id| converts(self.program.decl(id).kind))
+    }
+
+    pub(in crate::model) fn unprintable_local(
+        &mut self,
+        text: ExprId,
+        value: &Value,
+        expr: ExprId,
+        by_argument: bool,
+    ) -> bool {
+        let ty = value.ty;
+        let candidate = match self.types.kind(ty.id) {
+            TyKind::Class(Owner::Library(k), args) => {
+                by_argument
+                    && matches!(self.library.type_name(k), "std::vector" | "std::optional")
+                    && matches!(self.types.args(args)[..], [item] if matches!(self.types.kind(item.id), TyKind::Number(_)))
+            }
+            TyKind::Pointer(to) if by_argument => !to.constant && self.is_of(to, "std::string"),
+            TyKind::Pointer(_) | TyKind::Class(Owner::Script(_), _) => !by_argument,
+            _ => false,
+        };
+        if !candidate || ty.constant || self.is_open(ty) {
+            return false;
+        }
+        let (local, expected) = match (self.program.expr_kind(expr), self.types.kind(ty.id)) {
+            (ExprKind::Unary { op: Op::Amp, value, .. }, TyKind::Pointer(of)) if by_argument => (value, of),
+            (_, TyKind::Pointer(_)) if by_argument => return false,
+            (ExprKind::Name { .. }, _) => (expr, ty),
+            _ => return false,
+        };
+        let Found::Decl(id) = self.program.found(local, &self.library) else { return false };
+        let decl = self.program.decl(id);
+        if decl.kind != DeclKind::Variable
+            || decl.live != Live::Always
+            || self.program.scope_of(decl.scope).kind != ScopeKind::Block
+            || self.declared(id) != expected
+            || !matches!(self.program.expr_kind(text), ExprKind::Literal(Literal::Text { wide: false, .. }))
+            || !literal(self, text)
+                .is_some_and(|s| matches!(read(&s), Read::Fields(fields) if fields == [Field::default()]))
+            || !self.is_whole()
+        {
+            return false;
+        }
+        let names = &self.program.tokens.names;
+        if self.program.decls.iter().any(|decl| matches!(names.text(decl.name), "format" | "formatter")) {
+            return false;
+        }
+        if by_argument {
+            return !has_text(self, ty);
+        }
+        let TyKind::Pointer(to) = self.types.kind(ty.id) else { return self.unrelated_text(value, ty) };
+        if let TyKind::Function(sig) = self.types.kind(to.id) {
+            let sig = self.types.signature(sig);
+            let number = |ty: QTy| matches!(self.types.kind(ty.id), TyKind::Number(_));
+            return names.find("to_string").is_none()
+                && !sig.variadic
+                && number(sig.result)
+                && matches!(sig.params[..], [arg] if number(arg));
+        }
+        self.unrelated_text(value, to)
+    }
+
+    fn unrelated_text(&mut self, value: &Value, object: QTy) -> bool {
+        let Some(class) = self.plain_class(object) else { return false };
+        let Some(name) = self.program.tokens.names.find("to_string") else { return false };
+        let id = {
+            let mut visible = self.program.scope_of(Program::FILE).named(name);
+            let (Some(id), None) = (visible.next(), visible.next()) else { return false };
+            id
+        };
+        let function = self.program.decl(id);
+        if !self.is_plain_class(class)
+            || self.program.decl(class).scope != Program::FILE
+            || self.may_convert_to_text(class)
+            || function.kind != DeclKind::Function
+            || function.scope != Program::FILE
+            || !function.templates.is_empty()
+            || function.constraint.is_some()
+            || function.arguments.is_some()
+            || function.body.is_none()
+            || self.program.decls.iter().any(|decl| {
+                let method =
+                    self.program.scope_of(decl.scope).kind == ScopeKind::Class && !decl.flags.has(Flags::FRIEND);
+                decl.kind == DeclKind::Operator(Op::ShiftLeft)
+                    || decl.name == name && decl.scope != Program::FILE && !method
+            })
+        {
+            return false;
+        }
+        let Answer::Yes(sig) = self.signature(id) else { return false };
+        let sig = self.types.signature(sig);
+        let [param] = sig.params[..] else { return false };
+        let (target, binding) = self.types.referred(param);
+        let Some(other) = self.plain_class(target) else { return false };
+        if sig.variadic
+            || !self.is_of(sig.result, "std::string")
+            || !target.constant
+            || binding != Some(Binding::Lvalue)
+            || !self.is_plain_class(other)
+            || self.program.decl(other).scope != Program::FILE
+        {
+            return false;
+        }
+        let set = self.constructors(target.without_const());
+        set.complete && set.list.is_empty() && self.convert(value, param, Conversion::Argument).is_no()
+    }
 }
 
 fn literal(typer: &Typer, expr: ExprId) -> Option<String> {
@@ -242,6 +364,8 @@ fn read(text: &str) -> Read {
                     fields.push(Field { index: inner, size: true, spec: true, ..Field::default() });
                 } else if c == '.' {
                     field.precision = true;
+                } else if c == '%' && chars.get(k) == Some(&'}') {
+                    field.letter = Some(c);
                 } else if c.is_ascii_alphabetic() && c != 'L' || c == '?' {
                     let last = chars.get(k) == Some(&'}');
                     field.letter = last.then_some(if TYPES.contains(c) { c } else { '!' });
@@ -278,7 +402,7 @@ fn index(chars: &[char], k: &mut usize, next: &mut usize, numbered: &mut bool) -
 fn fits(typer: &Typer, ty: QTy, field: &Field) -> bool {
     let is = |letters: &str| field.letter.is_some_and(|letter| letters.contains(letter));
     match typer.types.kind(ty.id) {
-        TyKind::Number(Number::Float32 | Number::Float64) => !is("!dxcsbp"),
+        TyKind::Number(Number::Float32 | Number::Float64) => !is("!dxcsbp%"),
         TyKind::Number(Number::Bool) => !is("!fc"),
         TyKind::Number(Number::Char) => !is("fs") && !field.precision,
         TyKind::Number(Number::Wchar) => true,

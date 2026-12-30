@@ -29,6 +29,10 @@ pub(super) fn is_std_name(name: &str) -> bool {
     listed().has("std", name) || UNLISTED.contains(name) || HIDDEN.contains(name)
 }
 
+pub(crate) fn absent_from_std(name: &str) -> bool {
+    !name.starts_with('_') && !is_std_name(name) && !UNASKED.contains(name) && !listed().has("", name)
+}
+
 fn is_host_function(name: &str) -> bool {
     listed().has("", name) && !listed().is_type(name) && !listed().is_space(name) && function(name).is_some()
 }
@@ -108,7 +112,11 @@ fn inner_aliases(unknown: &Unknown) -> HashMap<Symbol, Alias> {
         let names = |&open: &usize| (tokens.head(open)..open).filter_map(|k| tokens.name(k)).collect::<Vec<_>>();
         let scope: Vec<Symbol> = around.iter().rev().flat_map(names).collect();
         let target = (i + 3..=end).map(|k| tokens.text(unknown.unit, k)).collect();
-        out.insert(name, Alias { scope, target });
+        let alias = Alias { scope, target };
+        if out.get(&name).is_some_and(|old: &Alias| old.scope == alias.scope && old.target == alias.target) {
+            *declared.entry(name).or_default() -= 1;
+        }
+        out.insert(name, alias);
     }
     out.retain(|name, alias| {
         declared.get(name) == Some(&1)
@@ -229,6 +237,10 @@ impl Names<'_> {
         let is_own = is_space || facts.is_type(root);
         let is_std = space == "std" && !is_own;
         let is_head = is_std && is_looked_up(tokens, i);
+        if is_std && self.is_member_declaration(i) && absent_from_std(name) && !self.unknown.is_added(name) {
+            self.unknown.tell(i, format!("unknown type `std::{name}`"), true, None);
+            return;
+        }
         if !is_head && !(is_std && is_in_typedef(tokens, i)) && self.is_unread(i) || self.is_directive_in_code(i) {
             return;
         }
@@ -260,6 +272,34 @@ impl Names<'_> {
                 self.tell(i, space, i + 2, true, None);
             }
         }
+    }
+
+    fn is_member_declaration(&self, i: usize) -> bool {
+        let tokens = self.unknown.tokens;
+        if tokens.context(i) != Block::Type
+            || !self.unknown.facts.is_complete()
+            || self.unknown.is_unused(i)
+            || !tokens.is_name(i + 3)
+        {
+            return false;
+        }
+        let before = i.wrapping_sub(1);
+        self.is_word(before, Symbol::FRIEND)
+            && tokens.is(i + 4, Op::OpenParen)
+            && tokens.partner(i + 4).is_some_and(|close| tokens.is(close + 1, Op::Semicolon))
+            && !self.is_in_class_template(i)
+            || self.is_word(before, Symbol::TYPEDEF)
+                && tokens.is(i + 4, Op::Semicolon)
+                && self.is_in_class_template(i)
+                && self.default_fields.get_or_init(|| self.default_member_types()).contains(&tokens.at(i))
+    }
+
+    fn default_member_types(&self) -> HashSet<usize> {
+        crate::model::Analysis::wait(self.unknown.unit)
+            .ok()
+            .flatten()
+            .and_then(|model| model.ask(|typer| typer.default_field_types()))
+            .unwrap_or_default()
     }
 
     fn is_unread(&self, i: usize) -> bool {
@@ -401,12 +441,25 @@ impl Names<'_> {
             && tokens.angle(start - 1) == Some(next)
             && tokens.is_name(next + 1)
             && tokens.is(next + 2, Op::Semicolon);
+        let parameter = tokens.context(i) == Block::Type
+            && tokens.is_word(start.wrapping_sub(1), Symbol::CONST)
+            && tokens.is(next, Op::Amp)
+            && tokens.is_name(next + 1)
+            && tokens.is(next + 2, Op::CloseParen)
+            && tokens.parent(i).is_some_and(|open| {
+                open + 2 == start
+                    && tokens.is(open, Op::OpenParen)
+                    && tokens.is_name(open.wrapping_sub(1))
+                    && tokens.block(next + 3) == Some(Block::Function)
+            })
+            && !self.is_in_class_template(i)
+            && !self.unknown.is_unused(i);
         if names.is_empty()
             || !alias.scope.ends_with(&names)
             || !tokens.is(i + 1, Op::Scope)
             || [Symbol::NEW, Symbol::USING].iter().any(|&word| self.is_word(start.wrapping_sub(1), word))
             || (head..start).any(|k| is_argument(&k)) && !element
-            || !(self.is_live(i) || self.is_plain_declaration(i, next) || self.is_member_type(start, next))
+            || !(parameter || self.is_live(i) || self.is_plain_declaration(i, next) || self.is_member_type(start, next))
         {
             return;
         }
@@ -642,16 +695,7 @@ impl Names<'_> {
             && !self.unknown.facts.has_import
             && !self.unknown.is_unused(i)
             && self.is_in_class_template(i)
-            && self
-                .default_fields
-                .get_or_init(|| {
-                    crate::model::Analysis::wait(self.unknown.unit)
-                        .ok()
-                        .flatten()
-                        .and_then(|model| model.ask(|typer| typer.default_field_types()))
-                        .unwrap_or_default()
-                })
-                .contains(&tokens.at(i));
+            && self.default_fields.get_or_init(|| self.default_member_types()).contains(&tokens.at(i));
         let template_use = tokens.is(i + 3, Op::Less)
             && tokens.angle(i + 3).is_some_and(|end| {
                 tokens.is_name(end + 1) && tokens.is(end + 2, Op::Semicolon)

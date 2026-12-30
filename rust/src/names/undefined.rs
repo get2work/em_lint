@@ -3,8 +3,10 @@ use super::undeclared::skips_names;
 use crate::api::METHODS;
 use crate::base::opinion::{means_function, requires_body};
 use crate::base::tokens::{Block, Facts, TokenIndex, WordClass};
-use crate::base::{HashMap, State, Unit, KEYWORDS, NUMERIC};
+use crate::base::{HashMap, HashSet, State, Unit, KEYWORDS, NUMERIC};
 use crate::flow::{dead_code, in_default_argument, word_index};
+use crate::model::program::{DeclKind, Init, ScopeKind};
+use crate::model::syntax::{ExprKind, StmtKind};
 use crate::model::words::{Op, Symbol};
 
 pub(super) struct UndefinedCall {
@@ -34,6 +36,7 @@ struct Uses {
     prototypes: Vec<Declared>,
     definitions: Vec<Declared>,
     calls: Vec<Call>,
+    bindings: Vec<u32>,
     unclear: bool,
 }
 
@@ -57,6 +60,7 @@ pub(super) fn undefined_calls(unit: &Unit, state: &State) -> Vec<UndefinedCall> 
             reader.read_use(i, found);
         }
     }
+    reader.resolve_shadows(&mut uses);
     let mut out: Vec<_> =
         uses.values().filter(|uses| !uses.unclear).flat_map(|uses| reader.judge(uses, state)).collect();
     out.sort_by_key(|call| call.at);
@@ -207,9 +211,11 @@ impl Reader<'_> {
                 || tokens.context(i) == Block::Enum
                 || tokens.is(i + 1, Op::Less);
             let is_used = word == "using" && tokens.path_start(i) < i;
-            uses.unclear |=
-                !is_member && !is_used && (ends_type || is_bound || KEYWORDS.contains(word) && word != "return")
-                    || is_marked && tokens.is(i + 1, Op::Assign);
+            if !is_member && !is_used && (ends_type || is_bound || KEYWORDS.contains(word) && word != "return")
+                || is_marked && tokens.is(i + 1, Op::Assign)
+            {
+                uses.bindings.push(tokens.at(i) as u32);
+            }
             return;
         };
         let is_outside = matches!(tokens.context(i), Block::File | Block::Namespace | Block::Type);
@@ -234,6 +240,68 @@ impl Reader<'_> {
             && !(i + 2..close).any(|k| tokens.is(k, Op::Ellipsis))
         {
             uses.calls.push(Call { i, given: self.parts(i + 2, close).len(), is_member });
+        }
+    }
+
+    fn resolve_shadows(&self, uses: &mut HashMap<Symbol, Uses>) {
+        let needs_proof = |one: &&mut Uses| !one.unclear && !one.bindings.is_empty() && !one.calls.is_empty();
+        let mut shadowed = uses.values_mut().filter(needs_proof).peekable();
+        if shadowed.peek().is_none() {
+            return;
+        }
+        let proof = crate::model::Analysis::wait(self.unit).ok().flatten().and_then(|model| {
+            model.ask(|typer| {
+                if typer.selected_prototypes.is_empty() {
+                    return None;
+                }
+                let mut locals = HashSet::default();
+                for decl in &typer.program.decls {
+                    if decl.kind == DeclKind::Import {
+                        return None;
+                    }
+                    let scope = typer.program.scope_of(decl.scope);
+                    if matches!(decl.kind, DeclKind::Variable | DeclKind::Parameter | DeclKind::Binding)
+                        && matches!(scope.kind, ScopeKind::Function | ScopeKind::Block)
+                        && !scope.unsure
+                    {
+                        locals.insert(decl.at);
+                    }
+                }
+                let program = &typer.program;
+                let mut calls = HashMap::default();
+                let mut direct = |expr| {
+                    let ExprKind::Call { callee, .. } = program.expr_kind(expr) else { return };
+                    let ExprKind::Name { path, .. } = program.expr_kind(callee) else { return };
+                    let [part] = program.path(path) else { return };
+                    if let Some(&declared) = typer.selected_prototypes.get(&part.at) {
+                        calls.insert(part.at, declared);
+                    }
+                };
+                for &(stmt, _) in &program.stmts {
+                    match stmt {
+                        StmtKind::Expr(expr) | StmtKind::Return(Some(expr)) => direct(expr),
+                        StmtKind::Local(list) => {
+                            for id in program.list(list) {
+                                if let Init::Value(expr) = program.decl(id).init {
+                                    direct(expr);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Some((locals, calls))
+            })?
+        });
+        let (locals, calls) = proof.unwrap_or_default();
+        for one in shadowed {
+            let [decl] = &one.prototypes[..] else {
+                one.unclear = true;
+                continue;
+            };
+            one.unclear = !decl.scope.is_empty() || one.bindings.iter().any(|at| !locals.contains(at));
+            let at = self.tokens.at(decl.i) as u32;
+            one.calls.retain(|call| calls.get(&(self.tokens.at(call.i) as u32)) == Some(&at));
         }
     }
 
@@ -268,7 +336,7 @@ impl Reader<'_> {
                 && !uses.definitions.iter().any(|one| is_open(one) && is_body_of(one, call.given))
                 && (start == call.i || self.is_named_by(start, call.i, &first.scope))
                 && (start < call.i || self.is_reached(call, &first.scope, is_method))
-                && (self.is_live(call.i, state) || direct())
+                && (self.is_live(call.i, state) || uses.bindings.is_empty() && direct())
                 && means_function(self.unit, self.tokens.at(call.i), |at| {
                     uses.prototypes.iter().any(|one| takes(one, call.given) && self.tokens.at(one.i) == at)
                 })

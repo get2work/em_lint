@@ -1,6 +1,6 @@
 use super::copies::How;
 use super::{kinds, typed, CLASS};
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Init, Live};
+use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live};
 use crate::model::syntax::{ExprId, ExprKind, TypeNode};
 use crate::model::typer::{Answer, Place, Typer, MAP_OF_POINTERS};
 use crate::model::types::{Owner, QTy, TyKind};
@@ -204,6 +204,14 @@ pub(super) fn kept(typer: &mut Typer, capture: ExprId) {
         return;
     };
     let source = typer.moved(value);
+    let made = match typer.program.expr_kind(value) {
+        ExprKind::Construct { args, braces: false, .. } => args.is_empty(),
+        ExprKind::Call { callee, args } if args.is_empty() => {
+            matches!(typer.program.found(callee, &typer.library), Found::Decl(id)
+                if typer.is_plain_class(id))
+        }
+        _ => false,
+    };
     let value = typer.quiet(source.unwrap_or(value));
     let ty = typer.types.referred(value.ty).0.without_const();
     let is_copied = (source.is_some() || value.place != Place::Temporary) && typer.is_immovable(ty);
@@ -217,7 +225,11 @@ pub(super) fn kept(typer: &mut Typer, capture: ExprId) {
                 && matches!(typer.no_copy(ty, How::Copy), Answer::Yes(name) if name == Symbol::NONE)
         });
     if !typer.is_open(ty)
-        && (is_copied || only_assignment || typer.holds_list_of_fixed(ty, 0) || typer.contains_fixed_object(ty))
+        && (is_copied
+            || only_assignment
+            || typer.holds_list_of_fixed(ty, 0)
+            || typer.contains_fixed_object(ty)
+            || made && typer.implicit_copy_field(ty, "mutex").is_some())
     {
         typer.refuse(typer.start(capture), &KEPT, typed(ty, name));
     }

@@ -1039,13 +1039,15 @@ fn tuple_function_inside_a_line() {
         ),
         &[(2, "undefined function `n::q`")],
     );
-    let known_miss = concat!(
+    let dependent = concat!(
         "template<typename T> (T, bool) p(T x) { return (x, true); }\n",
         "void g() { p<int64>(1); }\n\nvoid main() {}\n"
     );
-    for mode in MODES {
-        assert!(cli.diagnostics(mode, &entry(known_miss), 0).is_empty());
-    }
+    cli.undeclared(dependent, &[(1, "unknown type `T`")]);
+    cli.accepted(&[concat!(
+        "template<typename T> (int64, bool) p(int64 x) { return (x, true); }\n",
+        "void g() { p<int64>(1); }\n\nvoid main() {}\n"
+    )]);
 }
 
 #[test]
@@ -1989,4 +1991,96 @@ fn query_formation_needs_the_selected_field() {
             assert_eq!(found[0]["message"], "`sizeof` needs a number of elements in `uint8[]`");
         }
     }
+}
+
+#[test]
+fn accessor_statements_need_their_own_body_and_side() {
+    let cli = Cli::new();
+    let getter = "struct Reading { property int32 count { get { return; } } };";
+    let nested = |get: &str, set: &str| {
+        format!("struct Stream {{ struct Reading {{ property int32 count {{ get {{ {get} return 1; }} set {{ {set} }} }} }}; }}; {MAIN}")
+    };
+    for mode in MODES {
+        let local = format!("int64 main() {{\n{getter}\nreturn 0; }}");
+        let errors = cli.diagnostics(mode, &local, 1);
+        assert_eq!(errors[0]["line"], 2);
+        assert_eq!(errors[0]["message"], "non-void function `count` must return a value");
+        cli.diagnostics(mode, &format!("void read() {{ {getter} }}"), 0);
+        cli.diagnostics(mode, &local.replace("return;", "return 1; } set { return;"), 0);
+        let invalid = "int32* ptr = &5;";
+        cli.diagnostics(mode, &nested(invalid, ""), 0);
+        let both = cli.diagnostics(mode, &nested(invalid, invalid), 1);
+        assert_eq!(both.len(), 1);
+        assert_eq!(both[0]["rule"], "operand");
+        cli.diagnostics(mode, &nested("", "int32 n = 5; int32* ptr = &n;"), 0);
+    }
+}
+
+#[test]
+fn accessor_queries_require_the_selected_property() {
+    let cli = Cli::new();
+    let program = |use_site: &str| {
+        format!(
+            "int64 compute() {{ return 1; }}
+             struct Entry {{
+                 property int32 size {{ get {{ return sizeof(compute); }} set {{ int32 n = 1; auto a = alignof(n); }} }}
+                 property int32 other {{ get {{ return 0; }} set {{ }} }}
+             }};
+             int64 main() {{ Entry item; {use_site} }}"
+        )
+    };
+    for mode in MODES {
+        for use_site in
+            ["return 0;", "item.other = 1; return item.other;", "if constexpr (false) { item.size = 2; } return 0;"]
+        {
+            cli.diagnostics(mode, &program(use_site), 0);
+        }
+        for (use_site, message) in [
+            ("return item.size;", "`compute` is a function and has no size"),
+            ("item.size = 1; return 0;", "`alignof` needs a type, not `n`"),
+        ] {
+            let errors = cli.diagnostics(mode, &program(use_site), 1);
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0]["line"], 3);
+            assert_eq!(errors[0]["message"], message);
+        }
+    }
+}
+
+#[test]
+fn returning_a_local_address_through_a_pointer() {
+    let cli = Cli::new();
+    let record = "struct Record { int64 count; };";
+    let function = |body: &str| format!("{record}\nRecord* pick(bool flag) {{\n{body}\nreturn ptr;\n}}");
+    let binding = "Record item; Record* ptr = &item;";
+    cli.accepted(&[
+        "int64* pick() { int64 n = 1; return &n; }",
+        "int64* pick() { int64 n = 1; int64* ptr = &n; return ptr; }",
+        &function(&format!("static {binding}")),
+        &function(&format!("thread_local {binding}")),
+        &function(&format!("{binding} ptr = nullptr;")),
+        &function(&format!("{binding} if (flag) ptr = nullptr;")),
+        &function(&format!("{binding} Record*& alias = ptr; alias = nullptr;")),
+        &function(&format!("{binding} Record** alias = &ptr; *alias = nullptr;")),
+        &format!("{record} Record* pick(Record& item) {{ Record* ptr = &item; return ptr; }}"),
+        &format!(
+            "{record} void clear(Record*& p) {{ p = nullptr; }} Record* pick() {{ {binding} clear(ptr); return ptr; }}"
+        ),
+        &format!(
+            "struct Record {{ Record* operator&() {{ return nullptr; }} }}; Record* pick() {{ {binding} return ptr; }}"
+        ),
+        &format!(
+            "{record} Record* operator&(Record& r) {{ return nullptr; }} Record* pick() {{ {binding} return ptr; }}"
+        ),
+    ]);
+    let message = "`item` ends with this function, so its address cannot be returned";
+    cli.rejected("return", &[(&function(binding), 4, message)]);
+}
+
+#[test]
+fn optional_cast_payload_domains() {
+    let cli = Cli::new();
+    cli.accepted(&[
+        "void collect() {\n    json_value item;\n    auto text = static_cast<std::optional<std::string>>(item);\n}\n",
+    ]);
 }

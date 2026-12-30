@@ -1,14 +1,16 @@
 use super::{
     Answers, Block, Finding, HashMap, Op, Places, Range, Symbol, ACCESSOR_TYPE, BEHIND_RETURN, CLASS_BODY, CLASS_HEAD,
-    CLASS_METHOD_UNUSED, CONSTRUCTOR, DEAD_ARM, DEAD_ARM_IN_TEMPLATE, DEFER_BEHIND_RETURN, DEPTH, DESTRUCTOR,
-    FIELD_LAMBDA, FREE, FULL_FUNCTION, FULL_METHOD_USED, FULL_USED, FUNCTION_HEAD, GENERIC_LAMBDA_UNUSED, GETTER,
-    LAMBDA, LOCAL_MEMBER, LOCAL_METHOD, MATCH_ARM, METHOD, METHOD_UNUSED, NESTED, OPEN_ARM, PARTIAL_METHOD_UNUSED,
-    SETTER, STATIC_METHOD, TEMPLATE_USED, WRITTEN_INSIDE,
+    CLASS_METHOD_UNUSED, CLASS_USED, CONSTRUCTOR, DEAD_ARM, DEAD_ARM_IN_TEMPLATE, DEFER_BEHIND_RETURN, DEPTH,
+    DESTRUCTOR, FIELD_LAMBDA, FREE, FULL_FUNCTION, FULL_METHOD_UNUSED, FULL_METHOD_USED, FULL_USED, FUNCTION_HEAD,
+    GENERIC_LAMBDA_UNUSED, GENERIC_LAMBDA_USED, GETTER, IN_DEFER, LAMBDA, LOCAL_MEMBER, LOCAL_METHOD, MATCH_ARM,
+    METHOD, METHOD_UNUSED, NESTED, OPEN_ARM, PARTIAL_METHOD_UNUSED, SETTER, STATIC_METHOD, TEMPLATE_USED, UNEVALUATED,
+    WRITTEN_INSIDE,
 };
 use crate::base::{has_entry_point, HashSet, LocalCheck, LocalPart};
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeKind};
-use crate::model::syntax::{ExprKind, StmtKind, TypeNode};
+use crate::model::syntax::{Constant, ExprKind, Literal, StmtKind, TypeNode};
 use crate::model::typer::Typer;
+use crate::model::types::Number;
 use crate::model::Analysis;
 
 #[derive(Default)]
@@ -16,10 +18,16 @@ pub(super) struct Checks {
     constants: HashSet<u32>,
     classes: HashMap<usize, bool>,
     invoked: HashMap<usize, usize>,
+    specialized_fields: HashMap<usize, usize>,
+    field_queries: HashSet<(usize, usize)>,
+    field_results: HashSet<(usize, usize)>,
     setter_types: HashMap<u32, u32>,
     properties: HashMap<(usize, bool), Vec<usize>>,
+    accessor_syntax: HashMap<u32, LocalCheck>,
     field_classes: HashMap<usize, usize>,
     missing: HashSet<usize>,
+    formed_fields: HashMap<usize, LocalCheck>,
+    specialized: HashSet<(u32, usize)>,
 }
 
 fn captureless(program: &Program, lambda: &Decl) -> bool {
@@ -78,7 +86,7 @@ fn independent(program: &Program, id: DeclId) -> Option<(usize, bool)> {
     Some((tokens.get(open).at as usize, lambda))
 }
 
-fn field_call<'a>(program: &'a Program, field: &Decl) -> Option<(&'a Decl, usize)> {
+fn field_call(program: &Program, field: &Decl) -> Option<(DeclId, usize)> {
     if field.flags.has(Flags::STATIC) {
         return None;
     }
@@ -97,7 +105,7 @@ fn field_call<'a>(program: &'a Program, field: &Decl) -> Option<(&'a Decl, usize
     {
         return None;
     }
-    Some((lambda, program.stmts[lambda.body?.0 as usize].1.start as usize))
+    Some((id, program.stmts[lambda.body?.0 as usize].1.start as usize))
 }
 
 fn field_class(program: &Program, class: &Decl) -> Option<usize> {
@@ -189,6 +197,166 @@ fn constant_sites(program: &Program) -> HashSet<u32> {
     sites
 }
 
+fn local_owner(program: &Program, id: DeclId) -> Option<&Decl> {
+    let class = program.decl(id);
+    let mut outer = program.scope_of(class.scope);
+    if outer.kind != ScopeKind::Block
+        || !program.unread.is_empty()
+        || !class.templates.is_empty()
+        || class.arguments.is_some()
+        || !program.bases_of(id).is_empty()
+        || class.flags.has(Flags::UNION.with(Flags::INTERFACE).with(Flags::INCOMPLETE).with(Flags::ANONYMOUS))
+    {
+        return None;
+    }
+    let inner = program.scope_of(class.inner?);
+    if inner.unsure || !inner.opened.is_empty() || inner.owner != Some(id) {
+        return None;
+    }
+    while outer.kind == ScopeKind::Block {
+        if outer.unsure || !outer.opened.is_empty() {
+            return None;
+        }
+        outer = program.scope_of(outer.parent?);
+    }
+    let owner = program.decl(outer.owner?);
+    (outer.kind == ScopeKind::Function && !outer.unsure && owner.constraint.is_none()).then_some(owner)
+}
+
+fn formed_field(typer: &Typer, owner: &Decl, field: &Decl) -> Option<(usize, LocalCheck)> {
+    if field.kind != DeclKind::Field
+        || field.flags.has(Flags::STATIC.with(Flags::EXTERN).with(Flags::FRIEND))
+        || !field.templates.is_empty()
+        || field.init != Init::None
+    {
+        return None;
+    }
+    let p = &typer.program;
+    let tokens = &p.tokens;
+    let k = tokens.at_offset(field.at);
+    let node = p.node(field.ty?);
+    let ty = if let TypeNode::Array(inner, _) = node { p.node(inner) } else { node };
+    let TypeNode::Named { path, scope } = ty else { return None };
+    let [part] = p.path(path) else { return None };
+    if path.global || part.args.is_some() || k == 0 || tokens.get(k - 1).at != part.at {
+        return None;
+    }
+    let numeric = Number::named(tokens.names.text(part.name)).is_some();
+    let generic = owner.kind == DeclKind::Lambda
+        && owner.live == Live::WhenInstantiated
+        && owner.templates.is_empty()
+        && field.live == Live::Always;
+    if owner.kind == DeclKind::Function && owner.scope == Program::FILE
+        || generic && !numeric && captureless(p, owner) && p.scope_of(Program::FILE).named(part.name).next().is_none()
+    {
+        return (!numeric
+            && matches!(node, TypeNode::Named { .. })
+            && tokens.is(k + 1, Op::Semicolon)
+            && p.find_path(path, scope, &typer.library) == Found::Nothing)
+            .then_some((part.at as usize, LocalCheck::MissingType));
+    }
+    if !numeric || !generic {
+        return None;
+    }
+    let at = match node {
+        TypeNode::Array(_, None) => field.at,
+        TypeNode::Array(_, Some(expr)) => {
+            let value = match p.expr_kind(expr) {
+                ExprKind::Unary { op: Op::Minus, value, postfix: false } => value,
+                _ => expr,
+            };
+            if !matches!(p.expr_kind(value), ExprKind::Literal(Literal::Number(_, Some(Constant::Int(_))))) {
+                return None;
+            }
+            p.expr_span(expr).start
+        }
+        _ if field.flags == Flags::BIT_FIELD
+            && tokens.is(k + 1, Op::Colon)
+            && tokens.name(k + 2).is_some()
+            && tokens.is(k + 3, Op::Semicolon) =>
+        {
+            return Some((field.at as usize, LocalCheck::Declaration { part: LocalPart::Member, made: None }));
+        }
+        _ => return None,
+    };
+    Some((at as usize, LocalCheck::Constant))
+}
+
+fn specialized_return(typer: &Typer, id: DeclId) -> Option<(u32, usize)> {
+    let p = &typer.program;
+    let method = p.decl(id);
+    if method.kind != DeclKind::Function
+        || method.flags != Flags::STATIC
+        || method.live != Live::Always
+        || !method.params.is_empty()
+        || !method.templates.is_empty()
+        || method.arguments.is_some()
+        || method.constraint.is_some()
+        || !typer.bodies.contains_key(&id)
+    {
+        return None;
+    }
+    let TypeNode::Named { path, .. } = p.node(method.ty?) else { return None };
+    let [part] = p.path(path) else { return None };
+    if path.global || part.args.is_some() || Number::named(p.tokens.names.text(part.name)).is_none() {
+        return None;
+    }
+    let StmtKind::Block(list) = p.stmt_kind(method.body?) else { return None };
+    let first = p.list(list).next()?;
+    let body = p.tokens.get(p.tokens.partner(method.tokens?.1)?).at;
+    (p.stmt_kind(first) == StmtKind::Return(None)).then_some((body, p.stmts[first.0 as usize].1.start as usize))
+}
+
+fn specialized_operation(typer: &Typer, id: DeclId) -> Option<(u32, usize)> {
+    let p = &typer.program;
+    let method = p.decl(id);
+    if method.kind != DeclKind::Function
+        || !method.params.is_empty()
+        || method.flags.has(Flags::STATIC.with(Flags::FRIEND))
+        || !typer.bodies.contains_key(&id)
+    {
+        return None;
+    }
+    let StmtKind::Block(list) = p.stmt_kind(method.body?) else { return None };
+    let mut stmts = p.list(list);
+    let first = stmts.next()?;
+    let constant = method.flags.has(Flags::CONSTEXPR.with(Flags::CONSTEVAL));
+    let at = match p.stmt_kind(first) {
+        StmtKind::Quiet if constant => {
+            let at = p.stmts[first.0 as usize].1.start;
+            (p.tokens.name(p.tokens.at_offset(at)) == Some(Symbol::GOTO)).then_some(at)?
+        }
+        StmtKind::Return(Some(expr)) if matches!(p.expr_kind(expr), ExprKind::Literal(_)) => {
+            let name = p.tokens.at_offset(method.at);
+            if name == 0 || !p.tokens.is(name - 1, Op::CloseParen) {
+                return None;
+            }
+            p.expr_span(expr).start
+        }
+        StmtKind::Local(locals) if locals.len() == 1 => {
+            let local = p.decl(p.list(locals).next()?);
+            if local.kind != DeclKind::Variable {
+                return None;
+            }
+            if constant && local.flags.has(Flags::STATIC) {
+                local.at
+            } else {
+                let StmtKind::Return(Some(expr)) = p.stmt_kind(stmts.next()?) else { return None };
+                let ExprKind::Lambda(lambda) = p.expr_kind(expr) else { return None };
+                let capture = p.list(p.decl(lambda).inits).next()?;
+                let ExprKind::Capture { name: Some(name), by_reference: true, value: None } = p.expr_kind(capture)
+                else {
+                    return None;
+                };
+                (name == local.name).then_some(p.expr_span(capture).start)?
+            }
+        }
+        _ => return None,
+    };
+    let body = p.tokens.get(p.tokens.partner(method.tokens?.1)?).at;
+    Some((body, at as usize))
+}
+
 impl Checks {
     fn read(typer: &mut Typer) -> Checks {
         let mut checks = Checks::default();
@@ -198,14 +366,28 @@ impl Checks {
         }
         checks.constants = constant_sites(program);
         checks.setter_types = typer.setter_types();
+        checks.accessor_syntax.clone_from(&typer.accessor_syntax);
         for &(property, at, assigned) in &typer.property_uses {
             checks.properties.entry((property as usize, assigned)).or_default().push(at as usize);
         }
         let mut calls = HashSet::default();
         for (index, class) in program.decls.iter().enumerate() {
             if class.kind == DeclKind::Field && class.live == Live::Always {
-                if let Some((_, start)) = field_call(program, class) {
+                if let Some((lambda, start)) = field_call(program, class) {
                     calls.insert(start);
+                    let scope = program.scope_of(class.scope);
+                    if let (Some(owner), Some(object)) = (scope.owner, scope.local_object) {
+                        let owner = program.decl(owner);
+                        if owner.kind == DeclKind::Class
+                            && owner.scope == Program::FILE
+                            && owner.flags.has(Flags::SPECIALIZED)
+                            && owner.arguments.is_some()
+                            && owner.templates.is_empty()
+                            && program.decl(lambda).params.is_empty()
+                        {
+                            checks.specialized_fields.insert(start, object as usize);
+                        }
+                    }
                 }
             }
             if class.kind != DeclKind::Class {
@@ -214,20 +396,53 @@ impl Checks {
             if let Some(start) = field_class(program, class) {
                 checks.field_classes.insert(class.at as usize, start);
             }
-            let Some((open, lambda)) = independent(program, DeclId(index as u32)) else { continue };
+            let id = DeclId(index as u32);
+            let Some(inner) = class.inner else { continue };
+            let owner = local_owner(program, id);
+            if let Some(owner) = owner {
+                let fields =
+                    program.scope_of(inner).decls().filter_map(|id| formed_field(typer, owner, program.decl(id)));
+                checks.formed_fields.extend(fields);
+            }
+            let Some((open, lambda)) = independent(program, id) else { continue };
             checks.classes.insert(open, lambda);
             if lambda {
                 continue;
             }
-            let Some(inner) = class.inner else { continue };
+            if owner.is_some_and(|decl| decl.flags.has(Flags::SPECIALIZED)) {
+                let methods = program
+                    .scope_of(inner)
+                    .decls()
+                    .filter_map(|id| specialized_operation(typer, id).or_else(|| specialized_return(typer, id)));
+                checks.specialized.extend(methods);
+            }
             let Some(object) = program.scope_of(inner).local_object else { continue };
             let members = || program.scope_of(inner).decls().map(|id| program.decl(id));
             if members().any(|member| member.kind == DeclKind::Constructor) {
                 continue;
             }
             for field in members().filter(|field| field.kind == DeclKind::Field) {
-                if let Some((_, body)) = field_call(program, field).filter(|(lambda, _)| lambda.params.is_empty()) {
-                    checks.invoked.insert(body, object as usize);
+                let Some((id, body)) = field_call(program, field) else { continue };
+                let lambda = program.decl(id);
+                if !lambda.params.is_empty() {
+                    continue;
+                }
+                checks.invoked.insert(body, object as usize);
+                let Some(block) = lambda.body else { continue };
+                let StmtKind::Block(list) = program.stmt_kind(block) else { continue };
+                for stmt in program.list(list) {
+                    if let Some(at) = typer.field_result(id, stmt) {
+                        checks.field_results.insert((body, at as usize));
+                    }
+                    if let Some(at) = typer.field_query(id, stmt) {
+                        checks.field_queries.insert((body, at as usize));
+                    }
+                    if matches!(
+                        program.stmt_kind(stmt),
+                        StmtKind::Return(_) | StmtKind::Throw(_) | StmtKind::Opaque | StmtKind::Quiet
+                    ) {
+                        break;
+                    }
                 }
             }
         }
@@ -240,6 +455,85 @@ impl Checks {
 }
 
 impl Answers {
+    pub(super) fn proves_selected_operation(&self, scopes: &Places, finding: &Finding, mask: u64) -> bool {
+        let site = mask & (GETTER | SETTER);
+        if !matches!(site, GETTER | SETTER)
+            || mask != CLASS_BODY | site
+            || mask & self.accepted != 0
+            || self.parsed != 0
+            || !self.refused.contains(&FULL_METHOD_USED)
+            || !self.prove(FULL_METHOD_USED)
+            || !self.prove(FREE)
+            || finding.in_instance
+            || !has_entry_point(scopes.unit)
+        {
+            return false;
+        }
+        let &[offset] = finding.offsets.as_slice() else { return false };
+        let tokens = scopes.tokens;
+        let token = scopes.token(offset);
+        let check = match finding.local {
+            Some(LocalCheck::LambdaResult) if site == GETTER && tokens.is(token, Op::OpenBracket) => {
+                u32::try_from(offset).ok().and_then(|at| scopes.checks().accessor_syntax.get(&at).copied())
+            }
+            other => other,
+        };
+        let Some(LocalCheck::SelectedOperation { body, property, setter, at }) = check else { return false };
+        let (file, line) = scopes.unit.at(scopes.unit.line_of(offset));
+        let open = scopes.token(body as usize);
+        let Some(parent) = tokens.parent(token) else { return false };
+        let Some(name) = tokens.parent(open).and_then(|brace| brace.checked_sub(1)) else { return false };
+        setter == (site == SETTER)
+            && at as usize == offset
+            && tokens.at(token) == offset
+            && line == finding.line
+            && **file == finding.file
+            && tokens.at(open) == body as usize
+            && scopes.is_accessor(open)
+            && tokens.at(name) == property as usize
+            && (parent == open
+                || matches!(tokens.op(parent), Some(Op::OpenParen | Op::OpenBrace))
+                    && tokens.parent(parent) == Some(open))
+            && scopes.checks().properties.get(&(property as usize, setter)).is_some_and(|uses| {
+                uses.iter().any(|&at| {
+                    let rhs = scopes.token(at) + 2;
+                    scopes.direct_property_use(at, setter)
+                        && scopes.property_statement(scopes.token(at), setter)
+                        && (!setter
+                            || tokens.is(rhs + 1, Op::Semicolon)
+                                && (tokens.is_number(rhs) || tokens.is_any_word(rhs, &[Symbol::TRUE, Symbol::FALSE])))
+                })
+            })
+    }
+
+    pub(super) fn proves_forward_method(&self, scopes: &Places, finding: &Finding, mask: u64) -> bool {
+        let Some(LocalCheck::ForwardMethod { body, at }) = finding.local else { return false };
+        if mask != FULL_METHOD_UNUSED | METHOD_UNUSED
+            || mask & self.accepted != 0
+            || self.parsed != 0
+            || !self.refused.contains(&FULL_METHOD_USED)
+            || finding.in_instance
+            || finding.offsets.as_slice() != [at as usize]
+            || !has_entry_point(scopes.unit)
+        {
+            return false;
+        }
+        let (file, line) = scopes.unit.at(scopes.unit.line_of(at as usize));
+        let tokens = scopes.tokens;
+        let token = scopes.token(at as usize);
+        let open = scopes.token(body as usize);
+        let Some(parent) = tokens.parent(token) else { return false };
+        line == finding.line
+            && **file == finding.file
+            && tokens.at(token) == at as usize
+            && tokens.at(open) == body as usize
+            && scopes.block(open) == Some(Block::Function)
+            && tokens.parent(open).is_some_and(|class| scopes.block(class) == Some(Block::Type))
+            && (parent == open
+                || matches!(tokens.op(parent), Some(Op::OpenParen | Op::OpenBracket))
+                    && tokens.parent(parent) == Some(open))
+    }
+
     pub(super) fn proves_formation(&self, scopes: &Places, finding: &Finding, mask: u64, key: &str) -> bool {
         let Some(LocalCheck::Declaration { part, made }) = finding.local else { return false };
         let &[at] = finding.offsets.as_slice() else { return false };
@@ -261,6 +555,21 @@ impl Answers {
             return false;
         }
         if let Some(object) = made {
+            if part == LocalPart::Member && finding.rule == "class" && key == "_ is a field and cannot be _" {
+                let site = scopes.token(object as usize);
+                return mask & CLASS_BODY != 0
+                    && matches!(mask & !CLASS_BODY, CLASS_USED | FULL_USED)
+                    && self.refused.contains(&LOCAL_MEMBER)
+                    && tokens.at(token) == at
+                    && tokens.is_word(token.wrapping_sub(1), Symbol::AUTO)
+                    && tokens.is(token + 1, Op::Assign)
+                    && tokens.is(token + 2, Op::OpenBracket)
+                    && tokens.is(token + 3, Op::CloseBracket)
+                    && tokens.is(token + 4, Op::OpenParen)
+                    && tokens.at(site) == object as usize
+                    && tokens.is(site + 1, Op::Semicolon)
+                    && scopes.direct_object(site);
+            }
             if mask != CLASS_BODY | FULL_USED
                 || part != LocalPart::FieldAttribute
                 || !scopes.direct_object(scopes.token(object as usize))
@@ -268,25 +577,79 @@ impl Answers {
                 return false;
             }
         }
+        let direct_member = |offset| {
+            let Some(class) = tokens.parent(token) else { return false };
+            let Some(body) = tokens.parent(class) else { return false };
+            let lambda =
+                mask == FREE | LOCAL_MEMBER | GENERIC_LAMBDA_UNUSED && scopes.block(body) == Some(Block::Lambda);
+            let after = mask == FREE | LOCAL_MEMBER | BEHIND_RETURN
+                && scopes.block(body) == Some(Block::Function)
+                && class >= 4
+                && tokens.is_word(class - 4, Symbol::RETURN)
+                && tokens.is(class - 3, Op::Semicolon);
+            (lambda || after)
+                && class >= 2
+                && matches!(tokens.word(class - 2), Some(Symbol::STRUCT | Symbol::CLASS))
+                && tokens.has_class(class + 1, crate::base::tokens::WordClass::BUILTIN)
+                && tokens.is_name(class + 2)
+                && token == class + offset
+        };
+        let nullary = |offset| {
+            let name = token + (2 - offset);
+            mask == FREE | LOCAL_MEMBER | GENERIC_LAMBDA_UNUSED
+                && direct_member(offset)
+                && tokens.is(name + 1, Op::OpenParen)
+                && tokens.is(name + 2, Op::CloseParen)
+        };
         let ordinary = |site: u64| {
             let own = FREE | LOCAL_MEMBER | site;
             mask & own == own && matches!(mask & !own, 0 | OPEN_ARM | DEAD_ARM | FULL_FUNCTION)
         };
         match (finding.rule, key) {
+            ("declaration", "_ needs an alignment of at least #, but _ asks for #") => {
+                made.is_some()
+                    && tokens.at(token) == at
+                    && token >= 5
+                    && tokens.is_word(token - 5, Symbol::ALIGNAS)
+                    && tokens.is(token - 4, Op::OpenParen)
+                    && tokens.is(token - 2, Op::CloseParen)
+                    && tokens.has_class(token - 1, crate::base::tokens::WordClass::BUILTIN)
+            }
             ("declaration", "_ is no attribute of a field" | "_ is no attribute of a function") => {
                 let gap = scopes.unit.source_text.get(at.saturating_sub(2)..tokens.at(token));
                 let attribute = gap.and_then(|gap| gap.trim_end().strip_prefix("[[")?.strip_suffix("]]"));
                 let reported = finding.message.strip_prefix("`[[").and_then(|s| s.split_once("]]`"));
                 attribute.zip(reported).is_some_and(|(name, (found, _))| found == name.trim())
                     && (made.is_some()
+                        || key == "_ is no attribute of a function" && part == LocalPart::Member && nullary(1)
                         || ordinary(0)
                         || mask == FREE | LOCAL_MEMBER | BEHIND_RETURN
                         || mask == FREE | LOCAL_MEMBER | DEFER_BEHIND_RETURN
                         || mask == FREE | LOCAL_MEMBER | GENERIC_LAMBDA_UNUSED
                             && scopes.checked_declaration(mask, part, None, token).is_some())
             }
+            ("class", "_ is _ but not _") => {
+                part == LocalPart::PureMethod
+                    && self.refused.contains(&LOCAL_MEMBER)
+                    && tokens.at(token) == at
+                    && nullary(2)
+            }
+            ("class", "_ needs at least # bit") => {
+                part == LocalPart::Member
+                    && self.refused.contains(&LOCAL_MEMBER)
+                    && tokens.at(token) == at
+                    && direct_member(2)
+                    && tokens.is(token + 1, Op::Colon)
+                    && tokens.is(token + 2, Op::Minus)
+                    && tokens.is(token + 4, Op::Semicolon)
+            }
             ("declaration", "the concept _ cannot be declared inside a class") => {
-                ordinary(FUNCTION_HEAD)
+                let lambda = mask == FREE | LOCAL_MEMBER | FUNCTION_HEAD | GENERIC_LAMBDA_UNUSED
+                    && tokens.parent(token).is_some_and(|class| {
+                        scopes.checks().classes.get(&tokens.at(class)) == Some(&true)
+                            && tokens.parent(class).is_some_and(|body| scopes.block(body) == Some(Block::Lambda))
+                    });
+                (ordinary(FUNCTION_HEAD) || lambda)
                     && part == LocalPart::Member
                     && self.refused.contains(&FUNCTION_HEAD)
                     && tokens.at(token) == at
@@ -308,6 +671,12 @@ impl Answers {
                     && tokens.is(token + 1, Op::OpenParen)
                     && (mask == CLASS_BODY | WRITTEN_INSIDE
                         || ordinary(WRITTEN_INSIDE)
+                        || mask == FREE | LOCAL_MEMBER | WRITTEN_INSIDE | IN_DEFER
+                            && tokens.parent(token).and_then(|class| tokens.parent(class)).is_some_and(|body| {
+                                scopes.block(body) == Some(Block::Control)
+                                    && tokens.is_word(body.wrapping_sub(1), Symbol::DEFER)
+                                    && tokens.parent(body).is_some_and(|up| scopes.block(up) == Some(Block::Function))
+                            })
                         || mask == FREE | LOCAL_MEMBER | WRITTEN_INSIDE | GENERIC_LAMBDA_UNUSED
                             && tokens
                                 .parent(token)
@@ -359,6 +728,31 @@ impl Places<'_> {
         checked.then_some(site)
     }
 
+    fn property_statement(&self, token: usize, writes: bool) -> bool {
+        let tokens = self.tokens;
+        let Some(body) = tokens.parent(token) else { return false };
+        if token < 3 || self.block(body) != Some(Block::Function) {
+            return false;
+        }
+        let mut first = token - 2;
+        if !writes {
+            if tokens.is_word(first - 1, Symbol::RETURN) {
+                first -= 1;
+            } else if first >= 3 && tokens.is(first - 1, Op::Assign) && tokens.is_name(first - 2) {
+                first -= 2;
+                if tokens.is_word(first - 1, Symbol::AUTO)
+                    || tokens.has_class(first - 1, crate::base::tokens::WordClass::BUILTIN)
+                {
+                    first -= 1;
+                }
+            } else {
+                return false;
+            }
+        }
+        first > body
+            && (first == body + 1 || tokens.is(first - 1, Op::Semicolon) && tokens.parent(first - 1) == Some(body))
+    }
+
     fn direct_property_use(&self, at: usize, writes: bool) -> bool {
         let tokens = self.tokens;
         let k = self.token(at);
@@ -382,6 +776,22 @@ impl Places<'_> {
         }
         let outer = mask & !(site | LOCAL_MEMBER);
         let parent = tokens.parent(token)?;
+        if let LocalCheck::SelectedQuery { body, property, setter } = check {
+            let open = tokens.parent(parent)?;
+            let name = tokens.parent(open)?.checked_sub(1)?;
+            if mask != CLASS_BODY | site | UNEVALUATED
+                || setter != (site == SETTER)
+                || !self.is_accessor(open)
+                || tokens.at(open) != body as usize
+                || tokens.at(name) != property as usize
+                || !tokens.is(parent, Op::OpenParen)
+                || tokens.partner(parent)? != token + 1
+            {
+                return None;
+            }
+            let uses = self.checks().properties.get(&(tokens.at(name), setter))?;
+            return uses.iter().any(|&at| self.direct_property_use(at, setter)).then_some(UNEVALUATED);
+        }
         if check == LocalCheck::AccessorMember {
             if outer != ACCESSOR_TYPE | CLASS_BODY || self.block(parent) != Some(Block::Type) {
                 return None;
@@ -400,6 +810,21 @@ impl Places<'_> {
             || outer == FREE | DEFER_BEHIND_RETURN;
         let literal = site == SETTER && outer & FREE != 0 && matches!(outer & !FREE, 0 | DEAD_ARM | OPEN_ARM);
         let body = match check {
+            LocalCheck::NestedAccessor(body) if mask == site | CLASS_BODY | NESTED => body,
+            LocalCheck::LocalAccessor(body)
+                if outer == FREE
+                    || outer == FREE | DEAD_ARM && site == SETTER && token > 0 && tokens.is(token - 1, Op::Amp) =>
+            {
+                body
+            }
+            LocalCheck::StoredAccessor { body, call: None } if outer == FREE | GENERIC_LAMBDA_UNUSED => body,
+            LocalCheck::StoredAccessor { body, call: Some(at) } if outer == FREE | GENERIC_LAMBDA_USED => {
+                let call = self.token(at as usize);
+                if tokens.at(call) != at as usize || !self.direct_object(call) {
+                    return None;
+                }
+                body
+            }
             LocalCheck::AccessorRead(body) if read => body,
             LocalCheck::AccessorBody { body, nested: true } if outer == CLASS_BODY | NESTED => body,
             LocalCheck::AccessorBody { body, nested: false } if outer == FREE => body,
@@ -411,6 +836,12 @@ impl Places<'_> {
         };
         let parent = if matches!(check, LocalCheck::AccessorBody { .. }) {
             std::iter::successors(Some(parent), |&up| tokens.parent(up)).find(|&up| tokens.at(up) == body as usize)?
+        } else if matches!(
+            check,
+            LocalCheck::LocalAccessor(_) | LocalCheck::NestedAccessor(_) | LocalCheck::StoredAccessor { .. }
+        ) && matches!(tokens.op(parent), Some(Op::OpenParen | Op::OpenBracket))
+        {
+            tokens.parent(parent)?
         } else {
             parent
         };
@@ -475,12 +906,51 @@ impl Places<'_> {
             .then_some(FIELD_LAMBDA)
     }
 
+    fn follows_return(&self, class: usize) -> bool {
+        class >= 4
+            && self.tokens.is_word(class - 4, Symbol::RETURN)
+            && self.tokens.is(class - 3, Op::Semicolon)
+            && matches!(self.tokens.word(class - 2), Some(Symbol::CLASS | Symbol::STRUCT))
+            && self.tokens.parent(class).is_some_and(|up| self.block(up) == Some(Block::Function))
+    }
+
+    fn formed_member(&self, token: usize, mask: u64, check: LocalCheck, arms: &Range<usize>) -> bool {
+        if mask & LOCAL_MEMBER == 0 {
+            return false;
+        }
+        let tokens = self.tokens;
+        let Some(parent) = tokens.parent(token) else { return false };
+        let class = if tokens.is(parent, Op::OpenBracket) { tokens.parent(parent) } else { Some(parent) };
+        let Some(class) = class.filter(|&up| self.block(up) == Some(Block::Type)) else { return false };
+        if arms.start >= tokens.at(class) || tokens.partner(class).is_none_or(|end| tokens.at(end) >= arms.end) {
+            return false;
+        }
+        match check {
+            LocalCheck::ConversionHead => {
+                return mask == FREE | LOCAL_MEMBER | OPEN_ARM
+                    && parent == class
+                    && tokens.is_word(token, Symbol::OPERATOR)
+                    && tokens.is(token + 2, Op::OpenParen)
+                    && self.checks().classes.get(&tokens.at(class)) == Some(&false)
+            }
+            LocalCheck::MissingType
+                if mask == FREE | LOCAL_MEMBER | BEHIND_RETURN && self.follows_return(class)
+                    || mask == FREE | LOCAL_MEMBER | TEMPLATE_USED | DEAD_ARM_IN_TEMPLATE => {}
+            LocalCheck::MissingType
+            | LocalCheck::Constant
+            | LocalCheck::Declaration { part: LocalPart::Member, made: None }
+                if mask == FREE | LOCAL_MEMBER | GENERIC_LAMBDA_UNUSED
+                    && tokens.parent(class).is_some_and(|up| self.block(up) == Some(Block::Lambda)) => {}
+            _ => return false,
+        }
+        self.checks().formed_fields.get(&tokens.at(token)) == Some(&check)
+    }
+
     pub(super) fn checked_place(&self, finding: &Finding, mask: u64, arms: &Range<usize>) -> Option<u64> {
         let check = finding.local?;
         let at = match (check, finding.offsets.as_slice()) {
             (LocalCheck::RepeatedMember { first, second }, []) => {
-                if mask != CLASS_BODY | FIELD_LAMBDA | LAMBDA | LOCAL_MEMBER
-                    || self.tokens.name(first)? != self.tokens.name(second)?
+                if self.tokens.name(first)? != self.tokens.name(second)?
                     || self.member_scope(first)? != self.member_scope(second)?
                 {
                     return None;
@@ -501,6 +971,120 @@ impl Places<'_> {
             return None;
         }
         let check = match check {
+            LocalCheck::FieldChoice { body, at: first } => {
+                let lambda = tokens.parent(token)?;
+                let class = tokens.parent(lambda)?;
+                if finding.rule != "operand"
+                    || first as usize != at
+                    || tokens.at(token) != at
+                    || tokens.at(lambda) != body as usize
+                    || self.block(lambda) != Some(Block::Lambda)
+                    || self.block(class) != Some(Block::Type)
+                {
+                    return None;
+                }
+                if mask == FREE | LOCAL_MEMBER | FIELD_LAMBDA | LAMBDA {
+                    return self.invoked_field(class, lambda);
+                }
+                if mask != CLASS_BODY | FULL_USED | FIELD_LAMBDA | LAMBDA {
+                    return None;
+                }
+                let demand = *self.checks().specialized_fields.get(&tokens.at(lambda))?;
+                let object = self.token(demand);
+                return (tokens.at(object) == demand
+                    && object > tokens.partner(class)?
+                    && self.block(tokens.parent(object)?) == Some(Block::Function)
+                    && self.direct_object(object))
+                .then_some(FULL_USED);
+            }
+            LocalCheck::LambdaResult => {
+                let lambda = tokens.parent(token)?;
+                if mask != FREE | LOCAL_MEMBER | FIELD_LAMBDA | LAMBDA
+                    || tokens.at(token) != at
+                    || !tokens.is(token, Op::OpenBracket)
+                    || self.block(lambda) != Some(Block::Lambda)
+                    || !self.checks().field_results.contains(&(tokens.at(lambda), at))
+                {
+                    return None;
+                }
+                return self.invoked_field(tokens.parent(lambda)?, lambda);
+            }
+            LocalCheck::DeferredField { body, block } | LocalCheck::NestedField { body, block } => {
+                let deferred = matches!(check, LocalCheck::DeferredField { .. });
+                let extra = if deferred { IN_DEFER } else { 0 };
+                if mask != FREE | LOCAL_MEMBER | FIELD_LAMBDA | LAMBDA | extra || tokens.at(token) != at {
+                    return None;
+                }
+                let mut parent = tokens.parent(token)?;
+                if matches!(tokens.op(parent), Some(Op::OpenParen | Op::OpenBracket))
+                    || self.block(parent) == Some(Block::Init)
+                {
+                    parent = tokens.parent(parent)?;
+                }
+                let lambda = tokens.parent(parent)?;
+                let expected = if deferred {
+                    self.block(parent) == Some(Block::Control) && tokens.is_word(parent.checked_sub(1)?, Symbol::DEFER)
+                } else {
+                    self.block(parent) == Some(Block::Lambda)
+                };
+                if !expected
+                    || tokens.at(parent) != block as usize
+                    || tokens.at(lambda) != body as usize
+                    || self.block(lambda) != Some(Block::Lambda)
+                {
+                    return None;
+                }
+                return self.invoked_field(tokens.parent(lambda)?, lambda);
+            }
+            LocalCheck::FieldQuery(query) => {
+                let word = self.token(query);
+                if tokens.at(token) != at
+                    || tokens.at(word) != query
+                    || !tokens.is_any_word(word, &[Symbol::SIZEOF, Symbol::ALIGNOF])
+                {
+                    return None;
+                }
+                let mut lambda = tokens.parent(word)?;
+                if at == query && tokens.is(lambda, Op::OpenParen) {
+                    lambda = tokens.parent(lambda)?;
+                }
+                if self.block(lambda) != Some(Block::Lambda)
+                    || !self.checks().field_queries.contains(&(tokens.at(lambda), at))
+                {
+                    return None;
+                }
+                let site = self.invoked_field(tokens.parent(lambda)?, lambda)?;
+                if at == query {
+                    return (mask == FREE | FIELD_LAMBDA | LOCAL_MEMBER | LAMBDA).then_some(site);
+                }
+                return (mask == FREE | FIELD_LAMBDA | LOCAL_MEMBER | LAMBDA | UNEVALUATED
+                    && tokens.parent(token) == Some(word + 1))
+                .then_some(UNEVALUATED);
+            }
+            LocalCheck::AccessorQuery(query) => {
+                if tokens.at(token) != at || !tokens.is_any_word(self.token(query), &[Symbol::SIZEOF, Symbol::ALIGNOF])
+                {
+                    return None;
+                }
+                let site = *self.checks().accessor_syntax.get(&u32::try_from(at).ok()?)?;
+                match site {
+                    LocalCheck::SelectedQuery { .. } if tokens.at(tokens.parent(token)?.checked_sub(1)?) == query => {
+                        return self.checked_accessor(token, mask, site, arms);
+                    }
+                    LocalCheck::NestedAccessor(_) if query == at && mask & GETTER != 0 => site,
+                    _ => return None,
+                }
+            }
+            LocalCheck::GetterReturn(body) => {
+                if mask & GETTER == 0
+                    || tokens.at(tokens.parent(token)?) != body
+                    || !tokens.is_word(token, Symbol::RETURN)
+                    || !tokens.is(token + 1, Op::Semicolon)
+                {
+                    return None;
+                }
+                *self.checks().accessor_syntax.get(&u32::try_from(at).ok()?)?
+            }
             LocalCheck::ConversionHead if mask & (GETTER | SETTER) != 0 => LocalCheck::AccessorMember,
             other => other,
         };
@@ -511,14 +1095,36 @@ impl Places<'_> {
                 | LocalCheck::AccessorLiteral(_)
                 | LocalCheck::AccessorCount
                 | LocalCheck::AccessorBody { .. }
+                | LocalCheck::NestedAccessor(_)
+                | LocalCheck::LocalAccessor(_)
+                | LocalCheck::StoredAccessor { .. }
         ) {
-            let nested = matches!(check, LocalCheck::AccessorBody { nested: true, .. });
+            let nested = matches!(check, LocalCheck::AccessorBody { nested: true, .. } | LocalCheck::NestedAccessor(_));
             if tokens.at(token) != at || nested != (mask & LOCAL_MEMBER == 0) {
                 return None;
             }
             return self.checked_accessor(token, mask, check, arms);
         }
+        if finding.offsets.len() == 1 && tokens.at(token) == at && self.formed_member(token, mask, check, arms) {
+            return Some(LOCAL_MEMBER);
+        }
         match check {
+            LocalCheck::RepeatedMember { first, second }
+                if mask == FREE | LOCAL_MEMBER | OPEN_ARM || mask == FREE | LOCAL_MEMBER | FULL_FUNCTION =>
+            {
+                let class = self.member_scope(second)?;
+                return (finding.offsets.is_empty()
+                    && self.block(class) == Some(Block::Type)
+                    && tokens.parent(first) == Some(class)
+                    && matches!(tokens.op(first + 1), Some(Op::Semicolon | Op::Comma | Op::Assign))
+                    && first < second
+                    && self.of(first, DEPTH) == mask
+                    && self.of(second, DEPTH) == mask)
+                    .then_some(LOCAL_MEMBER);
+            }
+            LocalCheck::RepeatedMember { .. } if mask != CLASS_BODY | FIELD_LAMBDA | LAMBDA | LOCAL_MEMBER => {
+                return None
+            }
             LocalCheck::FieldLocal | LocalCheck::RepeatedMember { .. } | LocalCheck::ConversionHead => {
                 return self.field_declaration(mask, check, at)
             }
@@ -538,6 +1144,21 @@ impl Places<'_> {
         }
         if let LocalCheck::Declaration { part, made } = check {
             return self.checked_declaration(mask, part, made, token);
+        }
+        if let LocalCheck::MethodField(class) = check {
+            if mask != METHOD | LOCAL_MEMBER | OPEN_ARM || tokens.at(token) != at {
+                return None;
+            }
+            let open = self.token(class as usize);
+            return (tokens.at(open) == class as usize
+                && self.block(open) == Some(Block::Type)
+                && arms.start < class as usize
+                && tokens.at(tokens.partner(open)?) < arms.end
+                && (tokens.parent(token) == Some(open)
+                    || tokens
+                        .parent(token)
+                        .is_some_and(|up| self.block(up) == Some(Block::Init) && tokens.parent(up) == Some(open))))
+            .then_some(LOCAL_MEMBER);
         }
         if let LocalCheck::IndependentCall { class, body } = check {
             if tokens.at(token) != at || !tokens.is(token + 1, Op::OpenParen) {
@@ -562,10 +1183,65 @@ impl Places<'_> {
             }
             let own = if body.is_some() { site | METHOD_UNUSED } else { site };
             let outer = mask & !own;
-            let ordinary = outer == FREE | DEAD_ARM || outer == FREE | GENERIC_LAMBDA_UNUSED;
+            let ordinary = outer == FREE | DEAD_ARM
+                || outer == FREE | GENERIC_LAMBDA_UNUSED
+                || outer == FREE | BEHIND_RETURN && (body.is_none() || self.follows_return(parent));
             let template = matches!(outer, PARTIAL_METHOD_UNUSED | CLASS_METHOD_UNUSED)
                 || outer == FREE | TEMPLATE_USED | DEAD_ARM_IN_TEMPLATE;
             return (mask & own == own && (ordinary || body.is_some() && template)).then_some(site);
+        }
+        if let LocalCheck::BareReturn(start) = check {
+            if mask != FREE | FULL_FUNCTION | LOCAL_METHOD | STATIC_METHOD || finding.rule != "return" {
+                return None;
+            }
+            let body = tokens.parent(token)?;
+            let class = tokens.parent(body)?;
+            return (tokens.at(token) == at
+                && tokens.at(body) == start
+                && tokens.is_word(token, Symbol::RETURN)
+                && tokens.is(token + 1, Op::Semicolon)
+                && self.block(body) == Some(Block::Function)
+                && self.block(class) == Some(Block::Type)
+                && self.block(tokens.parent(class)?) == Some(Block::Function)
+                && self.checks().specialized.contains(&(u32::try_from(start).ok()?, at)))
+            .then_some(LOCAL_METHOD);
+        }
+        if let LocalCheck::Body(start) = check {
+            let deduced = mask == FREE | LOCAL_METHOD | METHOD_UNUSED | BEHIND_RETURN;
+            let matched = mask == FREE | LOCAL_METHOD | CONSTRUCTOR | MATCH_ARM;
+            if finding.rule == "return" && (deduced || matched) {
+                let body = tokens.parent(token)?;
+                let class = tokens.parent(body)?;
+                let outer = tokens.parent(class)?;
+                return (tokens.at(token) == at
+                    && tokens.at(body) == start as usize
+                    && tokens.is_word(token.checked_sub(1)?, Symbol::RETURN)
+                    && tokens.is_number(token)
+                    && tokens.is(token + 1, Op::Semicolon)
+                    && self.block(body) == Some(Block::Function)
+                    && self.block(class) == Some(Block::Type)
+                    && self.checks().classes.get(&tokens.at(class)) == Some(&false)
+                    && (deduced
+                        && self.block(outer) == Some(Block::Function)
+                        && !self.is_behind(outer, class)
+                        && self.is_behind(body, token)
+                        || matched
+                            && self.block(outer) == Some(Block::Control)
+                            && tokens.is(outer.checked_sub(1)?, Op::FatArrow)))
+                .then_some(LOCAL_METHOD);
+            }
+        }
+        if mask == FREE | FULL_FUNCTION | LOCAL_METHOD | METHOD_UNUSED {
+            let LocalCheck::Body(start) = check else { return None };
+            let body = self.token(start as usize);
+            let class = tokens.parent(body)?;
+            return (tokens.at(token) == at
+                && tokens.at(body) == start as usize
+                && self.block(body) == Some(Block::Function)
+                && self.block(class) == Some(Block::Type)
+                && self.block(tokens.parent(class)?) == Some(Block::Function)
+                && self.checks().specialized.contains(&(start, at)))
+            .then_some(LOCAL_METHOD);
         }
         if tokens.at(token) != at
             || mask & FREE == 0

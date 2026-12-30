@@ -1,10 +1,10 @@
 use std::rc::Rc;
 
-use super::{declarations, kinds, named, typed, CLASS};
+use super::{declarations, kinds, named, operators, typed, CLASS};
 use crate::base::{HashMap, HashSet, LocalCheck, LocalPart};
 use crate::model::problem::{Kind, Parts};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, List, TypeNode};
+use crate::model::syntax::{ExprId, ExprKind, List, Literal, StmtId, StmtKind, TypeNode};
 use crate::model::typer::{Answer, Typer};
 use crate::model::types::{Binding, Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -65,10 +65,13 @@ kinds! {
     BIT_FIELD_RUNTIME CLASS, "the number of bits of `{name}` is not known at compile time";
     OUTSIDE_RESULT CLASS, "`{name}` returns {type} here, but {type2} in its class";
     OUTSIDE_THROWS_ADDED CLASS, "`{name}` is declared without `noexcept` in its class";
+    OUTSIDE_STATIC CLASS, "the compiler treats this definition of `{name}` in an unnamed namespace as static, but the method is not static";
     OUTSIDE_DELETED CLASS, "`{name}` is declared in its class, so it can no longer be deleted";
     CONST_EMPTY CLASS, "the constant `{name}` needs an initializer: {type} leaves members without a value";
     EMPTY_BASE CLASS, "the first value for {type} goes to its empty base; write empty braces for it first";
     NOT_DECLARED CLASS, "`{name}` is not declared in {type}";
+    RESULT_OUTSIDE "redeclared", "`{name}` has a different return type here; qualify `{name2}` with its namespace";
+    CONVERSION_OUTSIDE CLASS, "`operator {name}` has no matching declaration; qualify `{name}` with its namespace";
     NO_CONSTRUCTOR CLASS, "{type} declares no constructor, so none can be defined here";
     DIFFERS CLASS, "`{name}` is declared in {type}, but with other parameters or another `const`";
 }
@@ -407,7 +410,121 @@ fn static_value(typer: &mut Typer, id: DeclId, decl: &Decl) {
     }
 }
 
+fn checks_formed_fields(typer: &Typer) -> bool {
+    let p = &typer.program;
+    p.extent == Extent::Whole
+        && p.stuck.is_empty()
+        && p.unread.is_empty()
+        && p.scope_of(Program::FILE).named(Symbol::MAIN).any(|id| {
+            let entry = p.decl(id);
+            entry.kind == DeclKind::Function && entry.body.is_some() && entry.templates.is_empty()
+        })
+        && typer.is_whole()
+}
+
+fn formed_auto_fields(typer: &mut Typer) {
+    let p = &typer.program;
+    if !checks_formed_fields(typer) {
+        return;
+    }
+    let mut fields = HashMap::<DeclId, Vec<Decl>>::default();
+    for field in &p.decls {
+        if field.kind != DeclKind::Field
+            || !matches!(field.ty.map(|ty| p.node(ty)), Some(TypeNode::Auto))
+            || field.flags.has(Flags::STATIC.with(Flags::BIT_FIELD).with(Flags::CONSTEXPR))
+            || !field.templates.is_empty()
+        {
+            continue;
+        }
+        let Init::Value(expr) = field.init else { continue };
+        let ExprKind::Lambda(lambda) = p.expr_kind(expr) else { continue };
+        let lambda = p.decl(lambda);
+        let start = typer.token_of(field) + 2;
+        if !lambda.inits.is_empty()
+            || !lambda.templates.is_empty()
+            || lambda.constraint.is_some()
+            || lambda.body.is_none()
+            || !p.tokens.is(start, Op::OpenBracket)
+            || p.tokens.get(start).at != lambda.at
+            || !p.tokens.is(start + 1, Op::CloseBracket)
+            || !p.tokens.is(start + 2, Op::OpenParen)
+        {
+            continue;
+        }
+        let scope = p.scope_of(field.scope);
+        let Some(id) = scope.owner.filter(|_| scope.kind == ScopeKind::Class && !scope.unsure) else { continue };
+        let owner = p.decl(id);
+        if owner.scope == Program::FILE
+            && owner.inner == Some(field.scope)
+            && owner.constraint.is_none()
+            && (owner.templates.is_empty() && owner.arguments.is_some()
+                || !owner.templates.is_empty() && owner.arguments.is_none())
+            && !owner.flags.has(Flags::UNION.with(Flags::INTERFACE).with(Flags::INCOMPLETE))
+            && p.bases_of(id).is_empty()
+            && p.tokens.name(typer.head_of(field)) == Some(Symbol::AUTO)
+            && typer.token_of(field) == typer.head_of(field) + 1
+        {
+            fields.entry(id).or_default().push(*field);
+        }
+    }
+    if fields.is_empty() {
+        return;
+    }
+    for caller in typer.all_decls() {
+        let p = &typer.program;
+        let function = p.decl(caller);
+        if function.kind != DeclKind::Function
+            || function.scope != Program::FILE
+            || function.live != Live::Always
+            || !function.templates.is_empty()
+            || function.flags.has(Flags::SPECIALIZED)
+            || !typer.bodies.contains_key(&caller)
+        {
+            continue;
+        }
+        let Some(StmtKind::Block(body)) = function.body.map(|id| p.stmt_kind(id)) else { continue };
+        let Some(StmtKind::Local(locals)) = p.list(body).next().map(|id| p.stmt_kind(id)) else { continue };
+        let Some(id) = p.list(locals).next().filter(|_| locals.len() == 1) else { continue };
+        let local = *p.decl(id);
+        let block = p.scope_of(local.scope);
+        if local.kind != DeclKind::Variable
+            || local.live != Live::Always
+            || local.init != Init::None
+            || local.flags.has(Flags::EXTERN)
+            || typer.inactive_locals.contains(&id)
+            || block.kind != ScopeKind::Block
+            || block.unsure
+            || !block.opened.is_empty()
+        {
+            continue;
+        }
+        let Some(TypeNode::Named { path, .. }) = local.ty.map(|ty| p.node(ty)) else { continue };
+        let &[part] = p.path(path) else { continue };
+        if part.args.is_none() {
+            continue;
+        }
+        let ty = typer.declared(id);
+        let TyKind::Class(Owner::Script(class), _) = typer.types.kind(ty.id) else { continue };
+        let owner = typer.program.decl(class);
+        if owner.name != part.name
+            || owner.at >= part.at
+            || typer.is_open(ty)
+            || owner.arguments.is_none() && typer.program.is_specialised(class)
+        {
+            continue;
+        }
+        for field in fields.remove(&class).into_iter().flatten() {
+            let before = typer.reports.len();
+            typer.refuse_name(field.at, &AUTO_FIELD, field.name);
+            if let Some(report) = typer.reports.get_mut(before) {
+                report.local = Some(LocalCheck::Declaration { part: LocalPart::Member, made: Some(local.at) });
+            }
+        }
+    }
+}
+
 pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
+    formed_auto_fields(typer);
     for id in typer.all_decls() {
         let decl = *typer.program.decl(id);
         if decl.live != Live::Always {
@@ -440,6 +557,11 @@ pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
                         && !field.flags.has(Flags::STATIC.with(Flags::BIT_FIELD))
                     {
                         typer.refuse_name(field.at, &CONSTEXPR_FIELD, field.name);
+                    } else if field.kind == DeclKind::Field
+                        && !field.flags.has(Flags::STATIC.with(Flags::BIT_FIELD))
+                        && direct_constinit(typer, field)
+                    {
+                        typer.refuse_name(field.at, &CONSTINIT_FIELD, field.name);
                     }
                 }
             }
@@ -473,6 +595,9 @@ pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
                 outside_unknown(typer, &decl);
             }
             DeclKind::Operator(_) if decl.body.is_some() => outside_unknown(typer, &decl),
+            DeclKind::Function | DeclKind::Conversion if decl.body.is_some() && typer.is_qualified(&decl) => {
+                outside_result(typer, &decl);
+            }
             DeclKind::Variable => {
                 let kind = typer.program.scope_of(decl.scope).kind;
                 if matches!(kind, ScopeKind::File | ScopeKind::Namespace) && !typer.is_qualified(&decl) {
@@ -528,6 +653,23 @@ fn is_simple(typer: &Typer, class: DeclId) -> bool {
         })
 }
 
+fn bound_field(typer: &mut Typer, field: DeclId, value: ExprId) {
+    let decl = *typer.program.decl(field);
+    if decl.kind != DeclKind::Field || decl.flags.has(Flags::STATIC) || typer.program.extent != Extent::Whole {
+        return;
+    }
+    let ty = typer.declared(field);
+    let TyKind::Reference(target, Binding::Lvalue) = typer.types.kind(ty.id) else { return };
+    if target.constant || !matches!(typer.types.kind(target.id), TyKind::Number(_)) {
+        return;
+    }
+    let Found::Decl(source) = typer.program.found(value, &typer.library) else { return };
+    let other = *typer.program.decl(source);
+    if other.scope == decl.scope && other.at < decl.at && typer.declared(source) == target {
+        operators::key_bound(typer, value);
+    }
+}
+
 fn aggregate(typer: &mut Typer, id: DeclId, decl: &Decl) {
     let ty = typer.declared(id);
     let Some(class) = typer.plain_class(ty).filter(|&class| is_simple(typer, class)) else { return };
@@ -535,6 +677,19 @@ fn aggregate(typer: &mut Typer, id: DeclId, decl: &Decl) {
         Init::None if decl.kind == DeclKind::Variable && !decl.flags.has(Flags::EXTERN) => {
             if typer.reported_in(decl.at, decl.at) {
                 return;
+            }
+            if decl.live == Live::Always
+                && !typer.inactive_locals.contains(&id)
+                && in_free_function(typer, decl.scope)
+                && typer.program.bases_of(class).is_empty()
+            {
+                for member in typer.members_of(class) {
+                    if let Init::Value(value) = typer.program.decl(member).init {
+                        if matches!(typer.program.expr_kind(value), ExprKind::Name { .. }) {
+                            bound_field(typer, member, value);
+                        }
+                    }
+                }
             }
             let kind = match unset(typer, class, ty.constant) {
                 Some(true) => &NO_DEFAULT,
@@ -599,6 +754,16 @@ fn unset_below(typer: &mut Typer, class: DeclId, constant: bool, met: &mut HashS
             TyKind::Number(_) | TyKind::Enum(_) if of.constant => Some(true),
             TyKind::Reference(_, Binding::Lvalue) => Some(true),
             TyKind::Number(_) | TyKind::Enum(_) | TyKind::Pointer(_) if constant => Some(false),
+            TyKind::Array(element, Some(n))
+                if constant
+                    && n > 0
+                    && element == QTy::INT32
+                    && !field.flags.has(Flags::MUTABLE)
+                    && typer.program.decl(class).scope == Program::FILE
+                    && typer.program.bases_of(class).is_empty() =>
+            {
+                Some(false)
+            }
             TyKind::Class(..) if !of.constant => {
                 typer.plain_class(of).and_then(|inner| unset_below(typer, inner, constant, met))
             }
@@ -682,8 +847,18 @@ fn method(typer: &mut Typer, class: DeclId, id: DeclId, decl: &Decl) {
             let plain = *typer.program.decl(other);
             let conflicts = plain.kind == decl.kind
                 && !plain.flags.has(Flags::STATIC)
-                && !plain.flags.has(Flags::CONST)
-                && !plain.flags.has(Flags::FRIEND);
+                && !plain.flags.has(Flags::FRIEND)
+                && (!plain.flags.has(Flags::CONST)
+                    || typer.program.extent == Extent::Whole
+                        && typer.program.scope_of(Program::FILE).named(Symbol::MAIN).next().is_some()
+                        && typer.program.decl(class).scope == Program::FILE
+                        && [decl, &plain].iter().all(|one| {
+                            one.body.is_some()
+                                && one.templates.is_empty()
+                                && one.constraint.is_none()
+                                && !one.flags.has(Flags::LVALUE_ONLY.with(Flags::RVALUE_ONLY))
+                                && !is_volatile(typer, one)
+                        }));
             if conflicts && typer.same_parameters(id, other) == Some(true) {
                 typer.refuse_member(decl, decl.at.max(plain.at), &STATIC_AND_PLAIN, named(decl.name));
             }
@@ -695,11 +870,12 @@ fn method(typer: &mut Typer, class: DeclId, id: DeclId, decl: &Decl) {
         return;
     }
     let is_interface = typer.program.decl(class).flags.has(Flags::INTERFACE);
-    if has(Flags::RVALUE_ONLY) || has(Flags::LVALUE_ONLY) && !has(Flags::OVERRIDE) {
+    let ref_qualified = has(Flags::LVALUE_ONLY.with(Flags::RVALUE_ONLY));
+    if ref_qualified && !has(Flags::OVERRIDE) {
         return;
     }
     let found = typer.overridden(class, id, &mut Vec::new());
-    if has(Flags::LVALUE_ONLY) && !matches!(found, Answer::No) {
+    if ref_qualified && !matches!(found, Answer::No) {
         return;
     }
     let other = match found {
@@ -778,6 +954,65 @@ fn constructor_words(typer: &mut Typer, decl: &Decl) {
     }
 }
 
+fn direct_constinit(typer: &Typer, decl: &Decl) -> bool {
+    let head = typer.head_of(decl);
+    typer.program.tokens.name(head) == Some(Symbol::CONSTINIT)
+        && head + 2 == typer.token_of(decl)
+        && matches!(decl.init, Init::Value(_))
+        && Number::named(typer.text_of(head + 1)).is_some()
+}
+
+fn missing_lambda_field(typer: &Typer, class: &Decl, field: &Decl, node: TypeNode) -> Option<(u32, Symbol)> {
+    let p = &typer.program;
+    let TypeNode::Named { path, scope } = node else { return None };
+    let [part] = p.path(path) else { return None };
+    let block = p.scope_of(class.scope);
+    if block.kind != ScopeKind::Block
+        || block.unsure
+        || !block.opened.is_empty()
+        || field.init != Init::None
+        || path.global
+        || part.args.is_some()
+        || part.name.is_reserved()
+        || class.bases.0 != class.bases.1
+    {
+        return None;
+    }
+    let function = p.scope_of(block.parent?);
+    let lambda = p.decl(function.owner?);
+    let outer = p.scope_of(lambda.scope);
+    let caller = p.decl(p.scope_of(outer.parent?).owner?);
+    let name = p.tokens.names.text(part.name);
+    if function.kind != ScopeKind::Function
+        || lambda.kind != DeclKind::Lambda
+        || lambda.live != Live::WhenInstantiated
+        || outer.kind != ScopeKind::Block
+        || outer.unsure
+        || !outer.opened.is_empty()
+        || caller.kind != DeclKind::Function
+        || caller.scope != Program::FILE
+        || caller.live != Live::Always
+        || !caller.templates.is_empty()
+        || caller.flags.has(Flags::SPECIALIZED)
+        || !lambda.inits.is_empty()
+        || !lambda.templates.is_empty()
+        || lambda.constraint.is_some()
+        || name.len() <= 1
+        || name.starts_with('_')
+        || Number::named(name).is_some()
+        || crate::api::is_global_name(name)
+        || crate::api::is_key_name(name)
+        || crate::api::is_host_enumerator(name)
+        || typer.decls_named(part.name).next().is_some()
+        || typer.library.is_known_somewhere(name)
+        || p.find_path(path, scope, &typer.library) != Found::Nothing
+        || !checks_formed_fields(typer)
+    {
+        return None;
+    }
+    Some((part.at, part.name))
+}
+
 fn field(typer: &mut Typer, class: &Decl, id: DeclId, decl: &Decl) {
     let has = |flag| decl.flags.has(flag);
     let Some(node) = decl.ty.map(|ty| typer.program.node(ty)) else { return };
@@ -799,11 +1034,7 @@ fn field(typer: &mut Typer, class: &Decl, id: DeclId, decl: &Decl) {
     }
     if has(Flags::CONSTEXPR) {
         typer.refuse_name(decl.at, &CONSTEXPR_FIELD, decl.name);
-    } else if typer.program.tokens.name(typer.head_of(decl)) == Some(Symbol::CONSTINIT)
-        && typer.head_of(decl) + 2 == typer.token_of(decl)
-        && matches!(decl.init, Init::Value(_))
-        && Number::named(typer.text_of(typer.token_of(decl) - 1)).is_some()
-    {
+    } else if direct_constinit(typer, decl) {
         typer.refuse_member_name(decl, &CONSTINIT_FIELD);
     } else if matches!(node, TypeNode::Auto) && matches!(decl.init, Init::Value(_) | Init::None) {
         let before = typer.reports.len();
@@ -818,6 +1049,13 @@ fn field(typer: &mut Typer, class: &Decl, id: DeclId, decl: &Decl) {
             && typer.reports.len() > before
         {
             typer.reports[before].local = Some(crate::base::LocalCheck::AccessorMember);
+        }
+    }
+    if let Some((at, name)) = missing_lambda_field(typer, class, decl, node) {
+        let before = typer.reports.len();
+        typer.refuse_name(at, &super::templates::UNKNOWN_FIELD, name);
+        if let Some(report) = typer.reports.get_mut(before) {
+            report.local = Some(LocalCheck::MissingType);
         }
     }
     if class.flags.has(Flags::INTERFACE) {
@@ -903,7 +1141,36 @@ fn bit_field(typer: &mut Typer, decl: &Decl) {
         }
     }
     if (width == Some(0) || is_negative) && colon != k {
-        if width == Some(0) && single && in_free_function(typer, decl.scope) {
+        let lambda_result = || {
+            let p = &typer.program;
+            let block = p.scope_of(decl.scope).parent?;
+            let function = p.scope_of(block).parent?;
+            let lambda = p.decl(p.scope_of(function).owner?);
+            if lambda.kind != DeclKind::Lambda || !lambda.templates.is_empty() || lambda.constraint.is_some() {
+                return None;
+            }
+            match p.node(lambda.ty?) {
+                TypeNode::Named { path, .. } => {
+                    Some(matches!(p.path(path), [part] if part.name == Symbol::VOID && part.args.is_none()))
+                }
+                TypeNode::Auto => {
+                    let StmtKind::Block(body) = p.stmt_kind(lambda.body?) else { return None };
+                    let mut stmts = p.list::<StmtId>(body).map(|id| p.stmt_kind(id));
+                    let first = stmts.find(|stmt| !matches!(stmt, StmtKind::Local(_) | StmtKind::Quiet))?;
+                    let StmtKind::Return(Some(value)) = first else { return None };
+                    Some(stmts.next().is_none() && matches!(p.expr_kind(value), ExprKind::Literal(Literal::Number(..))))
+                }
+                _ => None,
+            }
+        };
+        let tokens = &typer.program.tokens;
+        let after_return = k >= 6
+            && tokens.name(k - 6) == Some(Symbol::RETURN)
+            && tokens.is(k - 5, Op::Semicolon)
+            && matches!(tokens.name(k - 4), Some(Symbol::STRUCT | Symbol::CLASS))
+            && tokens.is(k - 2, Op::OpenBrace);
+        let direct = (width == Some(0) || after_return) && in_free_function(typer, decl.scope);
+        if single && (direct || is_negative && lambda_result() == Some(true)) {
             typer.refuse_member_name(decl, &BIT_FIELD_EMPTY);
         } else {
             let before = typer.reports.len();
@@ -976,6 +1243,123 @@ fn refuse_definition(typer: &mut Typer, decl: &Decl, class: DeclId, kind: &'stat
     }
 }
 
+fn outside_result(typer: &mut Typer, decl: &Decl) {
+    let program = &typer.program;
+    if program.extent != Extent::Whole
+        || !program.stuck.is_empty()
+        || !decl.params.is_empty()
+        || !decl.templates.is_empty()
+        || decl.arguments.is_some()
+        || decl.constraint.is_some()
+    {
+        return;
+    }
+    let scope = program.scope_of(decl.scope);
+    let Some(owner) = scope.owner.filter(|_| !scope.unsure) else { return };
+    let tokens = &program.tokens;
+    let head = typer.head_of(decl);
+    let name = typer.token_of(decl);
+    if head == 0 || !tokens.is(head - 1, Op::CloseBrace) {
+        return;
+    }
+    let conversion = decl.kind == DeclKind::Conversion;
+    let space = if conversion {
+        let class = program.decl(owner);
+        if !typer.is_plain_class(owner)
+            || !program.bases_of(owner).is_empty()
+            || name != head + 4
+            || tokens.name(head + 2) != Some(class.name)
+            || decl.flags != Flags::CONST
+        {
+            return;
+        }
+        let Some(space) = program.scope_of(class.scope).owner else { return };
+        space
+    } else if scope.kind == ScopeKind::Namespace && name == head + 3 && decl.flags == Flags::default() {
+        owner
+    } else {
+        return;
+    };
+    let namespace = program.decl(space);
+    if namespace.kind != DeclKind::Namespace
+        || namespace.scope != Program::FILE
+        || namespace.inner.is_none_or(|inner| program.scope_of(inner).unsure)
+        || tokens.name(if conversion { head } else { head + 1 }) != Some(namespace.name)
+        || tokens.partner(head - 1) != Some(typer.token_of(namespace) + 1)
+    {
+        return;
+    }
+    let Some(result) = namespace_result(typer, decl, namespace) else { return };
+    if tokens.name(if conversion { name + 1 } else { head }) != Some(result) {
+        return;
+    }
+    if conversion {
+        typer.refuse_name(decl.at, &CONVERSION_OUTSIDE, result);
+    } else {
+        let parts = Parts { names: [decl.name, result], ..Parts::default() };
+        typer.refuse(decl.at, &RESULT_OUTSIDE, parts);
+    }
+}
+
+fn namespace_result(typer: &Typer, decl: &Decl, namespace: &Decl) -> Option<Symbol> {
+    let program = &typer.program;
+    let mut candidates = program.scope_of(decl.scope).named(decl.name);
+    let earlier = program.decl(candidates.next()?);
+    if candidates.next().is_some()
+        || earlier.kind != decl.kind
+        || earlier.scope != decl.scope
+        || earlier.live != Live::Always
+        || earlier.at >= decl.at
+        || !earlier.params.is_empty()
+        || !earlier.templates.is_empty()
+        || earlier.constraint.is_some()
+        || earlier.flags != decl.flags.with(Flags::FORWARD)
+    {
+        return None;
+    }
+    let simple = |function: &Decl| {
+        let TypeNode::Named { path, .. } = program.node(function.ty?) else { return None };
+        let &[part] = program.path(path) else { return None };
+        (!path.global && part.args.is_none()).then_some(part.name)
+    };
+    let result = simple(earlier).filter(|&result| simple(decl) == Some(result))?;
+    let Found::Decl(id) = program.find(&[result], false, earlier.scope, earlier.at, &typer.library) else {
+        return None;
+    };
+    let class = program.decl(id);
+    (typer.is_plain_class(id)
+        && class.name == result
+        && Some(class.scope) == namespace.inner
+        && class.at < earlier.at
+        && program.find(&[result], false, Program::FILE, decl.at, &typer.library) == Found::Nothing
+        && typer.is_whole())
+    .then_some(result)
+}
+
+fn in_unnamed_namespace(typer: &Typer, class: DeclId, method: &Decl) -> bool {
+    let program = &typer.program;
+    let owner = program.decl(class);
+    let scope = program.scope_of(owner.scope);
+    if scope.kind != ScopeKind::Namespace || scope.owner.is_some() || scope.unsure {
+        return false;
+    }
+    let &[(Program::FILE, at)] = &scope.opened_by[..] else { return false };
+    let tokens = &program.tokens;
+    let open = tokens.at_offset(at);
+    let name = typer.token_of(method);
+    program.extent == Extent::Whole
+        && program.scope_of(Program::FILE).named(Symbol::MAIN).next().is_some()
+        && tokens.is(open, Op::OpenBrace)
+        && tokens.partner(open).is_some_and(|end| open < name && name < end)
+        && name >= 2
+        && tokens.name(name - 2) == Some(owner.name)
+        && method.body.is_some()
+        && method.templates.is_empty()
+        && method.arguments.is_none()
+        && method.constraint.is_none()
+        && method.flags == Flags::default()
+}
+
 fn outside(typer: &mut Typer, id: DeclId, decl: &Decl) {
     let scope = typer.program.scope_of(decl.scope);
     let Some(class) = scope.owner.filter(|_| scope.kind == ScopeKind::Class) else { return };
@@ -1023,6 +1407,12 @@ fn outside(typer: &mut Typer, id: DeclId, decl: &Decl) {
                     && (typer.noexcept(decl) == Some(true) || explicit_throwing(typer, decl))
                 {
                     refuse_definition(typer, decl, class, &OUTSIDE_THROWS_ADDED, named(decl.name));
+                } else if other_decl.flags == Flags::FORWARD
+                    && own == wanted
+                    && !typer.is_open(own)
+                    && in_unnamed_namespace(typer, class, decl)
+                {
+                    typer.refuse_name(decl.at, &OUTSIDE_STATIC, decl.name);
                 }
             }
             return;
@@ -1083,7 +1473,7 @@ fn constructor(typer: &mut Typer, decl: &Decl) {
     let mut seen: Vec<Symbol> = Vec::new();
     let mut delegates = false;
     for init in &inits {
-        let ExprKind::MemberInit { path, args, .. } = typer.program.expr_kind(*init) else { return };
+        let ExprKind::MemberInit { path, args, braces } = typer.program.expr_kind(*init) else { return };
         let at = typer.start(*init);
         let &[part] = typer.program.path(path) else {
             let of_std = matches!(typer.program.path(path), [space, base] if space.name == Symbol::STD
@@ -1105,8 +1495,14 @@ fn constructor(typer: &mut Typer, decl: &Decl) {
             }
             continue;
         }
-        let is_field = typer
-            .members_named(class, part.name)
+        let members = typer.members_named(class, part.name);
+        if !braces && args.len() == 1 && decl.templates.is_empty() && decl.live == Live::Always {
+            let value = typer.program.list::<ExprId>(args).next();
+            if let ([field], Some(value)) = (&members[..], value) {
+                bound_field(typer, *field, value);
+            }
+        }
+        let is_field = members
             .iter()
             .map(|&one| typer.program.decl(one))
             .any(|one| one.kind == DeclKind::Field && !one.flags.has(Flags::STATIC));

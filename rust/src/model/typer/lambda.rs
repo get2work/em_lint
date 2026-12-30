@@ -1,6 +1,6 @@
 use super::{Answer, Shape, Typer, Use, Value};
 use crate::model::problem::{Kind, Parts, Problem};
-use crate::model::program::{DeclId, Live};
+use crate::model::program::{DeclId, Init, Live};
 use crate::model::syntax::{ExprId, ExprKind, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, QTy, SignatureId, TyKind};
 use crate::model::words::Op;
@@ -60,7 +60,11 @@ impl Typer {
             })
         });
         if refused {
-            self.report(decl.at, Problem::Other { kind: &ARROW_PARAMETER, parts: Parts::default() }, &[]);
+            let checked = self.context.lambda.and_then(|id| self.field_variable(id, decl.at)).is_some_and(|local| {
+                matches!(local.init, Init::Value(expr)
+                    if self.program.expr_kind(expr) == ExprKind::Lambda(function) && self.start(expr) == decl.at)
+            });
+            self.report_body(decl.at, Problem::Other { kind: &ARROW_PARAMETER, parts: Parts::default() }, &[], checked);
         }
     }
 

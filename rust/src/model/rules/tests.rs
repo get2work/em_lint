@@ -923,6 +923,64 @@ fn generic_lambdas_lose_what_they_capture() {
 }
 
 #[test]
+fn direct_algorithm_callbacks() {
+    let body = |code: &str| format!("void f() {{ std::vector<int32> v; {code} }} int64 main() {{ return 0; }}");
+    let sort = |code: &str| body(&format!("std::sort(v.begin(), v.end(), [](auto a, auto b) {{ {code} }});"));
+    let absent = "undeclared: `missing_limit` is not declared";
+    check(&[
+        (&body("std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return missing_limit < b; });"), absent),
+        (&body("auto n = std::count_if(v.begin(), v.end(), [](auto a) { return a == missing_limit; });"), absent),
+        (&body("int32 n = std::accumulate(v.begin(), v.end(), 0, [](auto a, auto b) { return missing_limit; });"), absent),
+        (&sort("auto x = a; auto y = b; return std::max(x, y) == x;"), "call-type: `std::max` finds no type for the `auto` parameter `a`"),
+        (&sort("return std::max(a, 1) < b;"), ""),
+        (&sort("auto x = a; return std::max(x, 1) < b;"), ""),
+        (&sort("int32 x = a; auto y = b; return std::max(x, y) == x;"), ""),
+        (&sort("auto x = (int32)a; auto y = b; return std::max(x, y) == x;"), ""),
+        (&sort("auto x = a; x = 1; auto y = b; return std::max(x, y) == x;"), ""),
+        (&sort("return q < b;"), ""),
+        (&body("auto pred = [](auto a) { return missing_limit; };"), ""),
+        (&body("auto pred = [](auto a, auto b) { return std::max(a, b) == a; }; std::sort(v.begin(), v.end(), pred); bool r = pred(1, 2);"), ""),
+        (&format!("template<typename F> void take(F fn) {{ }} {}", body("take([](auto a) { return missing_limit; });")), ""),
+        (&format!("int32 missing_limit = 3; {}", sort("return missing_limit < b;")), ""),
+    ]);
+}
+
+#[test]
+fn generic_lambdas_transferred_to_methods() {
+    let program = |methods: &str, body: &str| {
+        format!(
+            "struct Sink {{ template<typename F> {methods} }};
+             void send() {{ int64 total = 0; Sink sink; {body} }}
+             int64 main() {{ return 0; }}"
+        )
+    };
+    let direct = "void use(F f) { f(1); }";
+    let copy = "void use(F f) { auto next = f; next(1); }";
+    let stored = "auto add = [&](auto x) { total += x; }; sink.use(add);";
+    let literal = "sink.use([&](auto x) { total += x; });";
+    let lost = "scope: `total` is not found: a lambda with an `auto` parameter";
+    check(&[
+        (&program(direct, stored), lost),
+        (&program("static void use(F f) { f(1); }", "Sink::use([&](auto x) { total += x; });"), lost),
+        (&program(copy, literal), lost),
+        (&program("void use(F f) { pass(f); } template<typename G> void pass(G g) { g(1); }", literal), lost),
+        (&program("void use(F f) { }", stored), ""),
+        (&program("static void use(F f) { }", "Sink::use([&](auto x) { total += x; });"), ""),
+        (&program("void use(F f) { f(1); } void use(int64 x) { }", stored), ""),
+        (&program(direct, "auto add = [&](auto x) { total += x; }; auto other = add; sink.use(add);"), ""),
+        (&program(copy, "sink.use([&](auto x) { if constexpr (false) { total += x; } });"), ""),
+        (&program("void use(F f) { auto next = f; }", literal), ""),
+        (&program("void use(F f) { pass(f); } template<typename G> void pass(G g) { }", literal), ""),
+        (&program(direct, "auto add = [&](int64 x) { total += x; }; sink.use(add);"), ""),
+        (&program(copy, "sink.use([n = total](auto x) { int64 v = n + x; });"), ""),
+        (&program(copy, "sink.use([&](auto x) { int64 total = 0; total += x; });"), ""),
+        (&program(copy, "sink.use([&](auto x) { int64 v = x; });"), ""),
+        (&program("void use(F f) { if constexpr (false) { f(1); } }", stored), ""),
+        (&program(direct, "auto add = [&](auto x) { total += x; }; if constexpr (false) { sink.use(add); }"), ""),
+    ]);
+}
+
+#[test]
 fn arguments_follow_the_written_template_parameters() {
     let head = "template<uint8 N, typename T> struct A { }; template<typename T, int64 M> using X = A<M, T>;";
     check(&[

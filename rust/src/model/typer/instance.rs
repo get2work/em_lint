@@ -29,6 +29,8 @@ pub(super) struct Instances {
     pub(super) omitted: HashMap<u32, Vec<u32>>,
     known: HashSet<(DeclId, ArgsId)>,
     pub(super) direct: HashSet<(DeclId, ArgsId)>,
+    pub(super) definition_calls: HashSet<DeclId>,
+    pub(super) value_calls: HashSet<(DeclId, ArgsId)>,
     waiting: Vec<(DeclId, ArgsId)>,
     known_defaults: HashMap<(DeclId, ArgsId), Option<DefaultDemand>>,
     waiting_defaults: Vec<(DeclId, DeclId, ArgsId)>,
@@ -211,6 +213,18 @@ impl Typer {
         {
             return;
         }
+        if is_only
+            && decl.scope == crate::model::program::Program::FILE
+            && !self.context.behind_return
+            && self.instances.active_default.is_none()
+            && self.instances.element.is_none()
+            && call.object.is_none()
+            && site.is_some_and(|expr| {
+                matches!(self.program.expr_kind(expr), ExprKind::Call { callee, .. } if self.checked_call(callee))
+            })
+        {
+            self.instances.definition_calls.insert(id);
+        }
         let site = site.filter(|_| is_only && call.args.len() < params.len() && call.object.is_none());
         let call_site = site.and_then(|expr| self.default_call(id, expr));
         for (index, &param) in params.iter().enumerate().skip(call.args.len()) {
@@ -256,6 +270,10 @@ impl Typer {
         {
             return None;
         }
+        self.is_expression_statement(expr).then(|| self.start(callee))
+    }
+
+    pub(super) fn is_expression_statement(&self, expr: ExprId) -> bool {
         let statements = self.instances.statements.get_or_init(|| {
             self.program
                 .stmts
@@ -266,7 +284,7 @@ impl Typer {
                 })
                 .collect()
         });
-        statements.contains(&expr).then(|| self.start(callee))
+        statements.contains(&expr)
     }
 
     pub(super) fn need_open_instance(&mut self, callee: ExprId, call: Call) {

@@ -2,10 +2,13 @@ use std::cmp::Ordering;
 
 use super::{Fit, Sequence, Trial};
 use crate::model::library::LibraryName;
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeKind};
+use crate::model::problem::Problem;
+use crate::model::program::{Access, Decl, DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeKind};
+use crate::model::quirks;
 use crate::model::syntax::{ExprId, ExprKind, Literal, TypeNode};
+use crate::model::typer::bases::Lookup;
 use crate::model::typer::{Call, Choice, Context, Place, Typer};
-use crate::model::types::{Binding, Candidate, Overloads, TyKind};
+use crate::model::types::{Binding, Candidate, Overloads, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
 impl Typer {
@@ -92,6 +95,170 @@ impl Typer {
             .then_some((decl, template, binding))
     }
 
+    fn repeated_type_tie(&mut self, callee: ExprId, call: Call, trials: &[Trial], sequences: &[Sequence]) -> bool {
+        let [a, b] = trials else { return false };
+        let [x, y] = call.args else { return false };
+        if x.ty.id != y.ty.id
+            || self.number_of(x.ty).is_none()
+            || call.object.is_some()
+            || !call.explicit.is_empty()
+            || self.context.behind_return
+            || self.asked != 0
+            || !self.checked_call(callee)
+            || self.has_follower(&a.written) == self.has_follower(&b.written)
+        {
+            return false;
+        }
+        trials.iter().all(|trial| {
+            let one = trial.written;
+            let Some(id) = one.decl else { return false };
+            let decl = *self.program.decl(id);
+            let sig = self.types.signature(one.signature);
+            let [left, right] = sig.params[..] else { return false };
+            if trial.fit != Fit::Yes
+                || !trial.is_compared
+                || !sequences[trial.sequences.clone()].iter().all(Sequence::is_exact)
+                || one.templates != 1
+                || one.first != 0
+                || self.candidate_has_pack(&one)
+                || self.is_constrained(&one)
+                || sig.variadic
+                || sig.required != 2
+                || left != right
+                || left.constant
+                || self.types.kind(left.id) != TyKind::Parameter(0)
+                || decl.scope != Program::FILE
+                || decl.kind != DeclKind::Function
+                || decl.body.is_none()
+                || decl.flags.has(Flags::SPECIALIZED.with(Flags::FRIEND))
+                || self.returns_several(id)
+                || self.program.scope_of(decl.scope).named(decl.name).count() != trials.len()
+                || self.program.may_find_by_argument(decl.name, None)
+                || self.has_library_function(decl.name)
+            {
+                return false;
+            }
+            let Some(template) = self.program.list::<DeclId>(decl.templates).next() else { return false };
+            let template = self.program.decl(template);
+            if template.kind != DeclKind::TypeParameter || template.ty.is_some() || template.init != Init::None {
+                return false;
+            }
+            let mut params = self.program.list::<DeclId>(decl.params);
+            let (Some(first), Some(second)) = (params.next(), params.next()) else { return false };
+            let node = |param| self.program.decl(param).ty.map(|ty| self.program.node(ty));
+            let own = |node| matches!(node, Some(TypeNode::Named { path, .. })
+                if !path.global && matches!(self.program.path(path), [part] if part.name == template.name && part.args.is_none()));
+            own(node(first)) && match node(second) {
+                Some(TypeNode::Decltype(expr)) => matches!(self.program.expr_kind(expr), ExprKind::Name { .. })
+                    && self.program.found(expr, &self.library) == Found::Decl(first),
+                other => own(other),
+            }
+        })
+    }
+
+    fn auto_tie(&mut self, callee: ExprId, call: Call, trials: &[Trial], sequences: &[Sequence]) -> bool {
+        let [arg] = call.args else { return false };
+        if self.instances.element.is_some()
+            || self.asked != 0
+            || self.number_of(arg.ty).is_none()
+            || !arg.expr.is_some_and(|id| matches!(self.program.expr_kind(id), ExprKind::Literal(Literal::Number(..))))
+        {
+            return false;
+        }
+        let mut templates = trials.iter().filter(|t| t.written.templates == 1);
+        let (Some(a), Some(b), None) = (templates.next(), templates.next(), templates.next()) else { return false };
+        let (a, b) = if self.is_constrained(&a.written) { (a, b) } else { (b, a) };
+        if !self.is_constrained(&a.written) || self.is_constrained(&b.written) {
+            return false;
+        }
+        let Some((first, left, None)) = self.unary_template(&a.written) else { return false };
+        let Some((second, right, binding)) = self.unary_template(&b.written) else { return false };
+        let member = call.object.is_some();
+        let tokens = &self.program.tokens;
+        let span = self.program.expr_span(callee);
+        let Some(prev) = tokens.at_offset(span.start).checked_sub(1) else { return false };
+        let open = tokens.at_offset(span.end);
+        if !(tokens.is(prev, Op::Semicolon) || tokens.is(prev, Op::OpenBrace))
+            || !tokens.is(open, Op::OpenParen)
+            || !tokens.partner(open).is_some_and(|end| tokens.is(end + 1, Op::Semicolon))
+        {
+            return false;
+        }
+        for t in trials {
+            let Some(id) = t.written.decl else { return false };
+            let decl = self.program.decl(id);
+            let sig = self.types.signature(t.written.signature);
+            let Some(param) = self.program.list::<DeclId>(decl.params).next() else { return false };
+            if decl.scope != first.scope
+                || decl.name != first.name
+                || decl.kind != DeclKind::Function
+                || decl.flags != Flags::default()
+                || decl.constraint.is_some()
+                || decl.body.is_none()
+                || decl.at >= span.start
+                || decl.params.len() != 1
+                || sig.required != 1
+                || self.program.decl(param).flags != Flags::default()
+                || t.written.on_object != member
+                || t.drops_const
+                || self.returns_several(id)
+            {
+                return false;
+            }
+            match t.written.templates {
+                1 if t.fit == Fit::Yes && t.is_compared => {}
+                0 if member
+                    && matches!(t.fit, Fit::No(Some((0, ty))) if !self.is_open(ty))
+                    && !self.is_constrained(&t.written) => {}
+                _ => return false,
+            }
+        }
+        let generated = |decl: &Decl, template: &Decl| {
+            self.program.list::<DeclId>(decl.params).next().is_some_and(|p| self.program.decl(p).at == template.at)
+        };
+        let fallback = self.types.signature(b.written.signature);
+        if !generated(&second, &right) || self.is_open(fallback.result) {
+            return false;
+        }
+        if let Some(object) = call.object {
+            let ExprKind::Member { base, .. } = self.program.expr_kind(callee) else { return false };
+            let Found::Decl(id) = self.program.found(base, &self.library) else { return false };
+            let receiver = self.program.decl(id);
+            if object.place != Place::Object
+                || object.ty.constant
+                || receiver.kind != DeclKind::Variable
+                || !receiver.ty.is_some_and(|ty| matches!(self.program.node(ty), TypeNode::Named { .. }))
+                || !generated(&first, &left)
+                || left.constraint.is_none()
+                || binding != Some(Binding::Lvalue)
+                || !self.types.referred(fallback.params[0]).0.constant
+                || self.types.signature(a.written.signature).result != fallback.result
+            {
+                return false;
+            }
+        } else {
+            let Some(TypeNode::Named { path, .. }) = first.ty.map(|ty| self.program.node(ty)) else { return false };
+            let [_, name] = self.program.path(path) else { return false };
+            let Some(args) = name.args.filter(|args| args.len() == 2) else { return false };
+            let Some(result) = self.program.list(args).nth(1) else { return false };
+            let TypeNode::Named { path, .. } = self.program.node(result) else { return false };
+            let Some(number) = self.number_of(fallback.result) else { return false };
+            let [part] = self.program.path(path) else { return false };
+            if left.constraint.is_some()
+                || binding.is_some()
+                || part.args.is_some()
+                || tokens.names.text(part.name) != number.text()
+            {
+                return false;
+            }
+        }
+        let (x, y) = (sequences[a.sequences.start], sequences[b.sequences.start]);
+        x.is_exact()
+            && y.is_exact()
+            && x.compare(&y) == Some(Ordering::Equal)
+            && self.direct_template_call(callee, call, &first, trials.len())
+    }
+
     pub(super) fn template_tie(
         &mut self,
         callee: ExprId,
@@ -99,7 +266,13 @@ impl Typer {
         trials: &[Trial],
         sequences: &[Sequence],
     ) -> bool {
+        if trials.len() >= 2 && self.auto_tie(callee, call, trials, sequences) {
+            return true;
+        }
         let [a, b] = trials else { return false };
+        if call.args.len() == 2 {
+            return self.repeated_type_tie(callee, call, trials, sequences);
+        }
         if call.args.len() != 1
             || trials.iter().any(|t| t.written.templates == 0 || t.drops_const || matches!(t.fit, Fit::No(_)))
             || a.is_const != b.is_const
@@ -141,6 +314,89 @@ impl Typer {
             self.sequence(&call.args[0], param, call.how, false).yes()
         };
         matches!((step(a), step(b)), (Some(x), Some(y)) if x.is_exact() && y.is_exact() && x.compare(&y) == Some(Ordering::Equal))
+    }
+
+    pub(in crate::model::typer) fn refused_member_test(
+        &mut self,
+        callee: ExprId,
+        set: &Overloads,
+        call: Call,
+    ) -> Option<QTy> {
+        let ([one], [arg]) = (&set.list[..], call.args) else { return None };
+        if !set.complete || one.templates != 1 || one.on_object || arg.place != Place::Object || arg.ty.constant {
+            return None;
+        }
+        let test = self.program.decl(one.decl?).constraint?;
+        let (decl, template, Some(Binding::Lvalue)) = self.unary_template(one)? else { return None };
+        if template.constraint.is_some() || !self.direct_template_call(callee, call, &decl, 1) {
+            return None;
+        }
+        let program = &self.program;
+        let ExprKind::Requires { params, items } = program.expr_kind(test) else { return None };
+        let item = program.list(items).next().filter(|_| items.len() == 1)?;
+        let tokens = &program.tokens;
+        let span = program.expr_span(item);
+        let end = tokens.at_offset(span.end);
+        let close = tokens.at_offset(program.expr_span(test).end).checked_sub(1)?;
+        if !tokens.is(end, Op::Semicolon)
+            || end + 1 != close
+            || !tokens.is(close, Op::CloseBrace)
+            || tokens.partner(close)? + 1 != tokens.at_offset(span.start)
+        {
+            return None;
+        }
+        let param = program.list(params).next().filter(|_| params.len() == 1)?;
+        let own = program.list(decl.templates).next()?;
+        let node = program.decl(param).ty?;
+        let node = match program.node(node) {
+            TypeNode::Reference(of, Binding::Lvalue) => {
+                let TypeNode::Const(inner) = program.node(of) else { return None };
+                inner
+            }
+            _ => node,
+        };
+        let TypeNode::Named { path, scope } = program.node(node) else { return None };
+        let ExprKind::Call { callee: member, args } = program.expr_kind(item) else { return None };
+        let ExprKind::Member { base, path: method, arrow: false } = program.expr_kind(member) else { return None };
+        let &[part] = program.path(method) else { return None };
+        if program.find_path(path, scope, &self.library) != Found::Decl(own)
+            || program.found(base, &self.library) != Found::Decl(param)
+            || part.args.is_some()
+            || method.global
+        {
+            return None;
+        }
+        let ty = arg.ty;
+        match self.types.kind(ty.id) {
+            TyKind::Class(Owner::Script(id), _) if args.is_empty() => {
+                let class = program.decl(id);
+                let inner = program.scope_of(class.inner?);
+                let method = program.decl(inner.named(part.name).next()?);
+                if class.scope != Program::FILE
+                    || !class.templates.is_empty()
+                    || class.arguments.is_some()
+                    || inner.unsure
+                    || !program.bases_of(id).is_empty()
+                    || inner.named(part.name).count() != 1
+                    || method.kind != DeclKind::Function
+                    || method.access != Access::Private
+                    || !method.params.is_empty()
+                    || !method.templates.is_empty()
+                {
+                    return None;
+                }
+                (!self.has_friends(id)).then_some(ty)
+            }
+            TyKind::Class(Owner::Library(_), _) if self.is_of(ty, "std::vector") || self.is_of(ty, "std::string") => {
+                let value = program.list(args).next().filter(|_| args.len() == 1)?;
+                let missing = Problem::NoMember { base: ty, name: part.name, call: true };
+                (matches!(program.expr_kind(value), ExprKind::Literal(Literal::Number(..)))
+                    && matches!(self.lookup(ty, part.name), Lookup::Nothing)
+                    && !quirks::silent(self, &missing, call.args))
+                .then_some(ty)
+            }
+            _ => None,
+        }
     }
 
     pub(in crate::model::typer) fn unchecked_requirement(

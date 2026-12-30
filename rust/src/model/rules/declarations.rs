@@ -5,7 +5,7 @@ use crate::base::{HashMap, HashSet};
 use crate::model::library::{LibraryMember, LibraryName};
 use crate::model::problem::Parts;
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
-use crate::model::syntax::{ExprKind, List, Part, Path, TypeNode, TypeNodeId};
+use crate::model::syntax::{ExprKind, List, Part, Path, StmtId, StmtKind, TypeNode, TypeNodeId};
 use crate::model::tokens::TokenKind;
 use crate::model::typer::{Answer, Typer};
 use crate::model::types::{Number, QTy, TyKind};
@@ -51,6 +51,7 @@ kinds! {
     NOEXCEPT_ADDED "redeclared", "`{name}` is declared above without `noexcept`";
     CONSTEXPR_AND_CONSTEVAL DECLARATION, "`constexpr` and `consteval` cannot stand in one declaration";
     TEMPLATE_DEFAULT_AGAIN DECLARATION, "a template parameter of `{name}` already has a default in the declaration above";
+    LOCAL_TWICE "redeclared", "redefinition of {name}";
     DESTRUCTOR_DEFINED_TWICE "redeclared", "the destructor of `{name}` is defined twice";
     DEFINED_TWICE "redeclared", "`{name}` has two definitions with the same signature";
     TEMPLATE_TWICE "redeclared", "the template `{name}` is defined twice";
@@ -120,6 +121,7 @@ struct Earlier {
 pub(super) fn check(typer: &mut Typer) {
     forwards(typer);
     template_defaults(typer);
+    head_conflicts(typer);
     let spaces = typer.program.decls.iter().filter(|decl| decl.kind == DeclKind::Namespace).map(|decl| decl.name);
     let mut earlier = Earlier { spaces: spaces.collect(), ..Earlier::default() };
     let mut whole = None;
@@ -164,6 +166,8 @@ pub(super) fn check(typer: &mut Typer) {
                 repeated_words(typer, &decl);
                 if decl.live == Live::Always {
                     variable(typer, id, &decl);
+                } else if decl.live == Live::WhenInstantiated && template_constinit(typer, &decl) {
+                    typer.refuse_name(decl.at, &CONSTINIT_LOCAL, decl.name);
                 }
                 parameter_reused(typer, &decl);
             }
@@ -484,16 +488,25 @@ fn defined_twice(typer: &mut Typer, id: DeclId, decl: &Decl, earlier: &mut Earli
         return;
     }
     let scope = typer.program.scope_of(decl.scope);
-    let Some(owner) = scope.owner.filter(|_| scope.kind == ScopeKind::Class) else { return };
-    if !typer.is_plain_class(owner) || typer.program.decl(owner).scope != Program::FILE {
-        return;
-    }
-    let name = match decl.kind {
-        DeclKind::Constructor if !decl.params.is_empty() => typer.program.decl(owner).name,
-        DeclKind::Destructor => typer.program.decl(owner).name,
-        DeclKind::Function if typer.is_qualified(decl) => decl.name,
-        DeclKind::Operator(_) => decl.name,
-        _ => return,
+    let name = if decl.scope == Program::FILE
+        && matches!(decl.kind, DeclKind::Operator(_))
+        && !typer.is_qualified(decl)
+        && typer.program.extent == Extent::Whole
+        && scope.named(Symbol::MAIN).next().is_some()
+    {
+        decl.name
+    } else {
+        let Some(owner) = scope.owner.filter(|_| scope.kind == ScopeKind::Class) else { return };
+        if !typer.is_plain_class(owner) || typer.program.decl(owner).scope != Program::FILE {
+            return;
+        }
+        match decl.kind {
+            DeclKind::Constructor if !decl.params.is_empty() => typer.program.decl(owner).name,
+            DeclKind::Destructor => typer.program.decl(owner).name,
+            DeclKind::Function if typer.is_qualified(decl) => decl.name,
+            DeclKind::Operator(_) => decl.name,
+            _ => return,
+        }
     };
     let group = earlier.definitions.entry((decl.scope, decl.name)).or_default();
     for &other in group.iter() {
@@ -867,14 +880,158 @@ fn aligned_less(typer: &mut Typer, id: DeclId, decl: &Decl) {
     let Some((_, least)) = attributes::layout(typer, ty, 0) else { return };
     if number < least {
         let parts = Parts { numbers: [least, number], ..super::named(decl.name) };
+        let before = typer.reports.len();
         refuse_local_declaration(typer, decl, &ALIGNED_LESS, parts);
+        if let Some(check) = attributes::specialized_field(typer, decl).filter(|_| {
+            typer.token_of(decl) == typer.head_of(decl) + 5 && matches!(typer.types.kind(ty.id), TyKind::Number(_))
+        }) {
+            if number & (number - 1) != 0 {
+                typer.refuse(decl.at, &ALIGNED_POWER, Parts { numbers: [number, 0], ..super::named(decl.name) });
+            } else if let Some(report) = typer.reports.get_mut(before) {
+                report.local = Some(check);
+            }
+        }
     } else if number > 4096 {
         let parts = Parts { numbers: [number, 0], ..super::named(decl.name) };
         typer.refuse(decl.at, &ALIGNED_MORE, parts);
     }
 }
 
+fn direct_body(program: &Program, scope: ScopeId) -> bool {
+    let block = program.scope_of(scope);
+    let Some(parent) = block.parent.map(|id| program.scope_of(id)) else { return false };
+    block.kind == ScopeKind::Block
+        && !block.unsure
+        && block.opened.is_empty()
+        && parent.kind == ScopeKind::Function
+        && !parent.unsure
+        && parent.owner.is_some_and(|id| {
+            let function = program.decl(id);
+            function.kind == DeclKind::Function
+                && function.scope == Program::FILE
+                && function.templates.is_empty()
+                && function.arguments.is_none()
+        })
+}
+
+fn head_conflict(program: &Program, first: StmtId, body: StmtId) -> Option<Decl> {
+    let StmtKind::Local(locals) = program.stmt_kind(first) else { return None };
+    let StmtKind::Block(statements) = program.stmt_kind(body) else { return None };
+    let mut heads = program.list::<DeclId>(locals);
+    let head = program.decl(heads.next()?);
+    if heads.next().is_some()
+        || head.name == Symbol::NONE
+        || head.kind != DeclKind::Variable
+        || head.live != Live::Always
+        || program.scope_of(head.scope).unsure
+        || !direct_body(program, program.scope_of(head.scope).parent?)
+        || head.ty.is_none_or(|id| !matches!(program.node(id), TypeNode::Named { .. }))
+    {
+        return None;
+    }
+    for stmt in program.list::<StmtId>(statements) {
+        let StmtKind::Local(list) = program.stmt_kind(stmt) else { continue };
+        for id in program.list::<DeclId>(list) {
+            let local = program.decl(id);
+            let block = program.scope_of(local.scope);
+            if local.name == head.name
+                && local.at > head.at
+                && local.kind == DeclKind::Variable
+                && local.live == Live::Always
+                && !local.flags.has(Flags::EXTERN)
+                && !block.unsure
+                && block.parent == Some(head.scope)
+                && local.ty.is_some_and(|id| matches!(program.node(id), TypeNode::Named { .. }))
+            {
+                return Some(*local);
+            }
+        }
+    }
+    None
+}
+
+fn head_conflicts(typer: &mut Typer) {
+    let program = &typer.program;
+    if program.extent != Extent::Whole || !program.stuck.is_empty() {
+        return;
+    }
+    let mut conflicts = Vec::new();
+    for &(kind, _) in &program.stmts {
+        match kind {
+            StmtKind::If { first: Some(first), yes: body, constant: false, .. }
+            | StmtKind::For { first: Some(first), body, .. } => conflicts.extend(head_conflict(program, first, body)),
+            StmtKind::Try { handlers, .. } => {
+                for handler in program.list::<StmtId>(handlers) {
+                    let StmtKind::Block(list) = program.stmt_kind(handler) else { continue };
+                    let mut parts = program.list::<StmtId>(list);
+                    if let (Some(first), Some(body)) = (parts.next(), parts.next()) {
+                        conflicts.extend(head_conflict(program, first, body));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for local in conflicts {
+        typer.refuse_name(local.at, &LOCAL_TWICE, local.name);
+    }
+}
+
+fn pointer_repeated(typer: &mut Typer, id: DeclId, decl: &Decl) -> bool {
+    let program = &typer.program;
+    let scope = program.scope_of(decl.scope);
+    let tokens = &program.tokens;
+    let k = typer.token_of(decl);
+    if k < 3
+        || !tokens.is(k - 1, Op::Star)
+        || !tokens.is(k - 2, Op::OpenParen)
+        || !tokens.is(k + 1, Op::CloseParen)
+        || !tokens.is(k + 2, Op::Semicolon)
+        || typer.head_of(decl) != k - 3
+        || !direct_body(program, decl.scope)
+        || program.extent != Extent::Whole
+        || !program.stuck.is_empty()
+    {
+        return false;
+    }
+    let Some(before) = scope.named(decl.name).find(|&other| other < id) else { return false };
+    let first = program.decl(before);
+    if first.kind != DeclKind::Variable || first.live != Live::Always || first.at >= decl.at {
+        return false;
+    }
+    let ty = typer.declared(id);
+    let TyKind::Pointer(to) = typer.types.kind(ty.id) else { return false };
+    typer.plain_class(to).is_some_and(|class| typer.is_plain_class(class)) && typer.declared(before) == ty
+}
+
+fn template_constinit(typer: &Typer, decl: &Decl) -> bool {
+    let program = &typer.program;
+    let head = typer.head_of(decl);
+    if program.tokens.name(head) != Some(Symbol::CONSTINIT)
+        || head + 2 != typer.token_of(decl)
+        || Number::named(typer.text_of(head + 1)).is_none()
+        || decl.flags.has(Flags::STATIC)
+        || !matches!(decl.init, Init::Value(_) | Init::Paren(_))
+        || program.extent != Extent::Whole
+    {
+        return false;
+    }
+    let block = program.scope_of(decl.scope);
+    let Some(parent) = block.parent.map(|id| program.scope_of(id)) else { return false };
+    block.kind == ScopeKind::Block
+        && !block.unsure
+        && parent.kind == ScopeKind::Function
+        && !parent.unsure
+        && parent.owner.is_some_and(|id| {
+            let function = program.decl(id);
+            function.kind == DeclKind::Function && function.scope == Program::FILE && !function.templates.is_empty()
+        })
+}
+
 fn variable(typer: &mut Typer, id: DeclId, decl: &Decl) {
+    if pointer_repeated(typer, id, decl) {
+        typer.refuse_name(decl.at, &LOCAL_TWICE, decl.name);
+    }
     let scope = typer.program.scope_of(decl.scope);
     if let (ScopeKind::Namespace, Some(space)) = (scope.kind, scope.owner) {
         if typer.is_qualified(decl) && !scope_has(typer, decl) && typer.is_whole() {

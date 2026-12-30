@@ -2,6 +2,7 @@ use super::call::UNKNOWN_FUNCTION;
 use super::convert::common_number;
 use super::init::FUNCTION_TARGET;
 use super::{Answer, Call, Choice, Init, Place, Rank, Relation, Shape, Typer, Use, Value};
+use crate::base::HashSet;
 use crate::model::library::Chosen;
 use crate::model::problem::{Kind, Parts, Problem, Report};
 use crate::model::program::{Access, DeclId, DeclKind, Extent, Flags, Found, Init as Written, Live, Program};
@@ -33,7 +34,7 @@ static ENUM_KEY_ADD: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
-static NO_ADDRESS: Kind = Kind {
+pub(in crate::model) static NO_ADDRESS: Kind = Kind {
     rule: "operand",
     text: "`&` needs a variable, field, element or function, not a value of type {type}",
     live: &[Live::Always],
@@ -135,9 +136,9 @@ impl Typer {
             return sure(set.complete);
         }
         if set.complete
-            && matches!(op, Op::Greater | Op::Less | Op::Equal | Op::Plus | Op::PlusAssign)
+            && matches!(op, Op::Greater | Op::Less | Op::Equal | Op::Plus | Op::PlusAssign | Op::ShiftLeft)
             && !self.context.behind_return
-            && right.is_some_and(|right| self.only_base_friend(&set, left, right))
+            && right.is_some_and(|right| self.only_base_friend(op, &set, left, right))
         {
             return Outcome::No;
         }
@@ -151,11 +152,17 @@ impl Typer {
         }
     }
 
-    fn only_base_friend(&mut self, set: &Overloads, left: &Value, right: &Value) -> bool {
+    fn only_base_friend(&mut self, op: Op, set: &Overloads, left: &Value, right: &Value) -> bool {
         let [one] = &set.list[..] else { return false };
         let Some(id) = one.decl else { return false };
         let friend = *self.program.decl(id);
-        if !friend.flags.has(Flags::FRIEND)
+        let fits = if op == Op::ShiftLeft {
+            right.ty.id == QTy::INT32.id && self.plain_operator_body()
+        } else {
+            left.ty.id == right.ty.id
+        };
+        if !fits
+            || !friend.flags.has(Flags::FRIEND)
             || friend.body.is_none()
             || left.expr.is_none()
             || right.expr.is_none()
@@ -164,13 +171,36 @@ impl Typer {
             || !self.program.unread.is_empty()
             || self.context.class.is_some()
             || self.context.arguments.is_some()
-            || left.ty.id != right.ty.id
             || !self.is_script_class(left.ty)
             || !self.has_no_conversions(left.ty)
         {
             return false;
         }
         let Answer::Yes(bases) = self.bases(left.ty) else { return false };
+        if op == Op::Greater && self.plain_operator_body() && friend.scope == Program::FILE {
+            let mut ty = left.ty;
+            let mut seen = HashSet::default();
+            while seen.insert(ty.id) {
+                let Some((class, args)) = self.class_of(ty) else { break };
+                let Some(class) = self.definition(class) else { break };
+                let decl = self.program.decl(class);
+                let Some(inner) = decl.inner.filter(|_| decl.scope == Program::FILE) else { break };
+                let scope = self.program.scope_of(inner);
+                let owns = scope.named(friend.name).any(|id| self.program.decl(id).at == friend.at);
+                if owns && ty.id != left.ty.id && !decl.templates.is_empty() {
+                    return true;
+                }
+                if owns || !args.is_empty() || !decl.templates.is_empty() || decl.flags.has(Flags::SPECIALIZED) {
+                    break;
+                }
+                let Answer::Yes(parents) = self.bases(ty) else { break };
+                match parents[..] {
+                    [] => return true,
+                    [(parent, Access::Public, false)] => ty = parent,
+                    _ => break,
+                }
+            }
+        }
         bases.iter().any(|&(base, ..)| {
             let Some((class, _)) = self.class_of(base) else { return false };
             let Some(class) = self.definition(class) else { return false };
@@ -392,6 +422,72 @@ impl Typer {
         })
     }
 
+    fn missing_comparison(&mut self, op: Op, left: &Value, right: &Value) -> Option<Problem> {
+        if !matches!(op, Op::Equal | Op::NotEqual | Op::Greater | Op::Less)
+            || self.library_class(left).is_none() && self.library_class(right).is_none()
+            || self.is_open(left.ty)
+            || self.is_open(right.ty)
+            || !self.plain_operator_body()
+        {
+            return None;
+        }
+        for candidate in [op, Op::Equal, Op::Spaceship] {
+            if !self.free_operator_decls(Symbol::operator(candidate)).is_empty() {
+                return None;
+            }
+        }
+        let args = |ty: QTy| match self.types.kind(ty.id) {
+            TyKind::Class(Owner::Library(_), args) => Some(self.types.args(args).clone()),
+            _ => None,
+        };
+        let (a, b) = (left.ty, right.ty);
+        let missing = |x: QTy, y: QTy| Problem::Operand { op, left: x, right: Some(y) };
+        if a.id == b.id && self.is_of(a, "std::map") && matches!(op, Op::NotEqual | Op::Greater) {
+            let parts = args(a)?;
+            let [key, item] = parts[..] else { return None };
+            return (self.number_of(key).is_some() && self.lacks_comparison(op, item, item)).then_some(missing(a, b));
+        }
+        if op == Op::Equal && self.is_of(a, "std::optional") {
+            let item = *args(a)?.first()?;
+            let pointer = matches!(self.types.kind(b.id), TyKind::Pointer(to) if self.is_script_class(to));
+            return (self.is_of(item, "std::string") && pointer).then_some(missing(item, b));
+        }
+        if self.is_of(b, "std::optional") {
+            let item = *args(b)?.first()?;
+            self.number_of(item)?;
+            if op == Op::Equal && a.id == TyId::NULL {
+                return Some(missing(item, a));
+            }
+            if op == Op::Less && self.lacks_comparison(op, a, item) {
+                return Some(missing(a, item));
+            }
+            return None;
+        }
+        if op != Op::Equal || a.id == b.id {
+            return None;
+        }
+        let elements = args(a)?;
+        let element = if self.is_of(a, "std::pair") && self.is_of(b, "std::pair") {
+            let other = args(b)?;
+            let mut pair = elements.iter().zip(other.iter());
+            pair.find_map(|(&x, &y)| (x == y && self.is_script_class(x)).then_some(x))?
+        } else if self.is_of(a, "std::variant") && elements.contains(&b) {
+            b
+        } else {
+            return None;
+        };
+        self.lacks_comparison(op, element, element).then_some(missing(element, element))
+    }
+
+    fn lacks_comparison(&mut self, op: Op, object: QTy, other: QTy) -> bool {
+        self.is_script_class(object)
+            && self.has_no_conversions(object)
+            && [op, Op::Spaceship].into_iter().all(|candidate| {
+                let set = self.operators(candidate, object, Some(other));
+                set.complete && set.list.is_empty()
+            })
+    }
+
     fn compares_contents(&self, op: Op, class: QTy) -> bool {
         let TyKind::Class(_, args) = self.types.kind(class.id) else { return false };
         is_comparison(op)
@@ -487,7 +583,7 @@ impl Typer {
     }
 
     fn competing_builtin(&mut self, op: Op, left: &Value, right: &Value) -> bool {
-        if !matches!(op, Op::Plus | Op::Minus)
+        if !matches!(op, Op::Plus | Op::Minus | Op::Star)
             || left.shape != Shape::Name
             || left.place != Place::Object
             || left.ty.constant
@@ -527,31 +623,54 @@ impl Typer {
         let operators = self.operators(op, left.ty, Some(right.ty));
         let [member] = operators.list[..] else { return false };
         let signature = self.types.signature(member.signature);
-        let [param] = signature.params[..] else { return false };
+        let product = op == Op::Star;
+        let param = match signature.params[..] {
+            [param] if !product => param,
+            [first, param] if product && !member.on_object && self.plain_operator_body() => {
+                let (of, binding) = self.types.referred(first);
+                if binding != Some(Binding::Lvalue)
+                    || !of.constant
+                    || of.id != left.ty.id
+                    || signature.result != left.ty
+                {
+                    return false;
+                }
+                param
+            }
+            _ => return false,
+        };
         let Some(number) = self.number_of(param) else { return false };
         if !operators.complete
             || number.is_float()
             || number.is_signed() != rhs.is_signed()
             || number.bits() <= rhs.bits()
             || signature.constant
+            || product && self.written_operators(op) != 1
         {
             return false;
         }
         let conversions = self.conversions(left.ty);
-        let [conversion] = conversions.list[..] else { return false };
+        let mut implicit = conversions.list.iter().filter(|one| !product || !one.explicit);
+        let Some(&conversion) = implicit.next() else { return false };
         let signature = self.types.signature(conversion.signature);
-        if !conversions.complete || !signature.params.is_empty() || signature.constant {
+        if !conversions.complete
+            || implicit.next().is_some()
+            || !signature.params.is_empty()
+            || signature.constant != product
+        {
             return false;
         }
         for one in [member, conversion] {
             let Some(id) = one.decl else { return false };
             let decl = self.program.decl(id);
-            if !one.on_object
+            let free = product && one == member;
+            if one.on_object == free
                 || one.explicit
                 || one.templates != 0
                 || self.is_constrained(&one)
                 || self.types.signature(one.signature).variadic
-                || self.program.scope_of(decl.scope).owner != Some(class)
+                || free && (decl.scope != Program::FILE || decl.flags.has(Flags::FRIEND))
+                || !free && self.program.scope_of(decl.scope).owner != Some(class)
                 || decl.body.is_none()
                 || decl.flags.has(Flags::LVALUE_ONLY.with(Flags::RVALUE_ONLY).with(Flags::DELETED))
                 || decl.access != Access::Public
@@ -560,7 +679,8 @@ impl Typer {
             }
         }
         let Converted::One(converted) = self.converted_operand(left) else { return false };
-        converted.place == Place::Object
+        let place = if product { Place::Temporary } else { Place::Object };
+        converted.place == place
             && converted.ty == param
             && matches!(self.builtin_binary(op, &converted, right), Outcome::Yes(_))
             && self.convert(left, param, Init::Argument).yes() == Some(Rank::User)
@@ -908,7 +1028,11 @@ impl Typer {
                 return Value::UNKNOWN;
             }
             self.need_named_instance(value, &operand);
-            if operand.shape == Shape::Literal && self.number_of(operand.ty).is_some() {
+            if self.number_of(operand.ty).is_some()
+                && (operand.shape == Shape::Literal
+                    || self.promoted_arms(value, &operand)
+                    || self.unaddressable_number(value, &operand))
+            {
                 let parts = Parts { types: [Some(operand.ty), None], ..Parts::default() };
                 self.report(at, Problem::Other { kind: &NO_ADDRESS, parts }, &[operand]);
                 return Value::UNKNOWN;
@@ -986,6 +1110,55 @@ impl Typer {
         self.address_value(expr, operand)
     }
 
+    fn unaddressable_number(&mut self, expr: ExprId, operand: &Value) -> bool {
+        if !self.plain_operator_body() {
+            return false;
+        }
+        let numeric = |id: ExprId| self.values[id.0 as usize].is_some_and(|v| self.number_of(v.ty).is_some());
+        match self.program.expr_kind(expr) {
+            ExprKind::Unary { op: Op::Increment | Op::Decrement, value, postfix: true }
+            | ExprKind::Unary { op: Op::Minus, value, .. } => operand.place == Place::Temporary && numeric(value),
+            ExprKind::Binary { op: Op::Comma, left, right } => {
+                if operand.place != Place::Temporary || !numeric(left) {
+                    return false;
+                }
+                match self.program.expr_kind(right) {
+                    ExprKind::Literal(_) => true,
+                    ExprKind::Binary { op: Op::Plus | Op::Minus | Op::Star | Op::Slash, left, right } => {
+                        numeric(left) && numeric(right)
+                    }
+                    _ => false,
+                }
+            }
+            ExprKind::Member { arrow: false, .. } => operand.shape == Shape::Call && operand.place == Place::Temporary,
+            ExprKind::Unary { op: Op::Tilde, value, .. } => {
+                let Some(object) = self.values[value.0 as usize] else { return false };
+                if object.shape != Shape::Name
+                    || !self.is_script_class(object.ty)
+                    || self.is_open(object.ty)
+                    || self.written_operators(Op::Tilde) != 1
+                {
+                    return false;
+                }
+                let set = self.operators(Op::Tilde, object.ty, None);
+                let [one] = &set.list[..] else { return false };
+                set.complete && one.on_object && one.templates == 0 && one.decl.is_some()
+            }
+            _ => false,
+        }
+    }
+
+    fn promoted_arms(&self, expr: ExprId, operand: &Value) -> bool {
+        let ExprKind::Conditional { yes, no, .. } = self.program.expr_kind(expr) else { return false };
+        let [Some(a), Some(b)] = [yes, no].map(|id| self.values[id.0 as usize]) else { return false };
+        operand.place == Place::Temporary
+            && a.ty.id != b.ty.id
+            && [a, b]
+                .iter()
+                .all(|v| v.place == Place::Object && v.shape == Shape::Name && self.number_of(v.ty).is_some())
+            && self.plain_operator_body()
+    }
+
     fn address_value(&mut self, expr: ExprId, operand: &Value) -> Value {
         if operand.place != Place::Object || self.names_member(expr) {
             return Value::UNKNOWN;
@@ -1037,7 +1210,12 @@ impl Typer {
             ExprKind::Name { .. } => matches!(self.program.found(expr, &self.library),
                 Found::Decl(id) if self.program.decl(id).kind == DeclKind::Enumerator),
             ExprKind::Member { arrow: false, .. } => {
-                operand.ty.id == QTy::INT64.id && index.shape == Shape::Field && index.ty.constant
+                index.shape == Shape::Field
+                    && index.ty.constant
+                    && (operand.ty.id == QTy::INT64.id
+                        || self.is_of(map.ty, "std::map")
+                            && self.plain_operator_body()
+                            && self.scoped_operand(&index) == Some(false))
             }
             _ => false,
         };
@@ -1267,6 +1445,16 @@ impl Typer {
             bound.retain(|&expr| self.is_hidden_object(expr, count));
             self.drop_private_reads(count, &bound, false);
         }
+        if op == Op::Equal
+            && self.unread_indexes.contains_key(&left)
+            && matches!(self.types.kind(a.ty.id), TyKind::Pointer(of) if of.constant && self.number_of(of) == Some(Number::Char))
+            && b.shape == Shape::Index
+            && self.is_of(b.ty, "std::string")
+            && !self.may_be_declared(op, &a, Some(&b))
+            && self.read_array_index(left)
+        {
+            return Value::UNKNOWN;
+        }
         let reads = op != Op::Comma && self.reads_operands(op, &a, Some(&b));
         if reads && (self.refuse_index(left) | self.refuse_index(right)) {
             return Value::UNKNOWN;
@@ -1287,16 +1475,31 @@ impl Typer {
             self.report(self.start(left), Problem::Operand { op, left: a.ty, right: Some(b.ty) }, &[a, b]);
             return Value::UNKNOWN;
         }
+        if let Some(problem) = self.missing_comparison(op, &a, &b) {
+            self.report(self.start(left), problem, &[a, b]);
+            return Value::UNKNOWN;
+        }
         if let Some((op, element)) = self.uncompared_element(op, &a, &b) {
             let problem = Problem::Operand { op, left: element, right: Some(element) };
             self.report(self.start(left), problem, &[a, b]);
             return Value::UNKNOWN;
         }
-        match self.binary_outcome(op, &a, &b) {
+        let outcome = self.binary_outcome(op, &a, &b);
+        let mixed = op == Op::Star
+            && self.is_of(a.ty, "vec3")
+            && (self.is_of(b.ty, "vec2") || self.is_of(b.ty, "mat4"))
+            && a.shape == Shape::Name
+            && b.shape == Shape::Name
+            && self.plain_operator_body()
+            && self.written_operators(op) == 0
+            && !self.may_be_declared(op, &a, Some(&b));
+        match outcome {
             Outcome::Yes(ty) if op == Op::Plus && !self.is_open(ty) && self.loses_template_argument(&a, &b, ty) => {
                 self.refuse_operator(Outcome::No, op, &a, Some(&b), self.start(left))
             }
-            Outcome::Yes(ty) if !self.is_open(ty) && self.competing_builtin(op, &a, &b) => {
+            _ if mixed
+                || matches!(outcome, Outcome::Yes(ty) if !self.is_open(ty) && self.competing_builtin(op, &a, &b)) =>
+            {
                 let parts = Parts {
                     names: [Symbol::operator(op), Symbol::NONE],
                     types: [Some(a.ty), Some(b.ty)],
@@ -1442,7 +1645,12 @@ impl Typer {
         for no in &values[1..] {
             if self.arms_type(&first, no, true).is_no() {
                 let parts = Parts { types: [Some(first.ty), Some(no.ty)], ..Parts::default() };
-                self.report(self.start(expr), Problem::Other { kind: &MATCH_ARMS, parts }, &[first, *no]);
+                let checked = first.shape == Shape::Literal
+                    && no.shape == Shape::Literal
+                    && self.number_of(first.ty).is_some()
+                    && is_array(self, no)
+                    && self.direct_field_value(expr);
+                self.report_body(self.start(expr), Problem::Other { kind: &MATCH_ARMS, parts }, &[first, *no], checked);
                 break;
             }
         }
@@ -1532,6 +1740,27 @@ impl Typer {
             return false;
         }
         self.report(self.start(yes), Problem::Arms { yes: a.ty, no: b.ty }, &[a, b])
+    }
+
+    pub(super) fn sibling_arms(&mut self, expr: ExprId) -> Option<(QTy, QTy, QTy)> {
+        let ExprKind::Conditional { yes, no, .. } = self.program.expr_kind(expr) else { return None };
+        let (a, b) = (self.values[yes.0 as usize]?, self.values[no.0 as usize]?);
+        if a.ty.id == b.ty.id || !self.are_object_arms(&a, &b) {
+            return None;
+        }
+        let mut base = |arm: Value| {
+            let (id, args) = self.class_of(arm.ty)?;
+            let class = self.program.decl(id);
+            if arm.shape != Shape::Name || !args.is_empty() || !class.templates.is_empty() || class.arguments.is_some()
+            {
+                return None;
+            }
+            let bases = self.bases(arm.ty).yes()?;
+            let [(parent, Access::Public, false)] = bases[..] else { return None };
+            self.is_script_class(parent).then_some(parent)
+        };
+        let parent = base(a)?;
+        (base(b)? == parent && self.common(&a, &b).is_no()).then_some((a.ty, b.ty, parent))
     }
 
     fn are_object_arms(&self, yes: &Value, no: &Value) -> bool {
@@ -1669,8 +1898,44 @@ impl Typer {
         }
     }
 
+    fn appended_element(&mut self, target: &Value) -> bool {
+        let Some(expr) = target.expr else { return false };
+        let ExprKind::Index { base, args } = self.program.expr_kind(expr) else { return false };
+        let Some(arg) = self.program.list::<ExprId>(args).next() else { return false };
+        if args.len() != 1 || !self.plain_operator_body() {
+            return false;
+        }
+        let object = self.value(base, Use::default());
+        if matches!(self.types.kind(object.ty.id), TyKind::Array(of, Some(_)) if of == target.ty) {
+            return self.read_array_index(base);
+        }
+        if object.shape != Shape::Name || !self.is_of(object.ty, "std::map") {
+            return false;
+        }
+        let key = self.value(arg, Use::default());
+        if self.key_of(object.ty) != Some(key.ty.without_const())
+            || self.scoped_operand(&key) != Some(true)
+            || !matches!(self.program.found(arg, &self.library), Found::Decl(id) if self.program.decl(id).kind == DeclKind::Enumerator)
+        {
+            return false;
+        }
+        let parts = Parts { types: [Some(object.ty), Some(key.ty.without_const())], ..Parts::default() };
+        self.report(self.start(expr), Problem::Other { kind: &ENUM_KEY_ADD, parts }, &[object, key])
+    }
+
     pub(super) fn compound(&mut self, op: Op, target: &Value, value: &Value, at: u32) {
         if self.is_open(target.ty) || self.is_open(value.ty) || op.without_assign().is_none() {
+            return;
+        }
+        if op == Op::PlusAssign
+            && target.shape == Shape::Index
+            && self.is_of(target.ty, "std::string")
+            && value.expr.is_some_and(|expr| {
+                matches!(self.program.expr_kind(expr), ExprKind::Literal(Literal::Text { wide: false, .. }))
+            })
+            && !self.may_be_declared(op, target, Some(value))
+            && self.appended_element(target)
+        {
             return;
         }
         if op == Op::PlusAssign && self.number_of(value.ty).is_some() {

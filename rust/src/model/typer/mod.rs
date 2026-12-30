@@ -28,13 +28,16 @@ mod unread;
 
 pub use bases::Relation;
 pub(super) use body::{NO_PARTS, SWITCH, VOID_VARIABLE};
+pub(super) use call::COMPARISON;
 pub use call::DELETED_OVERLOAD;
 pub(super) use cast::ONLY_VALUE;
 pub(super) use condition::NO_OPERAND_TYPE;
-pub(super) use init::{CONSTANT, DELETE, EXPLICIT, NESTED};
+pub(super) use init::{ARRAYS, CONSTANT, DELETE, EXPLICIT, FUNCTION_TARGET, NESTED};
 pub use init::{DELETED, DELETE_NOTHING, MAP_OF_POINTERS, NO_COPY};
 pub use interpret::Fault;
 pub use member::Member;
+pub(super) use member::{CONST_OBJECT, NO_GETTER};
+pub(super) use operator::NO_ADDRESS;
 pub use overload::{Call, Choice, Rank};
 
 use std::cell::{OnceCell, RefCell};
@@ -197,6 +200,7 @@ pub struct Typer {
     pub returned: Vec<(u32, Value)>,
     pub objects: HashMap<ExprId, Value>,
     pub(crate) property_uses: Vec<(u32, u32, bool)>,
+    pub(crate) accessor_syntax: HashMap<u32, crate::base::LocalCheck>,
     pub bodies: HashMap<DeclId, QTy>,
     typeless: HashMap<DeclId, (Several, QTy)>,
     unseen: HashSet<DeclId>,
@@ -204,10 +208,12 @@ pub struct Typer {
     pub(super) late_operands: HashMap<u32, Problem>,
     pub(super) inactive_locals: HashSet<DeclId>,
     pub(crate) required_calls: HashSet<u32>,
+    pub(crate) selected_prototypes: HashMap<u32, u32>,
     pub(super) local_guards: HashMap<DeclId, u32>,
     pub(super) case_bodies: HashMap<ExprId, u32>,
     loop_parts: HashSet<DeclId>,
     tuple_parts: HashSet<DeclId>,
+    const_results: HashSet<DeclId>,
     alias_elements: HashSet<DeclId>,
     candidate_sets: KnownSets,
     function_sets: KnownSets,
@@ -284,6 +290,7 @@ impl Typer {
             returned: Vec::new(),
             objects: HashMap::default(),
             property_uses: Vec::new(),
+            accessor_syntax: HashMap::default(),
             bodies: HashMap::default(),
             typeless: HashMap::default(),
             unseen: HashSet::default(),
@@ -291,10 +298,12 @@ impl Typer {
             late_operands: HashMap::default(),
             inactive_locals: HashSet::default(),
             required_calls: HashSet::default(),
+            selected_prototypes: HashMap::default(),
             local_guards: HashMap::default(),
             case_bodies: HashMap::default(),
             loop_parts: HashSet::default(),
             tuple_parts: HashSet::default(),
+            const_results: HashSet::default(),
             alias_elements: HashSet::default(),
             candidate_sets: KnownSets::default(),
             function_sets: KnownSets::default(),
@@ -353,6 +362,37 @@ impl Typer {
         value
     }
 
+    fn row_member(&self, expr: ExprId) -> Option<u32> {
+        let ExprKind::Index { base, args } = self.program.expr_kind(expr) else { return None };
+        let Found::Decl(id) = self.program.found(base, &self.library) else { return None };
+        let decl = self.program.decl(id);
+        let ty = self.values[base.0 as usize]?.ty;
+        let TyKind::Array(row, Some(_)) = self.types.kind(ty.id) else { return None };
+        if args.len() != 1
+            || !self.checks_index_use()
+            || !self.in_plain_function()
+            || !matches!(self.types.kind(row.id), TyKind::Array(_, Some(_)))
+            || decl.kind != DeclKind::Variable
+            || decl.scope != Program::FILE
+            || decl.flags.has(Flags::STATIC)
+        {
+            return None;
+        }
+        let index = self.program.list::<ExprId>(args).next()?;
+        let member = match self.program.expr_kind(index) {
+            ExprKind::Call { callee, args } if args.is_empty() => callee,
+            _ => index,
+        };
+        let ExprKind::Member { base, path, arrow: false } = self.program.expr_kind(member) else { return None };
+        let [part] = self.program.path(path) else { return None };
+        let object = self.values[base.0 as usize]?;
+        (part.args.is_none()
+            && object.shape == Shape::Name
+            && self.is_script_class(object.ty)
+            && !self.is_open(object.ty))
+        .then_some(part.at)
+    }
+
     fn store_base(&mut self, base: ExprId, outermost: bool) -> Value {
         let is_qualified = matches!(self.program.expr_kind(base), ExprKind::Name { path, .. }
             if self.program.path(path).len() > 1);
@@ -361,7 +401,12 @@ impl Typer {
         self.refuse_index(base);
         let new = self.reports.split_off(count);
         let is_list = matches!(self.program.expr_kind(base), ExprKind::Binary { op: Op::Comma, .. });
-        let names = |report: &Report| is_list || !is_qualified && render::rule_of(&report.problem) == "undeclared";
+        let row = if outermost && !new.is_empty() { self.row_member(base) } else { None };
+        let names = |report: &Report| {
+            is_list
+                || !is_qualified && render::rule_of(&report.problem) == "undeclared"
+                || matches!(report.problem, Problem::NoMember { .. }) && row == Some(report.at)
+        };
         self.reports.extend(new.into_iter().filter(names));
         object
     }

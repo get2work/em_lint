@@ -1,6 +1,6 @@
 use super::{Known, Place, Shape, Typer, Value};
 use crate::model::problem::{Kind, Parts, Problem};
-use crate::model::program::{DeclKind, Flags, Found, Live, ScopeKind};
+use crate::model::program::{DeclId, DeclKind, Flags, Found, Live, ScopeKind};
 use crate::model::syntax::{ExprId, ExprKind};
 use crate::model::types::{QTy, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -18,6 +18,19 @@ impl Typer {
         if self.context.lambda.is_some() || self.context.class.is_none() {
             return None;
         }
+        self.body_storage(expr, function, kind)
+    }
+
+    pub(super) fn lambda_storage(&self, expr: ExprId) -> Option<QTy> {
+        let lambda = self.context.lambda?;
+        let scope = self.program.decl(lambda).scope;
+        if self.program.scope_of(scope).kind != ScopeKind::Class || self.instances.querying {
+            return None;
+        }
+        self.body_storage(expr, lambda, DeclKind::Variable)
+    }
+
+    fn body_storage(&self, expr: ExprId, function: DeclId, kind: DeclKind) -> Option<QTy> {
         let ExprKind::Name { path, .. } = self.program.expr_kind(expr) else { return None };
         let [part] = self.program.path(path) else { return None };
         let Found::Decl(id) = self.program.found(expr, &self.library) else { return None };
@@ -53,7 +66,10 @@ impl Typer {
             && target.shape == Shape::Pointee
             && self.number_of(target.ty).is_some()
             && self.is_of(result.ty, "std::set_iterator")
-            && self.method_storage(base, DeclKind::Variable).is_some_and(|ty| self.is_of(ty, "std::set"))
+            && self
+                .method_storage(base, DeclKind::Variable)
+                .or_else(|| self.lambda_storage(base))
+                .is_some_and(|ty| self.is_of(ty, "std::set"))
     }
 
     pub fn check_write(&mut self, target: &Value, at: u32) {

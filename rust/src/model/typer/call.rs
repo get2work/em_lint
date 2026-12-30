@@ -9,9 +9,9 @@ use super::{Answer, Call, Choice, Init, Member, Place, Several, Shape, Typer, Us
 use crate::base::HashSet;
 use crate::model::index::ARGUMENT_DEPENDENT;
 use crate::model::library::LibraryName;
-use crate::model::problem::{Callee, Kind, Parts, Problem};
+use crate::model::problem::{AccessUse, Callee, Kind, Parts, Problem};
 use crate::model::program::{
-    Decl, DeclId, DeclKind, Extent, Flags, Found, Init as Start, Live, Program, ScopeId, ScopeKind,
+    Access, Decl, DeclId, DeclKind, Extent, Flags, Found, Init as Start, Live, Program, ScopeId, ScopeKind,
 };
 use crate::model::syntax::{ExprId, ExprKind, List, Literal, Part, StmtKind, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, Candidate, Number, Overloads, Owner, QTy, Signature, SignatureId, TyId, TyKind};
@@ -21,6 +21,12 @@ static PROPERTY_ARGUMENT: Kind = Kind {
     rule: "call-type",
     text:
         "a template finds no type for the property `{name}`; copy it to a variable first or write the type in `<...>`",
+    live: &[Live::Always],
+    silent: None,
+};
+static FORWARDED_LIST: Kind = Kind {
+    rule: "call-type",
+    text: "`{name}` cannot forward several values in one braced argument; write the argument type before the braces",
     live: &[Live::Always],
     silent: None,
 };
@@ -188,6 +194,12 @@ const COMPLETE_IF_NOTHING_FITS: &[&str] = &[
     "tanh",
 ];
 
+static MOVED_LIST: Kind = Kind {
+    rule: "class",
+    text: "passing {type} by value copies its elements even with `std::move`; take the vector by `&&` instead",
+    live: &[Live::Always],
+    silent: None,
+};
 static TYPELESS: Kind = Kind {
     rule: "call-type",
     text: "`{name2}` finds no type for `{name}`, which comes from a function with several results; copy it to a variable with a written type first",
@@ -240,7 +252,7 @@ static CONDITION: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
-static COMPARISON: Kind = Kind {
+pub(in crate::model) static COMPARISON: Kind = Kind {
     rule: "call-type",
     text: "the comparison is called with 2 elements, but it takes {number} argument(s)",
     live: &[Live::Always],
@@ -280,6 +292,9 @@ impl Typer {
                 ) && !matches!(self.program.expr_kind(callee), ExprKind::Literal(_)) =>
             {
                 self.arguments(args, true);
+                if self.computed_noncallable(callee, called.ty) {
+                    self.report(at, Problem::NotCallable { ty: called.ty, name }, &[called]);
+                }
                 return Value::UNKNOWN;
             }
             Answer::No => {
@@ -303,12 +318,30 @@ impl Typer {
                     }
                 }
                 if let TyKind::Closure(lambda) = self.types.kind(called.ty.id) {
-                    let refused =
-                        self.refused_auto(lambda, &values).or_else(|| self.refused_by_lambda(lambda, &values));
+                    let refused = self
+                        .refused_auto(lambda, &values)
+                        .or_else(|| self.refused_by_lambda(lambda, &values))
+                        .or_else(|| self.refused_lambda_condition(expr, callee, lambda, &values));
                     if let Some(ty) = refused {
                         return self.refuse_argument(at, name, ty);
                     }
+                    if let Some(problem) = self.undeduced_lambda_field(callee, lambda, &values) {
+                        self.report(at, problem, &[]);
+                    }
                     self.read_auto_arguments(lambda, &values);
+                    if let [Value { expr: Some(arg), .. }] = values[..] {
+                        let params = self.program.decl(lambda).params;
+                        let param = self.program.list::<DeclId>(params).next().map(|id| self.program.decl(id));
+                        let auto = param.filter(|decl| !decl.flags.has(Flags::PACK)).and_then(|decl| decl.ty);
+                        if params.len() == 1
+                            && auto.is_some_and(|ty| self.program.node(ty) == TypeNode::Auto)
+                            && self.in_plain_function()
+                            && self.is_local_name(callee)
+                        {
+                            self.check_integer_read(arg, None);
+                        }
+                    }
+                    self.check_lambda_access(callee, lambda, &values);
                     let set = self.candidates(&[lambda], &[]);
                     if let Some(one) = set.list.first().copied() {
                         let call = Call { object: None, explicit: &[], args: &values, how: Init::Argument };
@@ -326,6 +359,9 @@ impl Typer {
                         self.report(at, problem, &[called]);
                         return Value::UNKNOWN;
                     }
+                }
+                if self.is_format_pack(name) && self.reports.len() == count {
+                    self.check_format_pack(callee, &values);
                 }
                 let is_lost = self.is_undeclared_beside(callee, true)
                     && values.iter().all(|value| self.brings_no_functions(value.ty));
@@ -380,13 +416,17 @@ impl Typer {
                 }
             }
         }
+        if set.complete && !has_expansion && explicit.is_empty() && values.len() == 2 && self.reports.len() == count {
+            self.deduce_constants(callee, &set, &mut values);
+        }
         let is_function = matches!(self.types.kind(called.ty.id), TyKind::Functions(_));
         let object = if is_function { self.objects.get(&callee).copied() } else { Some(called) };
         let call = Call { object: object.as_ref(), explicit: &explicit, args: &values, how: Init::Argument };
-        if !unresolved_expansion && self.needs_receiver(callee, &set, call) {
-            let parts = Parts { names: [name; 2], ..Parts::default() };
-            self.report(at, Problem::Other { kind: &LACKS_OBJECT, parts }, &[]);
-            return Value::UNKNOWN;
+        if !unresolved_expansion {
+            if let Some(problem) = self.receiver_problem(callee, &set, call) {
+                self.report(at, problem, &[]);
+                return Value::UNKNOWN;
+            }
         }
         let site = (!has_expansion && !self.instances.querying && self.reports.len() == count).then_some(callee);
         let (mut choice, selected) =
@@ -406,21 +446,38 @@ impl Typer {
             && values.iter().all(|value| self.space_of(value.ty).is_none());
         let is_wrong =
             matches!(choice, Choice::Count { .. } | Choice::Argument { .. } | Choice::Const | Choice::Nothing);
-        if is_wrong && !is_settled {
+        let fixed_count =
+            matches!(choice, Choice::Count { .. }) && site.is_some() && self.count_stays_in_scope(callee, &set, call);
+        if is_wrong && !is_settled && !fixed_count {
             let wider = self.with_other_functions(set.clone(), callee, name, &values, u32::MAX);
             if wider.list.len() > set.list.len() {
                 choice = self.choose(&wider, call);
                 set = wider;
             }
         }
-        if matches!(choice, Choice::Count { .. }) {
+        if matches!(choice, Choice::Count { .. }) && !fixed_count {
             let wider = self.with_functions_behind(&set, callee);
             if wider.list.len() > set.list.len() {
-                choice = self.choose(&wider, call);
-                set = wider;
-                if !matches!(choice, Choice::Count { .. }) {
-                    return Value::UNKNOWN;
+                let (later, picked) = self.rank_call(&wider, call, None);
+                if !matches!(later, Choice::Count { .. }) {
+                    let Some(last) = site.and_then(|id| self.later_arity(id, &wider, call)) else {
+                        return Value::UNKNOWN;
+                    };
+                    match later {
+                        Choice::Argument { candidate, .. } if candidate == last => {}
+                        Choice::One { candidate, result }
+                            if candidate == last
+                                && picked == last.decl
+                                && self.number_of(result).is_some()
+                                && self.local_copy_result(expr, callee) =>
+                        {
+                            return self.value_of(result, Shape::Call);
+                        }
+                        _ => return Value::UNKNOWN,
+                    }
                 }
+                choice = later;
+                set = wider;
             }
         }
         if site.is_some() && matches!(choice, Choice::One { .. } | Choice::Unknown) {
@@ -446,12 +503,20 @@ impl Typer {
             self.report(value.expr.map_or(at, |expr| self.start(expr)), Problem::VoidValue, &[value]);
             return Value::UNKNOWN;
         }
-        if self.refuses_range_operation(callee, &set, &values, at)
+        if let Some((at, problem)) = site.and_then(|id| self.vector_algorithm(expr, id, &set, call, &choice)) {
+            self.report(at, problem, &values);
+            return Value::UNKNOWN;
+        }
+        if site.is_some() && self.scoped_range_operand(callee, &set, &values)
+            || self.refuses_range_operation(callee, &set, &values, at)
             || self.writes_constant_range(&set, &values, at)
             || self.has_wrong_comparison(&set, &values)
             || self.has_wrong_text(&set, &values)
         {
             return Value::UNKNOWN;
+        }
+        if site.is_some() {
+            self.check_format_operand(callee, &set, &values, false);
         }
         if let Some(found) = self.picked_part(callee, &values, at) {
             return found;
@@ -525,6 +590,11 @@ impl Typer {
         // `std::max(y, 2)` compiles for an unseen `y` of any number type: only the 2 counts.
         let is_refused = !matches!(choice, Choice::One { .. } | Choice::Unknown);
         if !unresolved_expansion && !is_refused && self.reports.len() == count {
+            if site.is_some() {
+                if let Some(ty) = self.refused_member_test(callee, &set, call) {
+                    return self.refuse_argument(at, name, ty);
+                }
+            }
             if site.is_some() && self.uncheckable_call(callee, &set, call, &choice) {
                 let parts = Parts { names: [name; 2], ..Parts::default() };
                 self.report(at, Problem::Other { kind: &UNCHECKABLE, parts }, &[]);
@@ -537,6 +607,9 @@ impl Typer {
             }
             if let Some(problem) = self.owner_argument(callee, &set, call) {
                 self.report(at, problem, &[called]);
+            } else if let Some((at, problem)) = site.and_then(|id| self.undeduced_in_place(expr, id, &set, call, name))
+            {
+                self.report(at, problem, &[]);
             } else if let Some((at, problem)) = self.implicit_argument(callee, &set, call) {
                 self.report(at, problem, &[]);
             } else if let Some((at, problem)) = self.misplaced_callable(callee, &set, call) {
@@ -610,8 +683,19 @@ impl Typer {
             if site.is_some() && self.reports.len() == count && self.erased_argument(callee, &set, candidate, call) {
                 return Value::UNKNOWN;
             }
+            if candidate.library.is_some() && site.is_some() && self.reports.len() == count && set.complete {
+                self.algorithm_callback(expr, callee, candidate, &values);
+            }
             if let Some(id) = selected.filter(|_| site.is_some() && self.reports.len() == count) {
+                if set.complete && set.list.len() == 1 && call.object.is_none() && call.args.is_empty() {
+                    self.note_value_call(callee, id, call.explicit);
+                    self.omitted_reference(expr, callee, id, candidate);
+                }
+                self.note_prototype(callee, &set, id, call);
                 self.selected_defaults(callee, &set, id, call);
+                if set.complete && set.list.len() == 1 && values.iter().any(|arg| arg.place == Place::Moved) {
+                    self.moved_list_parameter(callee, id, candidate, call);
+                }
             }
         }
         match choice {
@@ -670,8 +754,25 @@ impl Typer {
                     };
                     let at = wrong.and_then(|value| value.expr).map_or(at, |expr| self.start(expr));
                     let operand = wrong.or(values.first().copied()).unwrap_or(Value::UNKNOWN);
+                    let checked = matches!(problem, Problem::ConstCall { .. })
+                        && set.complete
+                        && call.args.is_empty()
+                        && matches!(&set.list[..], [one] if one.templates == 0 && one.on_object
+                            && one.decl.is_some_and(|id| self.program.decl(id).body.is_some()))
+                        && matches!(site.map(|id| self.program.expr_kind(id)), Some(ExprKind::Member { base, path, arrow: false })
+                            if matches!(self.program.path(path), [part] if part.args.is_none())
+                                && self.lambda_object(base).is_some());
+                    let ambiguous =
+                        matches!(problem, Problem::Ambiguous { callee: Callee::Library(LibraryName::Function(_)), .. })
+                            && site.is_some()
+                            && set.complete
+                            && call.explicit.is_empty()
+                            && call.object.is_none()
+                            && matches!(call.args, [one] if one.ty.id == TyId::NULL)
+                            && set.list.iter().all(|one| one.templates == 0 && one.library.is_some() && !one.on_object)
+                            && self.direct_field_value(expr);
                     let before = self.reports.len();
-                    if self.report(at, problem, &[operand, called])
+                    if self.report_body(at, problem, &[operand, called], checked || ambiguous)
                         && matches!(problem, Problem::Ambiguous { .. })
                         && site.is_some()
                     {
@@ -780,6 +881,320 @@ impl Typer {
             && self.checked_call(callee)
             && matches!(self.program.found(callee, &self.library), Found::Functions(ids) if ids.as_slice() == [id])
             && self.refuse_erasure(*to, expr)
+    }
+
+    fn moved_list_parameter(&mut self, callee: ExprId, id: DeclId, candidate: &Candidate, call: Call) {
+        let function = *self.program.decl(id);
+        if !call.explicit.is_empty()
+            || function.kind != DeclKind::Function
+            || function.body.is_none()
+            || function.flags.has(Flags::SPECIALIZED.with(Flags::FRIEND))
+            || function.params.len() != call.args.len()
+            || self.types.signature(candidate.signature).variadic
+            || self.is_constrained(candidate)
+            || self.returns_several(id)
+            || self.context.behind_return
+            || self.asked != 0
+            || self.instances.element.is_some()
+        {
+            return;
+        }
+        let scope = self.program.scope_of(function.scope);
+        if scope.unsure || !scope.named(function.name).eq([id]) {
+            return;
+        }
+        match (self.program.expr_kind(callee), call.object) {
+            (ExprKind::Name { .. }, None)
+                if function.scope == Program::FILE
+                    && !function.templates.is_empty()
+                    && self.checked_call(callee)
+                    && !self.program.may_find_by_argument(function.name, None)
+                    && !self.has_library_function(function.name) => {}
+            (ExprKind::Member { base, path, arrow: false }, Some(object)) => {
+                let TyKind::Class(Owner::Script(class), _) = self.types.kind(object.ty.id) else { return };
+                let owner = self.program.decl(class);
+                if self.program.scope_of(function.scope).owner != Some(class)
+                    || !self.program.bases_of(class).is_empty()
+                    || owner.scope != Program::FILE
+                    || owner.templates.is_empty()
+                    || owner.arguments.is_some()
+                    || !self.program.scope_of(Program::FILE).named(owner.name).eq([class])
+                    || self.is_open(object.ty)
+                    || !self.checked_call(base)
+                    || !matches!(self.program.path(path), [part] if part.args.is_none())
+                {
+                    return;
+                }
+            }
+            _ => return,
+        }
+        let signature = self.types.signature(candidate.signature);
+        for (&to, arg) in signature.params.iter().zip(call.args) {
+            if arg.place != Place::Moved || arg.ty != to || !self.is_of(to, "std::vector") || self.is_open(to) {
+                continue;
+            }
+            let TyKind::Class(_, args) = self.types.kind(to.id) else { continue };
+            let [element] = self.types.args(args)[..] else { continue };
+            let Some(expr) = arg.expr.filter(|_| self.is_of(element, "std::unique_ptr")) else { continue };
+            let ExprKind::Call { callee, args } = self.program.expr_kind(expr) else { continue };
+            let Found::Library(LibraryName::Function(k)) = self.program.found(callee, &self.library) else { continue };
+            if self.library.function_name(k) != "std::move" || args.len() != 1 || !self.checked_call(callee) {
+                continue;
+            }
+            let source = ExprId(self.program.lists[args.start as usize]);
+            let ExprKind::Name { scope, .. } = self.program.expr_kind(source) else { continue };
+            let Found::Decl(local) = self.program.found(source, &self.library) else { continue };
+            let local = self.program.decl(local);
+            if local.kind != DeclKind::Variable
+                || local.scope != scope
+                || self.program.scope_of(scope).kind != ScopeKind::Block
+                || local.init != Start::None
+                || local.live != Live::Always
+                || local.flags.has(Flags::STATIC.with(Flags::EXTERN))
+            {
+                continue;
+            }
+            let Some(TypeNode::Named { path, scope }) = local.ty.map(|ty| self.program.node(ty)) else { continue };
+            let Found::Library(LibraryName::Type(vector)) = self.program.find_path(path, scope, &self.library) else {
+                continue;
+            };
+            if self.library.type_name(vector) == "std::vector" {
+                let parts = Parts { types: [Some(to), None], ..Parts::default() };
+                self.report(self.start(expr), Problem::Other { kind: &MOVED_LIST, parts }, &[*arg]);
+                break;
+            }
+        }
+    }
+
+    fn note_prototype(&mut self, callee: ExprId, set: &Overloads, id: DeclId, call: Call) {
+        let decl = *self.program.decl(id);
+        if !decl.flags.has(Flags::FORWARD)
+            || decl.kind != DeclKind::Function
+            || decl.scope != Program::FILE
+            || decl.live != Live::Always
+            || decl.body.is_some()
+            || !decl.templates.is_empty()
+            || decl.constraint.is_some()
+            || decl.flags.has(Flags::FRIEND.with(Flags::SPECIALIZED).with(Flags::EXTERN).with(Flags::VARIADIC))
+            || !set.complete
+            || set.list.len() != 1
+            || call.object.is_some()
+            || !call.explicit.is_empty()
+            || self.asked != 0
+            || self.context.behind_return
+            || self.instances.element.is_some()
+            || !self.program.stuck.is_empty()
+            || !self.program.scope_of(Program::FILE).named(decl.name).eq([id])
+            || self.program.may_find_by_argument(decl.name, None)
+        {
+            return;
+        }
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return };
+        let &[part] = self.program.path(path) else { return };
+        if !path.global
+            && part.name == decl.name
+            && part.args.is_none()
+            && decl.at < part.at
+            && self.checked_caller(scope, part.at)
+            && !self.has_library_function(decl.name)
+        {
+            self.selected_prototypes.insert(part.at, decl.at);
+        }
+    }
+
+    fn note_value_call(&mut self, callee: ExprId, id: DeclId, explicit: &[QTy]) {
+        let &[arg] = explicit else { return };
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return };
+        let [part] = self.program.path(path) else { return };
+        let decl = *self.program.decl(id);
+        if !matches!(self.types.kind(arg.id), TyKind::Constant(_))
+            || self.asked != 0
+            || self.context.behind_return
+            || path.global
+            || decl.kind != DeclKind::Function
+            || decl.scope != Program::FILE
+            || decl.name != part.name
+            || decl.body.is_none()
+            || decl.constraint.is_some()
+            || decl.templates.len() != 1
+            || !decl.params.is_empty()
+            || decl.flags.has(Flags::SPECIALIZED.with(Flags::VARIADIC))
+            || !self.program.scope_of(decl.scope).named(decl.name).eq([id])
+            || !self.checked_caller(scope, part.at)
+            || !self.is_head_certain(id)
+        {
+            return;
+        }
+        self.instances.value_calls.insert((id, self.types.arguments(explicit)));
+    }
+
+    fn deduce_constants(&mut self, callee: ExprId, set: &Overloads, values: &mut [Value]) {
+        let [left, right] = values else { return };
+        let (missing, other) = match (left.ty.is_unknown(), right.ty.is_unknown()) {
+            (true, false) => (left, right),
+            (false, true) => (right, left),
+            _ => return,
+        };
+        let Some(expr) = missing.expr else { return };
+        let Some(LibraryName::Function(k)) = set.list.first().and_then(|one| one.library) else { return };
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return };
+        let [space, part] = self.program.path(path) else { return };
+        if self.instances.querying
+            || self.asked != 0
+            || self.context.live != Live::Always
+            || self.context.behind_return
+            || path.global
+            || space.name != Symbol::STD
+            || space.args.is_some()
+            || part.args.is_some()
+            || !matches!(self.library.function_name(k), "std::max" | "std::min")
+            || !set.list.iter().all(|one| one.library == Some(LibraryName::Function(k)))
+            || self.number_of(other.ty).is_none()
+        {
+            return;
+        }
+        match self.program.expr_kind(expr) {
+            ExprKind::Name { path, .. } => {
+                let (Some(function), Some(args)) = (self.context.function, self.context.arguments) else { return };
+                if !self.instances.value_calls.contains(&(function, args))
+                    || self.context.lambda.is_some()
+                    || path.global
+                    || !matches!(self.program.path(path), [part] if part.args.is_none())
+                    || !other.expr.is_some_and(|expr| self.integer_literal(expr))
+                    || self.program.reaches(scope, |id| {
+                        let here = self.program.scope_of(id);
+                        here.unsure
+                            || here.named(Symbol::STD).next().is_some()
+                            || here.opened.iter().any(|&(_, at)| at != ARGUMENT_DEPENDENT)
+                    })
+                {
+                    return;
+                }
+                let Found::Decl(id) = self.program.found(expr, &self.library) else { return };
+                let decl = self.program.decl(id);
+                if decl.kind != DeclKind::ValueParameter
+                    || decl.flags.has(Flags::PACK)
+                    || !self.program.list::<DeclId>(self.program.decl(function).templates).eq([id])
+                {
+                    return;
+                }
+            }
+            ExprKind::Call { callee, args } if args.is_empty() => {
+                let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return };
+                let [space, limits, name] = self.program.path(path) else { return };
+                if space.name != Symbol::STD
+                    || space.args.is_some()
+                    || self.program.tokens.names.text(limits.name) != "numeric_limits"
+                    || name.args.is_some()
+                    || !matches!(self.program.tokens.names.text(name.name), "max" | "min" | "lowest")
+                    || !self.checked_caller(scope, part.at)
+                {
+                    return;
+                }
+                let Some(Found::Decl(id)) = other.expr.map(|arg| self.program.found(arg, &self.library)) else {
+                    return;
+                };
+                if self.program.decl(id).kind != DeclKind::Parameter {
+                    return;
+                }
+            }
+            _ => return,
+        }
+        let Some((crate::model::syntax::Constant::Int(value), number)) = self.typed_constant(expr) else { return };
+        let Some((low, high)) = super::constant::whole_range(number) else { return };
+        if (low..=high).contains(&value) && other.ty.id != QTy::number(number).id {
+            *missing = Value { expr: Some(expr), ..Value::temporary(QTy::number(number), Shape::Computed) };
+        }
+    }
+
+    fn check_lambda_access(&mut self, callee: ExprId, lambda: DeclId, values: &[Value]) {
+        let [value] = values else { return };
+        let decl = *self.program.decl(lambda);
+        if !self.in_plain_function()
+            || !self.checks_index_use()
+            || !decl.templates.is_empty()
+            || decl.params.len() != 1
+            || !decl.inits.is_empty()
+            || decl.constraint.is_some()
+            || decl.flags.has(Flags::VARIADIC)
+        {
+            return;
+        }
+        let Found::Decl(local) = self.program.found(callee, &self.library) else { return };
+        let local = self.program.decl(local);
+        let Start::Value(init) = local.init else { return };
+        if local.kind != DeclKind::Variable
+            || self.program.scope_of(local.scope).kind != ScopeKind::Block
+            || local.scope != decl.scope
+            || self.program.expr_kind(init) != ExprKind::Lambda(lambda)
+        {
+            return;
+        }
+        let Some(param) = self.program.list::<DeclId>(decl.params).next() else { return };
+        let param = self.program.decl(param);
+        if param.flags.has(Flags::PACK) || param.ty.is_none_or(|ty| self.program.node(ty) != TypeNode::Auto) {
+            return;
+        }
+        if let Some(expr) = value.expr {
+            self.private_lambda_field(expr, false);
+        }
+        let Some(StmtKind::Block(stmts)) = decl.body.map(|body| self.program.stmt_kind(body)) else { return };
+        let Some(first) = self.program.list(stmts).next() else { return };
+        if let StmtKind::Expr(expr) = self.program.stmt_kind(first) {
+            if self.number_of(value.ty).is_some() && value.shape == Shape::Literal {
+                self.private_lambda_field(expr, true);
+            }
+        }
+    }
+
+    fn private_lambda_field(&mut self, expr: ExprId, global: bool) {
+        let ExprKind::Member { base, path, arrow: false } = self.program.expr_kind(expr) else { return };
+        let &[part] = self.program.path(path) else { return };
+        let ExprKind::Name { path: object, .. } = self.program.expr_kind(base) else { return };
+        let Found::Decl(id) = self.program.found(base, &self.library) else { return };
+        let decl = self.program.decl(id);
+        let from = if global {
+            decl.kind == DeclKind::Variable && decl.scope == Program::FILE
+        } else {
+            decl.kind == DeclKind::Parameter && self.program.scope_of(decl.scope).owner == self.context.function
+        };
+        if !from
+            || part.args.is_some()
+            || object.global
+            || self.program.path(object).len() != 1
+            || decl.live != Live::Always
+            || decl.flags.has(Flags::EXTERN)
+            || decl.at >= part.at
+        {
+            return;
+        }
+        let ty = self.declared(id);
+        let (ty, _) = self.types.referred(ty);
+        let Some((class, args)) = self.class_of(ty) else { return };
+        let owner = self.program.decl(class);
+        if !args.is_empty()
+            || owner.scope != Program::FILE
+            || !owner.templates.is_empty()
+            || owner.arguments.is_some()
+            || !self.program.bases_of(class).is_empty()
+            || self.has_friends(class)
+        {
+            return;
+        }
+        let value = Value::object(ty, Shape::Name);
+        let Answer::Yes(Member::Field { ty: of, decl: Some(field) }) = self.member(&value, part.name, false) else {
+            return;
+        };
+        let decl = self.program.decl(field);
+        if decl.kind == DeclKind::Field
+            && decl.access == Access::Private
+            && !decl.flags.has(Flags::STATIC)
+            && self.number_of(of).is_some()
+            && self.accessible(field, ty).is_no()
+        {
+            let problem = Problem::Private { class, name: part.name, access: AccessUse::Read };
+            self.report(part.at, problem, &[]);
+        }
     }
 
     fn read_auto_arguments(&mut self, lambda: DeclId, values: &[Value]) {
@@ -1004,6 +1419,9 @@ impl Typer {
                 return Some(Value::UNKNOWN);
             };
             set = self.library.functions(k, &mut self.types);
+            if !typed {
+                self.check_format_operand(callee, &set, values, true);
+            }
         }
         let call = Call { object: None, explicit: &[], args: values, how: Init::Argument };
         Some(match self.choose(&set, call) {
@@ -1267,6 +1685,39 @@ impl Typer {
         self.program.decl(id).flags.has(Flags::STATIC)
     }
 
+    fn computed_noncallable(&mut self, callee: ExprId, ty: QTy) -> bool {
+        if !self.plain_operator_body() || self.is_unused_default(self.start(callee)) {
+            return false;
+        }
+        let numeric = |id: ExprId| {
+            self.values[id.0 as usize]
+                .is_some_and(|v| matches!(v.shape, Shape::Name | Shape::Literal) && self.number_of(v.ty).is_some())
+        };
+        match self.program.expr_kind(callee) {
+            ExprKind::Binary { op: Op::Plus, left, right } => {
+                self.number_of(ty).is_some() && numeric(left) && numeric(right) && self.written_operators(Op::Plus) == 0
+            }
+            ExprKind::Cast { kind: crate::model::syntax::CastKind::Static, value, .. } => {
+                self.number_of(ty).is_some() && numeric(value)
+            }
+            ExprKind::Construct { args, braces: false, .. } => {
+                args.is_empty() && self.is_script_class(ty) && self.has_no_bases_or_conversions(ty)
+            }
+            ExprKind::Conditional { yes, no, .. } => {
+                self.is_script_class(ty)
+                    && self.has_no_bases_or_conversions(ty)
+                    && [yes, no].iter().all(|id| {
+                        self.values[id.0 as usize].is_some_and(|v| {
+                            v.ty.id == ty.id
+                                && v.place == Place::Object
+                                && matches!(v.shape, Shape::Name | Shape::Field)
+                        })
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// `this(5)`, and `a.count()` for a property that is no function
     fn refuse_uncallable(&mut self, callee: ExprId) -> bool {
         let (kind, part) = match self.program.expr_kind(callee) {
@@ -1296,7 +1747,7 @@ impl Typer {
         self.report(part.at, Problem::Other { kind, parts }, &[])
     }
 
-    fn needs_receiver(&mut self, callee: ExprId, set: &Overloads, call: Call) -> bool {
+    fn receiver_problem(&mut self, callee: ExprId, set: &Overloads, call: Call) -> Option<Problem> {
         let context = self.context;
         if call.object.is_some()
             || !set.complete
@@ -1312,13 +1763,13 @@ impl Typer {
             || !context.function.is_some_and(|id| self.program.decl(id).flags.has(Flags::STATIC))
             || self.is_unused_default(self.start(callee))
         {
-            return false;
+            return None;
         }
-        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return false };
-        let Some(id) = set.list[0].decl else { return false };
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return None };
+        let id = set.list[0].decl?;
         let decl = *self.program.decl(id);
         let here = self.program.scope_of(decl.scope);
-        let Some(owner) = here.owner.filter(|_| here.kind == ScopeKind::Class && !here.unsure) else { return false };
+        let owner = here.owner.filter(|_| here.kind == ScopeKind::Class && !here.unsure)?;
         let class = self.program.decl(owner);
         if !class.templates.is_empty()
             || class.arguments.is_some()
@@ -1326,10 +1777,11 @@ impl Typer {
             || !self.program.bases_of(owner).is_empty()
             || here.named(decl.name).count() != set.list.len()
         {
-            return false;
+            return None;
         }
+        let mut static_fit = false;
         for one in set.list.iter() {
-            let Some(method) = one.decl.map(|id| self.program.decl(id)) else { return false };
+            let method = self.program.decl(one.decl?);
             let sig = self.types.signature(one.signature);
             if method.scope != decl.scope
                 || method.kind != DeclKind::Function
@@ -1343,25 +1795,40 @@ impl Typer {
                 || one.templates != 0
                 || sig.variadic
                 || sig.params.iter().any(|&ty| self.is_open(ty))
-                || !one.on_object && (sig.required as usize..=sig.params.len()).contains(&call.args.len())
                 || method.ty.is_some_and(|ty| self.program.several.contains_key(&ty))
             {
-                return false;
+                return None;
             }
+            static_fit |= !one.on_object && (sig.required as usize..=sig.params.len()).contains(&call.args.len());
         }
         let ty = self.class_type(owner);
         match self.program.path(path) {
-            [_] if context.class == Some(owner) && !path.global => {}
+            [_] if context.class == Some(owner) && !path.global && !static_fit => {}
             [part, _] if part.args.is_none() => {
                 if self.class_written_before(path, scope) != Some(ty) {
-                    return false;
+                    return None;
                 }
             }
-            _ => return false,
+            _ => return None,
+        }
+        if static_fit {
+            let tied = call.args.is_empty()
+                && context.class == Some(owner)
+                && !context.behind_return
+                && self.asked == 0
+                && self.instances.element.is_none()
+                && set.list.len() == 2
+                && set.list.iter().all(|one| {
+                    let sig = self.types.signature(one.signature);
+                    sig.required == 0 && one.on_object == sig.params.is_empty() && !self.is_constrained(one)
+                });
+            return tied.then_some(Problem::Ambiguous { callee: Callee::Script(id), member: Symbol::NONE });
         }
         let object = Value::object(ty, Shape::This);
         let call = Call { object: Some(&object), ..call };
+        let parts = Parts { names: [decl.name; 2], ..Parts::default() };
         matches!(self.choose(set, call), Choice::One { candidate, .. } if candidate.on_object)
+            .then_some(Problem::Other { kind: &LACKS_OBJECT, parts })
     }
 
     fn lacks_object(&mut self, callee: ExprId) -> bool {
@@ -1539,8 +2006,31 @@ impl Typer {
             })
     }
 
-    pub(super) fn is_unlisted_call(&self, name: Symbol) -> bool {
+    fn is_format_pack(&self, name: Symbol) -> bool {
         self.program.tokens.names.text(name) == "make_format_args"
+    }
+
+    fn check_format_pack(&mut self, callee: ExprId, values: &[Value]) {
+        let [arg] = values else { return };
+        let Some(expr) = arg.expr else { return };
+        let ExprKind::Literal(Literal::Number(_, Some(_))) = self.program.expr_kind(expr) else { return };
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return };
+        let [space, _] = self.program.path(path) else { return };
+        if space.name == Symbol::STD
+            && !self.context.behind_return
+            && self.checked_call(callee)
+            && matches!(
+                self.program.find(&[space.name], path.global, scope, space.at, &self.library),
+                Found::Library(LibraryName::Namespace(_))
+            )
+        {
+            let to = self.types.reference(arg.ty, Binding::Lvalue);
+            self.report(self.start(expr), Problem::BindTemporary { to }, &[]);
+        }
+    }
+
+    pub(super) fn is_unlisted_call(&self, name: Symbol) -> bool {
+        self.is_format_pack(name)
     }
 
     pub(super) fn is_undeclared(&self, callee: ExprId) -> bool {
@@ -1710,6 +2200,141 @@ impl Typer {
         }
     }
 
+    fn vector_algorithm(
+        &mut self,
+        expr: ExprId,
+        callee: ExprId,
+        set: &Overloads,
+        call: Call,
+        choice: &Choice,
+    ) -> Option<(u32, Problem)> {
+        let Choice::One { candidate, result } = *choice else { return None };
+        let lib @ LibraryName::Function(k) = candidate.library? else { return None };
+        let [first, last, rest @ ..] = call.args else { return None };
+        let predicate = match (self.library.function_name(k), rest) {
+            ("std::any_of" | "std::all_of", []) => true,
+            ("std::accumulate", [_]) => false,
+            _ => return None,
+        };
+        let p = &self.program;
+        let ExprKind::Name { scope, path } = p.expr_kind(callee) else { return None };
+        let &[space, part] = p.path(path) else { return None };
+        let sig = self.types.signature(candidate.signature);
+        let mut choices = set.list.iter().filter(|one| {
+            let sig = self.types.signature(one.signature);
+            usize::from(sig.required) <= call.args.len() && (sig.variadic || sig.params.len() >= call.args.len())
+        });
+        if first.ty != last.ty
+            || !call.explicit.is_empty()
+            || candidate.templates != 0
+            || candidate.decl.is_some()
+            || sig.variadic
+            || usize::from(sig.required) != call.args.len()
+            || choices.next()?.templates != 2
+            || choices.next().is_some()
+            || !set.complete
+            || !set.list.iter().all(|one| one.library == Some(lib))
+            || call.object.is_some()
+            || self.asked != 0
+            || !p.stuck.is_empty()
+            || space.name != Symbol::STD
+            || !self.checked_call(callee)
+            || p.found(callee, &self.library) != Found::Library(lib)
+        {
+            return None;
+        }
+        match self.forwarding_statement(expr, scope)? {
+            StmtKind::Expr(statement) if statement == expr => {}
+            StmtKind::Local(locals) if locals.len() == 1 => {
+                let local = p.decl(p.list(locals).next()?);
+                if local.init != Start::Value(expr) || p.node(local.ty?) != TypeNode::Auto {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        let source = |value: &Value, method| {
+            let ExprKind::Call { callee, args } = p.expr_kind(value.expr?) else { return None };
+            let ExprKind::Member { base, path, arrow: false } = p.expr_kind(callee) else { return None };
+            let [part] = p.path(path) else { return None };
+            let Found::Decl(id) = p.found(base, &self.library) else { return None };
+            let ty = self.values[base.0 as usize]?.ty;
+            (part.name == method && args.is_empty() && part.args.is_none() && self.is_vector(ty)).then_some((id, ty))
+        };
+        let (id, vector) = source(first, Symbol::BEGIN)?;
+        let TyKind::Class(_, args) = self.types.kind(vector.id) else { return None };
+        let [item] = self.types.args(args)[..] else { return None };
+        let iterator = if vector.constant { "std::vector_const_iterator" } else { "std::vector_iterator" };
+        if source(last, Symbol::END)? != (id, vector)
+            || !self.is_of(first.ty, iterator)
+            || !matches!(self.types.kind(first.ty.id), TyKind::Class(_, parts) if parts == args)
+            || item.constant
+            || self.is_open(item)
+        {
+            return None;
+        }
+        if predicate {
+            let [range, test] = sig.params[..] else { return None };
+            if set.list.len() != 1
+                || result != QTy::BOOL
+                || self.types.referred(range) != (first.ty.with_const(true), Some(Binding::Lvalue))
+                || test != last.ty
+                || vector.constant
+                || self.number_of(item).is_none()
+                || item.id == QTy::BOOL.id
+                || !self.range_element(first).is_no()
+            {
+                return None;
+            }
+            let parts = Parts { names: [part.name; 2], types: [Some(first.ty), None], ..Parts::default() };
+            return Some((part.at, Problem::Other { kind: &UNSATISFIED, parts }));
+        }
+        let [initial] = rest else { return None };
+        let value = initial.expr?;
+        if sig.params[..] != [first.ty, last.ty, initial.ty]
+            || result != initial.ty
+            || !vector.constant
+            || initial.ty != QTy::INT32
+            || !self.is_zero_literal(initial)
+            || self.forwarding_record(item).is_none()
+            || !self.has_no_bases_or_conversions(item)
+            || !self.free_operator_decls(Symbol::operator(Op::Plus)).is_empty()
+            || self.has_far_operator(Op::Plus, [Some(result), Some(item)])
+        {
+            return None;
+        }
+        let left = Value::object(result, Shape::Name);
+        let right = Value::object(item.with_const(true), Shape::Pointee);
+        let problem = Problem::Operand { op: Op::Plus, left: result, right: Some(right.ty) };
+        self.operator(Op::Plus, &left, Some(&right)).is_no().then_some((self.start(value), problem))
+    }
+
+    fn scoped_range_operand(&mut self, callee: ExprId, set: &Overloads, values: &[Value]) -> bool {
+        let [first, last, value] = values else { return false };
+        let Some(LibraryName::Function(k)) = set.list.first().and_then(|one| one.library) else { return false };
+        let op = match self.library.function_name(k) {
+            "std::find" => Op::Equal,
+            "std::accumulate" => Op::Plus,
+            _ => return false,
+        };
+        let Some(element) = self.element_of(first) else { return false };
+        let TyKind::Enum(owner @ Owner::Script(_)) = self.types.kind(element.ty.id) else { return false };
+        if first.ty != last.ty
+            || self.is_scoped(owner) != Some(true)
+            || value.shape != Shape::Literal
+            || self.number_of(value.ty) != Some(Number::Int32)
+            || !set.complete
+            || set.list.iter().any(|one| one.library != Some(LibraryName::Function(k)))
+            || !self.checked_call(callee)
+            || self.is_open_name(callee)
+            || !self.free_operator_decls(Symbol::operator(op)).is_empty()
+            || self.has_far_operator(op, [Some(element.ty), Some(value.ty)])
+        {
+            return false;
+        }
+        self.has_wrong_operand(op, Value::object(element.ty, Shape::Index), value)
+    }
+
     fn refuses_range_operation(&mut self, callee: ExprId, set: &Overloads, values: &[Value], at: u32) -> bool {
         let Some(LibraryName::Function(k)) = set.list.first().and_then(|one| one.library) else { return false };
         let name = self.library.function_name(k);
@@ -1746,6 +2371,14 @@ impl Typer {
         let (op, right) = match (name, extra) {
             ("std::sort", [] | [_]) if self.library.refuses(class, "-:s") => (Op::Minus, Some(first)),
             ("std::reverse", []) if self.library.refuses(class, "--:1") => (Op::Decrement, None),
+            ("std::fill", [value]) if kind == "std::vector_iterator" && value.shape == Shape::Literal => {
+                let (Some(element), Some(expr)) = (self.element_of(first), value.expr) else { return false };
+                return self.number_of(element.ty).is_some()
+                    && matches!(self.program.expr_kind(expr), ExprKind::Literal(Literal::Text { wide: false, .. }))
+                    && self
+                        .assignment_problem(element.ty, value, expr)
+                        .is_some_and(|problem| self.report(self.start(expr), problem, &[*value]));
+            }
             ("std::reverse", []) | ("std::fill", [_]) => {
                 let constant = matches!(kind, "std::set_iterator" | "std::unordered_set_iterator")
                     || kind == "std::list_const_iterator"
@@ -1796,6 +2429,56 @@ impl Typer {
         };
         let parts = Parts { types: [Some(ty), None], names: [name; 2], ..Parts::default() };
         self.report(at, Problem::Other { kind: &CONSTANT_RANGE, parts }, &[])
+    }
+
+    fn algorithm_callback(&mut self, expr: ExprId, callee: ExprId, one: &Candidate, args: &[Value]) {
+        let Some(LibraryName::Function(k)) = one.library else { return };
+        let name = self.library.function_name(k);
+        let (first, last, callback) = match (name, args) {
+            ("std::sort" | "std::count_if", [first, last, callback]) => (first, last, callback),
+            ("std::accumulate", [first, last, initial, callback])
+                if initial.ty == QTy::INT32 && initial.expr.is_some_and(|id| self.integer_literal(id)) =>
+            {
+                (first, last, callback)
+            }
+            _ => return,
+        };
+        let (TyKind::Closure(id), Some(arg)) = (self.types.kind(callback.ty.id), callback.expr) else { return };
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return };
+        let signature = self.types.signature(one.signature);
+        if one.templates != 0
+            || signature.variadic
+            || signature.required as usize != args.len()
+            || !signature.params.iter().copied().eq(args.iter().map(|arg| arg.ty))
+            || first.ty != last.ty
+            || !self.element_of(first).is_some_and(|value| value.ty == QTy::INT32)
+            || self.program.expr_kind(arg) != ExprKind::Lambda(id)
+            || self.program.decl(id).scope != scope
+            || self.asked != 0
+            || self.instances.element.is_some()
+            || !self.program.stuck.is_empty()
+            || !self.checked_call(callee)
+            || self.program.path(path).len() != 2
+            || self.program.found(callee, &self.library) != Found::Library(LibraryName::Function(k))
+        {
+            return;
+        }
+        match self.forwarding_statement(expr, scope) {
+            Some(StmtKind::Expr(call)) if call == expr => {}
+            Some(StmtKind::Local(locals)) if locals.len() == 1 => {
+                let Some(local) = self.program.list(locals).next() else { return };
+                let decl = self.program.decl(local);
+                if decl.init != Start::Value(expr) || decl.live != Live::Always || decl.flags.has(Flags::STATIC) {
+                    return;
+                }
+            }
+            _ => return,
+        }
+        if let Some(value) = self.algorithm_operand(id, name) {
+            if self.checked_call(value) && self.is_undeclared(value) {
+                self.value(value, Use::default());
+            }
+        }
     }
 
     /// The first argument of `std::format` has to be a text.
@@ -1865,6 +2548,24 @@ impl Typer {
             }
         }
         false
+    }
+
+    fn check_format_operand(&mut self, callee: ExprId, set: &Overloads, values: &[Value], by_argument: bool) {
+        let [first, value] = values else { return };
+        let Some(function @ LibraryName::Function(k)) = set.list.first().and_then(|one| one.library) else { return };
+        let (Some(text), Some(expr)) = (first.expr, value.expr) else { return };
+        if self.library.function_name(k) != "std::format"
+            || self.instances.querying
+            || self.context.behind_return
+            || !self.checked_call(callee)
+            || !set.list.iter().all(|one| one.library == Some(function))
+            || !by_argument && self.program.found(callee, &self.library) != Found::Library(function)
+            || !self.unprintable_local(text, value, expr, by_argument)
+        {
+            return;
+        }
+        let parts = Parts { types: [Some(value.ty), None], ..Parts::default() };
+        self.report(self.start(expr), Problem::Other { kind: &NO_FORMAT, parts }, &[*value]);
     }
 
     fn has_wrong_text(&mut self, set: &Overloads, values: &[Value]) -> bool {
@@ -2081,7 +2782,7 @@ impl Typer {
     }
 
     fn typeless_argument(&self, set: &Overloads, call: Call) -> Option<(u32, Symbol)> {
-        if self.typeless.is_empty() || !call.explicit.is_empty() {
+        if self.typeless.is_empty() && self.const_results.is_empty() || !call.explicit.is_empty() {
             return None;
         }
         let named = |value: &Value, fits: fn(Several) -> bool| {
@@ -2091,7 +2792,15 @@ impl Typer {
         let first = set.list.first()?;
         if let Some(LibraryName::Function(k)) = first.library {
             return match self.library.function_name(k) {
-                "std::format" => call.args.iter().skip(1).find_map(|value| named(value, |_| true)),
+                "std::format" => call.args.iter().skip(1).find_map(|value| {
+                    if let Some(found) = named(value, |_| true) {
+                        return Some(found);
+                    }
+                    let expr = value.expr.filter(|_| !self.const_results.is_empty())?;
+                    let ExprKind::Name { .. } = self.program.expr_kind(expr) else { return None };
+                    let Found::Decl(id) = self.program.found(expr, &self.library) else { return None };
+                    self.const_results.contains(&id).then(|| (self.start(expr), self.program.decl(id).name))
+                }),
                 "std::max" | "std::min" => {
                     let all =
                         call.args.iter().all(|value| named(value, |several| several != Several::Copied).is_some());
@@ -2130,6 +2839,13 @@ impl Typer {
             };
             if matches!(self.program.expr_kind(target), ExprKind::Name { scope, .. } if self.checked_caller(scope, at))
             {
+                if let [one] = called.args {
+                    if unique && self.is_script_class(made) && self.plain_operator_body() {
+                        if let Some((yes, no, _)) = one.expr.and_then(|expr| self.sibling_arms(expr)) {
+                            return Some((Problem::Arms { yes, no }, *one));
+                        }
+                    }
+                }
                 if let Some(problem) = self.forwarded_literal(made, called.args, unique) {
                     return Some((problem, called.args[0]));
                 }
@@ -2158,6 +2874,145 @@ impl Typer {
             _ => return None,
         };
         self.unfit_for(made, first.as_ref(), &one, at).map(|problem| (problem, one))
+    }
+
+    fn forwarding_statement(&self, expr: ExprId, scope: ScopeId) -> Option<StmtKind> {
+        let p = &self.program;
+        let at = self.start(expr);
+        let caller = p.decl(self.context.function?);
+        if self.context.behind_return
+            || caller.constraint.is_some()
+            || caller.flags.has(Flags::FRIEND)
+            || !self.checked_caller(scope, at)
+        {
+            return None;
+        }
+        let StmtKind::Block(list) = p.stmt_kind(caller.body?) else { return None };
+        let items = &p.lists[list.start as usize..list.end as usize];
+        let index = items.partition_point(|&stmt| p.stmts[stmt as usize].1.start <= at);
+        let (kind, span) = p.stmts[items[index.checked_sub(1)?] as usize];
+        (at < span.end).then_some(kind)
+    }
+
+    fn forwarding_record(&self, ty: QTy) -> Option<ScopeId> {
+        let (class, args) = self.class_of(ty)?;
+        let decl = self.program.decl(class);
+        let scope = decl.inner?;
+        (args.is_empty()
+            && decl.templates.is_empty()
+            && decl.arguments.is_none()
+            && decl.scope == Program::FILE
+            && !self.program.scope_of(scope).unsure
+            && self.program.bases_of(class).is_empty())
+        .then_some(scope)
+    }
+
+    fn undeduced_in_place(
+        &mut self,
+        expr: ExprId,
+        callee: ExprId,
+        set: &Overloads,
+        call: Call,
+        name: Symbol,
+    ) -> Option<(u32, Problem)> {
+        let [arg] = call.args else { return None };
+        let value = arg.expr?;
+        let p = &self.program;
+        let kind = p.expr_kind(value);
+        if !matches!(kind, ExprKind::Braces { .. } | ExprKind::Member { arrow: false, .. }) {
+            return None;
+        }
+        let [one] = set.list[..] else { return None };
+        let sig = self.types.signature(one.signature);
+        if !sig.variadic || !sig.params.is_empty() {
+            return None;
+        }
+        let made = self.made_in_place(set, call, name)?;
+        let (scope, factory) = match (p.expr_kind(callee), one.library?, call.object, call.explicit) {
+            (ExprKind::Name { path, scope }, lib @ LibraryName::Function(_), None, [_]) => {
+                let [space, _] = p.path(path) else { return None };
+                if path.global
+                    || space.name != Symbol::STD
+                    || space.args.is_some()
+                    || p.found(callee, &self.library) != Found::Library(lib)
+                {
+                    return None;
+                }
+                (scope, true)
+            }
+            (ExprKind::Member { base, path, arrow: false }, LibraryName::Type(k), Some(object), []) => {
+                let ExprKind::Name { scope, .. } = p.expr_kind(base) else { return None };
+                let Found::Decl(id) = p.found(base, &self.library) else { return None };
+                let local = p.decl(id);
+                if self.library.type_name(k) != "std::vector"
+                    || object.ty.constant
+                    || !matches!(p.path(path), [part] if part.args.is_none())
+                    || local.kind != DeclKind::Variable
+                    || local.scope != scope
+                    || local.live != Live::Always
+                {
+                    return None;
+                }
+                (scope, false)
+            }
+            _ => return None,
+        };
+        if made.constant || self.is_open(made) {
+            return None;
+        }
+        match self.forwarding_statement(expr, scope)? {
+            StmtKind::Local(locals) if factory && locals.len() == 1 => {
+                let local = p.decl(p.list(locals).next()?);
+                if local.init != Start::Value(expr)
+                    || local.live != Live::Always
+                    || local.flags.has(Flags::STATIC.with(Flags::EXTERN))
+                    || p.node(local.ty?) != TypeNode::Auto
+                {
+                    return None;
+                }
+            }
+            StmtKind::Return(Some(result))
+                if factory
+                    && matches!(p.expr_kind(result), ExprKind::Unary { op: Op::Star, value, .. } if value == expr) => {}
+            StmtKind::Expr(statement) if !factory && statement == expr => {}
+            _ => return None,
+        }
+        let (kind, name) = match kind {
+            ExprKind::Braces { items, designated: false } if items.len() > 1 => {
+                self.forwarding_record(made)?;
+                let literal = |item| {
+                    matches!(
+                        p.expr_kind(item),
+                        ExprKind::Literal(Literal::Number(..) | Literal::Text { wide: false, .. })
+                    )
+                };
+                if !p.list(items).all(literal) {
+                    return None;
+                }
+                (&FORWARDED_LIST, name)
+            }
+            ExprKind::Member { base, path, arrow: false }
+                if factory && arg.ty == made && arg.place == Place::Temporary && arg.shape == Shape::Call =>
+            {
+                let &[part] = p.path(path) else { return None };
+                let Found::Decl(id) = p.found(base, &self.library) else { return None };
+                let receiver = self.values[base.0 as usize]?;
+                let class = self.forwarding_record(receiver.ty)?;
+                let integer = self.number_of(made).is_some_and(|n| n.is_signed() && !n.is_float());
+                if part.args.is_some()
+                    || !matches!(p.decl(id).kind, DeclKind::Variable | DeclKind::Parameter)
+                    || p.scope_of(class).named(part.name).count() != 1
+                    || !(integer || self.is_of(made, "std::string"))
+                    || self.property_type(value)? != made
+                {
+                    return None;
+                }
+                (&PROPERTY_ARGUMENT, part.name)
+            }
+            _ => return None,
+        };
+        let parts = Parts { names: [name; 2], ..Parts::default() };
+        Some((self.start(value), Problem::Other { kind, parts }))
     }
 
     fn made_in_place(&self, set: &Overloads, called: Call, name: Symbol) -> Option<QTy> {
@@ -2720,7 +3575,155 @@ impl Typer {
         }
     }
 
-    /// The compiler counts the arguments for declarations behind the call too, but compares types only with those in front.
+    fn count_stays_in_scope(&self, callee: ExprId, set: &Overloads, call: Call) -> bool {
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return false };
+        let [one] = &set.list[..] else { return false };
+        let Some(id) = one.decl else { return false };
+        let function = self.program.decl(id);
+        let Some(caller) = self.context.function.map(|caller| self.program.decl(caller)) else { return false };
+        if !set.complete
+            || one.templates != 0
+            || call.object.is_some()
+            || !call.explicit.is_empty()
+            || call.args.len() <= function.params.len()
+            || call.args.iter().any(|arg| !matches!(self.types.kind(arg.ty.id), TyKind::Number(_)))
+            || function.kind != DeclKind::Function
+            || function.body.is_none()
+            || function.at >= self.start(callee)
+            || self.program.extent != Extent::Whole
+            || !self.has_main()
+            || self.context.live != Live::Always
+            || self.context.arguments.is_some()
+            || self.context.lambda.is_some()
+            || self.context.class.is_some()
+            || !caller.templates.is_empty()
+            || caller.kind != DeclKind::Function
+            || caller.flags.has(Flags::SPECIALIZED)
+            || path.global
+            || self.library.find(self.program.tokens.names.text(function.name)).is_some()
+            || self.program.reaches(scope, |inner| {
+                let here = self.program.scope_of(inner);
+                here.unsure
+                    || matches!(here.kind, ScopeKind::Block | ScopeKind::Function)
+                        && (here.named(function.name).next().is_some() || !here.opened.is_empty())
+            })
+        {
+            return false;
+        }
+        let space = self.program.scope_of(function.scope);
+        let plain = self.program.path(path).len() == 1;
+        if space.unsure
+            || space.merges
+            || !matches!(space.kind, ScopeKind::File | ScopeKind::Namespace)
+            || space.kind == ScopeKind::Namespace && self.program.is_merged(function.scope)
+        {
+            return false;
+        }
+        if plain && caller.scope != function.scope {
+            // File `using n::f` keeps the overloads at the import. A block import can see later overloads.
+            let file = self.program.scope_of(Program::FILE);
+            let mut named = file.named(function.name);
+            let Some(import) = named.next().map(|id| self.program.decl(id)) else { return false };
+            return import.kind == DeclKind::Using
+                && named.next().is_none()
+                && function.at < import.at
+                && import.at < self.start(callee)
+                && self.checked_call(callee)
+                && space.named(function.name).all(|id| {
+                    let decl = self.program.decl(id);
+                    decl.kind == DeclKind::Function && decl.templates.is_empty() && !decl.flags.has(Flags::SPECIALIZED)
+                });
+        }
+        if !plain {
+            let [first, _] = self.program.path(path) else { return false };
+            if !space.owner.is_some_and(|owner| self.program.decl(owner).name == first.name) {
+                return false;
+            }
+        }
+        space.named(function.name).eq([id])
+            && space.opened.iter().any(|&(_, at)| at != ARGUMENT_DEPENDENT)
+            && (space.kind != ScopeKind::File
+                || space.opened.iter().all(|&(_, at)| at == ARGUMENT_DEPENDENT || at > self.start(callee)))
+    }
+
+    fn local_copy_result(&self, expr: ExprId, callee: ExprId) -> bool {
+        let ExprKind::Name { scope, .. } = self.program.expr_kind(callee) else { return false };
+        self.program.scope_of(scope).decls().any(|id| {
+            let decl = self.program.decl(id);
+            decl.kind == DeclKind::Variable
+                && decl.init == Start::Value(expr)
+                && decl.live == Live::Always
+                && decl.ty.is_some_and(|ty| !self.has_auto(ty))
+                && matches!(self.declared[id.0 as usize], super::Known::Yes(ty) if self.is_of(ty, "std::string"))
+        })
+    }
+
+    fn later_arity(&self, callee: ExprId, set: &Overloads, call: Call) -> Option<Candidate> {
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return None };
+        let [space, part] = self.program.path(path) else { return None };
+        let [before, after] = set.list[..] else { return None };
+        let (first, last) = (before.decl?, after.decl?);
+        let at = self.start(callee);
+        let first_decl = self.program.decl(first);
+        let ns = self.program.scope_of(first_decl.scope);
+        let owner = ns.owner?;
+        if !set.complete
+            || path.global
+            || space.args.is_some()
+            || part.args.is_some()
+            || self.library.find(self.program.tokens.names.text(space.name)).is_some()
+            || call.object.is_some()
+            || !call.explicit.is_empty()
+            || self.asked != 0
+            || self.instances.element.is_some()
+            || self.context.behind_return
+            || !self.checked_caller(scope, at)
+            || ns.kind != ScopeKind::Namespace
+            || ns.parent != Some(Program::FILE)
+            || ns.unsure
+            || ns.merges
+            || !ns.opened.is_empty()
+            || self.program.is_merged(first_decl.scope)
+            || !self.program.scope_of(Program::FILE).named(space.name).eq([owner])
+            || !ns.named(part.name).eq([first, last])
+            || first_decl.at >= at
+            || self.program.decl(last).at <= at
+            || self.program.decl(last).params.len() != call.args.len()
+            || first_decl.params.len() >= call.args.len()
+        {
+            return None;
+        }
+        for one in set.list.iter() {
+            let id = one.decl?;
+            let decl = self.program.decl(id);
+            let sig = self.types.signature(one.signature);
+            if decl.kind != DeclKind::Function
+                || decl.scope != first_decl.scope
+                || decl.live != Live::Always
+                || decl.body.is_none()
+                || decl.flags != Flags::default()
+                || !decl.templates.is_empty()
+                || self.returns_several(id)
+                || self.is_constrained(one)
+                || one.templates != 0
+                || one.on_object
+                || sig.variadic
+                || usize::from(sig.required) != decl.params.len()
+                || sig.params.iter().any(|&param| self.number_of(param).is_none())
+            {
+                return None;
+            }
+        }
+        for arg in call.args {
+            match self.program.expr_kind(arg.expr?) {
+                ExprKind::Literal(Literal::Number(_, Some(_)) | Literal::Text { wide: false, .. }) => {}
+                _ => return None,
+            }
+        }
+        Some(after)
+    }
+
+    /// Later overloads matter for a missing arity, not for changing the type of an earlier match.
     fn with_functions_behind(&mut self, set: &Overloads, callee: ExprId) -> Overloads {
         let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return set.clone() };
         let names: Vec<Symbol> = self.program.path(path).iter().map(|part| part.name).collect();
@@ -2949,8 +3952,103 @@ impl Typer {
             && set.list.iter().all(is_worse)
     }
 
+    fn omitted_reference(&mut self, expr: ExprId, callee: ExprId, id: DeclId, one: &Candidate) {
+        let signature = self.types.signature(one.signature);
+        let [to] = signature.params[..] else { return };
+        let (target, Some(Binding::Lvalue)) = self.types.referred(to) else { return };
+        if !target.constant || self.number_of(target).is_none() || signature.variadic || one.templates != 0 {
+            return;
+        }
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return };
+        let [part] = self.program.path(path) else { return };
+        let function = *self.program.decl(id);
+        if function.kind != DeclKind::Function
+            || function.name != part.name
+            || function.scope != Program::FILE
+            || function.live != Live::Always
+            || function.at >= self.start(callee)
+            || function.body.is_none()
+            || function.flags.has(Flags::SPECIALIZED.with(Flags::FRIEND))
+            || self.returns_several(id)
+            || self.is_constrained(one)
+            || self.instances.element.is_some()
+            || self.context.behind_return
+            || self.asked != 0
+            || !self.program.stuck.is_empty()
+            || !self.is_expression_statement(expr)
+            || !self.checked_call(callee)
+            || !self.program.scope_of(Program::FILE).named(function.name).eq([id])
+            || self.program.may_find_by_argument(function.name, None)
+            || self.has_library_function(function.name)
+        {
+            return;
+        }
+        let Some(param) = self.program.list(function.params).next() else { return };
+        let Start::Value(value) = self.program.decl(param).init else { return };
+        let ExprKind::Name { path, .. } = self.program.expr_kind(value) else { return };
+        let Found::Decl(source) = self.program.found(value, &self.library) else { return };
+        let decl = self.program.decl(source);
+        let Some(from) = self.values[value.0 as usize] else { return };
+        let parts = self.program.path(path);
+        let Some(first) = parts.first() else { return };
+        if decl.at >= function.at
+            || self.is_open(from.ty)
+            || parts.iter().any(|part| part.args.is_some())
+            || self.program.reaches(scope, |id| {
+                id != Program::FILE && self.program.scope_of(id).named(first.name).next().is_some()
+            })
+        {
+            return;
+        }
+        let file = self.program.scope_of(Program::FILE);
+        let closed = match (parts, self.types.kind(from.ty.id)) {
+            ([_], TyKind::Class(Owner::Script(class), _)) => {
+                decl.kind == DeclKind::Variable
+                    && decl.scope == Program::FILE
+                    && file.named(first.name).eq([source])
+                    && self.program.decl(class).templates.is_empty()
+                    && self.program.decl(class).arguments.is_none()
+                    && self.program.bases_of(class).is_empty()
+                    && self.has_no_conversions(from.ty)
+            }
+            ([_, _], TyKind::Enum(owner @ Owner::Script(class))) => {
+                decl.kind == DeclKind::Enumerator
+                    && file.named(first.name).eq([class])
+                    && self.program.scope_of(decl.scope).owner == Some(class)
+                    && self.is_scoped(owner) == Some(true)
+            }
+            _ => false,
+        };
+        if closed {
+            self.expect(&from, to, Init::Argument, self.start(value));
+        }
+    }
+
     fn selected_defaults(&mut self, callee: ExprId, set: &Overloads, id: DeclId, call: Call) {
         let function = *self.program.decl(id);
+        if function.kind == DeclKind::Operator(Op::Call) && call.args.len() < function.params.len() {
+            if self.is_local_name(callee) && self.checked_call(callee) {
+                self.note_member_defaults(set, call.args, self.start(callee));
+            }
+            return;
+        }
+        if let ([one], [arg]) = (&set.list[..], call.args) {
+            if let [to] = self.types.signature(one.signature).params[..] {
+                if set.complete
+                    && one.templates == 0
+                    && function.kind == DeclKind::Function
+                    && function.scope == Program::FILE
+                    && function.body.is_some()
+                    && call.object.is_none()
+                    && arg.shape == Shape::Literal
+                    && self.is_script_class(to)
+                    && self.program.scope_of(Program::FILE).named(function.name).eq([id])
+                    && self.checked_call(callee)
+                {
+                    self.implicit_defaults(to, arg, self.start(callee));
+                }
+            }
+        }
         if call.args.len() >= function.params.len()
             || !set.complete
             || call.object.is_some()
@@ -2969,7 +4067,62 @@ impl Typer {
                 return;
             }
         }
-        for param in self.program.list::<DeclId>(function.params).skip(call.args.len()) {
+        self.note_defaults(function, call.args.len(), site);
+    }
+
+    pub(super) fn implicit_defaults(&mut self, to: QTy, value: &Value, site: u32) {
+        if !self.is_script_class(to) || value.shape != Shape::Literal || self.number_of(value.ty).is_none() {
+            return;
+        }
+        let set = self.constructors(to);
+        let [one] = &set.list[..] else { return };
+        let sig = self.types.signature(one.signature);
+        if !one.explicit && sig.required <= 1 && sig.params.first().is_some_and(|param| param.id == value.ty.id) {
+            self.note_member_defaults(&set, &[*value], site);
+        }
+    }
+
+    pub(super) fn note_member_defaults(&mut self, set: &Overloads, args: &[Value], site: u32) {
+        let [one] = &set.list[..] else { return };
+        let Some(id) = one.decl else { return };
+        let function = *self.program.decl(id);
+        if args.len() >= function.params.len()
+            || !set.complete
+            || one.templates != 0
+            || function.body.is_none()
+            || function.at >= site
+            || function.live != Live::Always
+            || self.instances.querying
+            || self.instances.element.is_some()
+            || self.context.behind_return
+            || self.asked != 0
+            || !self.in_plain_function()
+            || self.program.extent != Extent::Whole
+            || !self.has_main()
+            || self.is_unused_default(site)
+            || self.is_constrained(one)
+            || self.types.signature(one.signature).variadic
+            || args.iter().any(|arg| arg.shape != Shape::Literal || self.number_of(arg.ty).is_none())
+        {
+            return;
+        }
+        let scope = self.program.scope_of(function.scope);
+        let Some(class) = scope.owner else { return };
+        let owner = self.program.decl(class);
+        if scope.unsure
+            || owner.scope != Program::FILE
+            || !owner.templates.is_empty()
+            || owner.arguments.is_some()
+            || !self.program.bases_of(class).is_empty()
+            || !scope.named(function.name).eq([id])
+        {
+            return;
+        }
+        self.note_defaults(function, args.len(), site);
+    }
+
+    fn note_defaults(&mut self, function: Decl, given: usize, site: u32) {
+        for param in self.program.list::<DeclId>(function.params).skip(given) {
             let Start::Value(value) = self.program.decl(param).init else { continue };
             let ExprKind::Call { callee, .. } = self.program.expr_kind(value) else { continue };
             if let ExprKind::Name { path, .. } = self.program.expr_kind(callee) {
@@ -2982,8 +4135,15 @@ impl Typer {
 
     fn direct_selection(&mut self, callee: ExprId, set: &Overloads, id: DeclId, call: Call) -> bool {
         let chosen = *self.program.decl(id);
+        let deleted_methods = call.object.is_some()
+            && set.complete
+            && set.list.iter().all(|one| {
+                one.on_object
+                    && one.templates == 0
+                    && one.decl.is_some_and(|id| self.program.decl(id).flags.has(Flags::DELETED))
+            });
         if !chosen.templates.is_empty()
-            || set.complete && set.list.len() < 2
+            || set.complete && set.list.len() < 2 && !deleted_methods
             || self.instances.querying
             || self.context.behind_return
         {
@@ -3011,8 +4171,10 @@ impl Typer {
             }
             (ExprKind::Member { base, path, arrow: false }, Some(object)) => {
                 let TyKind::Class(Owner::Script(class), _) = self.types.kind(object.ty.id) else { return false };
+                let bases = self.program.bases_of(class);
+                let hides_base = deleted_methods && bases.len() == 1 && self.program.decl(class).scope == Program::FILE;
                 if scope.owner != Some(class)
-                    || !self.program.bases_of(class).is_empty()
+                    || !hides_base && (!bases.is_empty() || set.complete && set.list.len() == 1)
                     || !self.program.decl(class).templates.is_empty()
                     || object.place != Place::Object
                     || !named(self, base)

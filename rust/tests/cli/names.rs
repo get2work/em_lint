@@ -1468,3 +1468,55 @@ fn field_lambda_unknown_types_keep_their_own_sites() {
         cli.lint(&[mode, &["--allow", "absent_t"]].concat(), &both, Expect::default());
     }
 }
+
+#[test]
+fn independent_link_demands() {
+    let cli = Cli::new();
+    let prototype = "int32 read_value();\n";
+    let destructor = "struct Item { int32 value; ~Item(); };\n";
+    let dispatch = "struct View { virtual int32 read(); int32 value; };\n";
+    let address = "`read_value` has no address, because it is declared but never defined";
+    for (body, free) in [
+        ("void work() { return; @ }", true),
+        ("void work() { auto f = [](auto x) { @ }; }", true),
+        ("void work() { struct Inner { void run() { @ } }; }", false),
+        ("struct Panel { property int32 size { get { @ return 1; } } };", false),
+    ] {
+        let program = |head: &str, local: &str| format!("{head}{}\n", body.replace('@', local));
+        cli.rejected(
+            "undeclared",
+            &[
+                (&program(prototype, "auto p = &read_value;"), 2, address),
+                (&program(prototype, "int32 (*p)() = read_value;"), 2, address),
+                (&program(destructor, "Item item;"), 2, "the destructor of `Item` is declared but never defined"),
+            ],
+        );
+        let object = program(dispatch, "View v;");
+        if free {
+            let message = "the virtual method `read` of `View` is declared but never defined";
+            cli.rejected("undeclared", &[(&object, 2, message)]);
+        } else {
+            cli.accepted(&[&object]);
+        }
+        cli.accepted(&[
+            &program(prototype, "int64 n = sizeof(&read_value);"),
+            &(program(prototype, "auto p = &read_value;") + "int32 read_value() { return 1; }\n"),
+            &program(
+                "int32 read_value(); int32 read_value(int32 x) { return x; }\n",
+                "int32 (*p)(int32) = read_value;",
+            ),
+            &(program(destructor, "Item item;") + "Item::~Item() { }\n"),
+            &(object.clone() + "int32 View::read() { return 1; }\n"),
+            &program(destructor, "Item* p = nullptr;"),
+            &program(dispatch, "View* p = nullptr;"),
+        ]);
+    }
+    cli.accepted(&[
+        &format!("{prototype}template<typename T> struct Shelf {{ void f() {{ auto p = &read_value; }} }};"),
+        &format!("{destructor}void f() {{ if constexpr (false) {{ Item item; }} }}"),
+        &format!("{dispatch}void f(View& view) {{ }}"),
+    ]);
+    for mode in MODES {
+        cli.diagnostics(mode, &format!("{prototype}void work() {{ return; auto p = &read_value; }}"), 0);
+    }
+}

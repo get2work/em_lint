@@ -68,8 +68,24 @@ impl Answers {
     }
 
     fn proves_checked(&self, scopes: &Places, finding: &Finding, places: u64, arms: &Range<usize>) -> bool {
+        if matches!(finding.local, Some(crate::base::LocalCheck::FieldChoice { .. })) {
+            return places & self.accepted == 0
+                && self.parsed == 0
+                && !finding.in_instance
+                && self.refused.contains(&FULL_METHOD_USED)
+                && self.prove(FULL_METHOD_USED)
+                && self.prove(FREE)
+                && matches!(scopes.checked_place(finding, places, arms), Some(FIELD_LAMBDA | FULL_USED));
+        }
         (places & (LOCAL_MEMBER | LOCAL_METHOD) != 0
-            || matches!(finding.local, Some(crate::base::LocalCheck::AccessorBody { nested: true, .. })))
+            || matches!(
+                finding.local,
+                Some(
+                    crate::base::LocalCheck::AccessorBody { nested: true, .. }
+                        | crate::base::LocalCheck::NestedAccessor(_)
+                        | crate::base::LocalCheck::AccessorQuery(_)
+                )
+            ))
             && places & self.accepted == 0
             && self.parsed == 0
             && !self.refused.is_empty()
@@ -105,6 +121,140 @@ impl Answers {
             && scopes.tokens.at(site) == demand as usize
             && scopes.of(site, DEPTH) == FREE
             && self.prove(FREE)
+    }
+
+    fn proves_selected_declaration(
+        &self,
+        scopes: &Places,
+        finding: &Finding,
+        places: u64,
+        arms: &Range<usize>,
+    ) -> bool {
+        let Some(crate::base::LocalCheck::SelectedDeclaration { test, selected, start, end, at }) = finding.local
+        else {
+            return false;
+        };
+        if places != FREE | OPEN_ARM
+            || places & self.accepted != 0
+            || self.parsed != 0
+            || self.refused.is_empty()
+            || !self.prove(FREE)
+            || finding.in_instance
+            || finding.offsets.as_slice() != [at as usize]
+            || !(start..end).contains(&at)
+        {
+            return false;
+        }
+        let tokens = scopes.tokens;
+        let first = scopes.token(test as usize);
+        let token = scopes.token(at as usize);
+        let Some(open) = tokens.parent(token) else { return false };
+        let Some(close) = tokens.partner(open) else { return false };
+        let Some(paren) = first.checked_sub(1).and_then(|k| tokens.partner(k)) else { return false };
+        let branch = if selected { Some(paren) } else { tokens.partner(paren + 1).map(|end| end + 1) };
+        let (file, line) = scopes.unit.at(scopes.unit.line_of(at as usize));
+        **file == finding.file
+            && line == finding.line
+            && tokens.at(token) == at as usize
+            && tokens.at(first) == test as usize
+            && tokens.is_word(first, Symbol::SIZEOF)
+            && open > 0
+            && branch == Some(open - 1)
+            && tokens.is(open, Op::OpenBrace)
+            && (selected || tokens.is_word(open - 1, Symbol::ELSE))
+            && *arms == (tokens.end(open - 1)..tokens.end(close))
+            && tokens.at(open) < start as usize
+            && tokens.at(close) >= end as usize
+            && scopes.of(first - 1, DEPTH) == FREE
+    }
+
+    fn proves_definition(&self, scopes: &Places, finding: &Finding, places: u64, key: &str) -> bool {
+        let Some(crate::base::LocalCheck::DefinitionLookup { body, site, at }) = finding.local else { return false };
+        if finding.rule != "undeclared"
+            || key != "_ is not declared"
+            || finding.in_instance
+            || finding.offsets.as_slice() != [at as usize]
+            || places & self.accepted != 0
+            || self.parsed != 0
+            || !self.refused.contains(&TEMPLATE_UNUSED)
+            || !crate::base::has_entry_point(scopes.unit)
+        {
+            return false;
+        }
+        let tokens = scopes.tokens;
+        let open = scopes.token(body as usize);
+        let anchor = scopes.token(site as usize);
+        let token = scopes.token(at as usize);
+        let (file, line) = scopes.unit.at(scopes.unit.line_of(at as usize));
+        let written = tokens.text(scopes.unit, token);
+        let name = written.find('_').filter(|_| tokens.is_number(token)).map_or(written, |k| &written[k..]);
+        if **file != finding.file
+            || line != finding.line
+            || tokens.at(open) != body as usize
+            || tokens.at(anchor) != site as usize
+            || tokens.at(token) != at as usize
+            || finding.unknown_value.as_deref() != Some(name)
+            || finding.message != format!("`{name}` is not declared")
+            || scopes.block(open) != Some(Block::Function)
+        {
+            return false;
+        }
+        if open == anchor {
+            return places == PARTIAL_METHOD_UNUSED | METHOD_UNUSED
+                && tokens.parent(token) == Some(open)
+                && tokens.parent(open).is_some_and(|class| scopes.block(class) == Some(Block::Type));
+        }
+        if tokens.parent(anchor) != Some(open) || scopes.of(anchor, DEPTH) & self.accepted != 0 {
+            return false;
+        }
+        if tokens.is(anchor, Op::OpenBrace) {
+            let branch = if tokens.is_number(token) { DEAD_ARM_IN_TEMPLATE } else { OPEN_ARM };
+            return tokens.parent(token) == Some(anchor)
+                && scopes.block(anchor) == Some(Block::Control)
+                && places == FREE | TEMPLATE_USED | branch;
+        }
+        let query = FREE | TEMPLATE_USED | UNREAD_OPERAND;
+        (places == query || places == query | UNEVALUATED)
+            && tokens.is_word(anchor, Symbol::SIZEOF)
+            && tokens.is_word(anchor.wrapping_sub(1), Symbol::RETURN)
+            && tokens.is(anchor + 1, Op::OpenParen)
+            && tokens
+                .partner(anchor + 1)
+                .is_some_and(|end| anchor + 1 < token && token < end && tokens.is(end + 1, Op::Semicolon))
+            && tokens.parent(token).is_some_and(|up| {
+                up == anchor + 1 || tokens.is(up, Op::OpenParen) && tokens.parent(up) == Some(anchor + 1)
+            })
+    }
+
+    fn proves_link(&self, scopes: &Places, finding: &Finding, places: u64) -> bool {
+        let Some(crate::base::LocalCheck::LinkDemand { body, at }) = finding.local else { return false };
+        if finding.rule != "undeclared"
+            || finding.in_instance
+            || finding.offsets.as_slice() != [at as usize]
+            || places & self.accepted != 0
+            || self.parsed != 0
+            || !crate::base::has_entry_point(scopes.unit)
+        {
+            return false;
+        }
+        let tokens = scopes.tokens;
+        let token = scopes.token(at as usize);
+        let open = scopes.token(body as usize);
+        let (file, line) = scopes.unit.at(scopes.unit.line_of(at as usize));
+        let site = match scopes.block(open) {
+            Some(Block::Lambda) => places == FREE | GENERIC_LAMBDA_UNUSED,
+            Some(Block::Function) if scopes.is_accessor(open) => places == CLASS_BODY | GETTER,
+            Some(Block::Function) if scopes.around(open) == Block::Type => {
+                places == FREE | LOCAL_METHOD | METHOD_UNUSED
+            }
+            Some(Block::Function) => places == FREE | BEHIND_RETURN,
+            _ => false,
+        };
+        site && **file == finding.file
+            && line == finding.line
+            && tokens.at(token) == at as usize
+            && tokens.at(open) == body as usize
+            && tokens.parent(token) == Some(open)
     }
 
     fn proves_default(&self, scopes: &Places, finding: &Finding, places: u64) -> bool {
@@ -257,10 +407,17 @@ pub fn is_proven(unit: &Unit, finding: &Finding) -> bool {
                 .any(|&(rule, text, silent)| rule == finding.rule && key.starts_with(text) && places & silent != 0)
     };
     let mut proofs = places.iter().map(|&places| {
+        if matches!(finding.local, Some(crate::base::LocalCheck::DefinitionLookup { .. })) {
+            return answers.proves_definition(&scopes, finding, places, &key);
+        }
         is_asked(places)
             && (answers.prove(places)
                 || answers.proves_default(&scopes, finding, places)
                 || answers.proves_query_formation(&scopes, finding, places, &arms)
+                || answers.proves_forward_method(&scopes, finding, places)
+                || answers.proves_selected_declaration(&scopes, finding, places, &arms)
+                || answers.proves_link(&scopes, finding, places)
+                || answers.proves_selected_operation(&scopes, finding, places)
                 || answers.proves_local_member(places, finding, &key)
                 || answers.proves_checked(&scopes, finding, places, &arms)
                 || answers.proves_formation(&scopes, finding, places, &key))
@@ -913,6 +1070,20 @@ impl<'u> Places<'u> {
         None
     }
 
+    fn file_alias_name(&self, first: usize, k: usize) -> bool {
+        let tokens = self.tokens;
+        if tokens.parent(k).is_some()
+            || !tokens.is_name(k)
+            || !tokens.is_word(k.wrapping_sub(1), Symbol::USING)
+            || !tokens.is(k + 1, Op::Assign)
+            || tokens.template_end(first) != k.checked_sub(2)
+        {
+            return false;
+        }
+        let end = self.statement_end(k);
+        end > k + 2 && tokens.is(end, Op::Semicolon)
+    }
+
     fn in_statement(&self, k: usize, method: Option<usize>, depth: u32) -> u64 {
         let tokens = self.tokens;
         let first = self.first_word(k);
@@ -935,6 +1106,9 @@ impl<'u> Places<'u> {
             return mask;
         }
         let Some(head) = self.template_head(first) else { return mask | TEMPLATE_UNUSED };
+        if head.name == Some(k) && !head.is_full && self.file_alias_name(first, k) {
+            return mask;
+        }
         if k < self.body_start(first, head.is_class) {
             return mask
                 | match head {
@@ -1370,6 +1544,70 @@ mod tests {
     }
 
     #[test]
+    fn definition_lookup_needs_the_exact_returned_operand() {
+        use crate::base::{LocalCheck::DefinitionLookup, State};
+        let source = "template<class T> int64 width(T t) { sizeof(1 + other(2)); return sizeof(!empty_row(3)); }
+                      int64 main() { return width(1); }";
+        let unit = Unit::new(source, "x.em").unwrap();
+        let found = crate::model::TypeCheck::start(&unit).finish(&unit, &State::default()).unwrap();
+        let finding = found.iter().find(|f| matches!(f.local, Some(DefinitionLookup { .. }))).unwrap();
+        let Some(DefinitionLookup { body, site, at }) = finding.local else { unreachable!() };
+        assert_eq!(at as usize, source.find("empty_row").unwrap());
+        assert!(is_proven(&unit, finding));
+        let check = |body, site, at| Some(DefinitionLookup { body, site, at });
+        for local in [
+            None,
+            check(body + 1, site, at),
+            check(body, source.find("sizeof").unwrap() as u32, at),
+            check(body, site, at + 1),
+        ] {
+            assert!(!is_proven(&unit, &Finding { local, ..finding.clone() }));
+        }
+        let message = "`other` is not declared".to_string();
+        assert!(!is_proven(&unit, &Finding { message, ..finding.clone() }));
+        assert!(!is_proven(&unit, &Finding { rule: "operand", ..finding.clone() }));
+        assert!(!is_proven(&unit, &Finding { in_instance: true, ..finding.clone() }));
+        let scopes = Places::new(&unit);
+        let mask = scopes.of(scopes.token(at as usize), DEPTH);
+        let mut answers = Answers { accepted: UNREAD_OPERAND, refused: vec![TEMPLATE_UNUSED], parsed: 0 };
+        assert!(!answers.proves_definition(&scopes, finding, mask, &key(&finding.message)));
+        answers.accepted = 0;
+        assert!(!answers.proves_definition(&scopes, finding, mask | BEHIND_RETURN, &key(&finding.message)));
+    }
+
+    #[test]
+    fn definition_lookup_needs_a_call_before_return() {
+        let check = |first: &str, second: &str| {
+            let source = format!(
+                "template<class T> int64 width(T t) {{ return sizeof(1 + load_row(3)); }}
+                 void inspect() {{ {first} }} int64 main() {{ {second} return 0; }}"
+            );
+            checked_lines(&source, "undeclared")
+        };
+        assert!(check("", "return 0; width(7);").is_empty());
+        assert_eq!(check("return; width(7);", "width(7);"), [1]);
+        assert_eq!(check("width(7);", "return 0; width(7);"), [1]);
+        assert_eq!(check("", "return width(7);"), [1]);
+        assert!(check("return; width(7);", "auto width = [](int32 n) { return n; }; width(7);").is_empty());
+    }
+
+    #[test]
+    fn definition_lookup_requires_selection_and_independence() {
+        let head = "template<class T> int64 width(T t) { return sizeof(1 + load_row(3)); }";
+        let check = |prefix: &str, body: &str, use_it: &str| {
+            let source = format!("{prefix} {body} int64 main() {{ {use_it} return 0; }}");
+            checked_lines(&source, "undeclared")
+        };
+        assert_eq!(check("", head, "width(7);"), [1]);
+        assert!(check("", head, "").is_empty());
+        assert!(check("", head, "if constexpr (false) { width(7); }").is_empty());
+        assert!(check("", head, "int64 n = sizeof(width(7));").is_empty());
+        assert!(check("int64 width(int32 n) { return n; }", head, "width(7);").is_empty());
+        assert!(check("namespace data { int32 load_row(int32 n) { return n; } }", head, "width(7);").is_empty());
+        assert!(check("", &head.replace("load_row(3)", "load_row(t)"), "width(7);").is_empty());
+    }
+
+    #[test]
     fn local_body_boundaries() {
         let check = |body: &str| checked_lines(&format!("int64 main() {{ {body} return 0; }}"), "constant");
         let overflow = "constexpr uint8 width = 300.0;";
@@ -1425,6 +1663,44 @@ mod tests {
         assert_eq!(check(call, "Row r{};"), [1]);
         let adjacent = format!("\n{{ struct Entry {{ int64 n = {call}; }}; Entry e; }}");
         assert_eq!(check(call, &adjacent), [2]);
+    }
+
+    #[test]
+    fn field_choice_requires_the_invoked_default() {
+        let functions = "bool flag = true; int32 narrow(int32 n) { return n; } int64 wide(int64 n) { return n; }";
+        let check = |choice: &str, rest: &str| {
+            let text = format!("{functions}\nint64 main() {{ struct Row {{ int64 n = []() -> int64 {{ auto f = flag ? {choice}; return 1; }}(); }}; {rest} return 0; }}");
+            checked_lines(&text, "operand")
+        };
+        let named = "narrow : wide";
+        for rest in ["", "Row* p;", "Row r{4};", "return 1; Row r;", "if constexpr (false) { Row r; }"] {
+            assert!(check(named, rest).is_empty(), "{rest}");
+        }
+        for choice in [
+            "wide : wide",
+            "[](int32 n) { return; } : [](int32 n) { return; }",
+            "[](auto n) { return; } : [](int64 n) { return; }",
+            "[&]() { return; } : 0",
+            "[](int32 n) { return n; } : [](int64 n) { return n; }",
+            "[](int32 n) { } : [](int64 n) { }",
+        ] {
+            assert!(check(choice, "Row r;").is_empty(), "{choice}");
+        }
+        for choice in [named, "[](int32 n) { return; } : [](int64 n) { return; }", "[&]() { return; } : 1"] {
+            assert_eq!(check(choice, "Row r;"), [2], "{choice}");
+        }
+    }
+
+    #[test]
+    fn field_choice_requires_the_exact_specialization() {
+        let check = |rest: &str| {
+            let text = format!("bool flag = true; template<class T> struct Box {{}};\ntemplate<> struct Box<int64> {{ int64 n = []() -> int64 {{ auto f = flag ? [](int32 n) {{ return; }} : [](int64 n) {{ return; }}; return 1; }}(); }};\nint64 main() {{ {rest} return 0; }}");
+            checked_lines(&text, "operand")
+        };
+        for rest in ["", "Box<int64>* p;", "Box<int32> b;", "Box<int64> b{3};", "return 1; Box<int64> b;"] {
+            assert!(check(rest).is_empty(), "{rest}");
+        }
+        assert_eq!(check("Box<int64> b;"), [2]);
     }
 
     #[test]
@@ -1650,6 +1926,14 @@ mod tests {
             ("template<> struct S<@a> { };", FULL_HEAD),
             ("template<class T> struct S : @a { };", CLASS_HEAD),
             ("template<class T> @a f() { }", FUNCTION_HEAD),
+            ("template<class T> T @read(T value) { return value; }", FUNCTION_HEAD),
+            ("template<class T> using @Row = T;", FILE),
+            ("template<typename T> using @Items = std::vector<T>;", FILE),
+            ("template<class @T> using Row = T;", FUNCTION_HEAD),
+            ("template<class T> using Row = @T;", TEMPLATE_UNUSED),
+            ("template<> using @Row = int32;", FULL_HEAD),
+            ("namespace data { template<class T> using @Row = T; }", FUNCTION_HEAD),
+            ("void f() { template<class T> using @Row = T; }", FUNCTION_HEAD | FREE),
             ("template<class T> void f(T b) requires (@a) { }", FUNCTION_HEAD | UNEVALUATED),
             ("template<class T> constexpr bool v = @a;", TEMPLATE_UNUSED),
             ("int64 b[4]; void f() { b[@a] = 1; }", ASSIGNED_INDEX | FREE),

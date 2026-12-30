@@ -1,3 +1,5 @@
+mod declarator;
+
 use super::adjacent::{Reader, Second};
 use crate::base::tokens::{Block, WordClass};
 use crate::base::{Finding, State, Unit};
@@ -373,10 +375,12 @@ impl Reader<'_> {
     }
 }
 
-pub fn rule_semicolon(unit: &Unit, _state: &State) -> Vec<Finding> {
+pub fn rule_semicolon(unit: &Unit, state: &State) -> Vec<Finding> {
     let mut reader = Reader::new(unit);
+    let mut declarations = declarator::Declarators::default();
     for i in 0..reader.tokens.len() {
         if let Some(word) = reader.tokens.word(i) {
+            declarations.read(&mut reader, state, i, word);
             reader.word(i, word);
         } else if let Some(op) = reader.tokens.op(i) {
             reader.operator(i, op);

@@ -1,10 +1,17 @@
-use super::{kinds, typed, CLASS, DECLARATION};
+use super::{kinds, typed, Kind, CLASS, DECLARATION};
 use crate::base::HashSet;
-use crate::model::program::{DeclId, DeclKind, Extent, Found, Live, Program, ScopeKind};
-use crate::model::syntax::{TypeNode, TypeNodeId};
+use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found, Live, Program, ScopeKind};
+use crate::model::syntax::{ExprKind, StmtKind, TypeNode, TypeNodeId};
 use crate::model::typer::Typer;
-use crate::model::types::{Owner, QTy, TyKind};
+use crate::model::types::{Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
+
+pub(in crate::model) static MISSING_PARAMETER_TYPE: Kind = Kind {
+    rule: CLASS,
+    text: "`{name}` is incomplete; define the type before taking it by value",
+    live: &[Live::Always],
+    silent: None,
+};
 
 kinds! {
     TUPLE_TAIL DECLARATION, "the tuple tail in `{name}` needs {type} by value before its definition; write the tuple type locally instead";
@@ -13,6 +20,7 @@ kinds! {
 
 pub(super) fn check(typer: &mut Typer) {
     file_aliases(typer);
+    parameter_types(typer);
     for id in typer.all_decls() {
         let decl = *typer.program.decl(id);
         let free = matches!(typer.program.scope_of(decl.scope).kind, ScopeKind::File | ScopeKind::Namespace);
@@ -32,6 +40,127 @@ pub(super) fn check(typer: &mut Typer) {
             }
         }
     }
+}
+
+fn parameter_types(typer: &mut Typer) {
+    let p = &typer.program;
+    let file = p.scope_of(Program::FILE);
+    if p.extent != Extent::Whole || !p.stuck.is_empty() || !file.opened.is_empty() || !typer.is_whole() {
+        return;
+    }
+    let mut calls = None;
+    let mut refused = Vec::new();
+    for id in file.decls() {
+        let function = p.decl(id);
+        if function.kind != DeclKind::Function
+            || function.body.is_none()
+            || function.arguments.is_some()
+            || function.constraint.is_some()
+            || function.flags.has(Flags::FRIEND)
+            || typer.is_qualified(function)
+        {
+            continue;
+        }
+        let several = function.ty.and_then(|ty| p.results.get(&ty));
+        for param in p.list::<DeclId>(function.params) {
+            let decl = p.decl(param);
+            let Some(node) = decl.ty else { continue };
+            let plain = match p.node(node) {
+                TypeNode::Const(inner) => inner,
+                _ => node,
+            };
+            let TypeNode::Named { path, .. } = p.node(plain) else { continue };
+            let &[part] = p.path(path) else { continue };
+            if part.name.is_reserved() || part.args.is_some() {
+                continue;
+            }
+            let text = p.tokens.names.text(part.name);
+            if function.templates.is_empty() && function.live == Live::Always {
+                let k = p.tokens.at_offset(part.at);
+                if k < 2 || !(p.tokens.is(k - 2, Op::OpenParen) || p.tokens.is(k - 2, Op::Comma)) {
+                    continue;
+                }
+                let kind = match p.tokens.name(k - 1) {
+                    Some(Symbol::STRUCT | Symbol::CLASS | Symbol::UNION) => &MISSING_PARAMETER_TYPE,
+                    Some(Symbol::CONST | Symbol::VOLATILE | Symbol::ENUM) => &super::templates::UNKNOWN_FIELD,
+                    _ if path.global => &super::templates::UNKNOWN_FIELD,
+                    _ => continue,
+                };
+                if !text.starts_with("__")
+                    && Number::named(text).is_none()
+                    && typer.library.find(text).is_none()
+                    && !typer.is_named_outside(part.name)
+                    && (p.tokens.is(k + 1, Op::CloseParen) || p.tokens.is(k + 1, Op::Comma))
+                {
+                    refused.push((part, kind));
+                }
+            } else if let Some(&results) = several {
+                if node == plain
+                    && !path.global
+                    && function.templates.len() == 1
+                    && function.params.len() == 1
+                    && file.named(function.name).eq([id])
+                    && file.named(part.name).next().is_none()
+                    && typer.library.find(text).is_none()
+                    && p.list::<DeclId>(function.templates).any(|id| {
+                        let param = p.decl(id);
+                        param.kind == DeclKind::TypeParameter && param.name == part.name
+                    })
+                    && p.list(results).any(|ty| {
+                        matches!(p.node(ty), TypeNode::Named { path, .. }
+                        if matches!(p.path(path), [item] if item.name == part.name && item.args.is_none()))
+                    })
+                    && calls.get_or_insert_with(|| direct_calls(typer)).contains(&id)
+                {
+                    refused.push((part, &super::templates::UNKNOWN_FIELD));
+                }
+            }
+        }
+    }
+    for (part, kind) in refused {
+        typer.refuse_name(part.at, kind, part.name);
+    }
+}
+
+fn direct_calls(typer: &Typer) -> HashSet<DeclId> {
+    let p = &typer.program;
+    let mut calls = HashSet::default();
+    if !p.unread.is_empty() {
+        return calls;
+    }
+    for id in p.scope_of(Program::FILE).decls() {
+        let caller = p.decl(id);
+        if caller.kind != DeclKind::Function
+            || caller.live != Live::Always
+            || !caller.templates.is_empty()
+            || !caller.params.is_empty()
+            || caller.arguments.is_some()
+            || caller.constraint.is_some()
+            || caller.flags != Flags::default()
+            || typer.is_qualified(caller)
+        {
+            continue;
+        }
+        let Some(StmtKind::Block(body)) = caller.body.map(|body| p.stmt_kind(body)) else { continue };
+        let first = p.list(body).map(|stmt| p.stmt_kind(stmt)).find(|stmt| !matches!(stmt, StmtKind::Local(_)));
+        let (value, binding) = match first {
+            Some(StmtKind::Expr(value)) => (value, false),
+            Some(StmtKind::Bindings { value, .. }) => (value, true),
+            _ => continue,
+        };
+        let ExprKind::Call { callee, args } = p.expr_kind(value) else { continue };
+        let ExprKind::Name { path, .. } = p.expr_kind(callee) else { continue };
+        let [part] = p.path(path) else { continue };
+        if path.global || args.is_empty() || !binding && part.args.is_none() {
+            continue;
+        }
+        if let Found::Functions(ids) = p.found(callee, &typer.library) {
+            if let &[id] = ids.as_slice() {
+                calls.insert(id);
+            }
+        }
+    }
+    calls
 }
 
 fn file_aliases(typer: &mut Typer) {

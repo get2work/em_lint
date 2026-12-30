@@ -13742,3 +13742,2794 @@ int64 main() { return 0; }
 == query_size_plain_nested_call
 int32 copy(int32 n) { return n; }
 int64 main() { return sizeof copy(missing_call(1)); }
+== local_field_known_call_after_return
+int32 next_total(int32 n) { return n; }
+void sample() {
+    return;
+    struct Row { int32 total = next_total(3); };
+}
+int64 main() { return 0; }
+== local_field_matching_function_signature
+using Reader = int32(std::vector<int64>);
+int32 read_items(std::vector<int64> items) { return 1; }
+int64 main() {
+    auto idle = [](auto value) -> void {
+        struct Row { Reader* read = &read_items; };
+    };
+    return 0;
+}
+== template_pointer_skips_dependent_field_call
+struct Item { int32 count; };
+template<class T> struct Row { T item = next_item(); };
+void sample() { Row<Item>* row = nullptr; }
+int64 main() { return 0; }
+== template_constructor_supplies_dependent_field
+struct Item { int32 count; };
+template<class T> struct Row { T item = next_item(); Row() : item() {} };
+void sample() { Row<Item> row; }
+int64 main() { return 0; }
+== method_branch_field_values
+struct Table {
+    void update() {
+        if constexpr (sizeof(int32) > 4) {
+            struct Row { int32 count{2}; std::vector<int32> items = std::vector<int32>{1}; };
+        }
+    }
+};
+int64 main() { Table table; table.update(); return 0; }
+== field_invocation_member_kinds
+struct List { int32 count = 0; int32 size() const { return count; } };
+int64 main() {
+    struct Cache { int32 n = []() -> int32 {
+        const List items{};
+        int32 stored = items.count;
+        return stored + items.size();
+    }(); };
+    Cache cache;
+    return 0;
+}
+== field_invocation_live_captures
+int64 main() {
+    struct Counter { int64 next = []() -> int64 {
+        int64 start = 2;
+        mutex guard;
+        auto add = [&guard, start](int64 step) { return start + step; };
+        return add(1);
+    }(); };
+    Counter counter;
+    return 0;
+}
+== field_invocation_switch_and_local_write
+int64 main() {
+    struct Tag { int64 id = []() -> int64 {
+        std::set<int64> ids;
+        ids.insert(3);
+        int64 first = *ids.begin();
+        switch (first) { case 3: first = 1; break; default: break; }
+        return first;
+    }(); };
+    Tag tag;
+    return 0;
+}
+== forward_method_format_literal
+template<typename T> struct Printer;
+template<> struct Printer<int32> { void show() { std::string s = std::format("{}:{}", 4, 5); } };
+int64 main() { return 0; }
+== forward_method_direct_values
+template<int64 Size> struct Frame { };
+template<bool Wide> struct Border { };
+template<typename T> struct View;
+template<> struct View<int32> { void show() { Frame<2> item; Border<true> line; } };
+int64 main() { return 0; }
+== forward_method_valid_calls
+int32 status() { return 1; }
+constexpr bool ready() { return true; }
+template<typename T> struct Action;
+template<> struct Action<int32> { void run() { if constexpr (ready()) { throw status(); } } };
+int64 main() { return 0; }
+== forward_method_valid_objects
+struct Limit { const int32 width = 1; };
+template<typename T> struct View;
+template<> struct View<int32> { void show() { const Limit item; Limit* other = new Limit(); } };
+int64 main() { return 0; }
+== forward_method_last_handler
+template<typename T> struct Action;
+template<> struct Action<int32> { void run() { try { } catch (int32 code) { } catch (...) { } } };
+int64 main() { return 0; }
+== unused_method_format_with_defined_primary
+template<typename T> struct Printer { };
+template<> struct Printer<int32> { void show() { std::string s = std::format("value: {", 4); } };
+int64 main() { return 0; }
+== unused_method_throw_with_defined_primary
+void notify() { }
+template<typename T> struct Action { };
+template<> struct Action<int32> { void run() { throw notify(); } };
+int64 main() { return 0; }
+== unused_method_value_with_defined_primary
+template<int64 Size> struct Frame { };
+template<typename T> struct View { };
+template<> struct View<int32> { void show() { Frame<2.5> item; } };
+int64 main() { return 0; }
+== match_arm_in_range
+int64 main() {
+    match (2) {
+        2 => { constexpr uint8 index = 255.0; },
+        _ => { }
+    };
+    return 0;
+}
+== match_deferred_product_in_range
+int64 main() {
+    match (3) {
+        3 => { defer { constexpr int64 area = 46000 * 46000; } },
+        _ => { }
+    };
+    return 0;
+}
+== local_setter_product_in_range
+void save() {
+    struct Counter {
+        property int64 count {
+            get { return 0; }
+            set { constexpr int64 limit = 40000 * 50000; }
+        }
+    };
+}
+int64 main() { save(); return 0; }
+== unused_specialized_immediate_jump
+template<typename T> struct Measure {};
+template<> struct Measure<int64> { consteval int64 read() { goto done; done: ; return 1; } };
+int64 main() { return 0; }
+== unused_specialized_immediate_static
+template<typename T> struct Measure {};
+template<> struct Measure<int64> { consteval int64 read() { static int64 n = 1; return n; } };
+int64 main() { return 0; }
+== assertion_known_flag
+constexpr bool enabled = true;
+static_assert(enabled);
+void main() {}
+== assertion_known_call
+constexpr bool enabled() { return true; }
+static_assert(enabled());
+void main() {}
+== assertion_equal_view
+constexpr std::string_view label = "north";
+static_assert(label == "north");
+int64 main() { return 0; }
+== assertion_lambda_product
+constexpr auto triple = [](int32 n) { return n * 3; };
+static_assert(triple(4) == 12);
+int64 main() { return 0; }
+== enumerator_calculated_after_source
+enum class Page { width = 8, half = width / 2 };
+int64 main() { return 0; }
+== floating_constexpr_product
+constexpr float64 radius = 2.5;
+constexpr float64 diameter = radius * 2;
+int64 main() { return 0; }
+== earlier_constant_function
+constexpr int64 round(int64 n) { return n / 2 * 2; }
+int64 main() { constexpr int64 width = round(5); return width; }
+== earlier_constant_method
+struct Bounds {
+    static constexpr int64 min(int64 a, int64 b) { return a < b ? a : b; }
+    int64 read() { constexpr int64 width = min(4, 6); return width; }
+};
+int64 main() { Bounds b; return b.read(); }
+== runtime_call_needs_library_result
+constexpr float64 root(float64 x) { return sqrt(x); }
+void use() { float64 scale = root(9.0); }
+int64 main() { return 0; }
+== runtime_pair_factory
+void build() { auto limits = std::make_pair(3, 7); }
+int64 main() { return 0; }
+== constant_maximum_of_two
+void build() { constexpr auto limit = std::max(3, 7); }
+int64 main() { return 0; }
+== constant_string_view_size
+constexpr std::string_view title = "title";
+constexpr int64 length = title.size();
+int64 main() { return 0; }
+== runtime_temporary_string_size
+void build() { int64 length = std::string("size").size(); }
+int64 main() { return 0; }
+== runtime_index_on_parameter
+struct Row { int32 n = 0; constexpr int32 operator[](int32 offset) const { return offset; } };
+void read(const Row& row) { int32 position = row[2]; }
+int64 main() { return 0; }
+== constexpr_static_table_read
+struct Table { static constexpr int32 data[2] = {1, 4}; };
+void read() { constexpr int32 last = Table::data[1]; }
+int64 main() { return 0; }
+== constexpr_static_table_size
+struct Table { static constexpr std::array<int32, 2> data = {1, 4}; };
+void read() { constexpr int64 width = Table::data.size(); }
+int64 main() { return 0; }
+== size_branch_returns_in_selected_arm
+template<class T> int64 choose(T n) {
+    if constexpr (sizeof(int32) == 4) { return 1; } else { }
+}
+int64 main() { return choose(2); }
+== switch_concrete_operator_beside_template
+struct Level { int32 number; };
+template<class T> bool operator==(const T& a, const T& b) { return true; }
+bool operator==(const Level& a, const Level& b) { return a.number == b.number; }
+int64 main() { Level l; switch (l) { default: break; } return 0; }
+== switch_concrete_member_comparison
+struct Level { bool operator==(const Level& x) const { return true; } };
+int64 main() { Level l; switch (l) { default: break; } return 0; }
+== switch_concrete_comparison_of_instances
+template<typename T> struct Box { T value; };
+bool operator==(const Box<int64>& a, const Box<int64>& b) { return true; }
+int64 main() { Box<int64> box; switch (box) { default: break; } return 0; }
+== return_separate_status_values
+(int64, bool) status(int64 code) {
+    return (code, true);
+}
+int64 main() { return 0; }
+== function_expands_type_pack
+template<class... Items> int64 gather(Items... items) { return sizeof...(items); }
+int64 main() { return gather(1, 2); }
+== scalar_before_function_pack
+template<class... Items> int64 gather(int64 key, Items... items) { return key; }
+int64 main() { return gather(1); }
+== follower_overload_numeric_conversion
+template<class T> int64 combine(T left, T right) { return 1; }
+template<class U> int64 combine(U first, decltype(first) second) { return 2; }
+int64 main() { int64 n = 3; int64 r = combine(1.5, n); return r; }
+== one_element_satisfies_disjunction
+template<class T> concept Numeric = std::is_arithmetic_v<T>;
+template<class... T> requires (Numeric<T> || ...) void record(const T&... values) { }
+struct Packet { int32 n; };
+int64 main() { Packet p; int64 n = 3; record(n, p); record(p, n); return 0; }
+== requirement_uses_public_access
+struct Buffer { int64 size() const { return 1; } void add(int32 n) { } };
+template<class T> requires requires(const T& x) { x.size(); } void count(const T& a) { }
+template<class T> requires requires(T x) { x.add(1); } void extend(T& a) { }
+int64 main() { Buffer b; std::string s; std::vector<int32> v; count(b); count(s); count(v); extend(b); return 0; }
+== member_requirement_has_alternative
+template<class T> requires requires(T x) { x.add(1); } void extend(T& a) { }
+void extend(std::string& s) { }
+int64 main() { std::string s; extend(s); return 0; }
+== literal_zero_as_pointer_argument
+void inspect(int64* data) { }
+void test() { inspect(0); inspect(0ll); inspect(0ull); inspect((int64*)1); }
+int64 main() { return 0; }
+== named_zero_with_integer_overload
+const int64 empty = 0;
+void inspect(int64* data) { }
+void inspect(int64 size) { }
+void test() { inspect(empty); inspect((int64)0); }
+int64 main() { return 0; }
+== implicit_values_for_optional_number
+enum Count { one, two };
+void inspect(std::optional<int64> count) { }
+void test() { vec3 position; inspect(5); inspect(two); inspect(position); }
+int64 main() { return 0; }
+== null_subscript_without_address
+struct Table { int32 cell; int32& operator[](int32 key) { return cell; } };
+void test() { Table table; table[nullptr] = 1; table[nullptr] += 1; }
+int64 main() { return 0; }
+== address_with_pointer_subscript_overload
+struct Table {
+    int32 cell;
+    int32& operator[](int32 key) { return cell; }
+    int32& operator[](int32* key) { return cell; }
+};
+void test() { Table table; int32* slot = &table[nullptr]; }
+int64 main() { return 0; }
+== conditional_zero_or_pointer
+void choose(bool flag) {
+    auto first = flag ? 0u : nullptr;
+    auto second = flag ? (0) : "a";
+}
+int64 main() { return 0; }
+== address_of_same_number_conditional
+int64 main() {
+    bool flag = true; int64 left = 1; int64 right = 2;
+    int64* p = &(flag ? left : right);
+    return *p;
+}
+== conditional_shared_base_after_conversion
+struct Base { int64 count = 0; };
+struct Derived : Base { };
+int64 main() {
+    bool flag = true;
+    auto child = std::make_shared<Derived>();
+    std::shared_ptr<Base> parent = child;
+    auto result = flag ? child : parent;
+    return (flag ? parent : child)->count;
+}
+== conditional_number_or_object_deduced_lvalue
+struct Entry { int64 count = 0; };
+int64 main() {
+    bool flag = true; int64 n = 1; Entry entry;
+    auto& result = flag ? n : entry;
+    return 0;
+}
+== conditional_index_update_and_address
+enum class Slot { first, second };
+int64 main() {
+    bool flag = true; int32 items[5]; Slot pos = Slot::first; float64 real = 1.0;
+    (flag ? items[pos] : items[0]) += 1;
+    int32* p = &(flag ? items[real] : items[0]);
+    return 0;
+}
+== fixed_and_allocated_row_elements
+int64 main() {
+    int64 items[2][3]; items[1][2] = 3;
+    auto more = new int64[2][3];
+    int64* row = more[1]; row[2] = 4;
+    delete[] more;
+    return items[1][2];
+}
+== named_host_references
+void encode(zydis_req_t request, zydis_builder_t builder) {
+    std::vector<uint8> bytes;
+    push_bytes(builder, bytes);
+    zydis_encode((request));
+}
+int64 main() { return 0; }
+== const_index_compound_without_step
+struct Cells { int32 values[2]; int32& operator[](int32 i) { return values[i]; } };
+int64 main() {
+    const Cells cells = Cells{};
+    const std::map<int32, int32> counts = {{1, 2}};
+    counts[1] += 1;
+    cells[1] += 1;
+    return 0;
+}
+== mutable_index_step
+struct Cells { int32 values[2]; int32& operator[](int32 i) { return values[i]; } };
+int64 main() {
+    Cells cells = Cells{};
+    std::map<int32, int32> counts = {{1, 2}};
+    counts[1]++;
+    cells[1]++;
+    return 0;
+}
+== bit_field_read_only_reference
+struct Flags { uint32 level : 4; uint32 plain; };
+int64 main() {
+    Flags flags;
+    const uint32& item = flags.level;
+    auto& other = flags.plain;
+    return 0;
+}
+== formatted_pair_values
+int64 main() {
+    std::vector<std::pair<int64, std::string>> pairs = {{1, "a"}};
+    for (const auto& [key, value] : pairs) {
+        println(std::format("{} {}", key, value));
+    }
+    return 0;
+}
+== formatted_copy_of_shared_element
+struct Block { std::array<uint8, 4> bytes; };
+void show(std::shared_ptr<const Block> block) {
+    uint8 byte = block->bytes[1];
+    println(std::format("{}", byte));
+}
+int64 main() { return 0; }
+== formatted_base_member_copy
+struct Count { int32 total = 0; };
+struct Base { Count stats; };
+struct Summary : Base {
+    std::string text() const { int32 count = stats.total; return std::format("{}", count); }
+};
+int64 main() { return 0; }
+== moved_object_to_const_reference
+struct Block { int32 number = 0; };
+void read(const Block& block) { }
+int64 main() {
+    Block block;
+    read(std::move(block));
+    return 0;
+}
+== formatted_text_copy_from_pair
+int64 main() {
+    std::vector<std::pair<const char*, const char*>> pairs = {{"a", "b"}};
+    for (const auto& [key, value] : pairs) {
+        std::string text = key;
+        println(std::format("{}", text));
+    }
+    return 0;
+}
+== earlier_vector_and_explicit_receiver_for_move
+struct Catalog {
+    std::vector<std::unique_ptr<int64>> owners;
+    void read() { auto last = std::move(owners.back()); auto next = std::move(this->tables.back()); }
+    std::vector<std::map<int64, int64>> tables;
+};
+int64 main() { return 0; }
+== later_vector_raw_and_sequence_in_move
+struct Catalog {
+    void read() { auto last = std::move(rows.back()); auto pointer = std::move(pointers.back()); }
+    std::vector<std::vector<int64>> rows;
+    std::vector<int64*> pointers;
+};
+int64 main() { return 0; }
+== later_vector_of_optionals_in_ordinary_call
+template<typename T> void keep(T&& value) { }
+struct Catalog {
+    void read() { keep(entries.back()); }
+    std::vector<std::optional<int64>> entries;
+};
+int64 main() { return 0; }
+== vector_index_after_returning_loop_reference
+struct Entry { int64 id = 0; };
+Entry& find(std::vector<Entry>& entries) {
+    for (Entry& entry : entries) if (entry.id == 1) return entry;
+    return entries[0];
+}
+int64 main() { return 0; }
+== vector_back_without_prior_loop_return
+struct Entry { int64 id = 0; };
+Entry& last(std::vector<Entry>& entries) { entries.push_back(Entry{}); return entries.back(); }
+int64 main() { return 0; }
+== free_operator_returns_reference_parameter
+struct Step { int64 count; };
+int64& operator+=(int64& total, Step step) { total += step.count; return total; }
+int64 main() { int64 total = 0; total += Step{1}; return total; }
+== capture_local_number_by_copy
+int64 main() { int64 counter = 1; auto read = [counter]() { return counter; }; return read(); }
+== move_owner_from_vector_element
+struct Entry { int64 id = 0; };
+std::unique_ptr<Entry> first(std::vector<std::unique_ptr<Entry>>& rows) { return std::move(rows[0]); }
+int64 main() { return 0; }
+== distinct_file_operator_signatures
+struct Weight { int64 grams; };
+using Mass = Weight;
+int64 operator*(const Mass& item, int64 count) { return item.grams * count; }
+int64 operator*(int64 count, const Mass& item) { return count * item.grams; }
+int64 main() { Mass m{5}; return m * 2; }
+== static_and_const_method_different_parameters
+struct Gauge {
+    int64 base = 1;
+    static int64 offset(int64 value) { return value; }
+    int64 offset(int64 value, int64 bias) const { return value + base + bias; }
+};
+int64 main() { const Gauge g; return g.offset(2, 4); }
+== inherited_constructor_with_later_body
+struct Base { Base(int32 value); int32 n; };
+struct Entry : Base { using Base::Base; };
+void insert() { Entry e(5); }
+Base::Base(int32 value) : n(value) { }
+int64 main() { return 0; }
+== imported_function_with_namespace_definition
+namespace units { int64 scale(int64); }
+using namespace units;
+template<class T> struct Box { friend int64 scale(int64 n) { return n * 2; } };
+namespace units { int64 scale(int64 n) { return n; } }
+int64 main() {
+    Box<int32> b;
+    return units::scale(5);
+}
+== instance_method_defined_in_named_namespace
+namespace settings {
+    struct Dial { int32 adjust(int32 step); };
+    int32 Dial::adjust(int32 step) { return step; }
+}
+int64 main() { settings::Dial d; return d.adjust(1); }
+== instance_method_inside_unnamed_namespace_class
+namespace {
+    struct Dial { int32 adjust(int32 step) { return step; } };
+}
+int64 main() { Dial d; return d.adjust(1); }
+== qualified_defaulted_static_explicit_argument
+struct Gauge {
+    int32 level() { return 2; }
+    static int32 get_level() { return Gauge::level(4); }
+    static int32 level(int32 n = 0) { return n; }
+};
+int64 main() { return 0; }
+== qualified_defaulted_static_only_viable
+struct Gauge {
+    int32 level(int64 n) { return 2; }
+    static int32 get_level() { return Gauge::level(); }
+    static int32 level(int32 n = 0) { return n; }
+};
+int64 main() { return 0; }
+== deleted_const_method_through_base
+struct Root { virtual int64 count() { return 1; } virtual ~Root() {} };
+struct Leaf : Root { int64 count() const = delete; };
+int64 main() { Leaf value; Root& root = value; return root.count(); }
+== usable_overload_beside_deleted_with_base
+struct Output { void write(int32 n) {} };
+struct Pipe : Output {
+    void write(float64 n) = delete;
+    void write(int32 n) {}
+};
+int64 main() { Pipe p; p.write(3); return 0; }
+== explicit_owner_in_shared_construction
+struct Entry : std::enable_shared_from_this<Entry> {
+    std::shared_ptr<Entry> copy() {
+        return std::shared_ptr<Entry>(this->shared_from_this());
+    }
+};
+int64 main() { return 0; }
+== unwrapped_implicit_owner_in_field
+struct Entry : std::enable_shared_from_this<Entry> {
+    std::weak_ptr<Entry> owner = shared_from_this();
+};
+int64 main() { return 0; }
+== explicit_owner_in_field_with_interface
+interface Key { int64 key(); };
+struct Entry : std::enable_shared_from_this<Entry>, Key {
+    std::shared_ptr<Entry> owner = this->shared_from_this();
+    int64 key() { return 0; }
+};
+int64 main() { return 0; }
+== implicit_owner_in_capture_single_base
+struct Entry : std::enable_shared_from_this<Entry> {
+    void show() {
+        auto later = [owner = shared_from_this()]() { return owner.get(); };
+        later();
+    }
+};
+int64 main() { return 0; }
+== explicit_owner_in_listed_result_and_element
+struct Entry;
+struct Link { Link(std::weak_ptr<Entry> owner, int64 index) {} };
+struct Entry : std::enable_shared_from_this<Entry> {
+    Link connect() { return {this->weak_from_this(), 1}; }
+    void add() {
+        std::vector<Link> links;
+        links.push_back({this->weak_from_this(), 1});
+    }
+};
+int64 main() { return 0; }
+== unlisted_owner_in_vector_call
+struct Entry;
+struct Link { Link(std::weak_ptr<Entry> owner, int64 index) {} };
+struct Entry : std::enable_shared_from_this<Entry> {
+    void connect() {
+        std::vector<Link> links;
+        links.emplace_back(weak_from_this(), 1);
+    }
+};
+int64 main() { return 0; }
+== arity_after_block_using
+namespace metrics { void record(int32 value) { } }
+void log_pair() { using metrics::record; record(1, 2); }
+namespace metrics { void record(int32 key, int32 value) { } }
+int64 main() { return 0; }
+== arity_after_namespace_directive
+namespace metrics { void record(int32 value) { } }
+using namespace metrics;
+void log_pair() { record(1, 2); }
+namespace metrics { void record(int32 key, int32 value) { } }
+int64 main() { return 0; }
+== arity_before_named_import
+namespace metrics { void record(int32 key, int32 value) { } }
+namespace ledger { void record(int32 value) { } }
+void log_pair() { ledger::record(1, 2); }
+namespace ledger { using metrics::record; }
+int64 main() { return 0; }
+== arity_before_file_import
+namespace metrics { void record(int32 key, int32 value) { } }
+void record(int32 value) { }
+void log_pair() { record(1, 2); }
+using metrics::record;
+int64 main() { return 0; }
+== constructor_and_operator_defaults_supplied
+struct Tile {
+    Tile(int32 row, int32 width = next_width()) { }
+    int32 operator()(int32 row, int32 width = next_width()) { return row * width; }
+};
+int64 main() { Tile item{1, 4}; return item(1, 4); }
+== constructor_default_on_other_overload
+struct Tile {
+    Tile(int32 row, int32 width = next_width()) { }
+};
+void draw(Tile item) { }
+void draw(int32 row) { }
+int64 main() { draw(1); return 0; }
+== unchosen_constructor_with_default
+struct Tile {
+    Tile(const char* label, int32 width = next_width()) { }
+    Tile(int32 row) { }
+};
+int64 main() { Tile a{1}; Tile b = 2; return 0; }
+== unchosen_call_operator_with_default
+struct Index {
+    int32 operator()(const char* label, int32 width = next_width()) { return width; }
+    int32 operator()(int32 row) { return row; }
+};
+int64 main() { Index item; return item(1); }
+== constructor_default_in_discarded_arm
+struct Tile { Tile(int32 row, int32 width = next_width()) { } };
+int64 main() { if constexpr (false) { Tile item{1}; } return 0; }
+== disjoint_local_members_in_constexpr_arm
+int64 main() {
+    if constexpr (sizeof(int64) > 4) {
+        struct Record { int32 code, count; };
+        struct Result { int64 code; enum Status { ok }; };
+    }
+    return 0;
+}
+== repeated_names_in_deeper_blocks
+int64 main() {
+    for (int64 index = 0; index < 1; index++) {
+        { int64 index = 2; }
+    }
+    if (int64 ready = 1) { { int64 ready = 2; } }
+    try { throw 1; } catch (int32 code) { { int32 code = 2; } }
+    return 0;
+}
+== pointer_declared_once
+struct Item { int32 id; };
+void read(Item value) {
+    Item* item = nullptr;
+    Item copy(*item);
+}
+int64 main() { return 0; }
+== aligned_offset_after_base
+struct Header { [[offset(0)]] int64 id; [[offset(8)]] int32 tag; };
+struct Packet : Header { [[offset(16)]] uint32 extra; };
+int64 main() { return 0; }
+== weak_field_alignment_in_idle_specialization
+template<typename T> struct Cell { };
+template<> struct Cell<int64> { alignas(1) int64 value = 1; };
+int64 main() { return 0; }
+== ignored_alignment_in_discarded_arm
+int64 main() {
+    if constexpr (sizeof(int32) > 4) { alignas(1) int32 value = 1; }
+    return 0;
+}
+== positive_width_in_type_after_return
+void check() {
+    return;
+    struct Record { int32 code : 2; };
+}
+int64 main() { check(); return 0; }
+== concept_outside_unused_lambda_class
+template<class T> concept Valid = true;
+int64 main() {
+    auto check = [](auto input) -> void {
+        struct Record { int32 code; };
+    };
+    return 0;
+}
+== static_constinit_in_specialization
+template<class T> struct Entry { };
+template<> struct Entry<int64> { static constinit int64 cost = 1; };
+int64 main() { Entry<int64> item; return 0; }
+== elaborated_pointer_parameter
+void inspect(struct Record* item) { }
+struct Record { int64 count; };
+int64 main() { return 0; }
+== several_results_fixed_parameter
+template<typename Item> (int64, int64) split(int64 n) { return (1, 2); }
+int64 main() { split<int64>(1); return 0; }
+== template_direct_delegate_instantiated
+template<typename Item> class Channel { public: delegate void Listener(Item v); Listener active; };
+void run() { Channel<int32> bus; }
+int64 main() { return 0; }
+== template_delegate_unused_container
+template<typename Item> class Channel { public: delegate void Listener(Item v); std::vector<Listener> callbacks; };
+int64 main() { return 0; }
+== class_pointer_deferred_initializer
+template<typename Item> struct Group { Item value; int32 count = pending(); };
+void use(Group<int32>* group) { }
+int64 main() { return 0; }
+== scoped_namespace_alias_deferred_type
+namespace data { namespace units { struct Length { int32 value; }; } }
+namespace ui { namespace dim = data::units; }
+template<typename Item> void draw(Item x) { ui::dim::Length len; }
+int64 main() { return 0; }
+== std_directive_type_names
+using namespace std;
+struct Batch { string label; vector<int32> values; };
+void run() { mutex m; lock_guard guard(m); }
+int64 main() { return 0; }
+== lambda_default_new_declared
+struct Point { int64 x = 0; int64 y = 0; };
+void run() { auto read = [](int64 n, int64 k = new Point(1, 2, 3)) { return n; }; }
+int64 main() { return 0; }
+== scoped_alias_inside_owner
+namespace data { namespace units { struct Length { int32 value; }; } }
+namespace ui { namespace dim = data::units; void draw() { dim::Length len; } }
+int64 main() { return 0; }
+== scoped_alias_opened_real_namespace
+namespace data { namespace units { struct Length { int32 value; }; } }
+namespace ui { namespace dim = data::units; }
+void draw() { using namespace data::units; Length len; }
+int64 main() { return 0; }
+== several_results_unused_template_policy
+template<typename T> (T, T) split(T n) { return (n, n); }
+template<typename X> void idle(X x) { split(x); }
+int64 main() { return 0; }
+== several_results_discarded_call_policy
+template<typename T> (T, T) split(T n) { return (n, n); }
+int64 main() { if constexpr (false) { split(1); } return 0; }
+== several_results_unused_binding_policy
+template<typename T> (T, T) split(T n) { return (n, n); }
+template<typename X> void idle() { auto (a, b) = split(1); }
+int64 main() { return 0; }
+== several_results_discarded_explicit_policy
+template<typename T> (T, T) split(T n) { return (n, n); }
+int64 main() { if constexpr (false) { split<int64>(1); } return 0; }
+== separate_qualified_definitions
+struct Counts { static int64 first; static int64 second; };
+int64 Counts::first = 1;
+int64 Counts::second = 2;
+int64 main() { return Counts::first + Counts::second - 3; }
+== calls_can_continue_with_a_member
+struct Item { Item(int32 n) { } Item& next() { return *this; } };
+Item make(int32 n) { return Item(n); }
+void work() {
+    Item a(1), b(2);
+    make(3)
+        .next();
+    Item c = make(4).next();
+}
+== unnamed_default_template_parameter
+template<class T, class = void> struct Sample { T data; };
+template<class T> int64 score(T n) { return 1; }
+template<> int64 score<bool>(bool n) { return 2; }
+int64 main() { return score<bool>(false) - 2; }
+== match_arm_bodies
+int64 main() {
+    int64 n = 0;
+    match (1) { 1 => { n = 1; }, _ => { n = 2; } };
+    return n - 1;
+}
+== independent_lambda_parameters
+int64 main() {
+    auto f = [offset = 2](int64 n, int64 m) { return n + m + offset; };
+    return f(1, 2) - 5;
+}
+== delegate_followed_by_another_declaration
+delegate int64 Reader(int64 n)
+int64 main() { return 0; }
+== elaborated_pointer_return
+struct Item { int32 value; };
+struct Item* keep(struct Item* item) { return item; }
+int64 main() { Item item; return 0; }
+== macros_for_braces_and_enumerators
+#define BEGIN_BODY {
+#define END_BODY }
+#define ITEMS(X) X(red) X(blue)
+#define ITEM(n) n,
+enum class Color { ITEMS(ITEM) last };
+int64 main() BEGIN_BODY return 0; END_BODY
+== indexed_call_with_temporary
+using Read = int64 (*)(std::vector<int64>);
+int64 read_size(std::vector<int64> values) { return values.size(); }
+int64 main() {
+    Read readers[1] = {read_size};
+    return readers[0](std::vector<int64>());
+}
+== field_invocation_ordinary_locals
+enum class Phase { ready };
+struct Record { Record() { } int64 n; property int64 amount { get { return n; } set { n = value; } } };
+int64 main() {
+    struct Task { int64 state = []() -> int64 {
+        Phase phase = Phase::ready;
+        auto ptr = &phase;
+        Record row;
+        row.amount = 3;
+        auto read = (int64 count) => count;
+        try { return read(row.amount); }
+        catch (int32 error) { return 1; }
+        catch (...) { return 0; }
+    }(); };
+    Task task;
+    return 0;
+}
+== field_invocation_supplied_value
+struct Record { Record() = delete; };
+int64 main() {
+    struct Task { int64 state = []() -> int64 { Record row; return 1; }(); };
+    Task task{2};
+    return 0;
+}
+== field_invocation_different_class
+enum class Phase { ready };
+int64 main() {
+    struct Pending { int64 state = []() -> int64 { auto ptr = &Phase::ready; return 0; }(); };
+    struct Task { int64 state = []() -> int64 { Phase p = Phase::ready; auto ptr = &p; return 1; }(); };
+    Task task;
+    return 0;
+}
+== field_invocation_compatible_results
+int64 main() {
+    struct Task { int64 state = []() -> int64 {
+        std::vector<int32> values = {1, 2};
+        int64 count = 1;
+        auto score = match (count) { 1 => 3, _ => 4 };
+        std::string text = std::to_string(score);
+        return score;
+    }(); };
+    Task task;
+    return 0;
+}
+== local_sized_fields_in_capturing_lambda
+constexpr int32 width = 3;
+int64 main() {
+    int32 count = 0;
+    auto idle = [&](auto input) -> void {
+        struct Buffer { int64 cells[2]; uint32 bits : width; };
+        count++;
+    };
+    return count;
+}
+== local_conversion_in_conditional
+void check() {
+    if constexpr (sizeof(int64) > 4) {
+        struct Price { operator int32() { return 1; } };
+    }
+}
+int64 main() { check(); return 0; }
+== local_field_types_from_outer_scopes
+using value_t = int64;
+template<typename T> void check(T input) {
+    if constexpr (false) { struct Box { T item; value_t key; }; }
+}
+int64 main() { check(1); return 0; }
+== local_known_method_call_after_return
+int64 make_total(int32 n) { return n; }
+void check() {
+    return;
+    struct Row { int64 read() { return make_total(2); } };
+}
+int64 main() { return 0; }
+== local_method_return_hides_imported_variables
+namespace alpha { int32 count = 1; }
+namespace beta { int32 count = 2; }
+using namespace alpha;
+using namespace beta;
+int64 main() {
+    if constexpr (false) {
+        struct Row { int32 count = 0; int32 read() { return count; } };
+    }
+    return 0;
+}
+== local_method_protected_return
+class Record { protected: int32 value; };
+int64 main() {
+    auto idle = [](auto input) -> void {
+        struct Row : Record { int32 read() { return value; } };
+    };
+    return 0;
+}
+== local_method_values_in_function_specialization
+template<typename T> void check() { }
+template<> void check<int64>() {
+    struct Step {
+        constexpr int64 count() { int64 total = 3; return total; }
+        (int32, bool) read() { return (1, true); }
+        auto keep() { int64 total = 3; return [total]() { return total; }; }
+        int64 run() { goto done; done: ; return 1; }
+    };
+}
+int64 main() { return 0; }
+== local_getter_and_empty_setter_return
+int64 main() {
+    struct Row { property int32 count { get { return 1; } set { return; } } };
+    return 0;
+}
+== stored_lambda_accessor_extents
+int64 main() {
+    auto work = [&](auto input) -> void {
+        struct Row { property int32 count {
+            get { constexpr int32 n = 2; int32 items[n]; return n; }
+            set { constexpr int32 n = 128 * 128; int32 items[] = {1, 2}; }
+        } };
+    };
+    return 0;
+}
+== nested_getter_and_setter_labels
+struct Table {
+    struct Row { property int32 count {
+        get { done: ; return 1; }
+        set { int32 n = 1; int32* ptr = &n; goto done; done: ; }
+    } };
+};
+int64 main() { return 0; }
+== nested_accessor_capture_and_handler
+struct Table {
+    struct Row { property int32 count {
+        get { auto f = [n = 3]() { return n; }; return f(); }
+        set { int32 n = 2; auto f = [n](int32 k) { return n + k; }; try { } catch (int32 e) { } catch (...) { } }
+    } };
+};
+int64 main() { return 0; }
+== selected_accessor_queries
+int64 compute() { return 1; }
+struct Entry { property int64 size { get { return sizeof(compute()); } set { auto alignment = alignof(int64); } } };
+int64 main() { Entry item; item.size = 3; return item.size; }
+== alias_template_in_its_own_namespace
+namespace records {
+    template<typename T> using list_t = std::vector<T>;
+}
+int64 main() { return 0; }
+== file_alias_template
+template<typename T> using Rows = std::vector<T>;
+int64 main() { Rows<int32> rows; return 0; }
+== library_template_for_template_parameter
+template<template<typename> class Store, typename Item> struct Collection { Store<Item> items; };
+int64 main() {
+    Collection<std::vector, char> letters;
+    return 0;
+}
+== namespace_results_in_array_and_typed_vector_list
+namespace bounds {
+    struct Point { int64 x = 0; };
+    (Point, Point) limits() { Point p; return (p, p); }
+}
+int64 main() {
+    auto (low, high) = bounds::limits();
+    bounds::Point ends[2] = {low, high};
+    bounds::Point start = low;
+    std::vector<bounds::Point> points{start, ends[1]};
+    points.push_back(high);
+    return 0;
+}
+== vector_count_with_public_default
+class Ticket { int64 id = 0; public: Ticket() { } };
+int64 main() {
+    std::vector<Ticket> tickets(3);
+    return 0;
+}
+== empty_vector_skips_private_default
+class Ticket { Ticket() { } int64 id = 0; };
+int64 main() {
+    std::vector<Ticket> tickets;
+    return 0;
+}
+== union_default_with_scalar_members
+union Payload { float32 ratio; int32 count; };
+int64 main() {
+    Payload item;
+    item.count = 2;
+    return item.count;
+}
+== optional_pair_assigned_one_pair
+int64 main() {
+    std::optional<std::pair<int32, int32>> range;
+    range = std::pair<int32, int32>(3, 7);
+    range = {};
+    return 0;
+}
+== constant_object_with_initialized_array
+struct Frame { int32 id = 0; std::string label; int32 data[4] = {1, 2, 3, 4}; };
+int64 main() {
+    const Frame sample;
+    return sample.id;
+}
+== ordinary_object_with_unset_array
+struct Frame { int32 id = 0; std::string label; int32 data[4]; };
+int64 main() {
+    Frame sample;
+    sample.data[0] = 7;
+    return sample.data[0];
+}
+== typed_values_assigned_through_container_calls
+int64 main() {
+    std::vector<std::vector<float32>> rows(2);
+    rows.at(1) = std::vector<float32>{0.5f, 1.5f};
+    std::vector<std::pair<int64, int32>> entries(1);
+    entries.back() = std::pair<int64, int32>(3, 8);
+    return 0;
+}
+== vector_list_assigned_to_local
+int64 main() {
+    std::vector<float32> row;
+    row = {0.5f, 1.5f};
+    return 0;
+}
+== moved_list_given_by_reference
+struct Item { int64 id; };
+template<typename T> void collect(std::vector<T>&& values) { }
+int64 main() {
+    std::vector<std::unique_ptr<Item>> items;
+    collect(std::move(items));
+    return 0;
+}
+== unused_template_with_list_parameter
+struct Item { int64 id; };
+template<typename T> void collect(std::vector<std::unique_ptr<Item>> values, T limit) { }
+template<typename T> struct Batch { T limit; void store(std::vector<std::unique_ptr<Item>> values) { } };
+int64 main() { Batch<int32> batch; return 0; }
+== moved_copyable_vector_by_value
+template<typename T> void store(T values) { }
+int64 main() {
+    std::vector<std::shared_ptr<int32>> items;
+    store(std::move(items));
+    return 0;
+}
+== discarded_call_with_moved_list
+struct Item { int64 id; };
+template<typename T> void store(T values) { }
+int64 main() {
+    std::vector<std::unique_ptr<Item>> items;
+    if constexpr (false) { store(std::move(items)); }
+    return 0;
+}
+== copied_range_of_shared_records
+struct Item { std::shared_ptr<int64> slot; };
+void append(std::vector<Item>& dest, std::vector<Item>& source) {
+    dest.insert(dest.end(), source.begin(), source.end());
+}
+int64 main() { return 0; }
+== moved_records_for_map_entries
+struct Item { std::unique_ptr<int64> slot; };
+void write_entries(std::map<int32, Item>& entries, Item& a, Item& b) {
+    entries.try_emplace(5, std::move(a));
+    entries.insert_or_assign(7, std::move(b));
+}
+int64 main() { return 0; }
+== copied_records_with_custom_operations
+struct Item {
+    std::unique_ptr<int64> slot;
+    Item() { }
+    Item(const Item& source) { }
+    Item& operator=(const Item& source) { return *this; }
+};
+void write_entries(std::map<int32, Item>& entries, Item& item) {
+    entries.try_emplace(5, item);
+    entries.insert_or_assign(7, item);
+    auto result = std::make_tuple(7, item);
+}
+int64 main() { return 0; }
+== returned_temporary_with_mutex
+struct Counter { mutex guard; int32 n = 1; };
+Counter make_counter() { return Counter(); }
+int64 main() { return make_counter().n; }
+== returned_record_with_custom_move
+struct Counter {
+    mutex guard;
+    int32 n = 1;
+    Counter() { }
+    Counter(Counter&& other) : n(other.n) { }
+};
+Counter make_counter() { Counter value; return value; }
+int64 main() { return make_counter().n; }
+== assign_shared_list_to_vector
+void reset_items() {
+    std::vector<std::shared_ptr<int32>> values;
+    values = {std::make_shared<int32>(9)};
+}
+int64 main() { return 0; }
+== writable_template_takes_vector_element
+struct Entry {
+    int64 code = 0;
+    Entry() { }
+    Entry(const Entry& source) = delete;
+    template<typename U> Entry(U& source) : code(1) { }
+};
+void read_first(std::vector<Entry>& rows) { Entry item = rows.front(); }
+int64 main() { return 0; }
+== vector_with_deleted_copy_but_move_constructor
+struct Entry {
+    int64 code = 0;
+    Entry() { }
+    Entry(const Entry& source) = delete;
+    Entry(Entry&& source) : code(source.code) { }
+};
+int64 main() {
+    std::vector<Entry> rows(4);
+    rows.reserve(8);
+    return rows.size();
+}
+== moving_a_move_only_instance
+template<typename T> struct Packet { Packet() { } Packet(Packet&& source) { } };
+int64 main() {
+    Packet<int64> original;
+    Packet<int64> next = std::move(original);
+    return 0;
+}
+== instance_with_copy_and_move
+template<typename T> struct Packet {
+    Packet() { }
+    Packet(const Packet& source) { }
+    Packet(Packet&& source) { }
+};
+int64 main() {
+    Packet<int64> original;
+    Packet<int64> duplicate = original;
+    return 0;
+}
+== private_copy_in_friend
+class Badge {
+    Badge(const Badge& source) { }
+    friend void inspect();
+public:
+    Badge() { }
+};
+void inspect() { Badge original; Badge duplicate = original; }
+int64 main() { inspect(); return 0; }
+== private_copy_not_needed_for_reference
+class Badge { Badge(const Badge& source) { } public: Badge() { } };
+int64 main() { Badge original; Badge& view = original; return 0; }
+== value_parameter_deduction
+template<int64 Count> int64 idle() { return std::max(Count, 2); }
+template<int32 Count> int32 capacity() { return std::max(Count, 2); }
+template<int64 Count> int64 resized() {
+    if constexpr (false) { return std::max(Count, 2); }
+    return std::max<int64>(Count, 2);
+}
+int64 main() { return capacity<3>() + resized<3>(); }
+== limit_deduction
+void check(int64 value) {
+    int64 high = std::max(value, std::numeric_limits<int64>::max());
+    float64 next = std::max<float64>(1.0, std::numeric_limits<int64>::max());
+}
+int64 main() { return 0; }
+== lambda_requires_parameter_type_satisfied
+template<typename T> concept Numeric = std::is_integral_v<T> || std::is_floating_point_v<T>;
+void run() {
+    auto scale = [](auto value) requires Numeric<decltype(value)> { return value; };
+    scale(int32());
+    scale(2.5);
+}
+int64 main() { return 0; }
+== lambda_requires_other_operand
+template<typename T> concept Numeric = std::is_arithmetic_v<T>;
+int64 main() {
+    int32 seed = 1;
+    auto copy = [](auto item) requires Numeric<decltype(seed)> { return item; };
+    copy(std::string());
+    return 0;
+}
+== lambda_requires_discarded_call
+template<typename T> concept Numeric = std::is_arithmetic_v<T>;
+int64 main() {
+    auto twice = [](auto item) requires Numeric<decltype(item)> { return item; };
+    if constexpr (false) { twice(std::string()); }
+    twice(2);
+    return 0;
+}
+== matching_ref_qualified_overrides
+struct Reader {
+    virtual int64 read() & { return 1; }
+    virtual int64 read() && { return 2; }
+};
+struct Text : Reader {
+    int64 read() & override { return 3; }
+    int64 read() && override { return 4; }
+};
+int64 main() { return 0; }
+== local_base_and_static_storage
+struct Record {};
+template<typename Item> int64 read() {
+    struct Page : public virtual Record {};
+    static constinit int64 count = 3;
+    return count;
+}
+int64 main() { return read<int32>(); }
+== explicit_and_template_members
+struct Row {
+    mutable int64 count;
+    explicit Row(int64 n) : count(n) {}
+    template<typename T> static void write(const T& value) {}
+};
+int64 main() { Row row(1); return row.count; }
+== assign_constant_with_own_body
+struct Key {
+    const int64 number;
+    Key(int64 n) : number(n) { }
+    Key& operator=(const Key& other) { return *this; }
+};
+int64 main() { Key a(1), b(2); a = b; return 0; }
+== optional_with_custom_copy
+struct Packet {
+    std::unique_ptr<int64> data;
+    Packet() { }
+    Packet(const Packet& other) { }
+    Packet& operator=(const Packet& other) { return *this; }
+};
+int64 main() { Packet a; std::optional<Packet> next = a; next = a; return 0; }
+== tuple_get_owner_reference
+struct Entry { int64 n = 0; };
+using Item = std::unique_ptr<Entry>;
+void read(std::tuple<int32, Item>& entries) { auto& item = std::get<1>(entries); }
+int64 main() { return 0; }
+== conditional_two_temporaries
+struct Token { Token() { } Token(Token&& other) { } };
+Token make() { return Token(); }
+int64 main() { Token t = true ? make() : make(); return 0; }
+== query_cast_alias
+using Count = int32;
+int64 main() {
+    decltype((Count)41)* index = nullptr;
+    return sizeof((Count)7);
+}
+== query_cast_fragment
+void read() { int64 size = sizeof((ExternalCount)7); }
+== query_cast_parameter
+template<class Item> struct Box {
+    static inline int64 size = (Item)7;
+};
+int64 main() { Box<int64> box; return 0; }
+== named_template_values
+template<typename Elem> constexpr bool numeric = std::is_integral_v<Elem>;
+template<class T> T zero() { return T(); }
+int64 main() {
+    auto get_zero = &zero<int64>;
+    bool valid = numeric<int64>;
+    auto limit = std::numeric_limits<int32>::max();
+    return get_zero();
+}
+== template_parameter_as_value
+template<typename T> concept Scalar = std::integral<T>;
+int64 main() { bool small = Scalar<int32>; return 0; }
+== numeric_template_value
+template<class Item> constexpr int64 weight = 3;
+struct Sample { int64 id; };
+int64 main() { auto size = weight<Sample>; return size; }
+== member_template_hides_numeric_global
+struct Item { };
+int32 count = 2;
+struct Catalog {
+    template<class T> static inline int64 count = 1;
+    int64 size();
+};
+int64 Catalog::size() {
+    auto n = count<Item>;
+    return n;
+}
+int64 main() { return 0; }
+== unused_template_cast_target
+template<class Item> struct Cache { int64 size = (ExternalCount)4; };
+int64 main() { return 0; }
+== discarded_cast_target
+int64 main() {
+    if constexpr (false) { int64 n = (ExternalCount)4; }
+    return 0;
+}
+== unnamed_type_and_value_initializers
+using Amount = int64;
+void store(Amount) { }
+int64 count = 1;
+int64 next_count() { return count; }
+int64 first(count);
+int64 second(next_count());
+int64 main() { return 0; }
+== namespace_template_parameter_and_initializer
+template<typename T> struct Box { T value; Box(T x) : value(x) {} T get() const { return value; } };
+namespace data {
+    void consume(Box<uint32>) { }
+    uint32 first = Box<uint32>((uint32)42).get();
+}
+int64 main() { return 0; }
+== template_comparison_grouped
+template<bool Test> struct Flag { bool value = Test; };
+constexpr int32 limit = 4;
+Flag<(limit == 4 && limit > 2)> flag;
+int64 main() { return 0; }
+== attributes_before_function_and_parameters
+[[nodiscard]] int64 choose([[maybe_unused]] int64 left, [[maybe_unused]] int64 right) {
+    return 1;
+}
+int64 main() { return choose(2, 3); }
+== attribute_inside_type_head
+struct [[nodiscard]] Result { int64 code; };
+int64 main() { Result result{3}; return result.code; }
+== separated_lambda_index_on_group
+int64 main() {
+    std::vector<int64> values;
+    auto first = (values)[ []() { return 0; }()];
+    return first;
+}
+== array_bound_extent_argument
+constexpr int32 capacity = 4;
+void fill() {
+    std::array<int32, capacity> slots;
+}
+int64 main() { return 0; }
+== template_query_enum_as_argument
+enum class Level { low, high };
+int32 score(int32 x) { return x; }
+void fill() {
+    std::vector<decltype(score(Level::medium))> values;
+}
+int64 main() { return 0; }
+== template_query_present_allocated_type
+struct Item {};
+int32 score(Item* x) { return 0; }
+void fill() {
+    std::vector<decltype(score(new Item()))> values;
+}
+int64 main() { return 0; }
+== template_arguments_discarded_branch
+enum class Level { low, high };
+int32 score(int32 x) { return x; }
+int64 main() {
+    if constexpr (false) {
+        std::array<int32, capacity> slots;
+        std::vector<decltype(1 + Level::medium)> levels;
+        std::vector<decltype(score(new Item()))> values;
+    }
+    return 0;
+}
+== template_name_shadowed_by_object
+template<typename T> void publish(T item) { }
+struct Queue { int64 count = 0; void send(int64 n) { count += n; } };
+void run() { Queue publish; publish.send(1); int64 value = publish.count; }
+int64 main() { return 0; }
+== member_this_value
+struct Reader { void run() { auto self = this; } };
+int64 main() { Reader r; r.run(); return 0; }
+== nested_alias_without_local_use
+namespace data { namespace rows { struct Row { int32 id; }; } }
+namespace table { namespace src = data::rows; }
+using Cell = table::src::Row;
+int64 main() { return 0; }
+== direct_namespace_with_using
+namespace units { template<class T> int64 width() { return sizeof(T); } }
+namespace view {
+    using units::width;
+    int64 size() { return width<int32>(); }
+}
+int64 main() { return view::size(); }
+== opened_namespace_with_direct_function
+namespace root { int64 pick(int64 n) { return n; } }
+using namespace root;
+struct App { int64 go() { return pick(5); } };
+int64 main() { App app; return app.go(); }
+== overload_name_shadowed_by_object
+void record(int64 count) { }
+void record(float64 size) { }
+struct Log { int64 count = 0; void append(int64 n) { count += n; } };
+void run(Log record) { record.append(1); int64 value = record.count; }
+int64 main() { return 0; }
+== primary_auto_field_not_formed
+template<typename T> struct Record {
+    auto apply = []() { return 1; };
+};
+int64 main() { return 0; }
+== specialized_auto_field_not_formed
+template<typename T> struct Handler {};
+template<> struct Handler<int64> {
+    auto apply = [](int32 value) { return value; };
+};
+int64 main() { Handler<int32> h; return 0; }
+== auto_field_specialization_wins
+template<typename T> struct Handler { auto apply = []() { return 1; }; };
+template<> struct Handler<int64> { int64 value; };
+int64 main() { Handler<int64> h; return 0; }
+== specialized_auto_field_inactive_local
+template<typename T> struct Handler {};
+template<> struct Handler<int64> { auto apply = []() { return 1; }; };
+int64 main() { if constexpr (false) { Handler<int64> h; } return 0; }
+== static_auto_field_constructed
+template<typename T> struct Record {
+    static inline auto apply = [](T value) { return value; };
+};
+int64 main() { Record<int64> row; return 0; }
+== generic_lambda_deferred_local_name
+void store() {
+    auto build = [](auto value) { string label; };
+}
+int64 main() { return 0; }
+== generic_lambda_known_field_type
+struct Entry { int64 count; };
+void store() {
+    auto build = [](auto value) { struct Row { Entry data; }; };
+}
+int64 main() { return 0; }
+== method_call_concrete_list_waits
+template<typename T> struct Sender {
+    T item;
+    void send() { deliver<int32>(item); }
+};
+int64 main() { return 0; }
+== method_call_forward_present
+template<typename T> void deliver(T item);
+template<typename T> struct Sender {
+    T item;
+    void send() { deliver<T>(item); }
+};
+int64 main() { return 0; }
+== names_trait_value_in_boolean
+void check() {
+    bool array = std::is_array_v<int32[]>;
+    bool integral = std::is_integral_v<int32>;
+}
+int64 main() { return 0; }
+== names_constructed_container_in_boolean
+void inspect() {
+    bool empty = std::vector<int32>().empty();
+}
+int64 main() { return 0; }
+== matching_integer_fields_bound_in_library_constructors
+struct Entry { int32 id; };
+Entry item;
+Entry* current = &item;
+std::pair<int32, int32> row(1, item->id);
+std::vector<int32> values(2, current.id);
+int64 main() { return 0; }
+== captured_reference_with_method
+struct Entry { int32 id; void clear(int32 n) { id = n; } };
+void check() {
+    Entry item;
+    auto reset = [&item]() { item->clear(1); };
+    reset();
+}
+int64 main() { return 0; }
+== existing_members_in_global_row_index
+struct Cursor { int32 row; int32 position() { return row; } };
+Cursor cursor;
+int32 cells[2][2];
+void check() { cells[cursor.row][0] = 1; cells[cursor.position()][0] = 2; }
+int64 main() { return 0; }
+== lambda_reads_field_from_pointer
+struct Entry { int32 id; };
+void check() {
+    Entry item;
+    Entry* current = &item;
+    auto copy = [](auto n) { return n; };
+    auto id = copy(current->id);
+}
+int64 main() { return 0; }
+== reference_to_field_after_lock
+struct Entry { int64 id = 1; };
+void check() {
+    auto owner = std::make_shared<Entry>();
+    std::weak_ptr<Entry> link = owner;
+    auto current = link.lock();
+    int64& id = current->id;
+}
+int64 main() { return 0; }
+== protected_static_through_own_and_parent
+class Source { protected: static int64 count; };
+int64 Source::count = 0;
+class View : public Source {
+public:
+    int64 size() const { return View::count + Source::count; }
+};
+int64 main() { View v; return v.size(); }
+== protected_static_through_friend_of_derived
+struct Source { protected: static const int64 count = 2; };
+struct View : Source { friend int64 size(); };
+int64 size() { return View::count; }
+int64 main() { return size(); }
+== protected_base_read_in_discarded_return
+struct Source { protected: int64 count = 1; };
+struct View : Source { int64 size() { if constexpr (false) { return Source::count; } return 1; } };
+int64 main() { return 0; }
+== public_destructor_on_local
+struct Guard { ~Guard() { } };
+int64 main() { Guard g; return 0; }
+== operator_with_matching_friend
+class Length {
+    float64 amount;
+    friend bool operator<(const Length& a, const Length& b);
+};
+bool operator<(const Length& a, const Length& b) { return a.amount < b.amount; }
+int64 main() { return 0; }
+== private_field_bound_by_template
+class Record { int32 value = 0; public: int32 seen = 0; };
+template<typename T> void take(const T& item) { }
+void run(Record& r) { take(r.value); }
+int64 main() { return 0; }
+== private_field_in_discarded_instance
+class Record { int32 value = 0; public: int32 seen = 0; };
+Record record;
+template<typename T> void inspect(T item) { record.value; }
+void run() { if constexpr (false) { inspect(1); } }
+int64 main() { return 0; }
+== static_field_read_through_local_with_definition
+struct Counter { static int64 total; };
+int64 Counter::total = 4;
+int64 main() {
+    Counter counter;
+    int64 snapshot = counter.total;
+    return snapshot;
+}
+== static_field_returned_with_definition
+class Link {
+    static Link* current;
+public:
+    static Link* active() { return current; }
+};
+Link* Link::current = nullptr;
+void inspect() { auto link = Link::active(); }
+int64 main() { return 0; }
+== same_named_static_method_other_owner
+struct Draft {
+    static int64 count;
+    static int64 read() { return count; }
+};
+struct FinalCount {
+    inline static int64 count = 3;
+    static int64 read() { return count; }
+};
+void inspect() { auto n = FinalCount::read(); }
+int64 main() { return 0; }
+== local_hides_static_field_in_return
+struct Index {
+    static int64 offset;
+    static int64 start() { int64 offset = 2; return offset; }
+};
+void inspect() { auto first = Index::start(); }
+int64 main() { return 0; }
+== unused_qualified_static_result
+struct Counts {
+    static int64 amount;
+    static int64 read() { return amount; }
+};
+struct Reader { void inspect() { auto n = Counts::read(); } };
+int64 main() { return 0; }
+== instance_field_beside_static_field
+struct Archive { static int64 total; };
+struct Ticket { int64 total = 1; };
+int64 main() {
+    Ticket ticket;
+    int64 n = ticket.total;
+    return n;
+}
+== product_with_exact_multiplier
+struct Weight {
+    int64 grams = 1;
+    operator int64() const { return grams; }
+};
+Weight operator*(const Weight& item, int64 count) { return item; }
+int64 main() { Weight part; int64 count = 2; auto total = part * count; return 0; }
+== product_with_explicit_conversion
+struct Weight {
+    int64 grams = 1;
+    explicit operator int64() const { return grams; }
+};
+Weight operator*(const Weight& item, int64 count) { return item; }
+int64 main() { Weight part; auto total = part * 2; return 0; }
+== product_with_custom_dimensions
+vec3 operator*(const vec3& input, const vec2& scale) { return input; }
+int64 main() { vec3 input; vec2 scale; auto out = input * scale; return 0; }
+== allocate_buffer_for_copy
+int64 main() { int64* cells = new int64[3]; delete[] cells; return 0; }
+== own_friend_order
+struct Point {
+    int32 x;
+    friend bool operator>(const Point& a, const Point& b) { return a.x > b.x; }
+};
+int64 main() { Point a; Point b; bool result = a > b; return 0; }
+== shift_with_derived_shared_argument
+struct Base { int32 n; virtual ~Base() {} };
+struct Derived : Base {};
+struct Writer { Writer& operator<<(std::shared_ptr<Base> p) { return *this; } };
+int64 main() { Writer w; w << std::make_shared<Derived>(); return 0; }
+== pair_element_friend_equality
+struct Entry {
+    int32 value;
+    friend bool operator==(const Entry& a, const Entry& b) { return a.value == b.value; }
+};
+void compare(std::pair<int32, Entry> a, std::pair<int64, Entry> b) {
+    bool result = a == b;
+}
+int64 main() { return 0; }
+== text_for_wide_index
+struct Shelf { int64 operator[](int64 slot) const { return slot; } };
+int64 main() { Shelf shelf; return shelf["left"]; }
+== comma_in_single_index
+int64 main() {
+    std::vector<int64> ids = {1, 2};
+    return ids[0, 1];
+}
+== null_index_with_integer_overload
+struct Table { int32 cell; int32& operator[](int32 slot) { return cell; } };
+void add() { Table table; table[nullptr] += 1; }
+int64 main() { return 0; }
+== map_index_bound_for_update
+void add(float64 slot) {
+    int32 keys[4]; std::map<int32, int32> counts;
+    counts[keys[slot]] += 1;
+}
+int64 main() { return 0; }
+== enum_key_numeric_update
+enum class Stage { first, last };
+void add() { std::map<Stage, int64> counts; counts[Stage::first] += 1; }
+int64 main() { return 0; }
+== range_typed_sequence
+void visit(const std::vector<vec3>& items) {
+    for (const auto& item : items) { }
+}
+int64 main() { return 0; }
+== address_sequence_object
+struct Item { int64 count = 0; };
+int64 main() {
+    Item item;
+    int64 Item::* field = &Item::count;
+    int64* current = &(item.count, ++item.count);
+    return *current;
+}
+== deduced_nonempty_and_typed_empty_lists
+int64 main() {
+    auto marks = {3, 6};
+    std::vector<int32> more = {};
+    return 0;
+}
+== wide_and_narrow_array_literals
+int64 main() {
+    wchar title[] = L"sky";
+    char label[] = "sky";
+    return 0;
+}
+== single_item_or_typed_argument_for_two_results
+(int32, int32) bounds(const std::vector<int32>& values) { return (0, 1); }
+int64 main() {
+    auto (a, b) = bounds({7});
+    auto (c, d) = bounds(std::vector<int32>{7, 8});
+    return 0;
+}
+== list_overload_for_a_pair_result
+std::pair<int32, int32> bounds(const std::vector<int32>& values) { return {0, 1}; }
+int32 bounds(int32 value) { return value; }
+int64 main() {
+    auto (a, b) = bounds({7, 8});
+    return 0;
+}
+== join_typed_words_or_wide_text
+int64 main() {
+    auto text = std::join(std::vector<std::string>{"a", "b"}, "-");
+    auto wide = std::join({L"a", L"b"}, L"-");
+    return 0;
+}
+== forwarding_constructor_known_field
+struct Entry { template<typename T> Entry(T&& value) {} };
+struct Table {
+    int32 count_ = 0;
+    void add() { Entry row(count_); Entry other(this->amount_); }
+    void put(int32 amount_) { Entry row(amount_); }
+    int32 amount_ = 0;
+};
+int64 main() { return 0; }
+== later_field_constructor_alternatives
+struct Entry { template<typename T> Entry(T&& value) {} Entry(int32 value) {} };
+struct Copy { template<typename T> Copy(T value) {} };
+struct Table {
+    void add() { Entry row(amount_); Copy other(amount_); }
+    int32 amount_ = 0;
+};
+int64 main() { return 0; }
+== forwarding_constructor_discarded
+struct Entry { template<typename T> Entry(T&& value) {} };
+struct Table {
+    void add() { if constexpr (false) { Entry row(amount_); } }
+    int32 amount_ = 0;
+};
+int64 main() { return 0; }
+== constructor_reference_object
+struct Pane {
+    int32 left = 1;
+    int32& position;
+    Pane() : position(this->left) {}
+    Pane(int32& left) : position(left) {}
+};
+int64 main() { Pane pane; return 0; }
+== unused_key_reference_default
+struct Pair { int64 a{}, b{}; int64& first = a; };
+int64 main() { if constexpr (false) { Pair pair; } return 0; }
+== constructor_reference_base
+struct Target { int64 total = 0; };
+struct Source : Target { int64 count = 0; };
+using View = const Target&;
+struct Reader { View data; Reader(const Source& input) : data(input) {} };
+int64 main() { return 0; }
+== member_constructor_object_choice
+struct Node { int64 count = 0; };
+struct Leaf : Node {};
+struct Branch : Node {};
+struct Tree { Tree(Node& item) {} };
+struct Group {
+    Tree tree;
+    Group(bool choose, Leaf& one, Branch& two) : tree(choose ? one : two) {}
+};
+int64 main() { Leaf one; Branch two; Group group(true, one, two); return 0; }
+== owners_from_fields_and_copies
+struct Entry {
+    int32 n = 2;
+    property int32 count { get { return n; } }
+    int32 read() { return n; }
+};
+int64 main() {
+    Entry item;
+    int32 copy = item.count;
+    auto a = std::make_shared<int32>(copy);
+    auto b = std::make_unique<int32>(item.n);
+    auto c = std::make_shared<int32>(item.read());
+    return 0;
+}
+== owners_with_discarded_properties
+struct Counter { property int64 count { get { return 1; } } };
+Counter counter;
+int64 main() {
+    if constexpr (false) {
+        auto copy = std::make_unique<int64>(counter.count);
+        return *std::make_shared<int64>(counter.count);
+    }
+    return 0;
+}
+== owner_with_written_argument_type
+struct Counter { property int64 count { get { return 1; } } };
+int64 main() {
+    Counter item;
+    auto copy = std::make_shared<int64, int64>(item.count);
+    return 0;
+}
+== owner_in_unused_template
+struct Counter { property int64 count { get { return 1; } } };
+template<typename T> void save() {
+    Counter item;
+    auto copy = std::make_unique<int64>(item.count);
+}
+int64 main() { return 0; }
+== forwarded_typed_values
+struct Entry { Entry(const std::string& key, int64 n) { } };
+struct Row { int64 n; std::string label; };
+int64 main() {
+    auto a = std::make_unique<Entry>("one", 1);
+    auto b = std::make_shared<Entry>(Entry("two", 2));
+    std::vector<Row> rows;
+    rows.emplace_back(3, "three");
+    rows.emplace_back(Row{4, "four"});
+    rows.push_back({5, "five"});
+    return 0;
+}
+== discarded_untyped_lists
+struct Row { int64 n; std::string label; };
+int64 main() {
+    std::vector<Row> rows;
+    if constexpr (false) {
+        rows.emplace_back({3, "three"});
+        auto row = std::make_shared<Row>({4, "four"});
+    }
+    return 0;
+}
+== non_library_forwarding_names
+struct Entry { property int64 count { get { return 1; } } };
+namespace local {
+    template<typename T> T make_unique(int64 value) { return value; }
+}
+int64 main() {
+    Entry item;
+    auto copy = local::make_unique<int64>(item.count);
+    return copy;
+}
+== search_scoped_values_with_comparison
+enum class Phase { waiting, ready };
+bool operator==(Phase phase, int64 index) { return static_cast<int64>(phase) == index; }
+int64 main() {
+    std::vector<Phase> phases = {Phase::waiting, Phase::ready};
+    auto found = std::find(phases.begin(), phases.end(), 1);
+    return 0;
+}
+== search_scoped_values_with_enum
+enum class Phase { waiting, ready };
+void search() {
+    std::vector<Phase> phases;
+    std::find(phases.begin(), phases.end(), Phase::ready);
+}
+int64 main() { return 0; }
+== scoped_default_of_numeric_reference_unused
+enum class Phase { waiting, ready };
+void select_phase(const int32& index = Phase::ready) { }
+int64 main() { return 0; }
+== written_copy_of_results_given_to_format
+(int64, bool) status() { return (7, true); }
+void show() {
+    const auto [count, valid] = status();
+    int64 copied = count;
+    println(std::format("{}", copied));
+}
+int64 main() { return 0; }
+== captured_written_map_key_in_format
+using Scores = std::unordered_map<int32, int32>;
+void show(Scores entries) {
+    for (const auto& [player, score] : entries) {
+        int32 copied = player;
+        auto describe = [=]() { return std::format("{}", copied); };
+    }
+}
+int64 main() { return 0; }
+== assign_enum_returned_by_identity
+enum Phase { waiting, ready };
+int64 main() {
+    auto identity = [](auto item) { return item; };
+    Phase current = waiting;
+    current = identity(ready);
+    int32 number = identity(current);
+    return 0;
+}
+== calls_through_records_and_pointers
+struct Step { int64 operator()(int64 n) const { return n + 1; } };
+using Fn = int64 (*)(int64);
+int64 up(int64 n) { return n + 1; }
+int64 down(int64 n) { return n - 1; }
+int64 main() {
+    Step a; Step b; bool flag = true;
+    Fn first = up; Fn second = down;
+    return (flag ? a : b)(1) + Step()(2) + (flag ? first : second)(3);
+}
+== conditional_named_siblings
+struct Root { int64 value = 0; };
+struct First : Root { };
+struct Second : Root { };
+int64 read_item(Root& r) { return r.value; }
+int64 main() {
+    bool flag = true; First one; Second two; const Second frozen{};
+    Root& chosen = flag ? one : two;
+    const Root& view = flag ? one : frozen;
+    auto& selected = flag ? one : two;
+    return read_item(selected) + chosen.value + view.value;
+}
+== conditional_base_forwarded
+struct Root { int64 value = 0; };
+struct First : Root { };
+struct Owner { Owner(Root& item) { } };
+int64 main() {
+    bool flag = true; First one; Root two;
+    auto owner = std::make_unique<Owner>(flag ? one : two);
+    return 0;
+}
+== conditional_pointer_reference_matches_first
+struct Root { int64 value = 0; };
+int64 main() {
+    bool flag = true; Root item; int64 n = 0;
+    Root* p = &item; int64* q = &n; void* v = &n;
+    Root*& selected = flag ? p : q;
+    void*& other = flag ? v : p;
+    return 0;
+}
+== null_delegate_separate_returns
+delegate int64* Fetch();
+int64 main() {
+    bool enabled = true;
+    Fetch read_one = [&]() { if (enabled) { return nullptr; } return nullptr; };
+    return 0;
+}
+== literal_null_pointer_delegate
+delegate int64* Fetch();
+int64 main() {
+    Fetch read_one = []() { return nullptr; };
+    return 0;
+}
+== forwarded_copy_of_bit_field
+struct Flags { uint32 level : 3; };
+void append(Flags& flags, std::vector<uint32>& rows) {
+    uint32 level = flags.level;
+    rows.push_back(level);
+    std::format("{}", (uint32)flags.level);
+}
+int64 main() { return 0; }
+== formatted_copies_of_named_constants
+template<typename T> constexpr int32 count = 1;
+void show() {
+    bool sign = std::numeric_limits<int32>::is_signed;
+    std::format("{} {}", count<int32> + 0, sign);
+}
+int64 main() { return 0; }
+== formatted_in_anonymous_parent
+namespace store {
+    namespace { int32 total = 1; }
+    void show() { auto text = std::format("{}", total); }
+}
+int64 main() { return 0; }
+== formatted_in_unused_template
+namespace store { int32 total = 1; }
+using namespace store;
+template<typename T> void show(T x) { auto text = std::format("{}", total); }
+int64 main() { return 0; }
+== copy_and_range_of_entries
+void copy(std::map<int32, const char*>& source, std::map<int32, int32>& values) {
+    std::map<int32, const char*> other(source);
+    std::map<int32, int32> rows(values.begin(), values.end());
+}
+int64 main() { return 0; }
+== empty_inner_pointer_entries
+using Rows = std::map<int32, std::map<int32, const char*>>;
+void reset(Rows& rows) { rows = {{1, {}}}; }
+struct Table { Rows rows; Table() : rows({{1, {}}}) { } };
+int64 main() { return 0; }
+== pack_by_value_from_later_field
+template<typename... T> void collect(T... values) { }
+struct Meter { void show() { collect(units, 1); } int32 units = 1; };
+int64 main() { return 0; }
+== formatted_field_in_unread_default
+struct Meter {
+    void show(std::string text = std::format("{}", units)) { }
+    int32 units = 1;
+};
+int64 main() { return 0; }
+== formatted_field_in_uncalled_closure
+struct Meter {
+    void show() { auto read = [this](auto key) { return std::format("{}", units); }; }
+    int32 units = 1;
+};
+int64 main() { return 0; }
+== formatted_inherited_number
+struct Base { int32 units = 1; static constexpr int32 limit = 4; };
+struct Meter : Base {
+    void show() { std::format("{} {}", this->units, limit + 1); }
+};
+int64 main() { return 0; }
+== formatted_property_as_temporary
+struct Reading { property float64 amount { get { return 2.0; } } };
+int64 main() {
+    Reading reading;
+    std::format<float64>("{}", 2 + reading.amount);
+    return 0;
+}
+== replaced_format_with_deleted_constructor
+struct Reading {
+    std::string text = std::format("{}", units);
+    int32 units = 1;
+    Reading() = delete;
+    Reading(int32 value) : text("fixed") { }
+};
+int64 main() { return 0; }
+== replaced_format_with_delegating_constructor
+struct Reading {
+    std::string text = std::format("{}", units);
+    int32 units = 1;
+    Reading() : Reading(1) { }
+    Reading(int32 value) : text("fixed") { }
+};
+int64 main() { return 0; }
+== replaced_format_with_constructor
+struct Reading {
+    std::string text = std::format("{}", units);
+    int32 units = 1;
+    Reading(int32 value) : text("fixed") { }
+};
+int64 main() { return 0; }
+== fill_number_and_text_ranges
+void reset() {
+    std::vector<int32> ids;
+    std::vector<std::string> labels;
+    std::fill(ids.begin(), ids.end(), 2.5);
+    std::fill(labels.begin(), labels.end(), "ok");
+}
+int64 main() { return 0; }
+== allocated_elements_pointer_and_vector
+int64 main() {
+    int64* samples = new int64[6];
+    std::vector<int64> values;
+    values = std::vector<int64>();
+    delete[] samples;
+    return 0;
+}
+== heap_text_pointer
+int64 main() {
+    std::string* label = new std::string("ready");
+    delete label;
+    return 0;
+}
+== text_returned_as_characters
+const char* label_chars() { return "name"; }
+const int8* label_bytes() { return nullptr; }
+int64 main() { return 0; }
+== requirement_returned_as_number
+template<typename T> float64 weight(T item) {
+    return requires { check(1, 2); };
+}
+int32 check(int32 value) { return value; }
+int64 main() { weight(2); return 0; }
+== unused_requirement_result
+template<typename T> vec2 locate(T item) {
+    return requires { check(1, 2); };
+}
+int32 check(int32 value) { return value; }
+int64 main() { return 0; }
+== direct_lambda_result
+int64 size() { return [](auto&& name) { return 3; }("key"); }
+int64 main() { return [](auto count) { return count; }(size()); }
+== assign_number_through_integer
+int64 main() {
+    uint8 slot = 3;
+    *slot = 2;
+    return 0;
+}
+== defined_template_constructor_outside
+template<class Item> struct Batch { Batch(int32 count); Item first; };
+template<class Item> Batch<Item>::Batch(int32 count) { }
+void open_batch() { Batch<int64> rows(3); }
+int64 main() { return 0; }
+== defined_template_constructor_specialization
+template<class Item> struct Batch { Batch(int32 count); Item first; };
+template<> struct Batch<int64> { Batch(int32 count) { } };
+void open_batch() { Batch<int64> rows(3); }
+int64 main() { return 0; }
+== unmade_template_constructor
+template<class Item> struct Batch { Batch(int32 count); Item first; };
+void open_batch() { if constexpr (false) { Batch<int64> rows(3); } }
+int64 main() { return 0; }
+== supplied_numeric_reference
+struct Stamp { int32 units; };
+Stamp previous;
+void record(const int32& count = previous) { }
+void save() { int32 current = 4; record(current); }
+int64 main() { return 0; }
+== converted_numeric_reference
+struct Stamp { operator int32() const { return 3; } };
+Stamp previous;
+void record(const int32& count = previous) { }
+void save() { record(); }
+int64 main() { return 0; }
+== discarded_numeric_reference
+enum class Phase { start, end };
+void record(const int32& count = Phase::start) { }
+void save() { if constexpr (false) { record(); } }
+int64 main() { return 0; }
+== queried_numeric_reference
+enum class Phase { start, end };
+int32 record(const int32& count = Phase::start) { return count; }
+int64 main() { return sizeof(record()); }
+== unneeded_nested_reference
+enum class Phase { start, end };
+int32 record(const int32& count = Phase::start) { return count; }
+void save(int32 count = record()) { }
+int64 main() { save(4); return 0; }
+== defined_template_constructor_overload
+template<class Item> struct Batch { Batch(int32 count); Batch(int32 count, int32 step) { } };
+void open_batch() { Batch<int64> rows(3, 2); }
+int64 main() { return 0; }
+== disabled_result_beside_auto
+template<typename T> std::enable_if_t<std::is_floating_point_v<T>, float64> convert_number(T v) { return v; }
+float64 convert_number(auto v) { return 0.0; }
+int64 main() { convert_number(3); return 0; }
+== constrained_auto_beside_plain_auto
+template<typename T> concept Numeric = std::is_arithmetic_v<T>;
+float64 convert_number(Numeric auto v) { return v; }
+float64 convert_number(auto v) { return 0.0; }
+int64 main() { convert_number(3); return 0; }
+== exact_method_beside_auto_pair
+template<typename T> concept Numeric = std::is_arithmetic_v<T>;
+struct Writer {
+    void add(Numeric auto v) { }
+    void add(int32 v) { }
+    void add(const auto& v) { }
+};
+int64 main() { Writer out; out.add(3); return 0; }
+== disabled_method_beside_auto_reference
+template<typename T> concept Floating = std::is_floating_point_v<T>;
+struct Writer {
+    void add(Floating auto v) { }
+    void add(const std::string& v) { }
+    void add(const auto& v) { }
+};
+int64 main() { Writer out; out.add(3); return 0; }
+== unneeded_auto_tie
+template<typename T> std::enable_if_t<std::is_arithmetic_v<T>, float64> convert_number(T v) { return v; }
+float64 convert_number(auto v) { return 0.0; }
+int64 main() {
+    if constexpr (false) { convert_number(3); }
+    bool b = noexcept(convert_number(3));
+    return 0;
+}
+== qualified_later_arity_result
+namespace sample { std::string read(int64 offset) { return ""; } }
+void check() { int64 value = sample::read(4, 5); }
+namespace sample { int64 read(int32 row, int32 column) { return row + column; } }
+int64 main() { return 0; }
+== qualified_later_arity_text
+namespace sample { void write(int32 code) { } }
+void check() { sample::write("ok", 3); }
+namespace sample { void write(const char* label, int32 count) { } }
+int64 main() { return 0; }
+== qualified_later_arity_multiple
+namespace sample { void write(int32 code) { } }
+void check() { sample::write("ok", 3); }
+namespace sample { void write(int32 code, int32 count) { } void write(const char* label, int32 count) { } }
+int64 main() { return 0; }
+== pointer_argument_for_deduced_element
+template<typename Item> Item peek_item(Item* item) { return *item; }
+int64 main() { int64 item = 2; return peek_item(&item); }
+== numeric_argument_for_expanded_pack
+template<typename... Items> int64 count_rows(Items... rows) { return sizeof...(rows); }
+int64 main() { return count_rows(0); }
+== numeric_argument_beside_pointer_pack
+template<typename... Items> int64 count_rows(Items*... rows) { return sizeof...(rows); }
+int64 count_rows(int32 value) { return value; }
+int64 main() { return count_rows(0); }
+== prototype_hidden_by_local_callable
+int32 estimate();
+int64 main() {
+    auto estimate = []() { return 4; };
+    return estimate();
+}
+== local_callable_and_inactive_prototype
+int32 estimate();
+void preview() { auto estimate = []() { return 4; }; estimate(); }
+int32 fallback(int32 count = estimate()) { return count; }
+template<typename T> int32 ignore(T x) { return estimate(); }
+int64 main() {
+    if constexpr (false) { estimate(); }
+    return fallback(2);
+}
+== local_callable_and_unevaluated_prototype
+int32 estimate();
+void preview() { auto estimate = []() { return 4; }; estimate(); }
+int64 main() {
+    if (estimate) { return sizeof(estimate()); }
+    return 0;
+}
+== local_callable_and_defined_overload
+int32 estimate();
+int32 estimate(int32 n) { return n; }
+void preview() { auto estimate = []() { return 4; }; estimate(); }
+int64 main() { return estimate(3); }
+== multi_bound_before_sum
+(int64, int64) halves(int64 n) { return (n / 2, n % 2); }
+int64 main() {
+    auto (left, right) = halves(5);
+    int64 total = left + 1;
+    return total + right;
+}
+== multi_result_ignored
+(int64, int64) halves(int64 n) { return (n / 2, n % 2); }
+int64 main() {
+    int64 a = 0, b = 0;
+    halves(5, a, b);
+    return 0;
+}
+== multi_result_consumed_after_binding
+(int64, int64) halves(int64 n) { return (n / 2, n % 2); }
+int64 twice(int64 n) { return n + n; }
+int64 main() {
+    auto (whole, rest) = halves(5);
+    int64 total = 0;
+    total = twice(whole);
+    return total;
+}
+== multi_result_in_own_namespace
+namespace pair_ops {
+    (int64, int64) get(int64 n) { return (n, n); }
+    void read() { auto (a, b) = get(3); }
+}
+int64 main() { return 0; }
+== noreturn_function_stops_path
+[[noreturn]] void fail() { throw 1; }
+int32 parse(bool ok) { if (ok) return 5; fail(); }
+int64 main() { return 0; }
+== local_enum_integer_limit
+int64 main() {
+    struct Limits { enum Size { top = 2147483646 + 1 }; };
+    return 0;
+}
+== local_enum_constant_source
+constexpr int64 width = 6;
+int64 main() {
+    struct Layout { enum Column { last = width }; };
+    return 0;
+}
+== local_enum_integral_source
+const int32 scale = 3;
+int64 main() {
+    struct Units { enum Step { stride = scale }; };
+    return 0;
+}
+== local_enum_ignores_method
+int64 main() {
+    struct Limits {
+        int64 count() { return 3; }
+        enum Size { top = 3 };
+    };
+    return 0;
+}
+== match_branch_constant_test
+constexpr int64 ready() { return 1; }
+int64 main() {
+    match (1) { 1 => { if constexpr (ready()) { } }, _ => { } };
+    return 0;
+}
+== match_assert_constant_call
+constexpr int64 count() { return 3; }
+int64 main() {
+    match (2) {
+        2 => { static_assert(count() == 3); },
+        _ => { }
+    };
+    return 0;
+}
+== match_format_single_literal
+int64 main() {
+    match (2) {
+        2 => { std::string text = std::format("{}", 2); },
+        _ => { }
+    };
+    return 0;
+}
+== match_format_enough_values
+int64 main() {
+    match (2) {
+        2 => { std::string text = std::format("{} {}", 2, 3); },
+        _ => { }
+    };
+    return 0;
+}
+== local_format_literal
+int64 main() {
+    println(std::format("{}!", 7));
+    return 0;
+}
+== floating_precision_specification
+int64 main() {
+    println(std::format("{:.2f}", 0.25));
+    return 0;
+}
+== match_runtime_value_as_argument
+int64 main() {
+    match (2) {
+        2 => {
+            int64 n = 5;
+            std::string text = std::format("{}!", n);
+        },
+        _ => { }
+    };
+    return 0;
+}
+== field_defer_numeric_locals
+int64 main() {
+    struct Box { int32 count = []() -> int32 { int32 n = 1; defer { int32& slot = n; auto item{2}; slot = item; } return n; }(); };
+    Box box;
+    return box.count;
+}
+== field_defer_enum_base
+struct Slot { int64 id; };
+int64 main() {
+    struct Box { int64 count = []() -> int64 { defer { int64 n; Slot value; enum Code : int64* { first }; } return 0; }(); };
+    Box box;
+    return 0;
+}
+== field_defer_after_return
+int64 main() {
+    struct Box { int64 count = []() -> int64 { return 1; defer { auto item; } }(); };
+    Box box;
+    return box.count;
+}
+== field_query_object_size
+int64 main() {
+    struct Box { int64 count = []() -> int64 { int32 item; return sizeof(item); }(); };
+    Box box;
+    return box.count;
+}
+== selected_getter_type_alignment
+struct Counter {
+    property int64 count { get { return alignof(int32); } }
+};
+int64 main() { Counter box; return box.count; }
+== field_nested_initialized
+struct Tag { };
+struct Item : Tag { int32 n; };
+int64 main() {
+    struct Box { int64 count = []() -> int64 { defer { Item item{{}, 1}; } return 1; }(); };
+    Box box;
+    return box.count;
+}
+== field_nested_array_element_write
+int64 main() {
+    struct Box { int64 count = []() -> int64 { int32 slots[3]; [&]() { slots[1] = 1; }(); return slots[1]; }(); };
+    Box box;
+    return box.count;
+}
+== field_stored_typed_result
+int64 main() {
+    struct Box { int64 count = []() -> int64 { auto add = [](int32 n) -> int32 { return n + 1; }; return add(1); }(); };
+    Box box;
+    return box.count;
+}
+== field_defer_typed_arrow_field
+struct Item { int32 size; };
+int64 main() {
+    struct Box { int64 count = []() -> int64 { defer { Item item; auto read = (int32 i) => item.size; } return 1; }(); };
+    Box box;
+    return box.count;
+}
+== selected_property_vector_and_comparison
+struct Table {
+    property int32 size {
+        get { std::vector<int32> entries; entries.emplace_back(); return 1; }
+        set {
+            std::vector<int32> data;
+            data.resize(3);
+            std::sort(data.begin(), data.end(), [](int32 a, int32 b) { return a < b; });
+        }
+    }
+};
+int64 main() { Table table; table.size = 3; return table.size; }
+== selected_property_compatible_choices
+int32 advance_by(int32 n) { return n + 1; }
+int32 reduce_by(int32 n) { return n - 1; }
+bool active = true;
+struct Gauge {
+    property int64 level {
+        get {
+            auto step = active ? advance_by : reduce_by;
+            auto next = [](int32 n) -> int32 { return n + 1; };
+            return next(step(1));
+        }
+        set {
+            auto measure = active ? [](int32 n) { return n; } : [](int32 n) { return -n; };
+        }
+    }
+};
+int64 main() { Gauge gauge; gauge.level = 2; return gauge.level; }
+== selected_property_initialized_aggregates
+struct Point { int32 x = 0; };
+struct Surface {
+    property int32 width {
+        get { Point origin{ 2 }; return origin.x; }
+        set { const Point origin; Point* copy = new Point(); delete copy; }
+    }
+};
+int64 main() { Surface tile; tile.width = 3; return tile.width; }
+== match_constant_bounds
+constexpr int64 width = 3;
+constexpr int64 height() { return 4; }
+int64 main() {
+    match (3) {
+        3 => { uint8 bytes[4] = {}; int32 row[width]; int64 column[height()]; },
+        _ => { }
+    };
+    return 0;
+}
+== sizeof_element_or_array
+int64 main() {
+    uint16 row[3];
+    return sizeof(row[0]) + sizeof(uint16[3]);
+}
+== sizeof_array_discarded_extent
+int64 main() {
+    if constexpr (false) { return sizeof(int32[0]); }
+    return 0;
+}
+== sizeof_template_queried_result
+template<class T> int64 width(T item) { return sizeof(); }
+int64 main() { return sizeof(width(4)); }
+== sizeof_template_unselected_empty
+template<class T> int64 width() { return sizeof(); }
+int64 main() { if constexpr (false) { width<int32>(); } return 0; }
+== sizeof_method_not_requested
+template<class T> struct Packet {
+    int64 width() { return sizeof(uint8[]); }
+};
+int64 main() { Packet<int32> packet; return sizeof(packet.width()); }
+== sizeof_sibling_shadowed
+struct Packet {
+    int64 width() const { return 3; }
+    int64 inspect(int32 width) { return sizeof(width); }
+    int64 measure() { return sizeof(width()); }
+};
+int64 main() { return 0; }
+== local_constructor_empty_returns
+int64 main() {
+    auto make = [](auto item) -> void {
+        struct Ticket { Ticket() { return; } };
+    };
+    if constexpr (false) {
+        struct Entry { Entry() { return; } };
+    }
+    return 0;
+}
+== local_constructor_match_arm_return
+int64 main() {
+    int64 choice = 1;
+    match (choice) {
+        1 => {
+            struct Token { Token() { return; } };
+        },
+        _ => { }
+    };
+    return 0;
+}
+== local_static_method_returns_in_specialization
+template<typename T> void run() { }
+template<> void run<int64>() {
+    struct Table {
+        static void reset() { return; }
+        static int64 count() { return 2; }
+    };
+}
+int64 main() { return 0; }
+== local_method_same_deduced_after_return
+int64 main() {
+    struct Sample {
+        auto value() {
+            return 1;
+            return 2;
+        }
+    };
+    return 0;
+}
+== invoked_field_pointer_elements
+int64 main() {
+    struct Batch {
+        int64 total = []() -> int64 {
+            std::vector<const int64*> values;
+            return 0;
+        }();
+    };
+    Batch batch;
+    return 0;
+}
+== unused_specialization_const_elements
+template<typename T> struct Sequence { T item; };
+template<> struct Sequence<std::string> {
+    std::string item;
+    int32 size(int32 limit) {
+        std::vector<const int32> values;
+        return 0;
+    }
+};
+int64 main() { Sequence<float64> sequence; return 0; }
+== optional_cast_to_compatible_payloads
+enum Mode { idle, busy };
+void collect() {
+    auto count = static_cast<std::optional<int64>>(busy);
+    std::string label;
+    auto text = static_cast<std::optional<std::string>>(label);
+    json_value item;
+    auto data = static_cast<std::optional<json_value>>(item);
+}
+int64 main() { return 0; }
+== optional_cast_discarded
+struct Entry { int64 count; };
+void inspect(Entry* entry) {
+    if constexpr (false) {
+        auto label = static_cast<std::optional<std::string>>(entry);
+    }
+}
+int64 main() { return 0; }
+== optional_cast_convertible_sources
+struct Count { operator int64() const { return 3; } };
+void collect() {
+    const char* text = "ready";
+    auto label = static_cast<std::optional<std::string>>(text);
+    Count input;
+    auto number = static_cast<std::optional<int64>>(input);
+}
+int64 main() { return 0; }
+== iterator_algorithms_with_predicates
+void search(std::vector<int32>& entries) {
+    std::any_of(entries, [](int32 x) { return x > 0; });
+    std::all_of(entries, [](int32 x) { return x > 0; });
+}
+int64 main() { return 0; }
+== iterator_algorithms_discarded
+struct Entry { int32 value; };
+void search(std::vector<int32>& entries, const std::vector<Entry>& records) {
+    if constexpr (false) {
+        std::any_of(entries.begin(), entries.end());
+        auto n = std::accumulate(records.begin(), records.end(), 0);
+    }
+}
+int64 main() { return 0; }
+== accumulate_const_records_with_addition
+struct Entry { int32 value; };
+int32 operator+(int32 n, const Entry& item) { return n + item.value; }
+void total(const std::vector<Entry>& entries) {
+    auto n = std::accumulate(entries.begin(), entries.end(), 0);
+}
+int64 main() { return 0; }
+== map_iteration_const_key
+void visit(std::map<int32, int32>& values) {
+    for (std::pair<const int32, int32> row : values) { }
+    for (auto row : values) { }
+    for (auto [key, amount] : values) { }
+}
+int64 main() { return 0; }
+== format_found_beside_text
+int64 main() {
+    std::string word = "north";
+    auto s = format("{}", word);
+    return 0;
+}
+== format_of_the_contents
+int64 main() {
+    std::optional<int32> value = 8;
+    std::vector<int32> list = {1};
+    auto s = std::format("{} {}", *value, list[0]);
+    return 0;
+}
+== format_found_beside_a_discarded_argument
+int64 main() {
+    if constexpr (false) {
+        std::vector<int32> list;
+        auto s = format("{}", list);
+    }
+    return 0;
+}
+== own_format_for_a_list
+std::string format(const char* text, const std::vector<int32>& v) { return "list"; }
+int64 main() {
+    std::vector<int32> list;
+    auto s = format("{}", list);
+    return 0;
+}
+== format_an_object_with_matching_text
+struct Line { int32 x = 0; };
+struct Angle { int32 degrees = 0; };
+std::string to_string(const Angle& a) { return "angle"; }
+std::string to_string(const Line& l) { return "line"; }
+int64 main() {
+    Line line;
+    auto s = std::format("{}", line);
+    return 0;
+}
+== format_an_object_that_converts_to_text
+struct Line { operator std::string() const { return "line"; } };
+struct Angle { int32 degrees = 0; };
+std::string to_string(const Angle& a) { return "angle"; }
+int64 main() {
+    Line line;
+    auto s = std::format("{}", line);
+    return 0;
+}
+== format_the_object_not_the_pointer
+struct Item { int32 key = 0; };
+std::string to_string(const Item& i) { return "item"; }
+int64 main() {
+    Item item;
+    Item* current = &item;
+    auto s = std::format("{}", *current);
+    return 0;
+}
+== format_pointer_result_not_callable
+int64 next(int64 i) { return i + 1; }
+int64 main() {
+    int64 (*step)(int64) = next;
+    auto s = std::format("{}", step(1));
+    return 0;
+}
+== definition_lookup_ordinary_size
+int32 scale(int32 n) { return n + n; }
+int64 main() { int64 bytes = sizeof(scale(read_port(3))); return 0; }
+== definition_lookup_visible_names
+namespace storage { int32 load_index(int32 n) { return n; } }
+int32 adjust(int32 n) { return n + 1; }
+template<class Index> int64 measure(Index index) {
+    return sizeof(adjust(storage::load_index(6)));
+}
+int64 main() { return measure(8); }
+== definition_lookup_parameter
+template<class Key> int64 width(Key count) {
+    return sizeof(sizeof(count) == 8);
+}
+int64 main() { return width(9); }
+== definition_lookup_dependent_arm
+template<class Grain> void choose(Grain input) {
+    if constexpr (sizeof(Grain) == 1) { pack_grain(input); }
+}
+int64 main() { choose(4); return 0; }
+== definition_lookup_partial_member
+namespace metrics { int64 total_rows = 4; }
+template<class Row> struct Page { };
+template<class Row> struct Page<Row*> {
+    void inspect() { metrics::total_rows; }
+};
+int64 main() { return 0; }
+== definition_lookup_full_specialization
+template<class Node> struct Span { };
+template<> struct Span<int64> {
+    void reset() { int64 length = 12_steps; }
+};
+int64 main() { return 0; }
+== definition_lookup_suffix_function
+int64 _ticks(int64 n) { return n; }
+template<class Clock> void start(Clock clock) {
+    if constexpr (false) { int64 pause = 7_ticks; }
+}
+int64 main() { start(2); return 0; }
+== definition_lookup_suffix_operator
+int64 operator""_steps(uint64 n) { return 1; }
+template<class Node> struct Span { };
+template<class Node> struct Span<Node*> {
+    void reset() { int64 length = 12_steps; }
+};
+int64 main() { return 0; }
+== value_default_text_result
+std::string caption() { return "row"; }
+int64 label(int64 id, std::string title = caption()) { return id; }
+int64 main() { return 0; }
+== value_default_plain_enumerator
+enum Edge { west, east };
+int64 tile(int64 id, std::optional<int64> side = east) { return id; }
+int64 main() { return 0; }
+== value_default_callable_delegate
+delegate float64 Transform(float64 x);
+float64 square(float64 n) { return n * n; }
+int64 plot(int64 id, Transform scale = square) { return id; }
+int64 main() { return 0; }
+== bound_inherited_unused_field
+struct Start { int64 low; };
+struct Interval : Start { int64 high; };
+int64 main() {
+    struct Limits { int64 width = []() -> int64 {
+        auto [left, middle, right] = Interval{3, 8};
+        return 0;
+    }(); };
+    return 0;
+}
+== owner_storage_member_view
+struct Pixel { bool lit = false; };
+struct Strip {
+    std::vector<Pixel> lights;
+    Pixel& active() {
+        for (Pixel& pixel : this->lights) if (pixel.lit) return pixel;
+        throw std::runtime_error("dark");
+    }
+};
+int64 main() { return 0; }
+== owner_storage_text_copy
+std::string color_name(int32 index) {
+    static const std::string colors[2] = {"green", "blue"};
+    return colors[index];
+}
+int64 main() { return 0; }
+== owner_storage_single_dimension
+struct Pixel { bool lit = false; };
+struct Strip {
+    Pixel lights[5];
+    Pixel& first() { return this->lights[0]; }
+};
+int64 main() { return 0; }
+== owner_storage_address_null
+struct Frame { int64 size; const Frame* operator&() const { return nullptr; } };
+const Frame* current_frame() {
+    Frame frame;
+    return &frame;
+}
+int64 main() { return 0; }
+== qualified_owner_visible
+namespace sample {
+    struct Reading { int64 value; };
+    Reading first();
+    struct Gauge { operator int64() const; };
+}
+sample::Reading sample::first() { return sample::Reading{3}; }
+sample::Gauge::operator int64() const { return 4; }
+int64 main() { return 0; }
+== source_written_sum_type
+template<typename T, int64 N> struct Block { T cells[N]; };
+template<typename T, int64 N> Block<T, N> operator+(const Block<T, N>& x, const Block<T, N>& y) { return x; }
+template<typename T, int64 N> Block<T, N> mirror(const Block<T, N>& x) { return x; }
+void compute(const Block<float64, 3>& a, const Block<float64, 3>& b) {
+    Block<float64, 3> sum = a + b;
+    auto result = mirror(sum);
+    auto direct = mirror<float64, 3>(a + b);
+}
+int64 main() { return 0; }
+== source_field_init_capture
+struct Meter { int64 n = 0; property int64 reading { get { return n; } set { n = value; } } };
+template<typename T> int64 measure(T x) { return 1; }
+void run(Meter& m) {
+    auto field = [snapshot = m.n]() { measure(snapshot); };
+    auto typed = [snapshot = m.reading]() { measure<int64>(snapshot); };
+    int64 n = m.reading;
+    auto copy = [snapshot = n]() { measure(snapshot); };
+}
+int64 main() { return 0; }
+== source_other_sum_candidate
+template<typename T, int64 N> struct Block { T cells[N]; };
+template<typename T, int64 N> Block<T, N> operator+(const Block<T, N>& x, const Block<T, N>& y) { return x; }
+template<typename T, int64 N> Block<T, N> mirror(const Block<T, N>& x) { return x; }
+Block<float64, 3> mirror(const Block<float64, 3>& x) { return x; }
+void compute(const Block<float64, 3>& a, const Block<float64, 3>& b) {
+    auto result = mirror(a + b);
+}
+int64 main() { return 0; }
+== explicit_template_local_dependent_base
+template<typename T> struct Parcel { T value; Parcel() : value() {} };
+template<typename U> struct Reader : Parcel<U> {
+    int64 read() { Parcel<U> item; return item.value; }
+};
+int64 main() { Reader<int64> r; return r.read(); }
+== unused_template_local_dependent_base
+template<typename T> struct Parcel { T value; Parcel() : value() {} };
+template<typename U> struct Reader : Parcel<U> {
+    int64 read() { Parcel item; return item.value; }
+};
+int64 main() { Reader<int64> r; return 0; }
+== inherited_template_local_concrete_base
+template<typename T> struct Parcel { T value; Parcel() : value() {} };
+struct Container : Parcel<int64> {};
+struct Reader : Container {
+    int64 read() { Parcel item; return item.value; }
+};
+int64 main() { return 0; }
+== deduced_template_local_unrelated_base
+template<typename T> struct Parcel { T value; Parcel(T v) : value(v) {} };
+struct Root {};
+struct Reader : Root {
+    int64 read() { Parcel item(4); return item.value; }
+};
+int64 main() { return 0; }
+== guided_template_local_unrelated_base
+template<typename T> struct Parcel { T value; Parcel() : value() {} };
+Parcel() -> Parcel<int64>;
+struct Root {};
+struct Reader : Root {
+    int64 read() { Parcel item; return item.value; }
+};
+int64 main() { return 0; }
+== defaulted_template_local_unrelated_base
+template<typename T = int64> struct Parcel { T value; Parcel() : value() {} };
+struct Root {};
+struct Reader : Root {
+    int64 read() { Parcel item; return item.value; }
+};
+int64 main() { return 0; }
+== inherited_alias_local_unrelated_template
+template<typename T> struct Parcel { T value; };
+struct Root { using Parcel = int64; };
+struct Reader : Root {
+    int64 read() { Parcel item; return 0; }
+};
+int64 main() { return 0; }
+== generic_lambda_field_from_known_reference
+struct Root { int64 value = 0; };
+struct First : Root { };
+struct Second : Root { };
+int64 main() {
+    bool flag = true; First one; First another; Second two;
+    auto read_value = [](auto& item) { return item.value; };
+    Root& chosen = flag ? one : two;
+    int64 result = read_value(chosen);
+    result = read_value(flag ? one : another);
+    return result;
+}
+== direct_variadic_and_fixed_pointer_calls
+float64 scale(int64 count, ...) { return 1.0; }
+float64 adjust(int64 count, float64 value) { return value; }
+using Scale = float64 (*)(int64, ...);
+int64 main() {
+    Scale compute = &scale;
+    float64 result = scale(2, 0.5, 1.5);
+    float64 (*fixed)(int64, float64) = &adjust;
+    float64 value = fixed(1, result);
+    return 0;
+}
+== void_before_void
+auto finish() { return; return; }
+int64 main() { return 0; }
+== tuple_and_two_results
+std::tuple<int64, int64> split(int64 n) { return std::make_tuple(n / 10, n % 10); }
+(int64, int64) parts(int64 n) { return (n / 10, n % 10); }
+int64 main() { return 0; }
+== static_text_copy
+std::string label(int32 pos) {
+    static const std::string labels[2] = {"low", "high"};
+    return labels[pos];
+}
+int64 main() { return 0; }
+== vector_scalar_search
+int32& lookup(std::vector<int32>& rows, int32 key) {
+    for (int32& row : rows) if (row == key) return row;
+    return rows[0];
+}
+int64 main() { return 0; }
+== vector_index_search
+struct Row { int32 id; std::string title; };
+Row& lookup(std::vector<Row>& rows, int32 key) {
+    for (int64 i = 0; i < rows.size(); ++i) if (rows[i].id == key) return rows[i];
+    return rows[0];
+}
+int64 main() { return 0; }
+== nested_vector_copy
+struct Entry { int32 code; std::string name; };
+struct Shelf {
+    std::map<int32, std::vector<Entry>> groups;
+    Entry get_entry(int32 group, int32 index) { return groups[group][index]; }
+};
+int64 main() { return 0; }
+== friend_void
+class Card { friend void show(const Card& item) { return; } };
+int64 main() { return 0; }
+== tuple_element_named_or_read_only
+int64 main() {
+    auto counts = std::make_tuple(4, 9);
+    auto& count = std::get<1>(counts);
+    const auto& saved = std::get<1>(std::make_tuple(4, 9));
+    auto&& moved = std::get<1>(std::make_tuple(4, 9));
+    return 0;
+}
+== format_pack_named_argument
+int64 main() {
+    int32 count = 42;
+    std::make_format_args(count);
+    return 0;
+}

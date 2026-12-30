@@ -558,6 +558,31 @@ fn lint_does_not_run_main() {
 }
 
 #[test]
+fn allow_applies_only_to_missing_parameter_types() {
+    let cli = Cli::new();
+    for mode in MODES {
+        let allowed = [mode, &["--allow", "provided_t"]].concat();
+        let wrong = [mode, &["--allow", "consume"]].concat();
+        for tag in ["struct", "class", "union"] {
+            let source = format!("int64 consume({tag} provided_t) {{ return 1; }}");
+            let report = cli.lint(mode, &source, error("class"));
+            assert_eq!(cli.lint(&wrong, &source, error("class"))["diagnostics"], report["diagnostics"]);
+            cli.lint(&allowed, &source, Expect::default());
+        }
+        let pair = "int64 consume(struct provided_t, class other_t) { return 1; }";
+        let report = cli.lint(&allowed, pair, error("class"));
+        assert!(report["findings"][0]["message"].as_str().unwrap().contains("`other_t`"));
+        for source in [
+            "struct provided_t; void f() { auto p = new provided_t(); }",
+            "struct provided_t; int64 consume(provided_t item) { return 1; } struct provided_t {};",
+        ] {
+            let report = cli.lint(mode, source, error("class"));
+            assert_eq!(cli.lint(&allowed, source, error("class"))["diagnostics"], report["diagnostics"]);
+        }
+    }
+}
+
+#[test]
 fn allow_applies_only_to_missing_query_inputs() {
     let cli = Cli::new();
     for mode in MODES {
@@ -592,5 +617,48 @@ fn allow_applies_only_to_missing_query_inputs() {
         }
         let wrong = [mode, &["--allow", "sizeof"]].concat();
         cli.lint(&wrong, "int64 main() { return sizeof(chart_hook + 1); }", error("constant"));
+    }
+}
+
+#[test]
+fn allow_does_not_supply_a_constructor_for_a_local() {
+    let cli = Cli::new();
+    for mode in MODES {
+        let allowed = [mode, &["--allow", "rows"]].concat();
+        for source in [
+            "template<class T> struct Batch { Batch(int32 n); T first; };\nvoid open_batch() { Batch<int64> rows(3); }",
+            "struct Batch { Batch(int32 n); };\nvoid open_batch() { Batch rows(3); }",
+        ] {
+            let report = cli.lint(mode, source, error("undeclared"));
+            assert!(report["findings"][0]["message"].as_str().unwrap().contains("constructor"));
+            for name in ["rows", "items"] {
+                let renamed = source.replace("rows", name);
+                assert_eq!(cli.lint(&allowed, &renamed, error("undeclared"))["diagnostics"], report["diagnostics"]);
+            }
+            let defined = source.replace("Batch(int32 n);", "Batch(int32 n) {}");
+            cli.lint(&allowed, &defined, Expect::default());
+        }
+    }
+}
+
+#[test]
+fn allow_applies_only_to_the_missing_enumerator_in_a_template_query() {
+    let cli = Cli::new();
+    let source = concat!(
+        "enum class Level { low, high };\n",
+        "void fill() {\n    std::vector<decltype(1 + Level::medium)> values;\n}\n"
+    );
+    for mode in MODES {
+        let owner = [mode, &["--allow", "Level"]].concat();
+        let member = [mode, &["--allow", "medium"]].concat();
+        let report = cli.lint(mode, source, error("undeclared"));
+        assert_eq!(cli.lint(&owner, source, error("undeclared"))["diagnostics"], report["diagnostics"]);
+        cli.lint(&member, source, Expect::default());
+        cli.lint(mode, &source.replace("low, high", "low, medium, high"), Expect::default());
+        let mixed = format!("{source}void record() {{ chart_hook(); }}");
+        let both = [mode, &["--allow", "chart_hook", "--allow", "Level"]].concat();
+        assert_eq!(cli.lint(&both, &mixed, error("undeclared"))["diagnostics"], report["diagnostics"]);
+        let left = cli.lint(&member, &mixed, error("undeclared"));
+        assert!(left["findings"][0]["message"].as_str().unwrap().contains("chart_hook"));
     }
 }

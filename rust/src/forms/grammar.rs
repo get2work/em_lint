@@ -1,3 +1,5 @@
+mod operands;
+
 use super::Forms;
 use crate::base::tokens::{Block, WordClass};
 use crate::base::{Finding, State, Unit};
@@ -157,6 +159,7 @@ pub fn rule_grammar(unit: &Unit, state: &State) -> Vec<Finding> {
             continue;
         }
         let found = match (forms.tokens.op(i), forms.tokens.word(i)) {
+            (Some(Op::Less), _) => operands::comparison(&forms, i).or_else(|| at_operator(&forms, i, Op::Less)),
             (Some(op), _) => at_operator(&forms, i, op),
             (_, Some(word)) => at_word(&forms, i, word),
             _ => at_value(&forms, i),
@@ -712,6 +715,37 @@ fn cast_before(forms: &Forms, open: usize) -> bool {
     angle.is_some_and(|angle| forms.tokens.is_any_word(angle.wrapping_sub(1), &CASTS))
 }
 
+fn second_qualified_name(forms: &Forms, comma: usize) -> bool {
+    let tokens = forms.tokens;
+    if !tokens.is(comma + 2, Op::Scope) || !tokens.is(comma + 4, Op::Assign) || !is_file_scope(forms, comma) {
+        return false;
+    }
+    let head = tokens.head(comma);
+    let ty = head + usize::from(tokens.is_word(head, Symbol::CONST));
+    let value = ty + 5;
+    let simple = comma == value + 1 && tokens.is_number(value);
+    let call = word_before_paren(forms, comma.wrapping_sub(1))
+        .is_some_and(|name| tokens.is_name(name) && tokens.path_start(name) == value);
+    (simple || call)
+        && (forms.is_number_type(ty) || tokens.is_name(ty))
+        && tokens.is_name(ty + 1)
+        && tokens.is(ty + 2, Op::Scope)
+        && tokens.is_name(ty + 3)
+        && tokens.is(ty + 4, Op::Assign)
+        && tokens.is_name(comma + 1)
+        && tokens.is_name(comma + 3)
+        && forms.parens[comma] & IN_ANGLES == 0
+}
+
+fn in_lambda_parameters(forms: &Forms, open: usize) -> bool {
+    let tokens = forms.tokens;
+    if !tokens.is(open, Op::OpenParen) || !tokens.is(open.wrapping_sub(1), Op::CloseBracket) {
+        return false;
+    }
+    let Some(capture) = tokens.partner(open - 1) else { return false };
+    capture + 2 == open || is_assign(forms, capture.wrapping_sub(1))
+}
+
 fn at_operator(forms: &Forms, i: usize, op: Op) -> Found {
     let tokens = forms.tokens;
     let last = i.wrapping_sub(1);
@@ -734,6 +768,16 @@ fn at_operator(forms: &Forms, i: usize, op: Op) -> Found {
             got(forms, i, "`template`")
         }
         Op::Less if opens_value(forms, last) => got(forms, i, "a value"),
+        Op::Less if i > 1 && is_type_word(forms, i - 2) && tokens.is_name(last) && is_file_scope(forms, i) => {
+            let open = tokens.angle(i)? + 1;
+            let close = tokens.partner(open).filter(|_| tokens.is(open, Op::OpenParen))?;
+            let bare = starts(forms, i - 2) && tokens.is_name(i + 1) && tokens.is(close + 1, Op::OpenBrace);
+            bare.then(|| got(forms, i, "`;`")).flatten()
+        }
+        Op::Amp if i > 2 && tokens.is(last, Op::Amp) && tokens.is_word(i - 3, Symbol::CONST) => {
+            let reference = tokens.is_name(i - 2) && tokens.is_name(i + 1) && tokens.is(i + 2, Op::Assign);
+            (reference && is_file_scope(forms, i) && starts(forms, i - 3)).then(|| got(forms, i, "a name")).flatten()
+        }
         Op::Greater if tokens.is(last, Op::Less) && tokens.is_name(i.wrapping_sub(2)) && tokens.is_number(i + 1) => {
             got(forms, i, "a value")
         }
@@ -742,6 +786,14 @@ fn at_operator(forms: &Forms, i: usize, op: Op) -> Found {
             got(forms, i, "a name")
         }
         Op::Dot if i > 1 && tokens.is_name(last) && tokens.is_word(i - 2, Symbol::NAMESPACE) => got(forms, i, "`{`"),
+        Op::Dot if tokens.is(last, Op::CloseBrace) => {
+            let subject = tokens.partner(last)?.checked_sub(1)?;
+            let head = word_before_paren(forms, subject)?;
+            let open = up.filter(|&open| tokens.is(open, Op::OpenParen) && open + 1 == head)?;
+            (tokens.is_word(head, Symbol::MATCH) && tokens.is_word(open.wrapping_sub(1), Symbol::IF))
+                .then(|| got(forms, i, "`)`"))
+                .flatten()
+        }
         Op::Question if tokens.is(i + 1, Op::OpenBrace) => unexpected(forms, i + 1),
         Op::Ellipsis if tokens.is(last, Op::OpenBracket) && opens_value(forms, last) && tokens.is_name(i + 1) => {
             got(forms, i + 1, "`]`")
@@ -749,6 +801,10 @@ fn at_operator(forms: &Forms, i: usize, op: Op) -> Found {
         Op::Ellipsis if tokens.is(i + 1, Op::OpenBrace) => {
             let head = word_before_paren(forms, last)?;
             tokens.is_word(head, Symbol::IF).then(|| unexpected(forms, i)).flatten()
+        }
+        Op::Ellipsis if tokens.is_name(i + 1) && tokens.is(i + 2, Op::Semicolon) && forms.is_in_code(i) => {
+            let name = word_before_paren(forms, last)?;
+            (tokens.is_name(name) && starts(forms, name)).then(|| got(forms, i + 1, "`;`")).flatten()
         }
         Op::Question => missing_colon(forms, i),
         Op::Semicolon | Op::CloseParen if is_const_group(forms, last) => got(forms, i, "a value"),
@@ -764,7 +820,14 @@ fn at_operator(forms: &Forms, i: usize, op: Op) -> Found {
                 && tokens.is_word(i - 2, Symbol::TYPENAME)
                 && tokens.is(i - 3, Op::Less)
                 && tokens.is_word(i - 4, Symbol::TEMPLATE);
-            if parameter {
+            let head = tokens.head(i);
+            let default = tokens.is_word(head, Symbol::TEMPLATE)
+                && tokens.is(head + 1, Op::Less)
+                && i > head + 4
+                && tokens.is_any_word(i - 3, &[Symbol::CLASS, Symbol::TYPENAME])
+                && tokens.is(i - 2, Op::Assign)
+                && is_file_scope(forms, i);
+            if parameter || default {
                 return got(forms, i, "`>`");
             }
             let arm = is_plain(forms, last) && tokens.is(i.wrapping_sub(2), Op::FatArrow);
@@ -782,8 +845,28 @@ fn at_operator(forms: &Forms, i: usize, op: Op) -> Found {
         }
         Op::OpenParen if tokens.is(last, Op::Dot) && tokens.is_name(i.wrapping_sub(2)) => got(forms, i, "a name"),
         Op::OpenParen if tokens.is_any_word(last, &CASTS) => got(forms, i, "`<`"),
+        Op::OpenParen if tokens.is_name(last) && tokens.context(i) == Block::Enum => {
+            let first = up.is_some_and(|open| open + 2 == i && tokens.block(open) == Some(Block::Enum));
+            (first && tokens.is_name(tokens.partner(i)? + 1)).then(|| got(forms, i, "`}`")).flatten()
+        }
+        Op::OpenParen if tokens.is(last, Op::Greater) && tokens.is(i + 1, Op::CloseParen) => {
+            let open = up.filter(|&open| in_lambda_parameters(forms, open))?;
+            let ty = tokens.angle(last)?.checked_sub(1)?;
+            let before = tokens.path_start(ty).wrapping_sub(1);
+            let parameter = tokens.is_name(ty) && tokens.is(before, Op::Comma) && tokens.parent(before) == Some(open);
+            let body = tokens.partner(open) == Some(i + 2) && tokens.block(i + 3) == Some(Block::Lambda);
+            (parameter && body).then(|| got(forms, i, "a name")).flatten()
+        }
         Op::OpenBrace => {
             if tokens.is(last, Op::OpenBrace) && body_of(forms, i, Symbol::MATCH) && tokens.is(i + 2, Op::FatArrow) {
+                return unexpected(forms, i);
+            }
+            let decltype = tokens.is(last, Op::OpenParen)
+                && tokens.is(i + 1, Op::CloseBrace)
+                && tokens.is(i + 2, Op::CloseParen)
+                && word_before_paren(forms, last.wrapping_sub(1))
+                    .is_some_and(|head| tokens.is_word(head, Symbol::DECLTYPE));
+            if decltype {
                 return unexpected(forms, i);
             }
             let labelled = i > 1 && tokens.is_number(last) && tokens.is_word(i - 2, Symbol::CASE);
@@ -823,6 +906,7 @@ fn at_operator(forms: &Forms, i: usize, op: Op) -> Found {
             got(forms, i, "`;`")
         }
         Op::Colon => at_colon(forms, i),
+        Op::Comma if second_qualified_name(forms, i) => got(forms, i + 2, "`;`"),
         Op::Comma => {
             let second = |up: usize| {
                 tokens.is(up, Op::OpenParen) && cast_before(forms, up) && !(up..i).any(|k| tokens.is(k, Op::Less))
@@ -1051,6 +1135,20 @@ fn type_declaration(forms: &Forms, i: usize, word: Symbol) -> Found {
         let close = tokens.partner(end).filter(|_| tokens.is(end, Op::OpenParen))?;
         return tokens.is(close + 1, Op::CloseBrace).then(|| got(forms, close + 1, "`;`")).flatten();
     }
+    if word == Symbol::STRUCT
+        && tokens.is(after, Op::Star)
+        && tokens.is(after + 1, Op::OpenParen)
+        && is_file_scope(forms, i)
+    {
+        let close = tokens.partner(after + 1)?;
+        if tokens.is(after + 2, Op::Star)
+            && tokens.is_name(after + 3)
+            && tokens.is(after + 4, Op::OpenParen)
+            && tokens.is(close + 1, Op::OpenParen)
+        {
+            return got(forms, after + 1, "a name");
+        }
+    }
     if tokens.is(after, Op::Colon) && (forms.is_number_type(after + 1) || tokens.is(after + 1, Op::OpenBrace)) {
         return got(forms, after + 1, "a name");
     }
@@ -1126,6 +1224,12 @@ fn at_word(forms: &Forms, i: usize, word: Symbol) -> Found {
         return Some((i, "the namespace `(anonymous)` cannot be defined inside a function".to_string()));
     }
     if is_word_operator(forms, i) {
+        if tokens.is(last, Op::OpenBracket) && tokens.is(next, Op::Assign) {
+            let close = tokens.partner(last)?;
+            if tokens.is(close + 1, Op::OpenParen) {
+                return got(forms, i, "a name");
+            }
+        }
         if tokens.is_word(last, Symbol::NAMESPACE) {
             return got(forms, i, "a name that is no keyword");
         }
@@ -1176,6 +1280,9 @@ fn at_word(forms: &Forms, i: usize, word: Symbol) -> Found {
             let after = tokens.partner(next)? + 1;
             (tokens.is(after, Op::Dot) && tokens.is_name(after + 1)).then(|| unexpected(forms, after)).flatten()
         }
+        Symbol::DELEGATE if started && is_file_scope(forms, i) && tokens.is_word(next, Symbol::STRUCT) => {
+            got(forms, next, "a name")
+        }
         Symbol::DELEGATE if started && outside(forms, i) && tokens.is(next, Op::OpenParen) => {
             let close = tokens.partner(next)?;
             let declaration = forms.is_number_type(i + 2) && tokens.is_name(close + 1);
@@ -1224,6 +1331,12 @@ fn at_word(forms: &Forms, i: usize, word: Symbol) -> Found {
             Some((i, format!("`{}` can stand only inside a function", forms.text(i))))
         }
         Symbol::FOR | Symbol::RETURN if tokens.is_word(last, Symbol::RETURN) => got(forms, i, "`;`"),
+        Symbol::RETURN if tokens.is_name(last) && tokens.is_word(tokens.head(i), Symbol::RETURN) => {
+            got(forms, i, "`;`")
+        }
+        Symbol::REGISTER if started && forms.is_in_code(i) && tokens.is_name(next) => {
+            (tokens.is_name(i + 2) && tokens.is(i + 3, Op::Semicolon)).then(|| got(forms, i + 2, "`;`")).flatten()
+        }
         Symbol::FOR if tokens.is(next, Op::OpenBrace) && statement() => got(forms, next, "`(`"),
         Symbol::FOR if tokens.is(next, Op::OpenParen) && forms.is_number_type(i + 2) => {
             let range = tokens.is_name(i + 3) && tokens.is(i + 4, Op::Colon);
@@ -1259,7 +1372,8 @@ fn at_word(forms: &Forms, i: usize, word: Symbol) -> Found {
                     return got(forms, end - 1, "a value");
                 }
             }
-            let declares = typed && tokens.is_name(i + 3) && tokens.is(i + 4, Op::Assign);
+            let generic = tokens.is(i + 4, Op::Less) && tokens.is_any_word(i + 5, &[Symbol::TYPENAME, Symbol::CLASS]);
+            let declares = typed && tokens.is_name(i + 3) && (tokens.is(i + 4, Op::Assign) || generic);
             declares.then(|| unexpected(forms, i + 2)).flatten()
         }
         Symbol::TEMPLATE if tokens.is(next, Op::Less) && forms.is_in_class(i) && started => {
@@ -1320,6 +1434,11 @@ fn at_word(forms: &Forms, i: usize, word: Symbol) -> Found {
             (is_file_scope(forms, i) && tokens.is(end + 1, Op::Semicolon)).then(|| unexpected(forms, next)).flatten()
         }
         Symbol::STATIC => {
+            let parameter = matches!(tokens.op(last), Some(Op::Comma | Op::OpenParen))
+                && tokens.parent(i).is_some_and(|open| in_lambda_parameters(forms, open));
+            if parameter && tokens.is_name(i + 2) && matches!(tokens.op(i + 3), Some(Op::Comma | Op::CloseParen)) {
+                return unexpected(forms, i);
+            }
             let named = tokens.is_name(next) && tokens.is(i + 2, Op::OpenParen) && started && outside(forms, i);
             let constructs = tokens.name(next).is_some_and(|name| forms.is_type(name));
             let behind = tokens.partner(i + 2).map_or(i, |close| close + 1);
@@ -1581,12 +1700,14 @@ fn at_value(forms: &Forms, i: usize) -> Found {
     let tokens = forms.tokens;
     let last = i.wrapping_sub(1);
     if tokens.is_literal(i) {
-        let prints = tokens.is_name(last)
+        let bare = tokens.is_name(last)
             && starts(forms, last)
-            && forms.is_in_code(i)
             && tokens.end(last) < tokens.at(i)
             && tokens.is(i + 1, Op::Semicolon);
-        return prints.then(|| got(forms, i, "`(`")).flatten();
+        if bare && is_file_scope(forms, i) {
+            return got(forms, i, "a name");
+        }
+        return (bare && forms.is_in_code(i)).then(|| got(forms, i, "`(`")).flatten();
     }
     if !tokens.is_number(i) {
         return None;
@@ -1618,7 +1739,10 @@ fn at_value(forms: &Forms, i: usize) -> Found {
         && tokens.is(i.wrapping_sub(2), Op::OpenParen)
         && tokens.is(i + 1, Op::CloseParen)
         && forms.is_in_code(i);
-    grouped.then(|| got(forms, i, "`)` or an operator")).flatten()
+    if grouped {
+        return got(forms, i, "`)` or an operator");
+    }
+    operands::after_group(forms, i)
 }
 
 #[cfg(test)]

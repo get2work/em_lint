@@ -2,12 +2,12 @@ mod formation;
 
 use super::code::is_true;
 use super::templates::range;
-use super::{kinds, named, typed, CONSTANT};
+use super::{format, kinds, named, typed, CONSTANT};
 use crate::base::{HashMap, HashSet, LocalCheck};
 use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
-use crate::model::syntax::{Constant, ExprId, ExprKind, List, Literal, StmtId, StmtKind, TypeNode, TypeNodeId};
+use crate::model::syntax::{Arm, Constant, ExprId, ExprKind, List, Literal, StmtId, StmtKind, TypeNode, TypeNodeId};
 use crate::model::typer::{Fault, Member, Typer};
 use crate::model::types::{Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -19,6 +19,9 @@ kinds! {
     TEMPLATE_STATIC CONSTANT, "name the static member `{name}` through its class in a template argument";
     CONSTEXPR_VARIABLE CONSTANT, "a `constexpr` variable needs a constant, but `{name}` is known only at run time";
     CONSTEXPR_FUNCTION CONSTANT, "a `constexpr` variable needs a constant, but `{name}` is no `constexpr` function";
+    CONSTEXPR_LATER CONSTANT, "a `constexpr` variable calls `{name}` before its definition";
+    CONSTEXPR_LIST CONSTANT, "a `constexpr` variable cannot use the initializer list overload of `{name}`";
+    CONSTEXPR_STRING CONSTANT, "a `constexpr` variable cannot read the length of a `std::string`";
     CONSTEXPR_ZERO CONSTANT, "a `constexpr` variable needs a constant, but this divides by zero";
     IF_VARIABLE CONSTANT, "`if constexpr` needs a constant, but `{name}` is known only at run time";
     IF_FUNCTION CONSTANT, "`if constexpr` needs a constant, but `{name}` is no `constexpr` function";
@@ -1031,7 +1034,10 @@ impl Typer {
 }
 
 pub(super) fn check(typer: &mut Typer) {
-    formation::check(typer);
+    let formed = formation::available(typer);
+    if formed {
+        formation::check(typer);
+    }
     for id in typer.all_decls() {
         let decl = *typer.program.decl(id);
         if decl.live != Live::Always {
@@ -1042,12 +1048,25 @@ pub(super) fn check(typer: &mut Typer) {
                 let in_class = typer.program.scope_of(decl.scope).kind == ScopeKind::Class;
                 let may_call = |typer: &mut Typer, test| matches!(typer.blocker(test, 0), Some(Blocker::Function(_)));
                 if let Some(test) = decl.constraint.filter(|&test| !in_class || !may_call(typer, test)) {
+                    if decl.scope == Program::FILE {
+                        assertion_name(typer, test);
+                    }
                     assertion(typer, test);
                 }
             }
             DeclKind::Enumerator => {
                 if let Init::Value(value) = decl.init {
+                    let before = typer.reports.len();
                     enumerator(typer, id, value);
+                    let Some([report]) = typer.reports.get(before..) else { continue };
+                    let super::Problem::Other { kind, .. } = report.problem else { continue };
+                    if formed
+                        && report.local.is_none()
+                        && report.at == typer.start(value)
+                        && [&OVERFLOW, &ENUM_FUNCTION, &ENUM_VARIABLE, &CONSTEXPR_FRACTION].contains(&kind)
+                    {
+                        typer.reports[before].local = formation::enumerator(typer, &decl, value);
+                    }
                 }
             }
             DeclKind::Enum => counted(typer, id),
@@ -1058,13 +1077,28 @@ pub(super) fn check(typer: &mut Typer) {
 
 fn enumerator(typer: &mut Typer, id: DeclId, value: ExprId) {
     let decl = *typer.program.decl(id);
-    if let ExprKind::Name { .. } = typer.program.expr_kind(value) {
-        if let Found::Decl(other) = typer.program.found(value, &typer.library) {
+    let first = match typer.program.expr_kind(value) {
+        ExprKind::Binary { op: Op::Plus | Op::Minus | Op::Star | Op::Slash | Op::Percent, left, right }
+            if typer.program.extent == Extent::Whole
+                && matches!(typer.program.expr_kind(right), ExprKind::Literal(Literal::Number(..)))
+                && typer.program.scope_of(decl.scope).owner.is_some_and(|owner| {
+                    let owner = typer.program.decl(owner);
+                    owner.scope == Program::FILE && owner.flags.has(Flags::SCOPED)
+                }) =>
+        {
+            left
+        }
+        _ => value,
+    };
+    if let ExprKind::Name { .. } = typer.program.expr_kind(first) {
+        if let Found::Decl(other) = typer.program.found(first, &typer.library) {
             let other = typer.program.decl(other);
-            let mut same = typer.program.decls.iter().filter(|one| one.name == other.name);
-            let alone = !same.any(|one| one.kind == DeclKind::Variable);
-            if alone && other.kind == DeclKind::Enumerator && other.scope == decl.scope && other.at > decl.at {
-                typer.refuse_name(typer.start(value), &ENUM_LATER, other.name);
+            if other.kind == DeclKind::Enumerator
+                && other.scope == decl.scope
+                && other.at > decl.at
+                && !typer.program.decls.iter().any(|one| one.name == other.name && one.kind == DeclKind::Variable)
+            {
+                typer.refuse_name(typer.start(first), &ENUM_LATER, other.name);
                 return;
             }
         }
@@ -1142,13 +1176,43 @@ pub(super) fn body_assertion(typer: &mut Typer, within: Option<DeclId>, test: Ex
     }
 }
 
+fn assertion_name(typer: &mut Typer, test: ExprId) {
+    let name = match typer.program.expr_kind(test) {
+        ExprKind::Name { .. } => test,
+        ExprKind::Call { callee, args } if args.is_empty() => callee,
+        _ => return,
+    };
+    let ExprKind::Name { path, scope: Program::FILE } = typer.program.expr_kind(name) else { return };
+    let [part] = typer.program.path(path) else { return };
+    if !path.global
+        && part.args.is_none()
+        && typer.program.extent == Extent::Whole
+        && typer.program.unread.is_empty()
+        && typer.program.scope_of(Program::FILE).opened.is_empty()
+        && typer.program.found(name, &typer.library) == Found::Nothing
+        && !typer.library.is_known_somewhere(typer.program.tokens.names.text(part.name))
+        && typer.is_whole()
+    {
+        typer.value(test, Default::default());
+    }
+}
+
 pub(super) fn assertion(typer: &mut Typer, test: ExprId) {
     if !typer.need_constant(test, of_assert()) || typer.overflows(test, 0) {
         return;
     }
     if let Some((name, ty)) = typer.fraction(test, 0) {
         typer.refuse(typer.start(test), &ASSERT_FRACTION, typed(ty, name));
-    } else if typer.constant(test).is_some_and(|value| !is_true(value)) && !needs_macro_of_includer(typer, test) {
+    } else if typer.constant(test).map_or_else(
+        || {
+            let program = &typer.program;
+            let entry = |id| program.decl(id).kind == DeclKind::Function && program.decl(id).body.is_some();
+            let has_main = program.scope_of(Program::FILE).named(Symbol::MAIN).any(entry);
+            program.extent == Extent::Whole && has_main && typer.failed_comparison(test) && typer.is_whole()
+        },
+        |value| !is_true(value),
+    ) && !needs_macro_of_includer(typer, test)
+    {
         typer.refuse(typer.start(test), &ASSERT_FALSE, Parts::default());
     }
 }
@@ -1323,6 +1387,225 @@ fn named_extents(typer: &mut Typer, decl: &Decl) {
     }
 }
 
+fn literal_calculation(program: &Program, value: ExprId) -> bool {
+    let integer = |expr| {
+        matches!(
+            program.expr_kind(expr),
+            ExprKind::Literal(Literal::Number(Number::Int32 | Number::Int64, Some(Constant::Int(_))))
+        )
+    };
+    match program.expr_kind(value) {
+        ExprKind::Literal(Literal::Number(Number::Float64, Some(Constant::Float(_)))) => true,
+        ExprKind::Binary { op: Op::Plus | Op::Minus | Op::Star | Op::ShiftLeft | Op::ShiftRight, left, right } => {
+            integer(left) && integer(right)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn match_blocks(typer: &mut Typer, expr: ExprId) {
+    if typer.program.extent != Extent::Whole {
+        return;
+    }
+    let Some(found) = typer.program.matches.get(&expr) else { return };
+    for arm in found.arms.clone() {
+        if let Arm::Block(body) = arm {
+            match_locals(typer, body, 0);
+        }
+    }
+}
+
+fn ordinary_call(typer: &Typer, callee: ExprId, scope: ScopeId) -> bool {
+    let Found::Functions(list) = typer.program.found(callee, &typer.library) else { return false };
+    let [id] = list[..] else { return false };
+    let decl = typer.program.decl(id);
+    decl.scope == scope
+        && decl.kind == DeclKind::Function
+        && decl.at < typer.start(callee)
+        && decl.live == Live::Always
+        && decl.body.is_some()
+        && decl.params.is_empty()
+        && decl.templates.is_empty()
+        && decl.arguments.is_none()
+        && decl.constraint.is_none()
+        && !decl.flags.has(Flags::CONSTEXPR.with(Flags::CONSTEVAL).with(Flags::SPECIALIZED).with(Flags::VARIADIC))
+        && typer.program.scope_of(scope).named(decl.name).eq([id])
+}
+
+fn match_test(typer: &mut Typer, test: ExprId) {
+    let ExprKind::Call { callee, args } = typer.program.expr_kind(test) else { return };
+    let ExprKind::Name { scope, .. } = typer.program.expr_kind(callee) else { return };
+    if !args.is_empty() || !ordinary_call(typer, callee, Program::FILE) {
+        return;
+    }
+    if visited_match(typer, scope) {
+        condition(typer, test);
+    }
+}
+
+fn visited_match(typer: &Typer, mut scope: ScopeId) -> bool {
+    while typer.program.scope_of(scope).kind == ScopeKind::Block {
+        let block = typer.program.scope_of(scope);
+        let Some(parent) = block.parent.filter(|_| !block.unsure && block.opened.is_empty()) else { return false };
+        scope = parent;
+    }
+    formation::visited_function(typer, scope)
+}
+
+fn match_bound(typer: &mut Typer, decl: &Decl) {
+    let Some(TypeNode::Array(element, Some(size))) = decl.ty.map(|node| typer.program.node(node)) else { return };
+    if decl.kind != DeclKind::Variable
+        || decl.live != Live::Always
+        || decl.init != Init::None
+        || decl.flags.has(Flags::STATIC.with(Flags::EXTERN))
+        || !typer.program.unread.is_empty()
+        || std::iter::successors(Some(decl.scope), |&id| typer.program.scope_of(id).parent).any(|id| {
+            let scope = typer.program.scope_of(id);
+            scope.unsure
+                || !scope.opened.is_empty()
+                || scope.kind == ScopeKind::Class
+                || scope.kind == ScopeKind::Function
+                    && scope.owner.is_none_or(|id| {
+                        let f = typer.program.decl(id);
+                        f.kind != DeclKind::Function || f.scope != Program::FILE || !f.templates.is_empty()
+                    })
+        })
+    {
+        return;
+    }
+    let known = match typer.program.expr_kind(size) {
+        ExprKind::Literal(Literal::Number(_, Some(Constant::Float(_)))) => true,
+        ExprKind::Name { .. } => {
+            let Found::Decl(id) = typer.program.found(size, &typer.library) else { return };
+            let source = typer.program.decl(id);
+            source.scope == Program::FILE
+                && source.kind == DeclKind::Variable
+                && source.at < decl.at
+                && !source.flags.has(Flags::CONST.with(Flags::CONSTEXPR))
+                && !typer.declared(id).constant
+        }
+        ExprKind::Call { callee, args } if args.is_empty() => {
+            let Found::Functions(ids) = typer.program.found(callee, &typer.library) else { return };
+            let [id] = ids[..] else { return };
+            let f = typer.program.decl(id);
+            f.scope == Program::FILE
+                && f.params.is_empty()
+                && f.templates.is_empty()
+                && f.body.is_some()
+                && f.at < decl.at
+                && !f.flags.has(Flags::VARIADIC.with(Flags::CONSTEVAL).with(Flags::CONSTEXPR))
+                && f.constraint.is_none()
+        }
+        _ => false,
+    };
+    if known {
+        let ty = typer.resolve(element);
+        if matches!(typer.types.kind(ty.id), TyKind::Number(_)) {
+            array_size(typer, size, decl);
+        }
+    }
+}
+
+fn match_locals(typer: &mut Typer, stmt: StmtId, depth: u32) {
+    if depth > DEPTH {
+        return;
+    }
+    match typer.program.stmt_kind(stmt) {
+        StmtKind::Block(list) => {
+            for k in list.start..list.end {
+                match_locals(typer, StmtId(typer.program.lists[k as usize]), depth + 1);
+            }
+        }
+        StmtKind::Defer(inner) => match_locals(typer, inner, depth + 1),
+        StmtKind::If { first: None, constant: true, test: Some(test), .. } => match_test(typer, test),
+        StmtKind::Assert(test) if depth == 1 => match_assertion(typer, test),
+        StmtKind::Local(locals) => {
+            for k in locals.start..locals.end {
+                let id = DeclId(typer.program.lists[k as usize]);
+                let decl = *typer.program.decl(id);
+                if depth == 1 {
+                    match_bound(typer, &decl);
+                }
+                let Init::Value(value) = decl.init else { continue };
+                if decl.kind != DeclKind::Variable || decl.live != Live::Always || decl.flags.has(Flags::STATIC) {
+                    continue;
+                }
+                if depth == 1 && !decl.flags.has(Flags::CONSTEXPR) {
+                    match_format(typer, value);
+                } else if decl.flags.has(Flags::CONSTEXPR) && literal_calculation(&typer.program, value) {
+                    let ty = typer.declared(id);
+                    if matches!(typer.types.kind(ty.id), TyKind::Number(_))
+                        && typer.need_constant(value, of_constexpr())
+                    {
+                        constexpr_value(typer, id, value);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn match_assertion(typer: &mut Typer, test: ExprId) {
+    let ExprKind::Binary { op: Op::Equal, left, right } = typer.program.expr_kind(test) else { return };
+    let ExprKind::Literal(Literal::Number(_, Some(_))) = typer.program.expr_kind(right) else { return };
+    let ExprKind::Call { callee, args } = typer.program.expr_kind(left) else { return };
+    let ExprKind::Name { path, scope, .. } = typer.program.expr_kind(callee) else { return };
+    let [part] = typer.program.path(path) else { return };
+    if part.args.is_some() || !args.is_empty() || !visited_match(typer, scope) {
+        return;
+    }
+    let Found::Functions(list) = typer.program.found(callee, &typer.library) else { return };
+    let [id] = list[..] else { return };
+    let function = typer.program.decl(id);
+    if function.scope == Program::FILE
+        && function.live == Live::Always
+        && function.body.is_some()
+        && function.params.is_empty()
+        && function.templates.is_empty()
+        && !function.flags.has(Flags::CONSTEVAL.with(Flags::CONSTEXPR))
+    {
+        typer.refuse_name(typer.start(test), &ASSERT_FUNCTION, function.name);
+    }
+}
+
+fn match_format(typer: &mut Typer, value: ExprId) {
+    let ExprKind::Call { callee, args } = typer.program.expr_kind(value) else { return };
+    let ExprKind::Name { path, scope, .. } = typer.program.expr_kind(callee) else { return };
+    let Some(first) = typer.program.list::<ExprId>(args).next() else { return };
+    if typer.program.path(path).len() != 2
+        || !matches!(typer.program.expr_kind(first), ExprKind::Literal(_) | ExprKind::Conditional { .. })
+        || !visited_match(typer, scope)
+        || format::checked_input(typer, args).is_none()
+    {
+        return;
+    }
+    let Found::Library(name) = typer.program.found(callee, &typer.library) else { return };
+    format::call(typer, name, args);
+}
+
+fn setter_literal(typer: &Typer, decl: &Decl, value: ExprId) -> Option<LocalCheck> {
+    if typer.program.extent != Extent::Whole || !typer.program.stuck.is_empty() || decl.live != Live::Always {
+        return None;
+    }
+    let block = typer.program.scope_of(decl.scope);
+    let scope = typer.program.scope_of(block.parent?);
+    if block.kind != ScopeKind::Block || block.unsure || scope.kind != ScopeKind::Function || scope.unsure {
+        return None;
+    }
+    let setter = scope.owner?;
+    let function = typer.program.decl(setter);
+    let tokens = &typer.program.tokens;
+    if function.kind != DeclKind::Function
+        || tokens.names.text(function.name) != "set"
+        || !literal_calculation(&typer.program, value)
+    {
+        return None;
+    }
+    let body = typer.visited_body(setter, typer.start(value))?;
+    (tokens.get(tokens.at_offset(function.at) + 1).at == body).then_some(LocalCheck::AccessorLiteral(body))
+}
+
 pub(super) fn variable(typer: &mut Typer, id: DeclId) {
     let decl = *typer.program.decl(id);
     named_extents(typer, &decl);
@@ -1340,7 +1623,13 @@ pub(super) fn variable(typer: &mut Typer, id: DeclId) {
                     _ => false,
                 };
                 if !of_address && typer.need_constant(value, of_constexpr()) {
+                    let before = typer.reports.len();
                     constexpr_value(typer, id, value);
+                    if let [report] = &typer.reports[before..] {
+                        if local && report.at == typer.start(value) && !report.in_instance && report.local.is_none() {
+                            typer.reports[before].local = setter_literal(typer, &decl, value);
+                        }
+                    }
                 }
             }
             Init::None | Init::Braces(_) => runtime_list(typer, id),
@@ -1439,6 +1728,20 @@ fn runtime_field(typer: &mut Typer, value: ExprId) -> Option<Blocker> {
     }
 }
 
+fn static_table(typer: &mut Typer, base: ExprId) -> Option<Symbol> {
+    let Found::Decl(id) = typer.program.found(base, &typer.library) else { return None };
+    let field = *typer.program.decl(id);
+    if field.kind != DeclKind::Field
+        || !field.flags.has(Flags::STATIC)
+        || field.flags.has(Flags::CONSTEXPR)
+        || field.init != Init::None
+    {
+        return None;
+    }
+    let ty = typer.declared(id);
+    (matches!(typer.types.kind(ty.id), TyKind::Array(..)) || typer.is_of(ty, "std::array")).then_some(field.name)
+}
+
 fn runtime_source(typer: &mut Typer, value: ExprId) -> Option<Symbol> {
     match typer.program.expr_kind(value) {
         ExprKind::Name { .. } => {
@@ -1454,12 +1757,33 @@ fn runtime_source(typer: &mut Typer, value: ExprId) -> Option<Symbol> {
             let ty = typer.declared(id);
             (ty.constant && matches!(typer.types.kind(ty.id), TyKind::Number(_))).then_some(decl.name)
         }
+        ExprKind::Index { base, args } if args.len() == 1 => {
+            if let Some(name) = static_table(typer, base) {
+                return Some(name);
+            }
+            let Found::Decl(id) = typer.program.found(base, &typer.library) else { return None };
+            let source = *typer.program.decl(id);
+            if source.kind != DeclKind::Parameter || source.flags.has(Flags::CONSTEXPR) {
+                return None;
+            }
+            let ty = typer.declared(id);
+            let class = typer.plain_class(typer.types.referred(ty).0)?;
+            let [method] = typer.members_named(class, Symbol::operator(Op::Index))[..] else { return None };
+            let method = typer.program.decl(method);
+            (method.flags.has(Flags::CONSTEXPR) && method.templates.is_empty() && method.params.len() == 1)
+                .then_some(source.name)
+        }
         ExprKind::Call { callee, args } => {
             let object = match typer.program.expr_kind(callee) {
                 ExprKind::Member { base, path, arrow: false } if args.is_empty() => {
+                    let &[part] = typer.program.path(path) else { return None };
+                    if typer.program.tokens.names.text(part.name) == "size" {
+                        if let Some(name) = static_table(typer, base) {
+                            return Some(name);
+                        }
+                    }
                     let ty = typer.quiet(base).ty;
                     let class = typer.plain_class(typer.types.referred(ty).0)?;
-                    let &[part] = typer.program.path(path) else { return None };
                     let [id] = typer.members_named(class, part.name)[..] else { return None };
                     let method = typer.program.decl(id);
                     if method.kind != DeclKind::Function
@@ -1536,8 +1860,89 @@ fn runtime_object_argument(typer: &mut Typer, function: DeclId, arg: ExprId) -> 
         .then_some(source.name)
 }
 
+fn constant_call(typer: &mut Typer, value: ExprId) -> Option<(&'static Kind, Symbol)> {
+    let ExprKind::Call { callee, args } = typer.program.expr_kind(value) else { return None };
+    if let ExprKind::Member { base, path, arrow: false } = typer.program.expr_kind(callee) {
+        let &[part] = typer.program.path(path) else { return None };
+        if args.is_empty() && matches!(typer.program.tokens.names.text(part.name), "length" | "size") {
+            let ty = typer.quiet(base).ty;
+            if typer.is_of(ty, "std::string") {
+                return Some((&CONSTEXPR_STRING, Symbol::NONE));
+            }
+        }
+        return None;
+    }
+    let list = match typer.program.found(callee, &typer.library) {
+        Found::Library(LibraryName::Function(k)) => {
+            let name = typer.library.function_name(k);
+            let kind = match name {
+                "std::make_pair" if args.len() == 2 => &CONSTEXPR_FUNCTION,
+                "std::max" if args.len() == 1 => {
+                    let arg = typer.program.list(args).next()?;
+                    let ExprKind::Braces { items, designated: false } = typer.program.expr_kind(arg) else {
+                        return None;
+                    };
+                    if items.is_empty() {
+                        return None;
+                    }
+                    &CONSTEXPR_LIST
+                }
+                _ => return None,
+            };
+            return Some((kind, typer.program.tokens.names.add(name)));
+        }
+        Found::Functions(list) => list,
+        _ => return None,
+    };
+    let [function] = list[..] else { return None };
+    let decl = *typer.program.decl(function);
+    let body = decl.body?;
+    if decl.kind != DeclKind::Function
+        || decl.live != Live::Always
+        || !decl.flags.has(Flags::CONSTEXPR)
+        || decl.flags.has(Flags::CONSTEVAL.with(Flags::SPECIALIZED).with(Flags::VARIADIC))
+        || !decl.templates.is_empty()
+        || decl.constraint.is_some()
+        || decl.params.len() != args.len()
+        || !typer
+            .program
+            .list(args)
+            .all(|arg| matches!(typer.program.expr_kind(arg), ExprKind::Literal(Literal::Number(..))))
+    {
+        return None;
+    }
+    let scope = typer.program.scope_of(decl.scope);
+    if scope.named(decl.name).count() != 1 {
+        return None;
+    }
+    if decl.at > typer.start(callee) {
+        let ordinary = decl.scope == Program::FILE || scope.kind == ScopeKind::Class && decl.flags.has(Flags::STATIC);
+        return ordinary.then_some((&CONSTEXPR_LATER, decl.name));
+    }
+    let StmtKind::Block(list) = typer.program.stmt_kind(body) else { return None };
+    if decl.scope != Program::FILE || list.len() != 1 {
+        return None;
+    }
+    let stmt = typer.program.list(list).next()?;
+    let StmtKind::Return(Some(result)) = typer.program.stmt_kind(stmt) else { return None };
+    let ExprKind::Call { callee, .. } = typer.program.expr_kind(result) else { return None };
+    let Found::Library(LibraryName::Function(_)) = typer.program.found(callee, &typer.library) else { return None };
+    let Blocker::Function(name) = typer.call_blocker(callee)? else { return None };
+    Some((&CONSTEXPR_FUNCTION, name))
+}
+
 fn constexpr_value(typer: &mut Typer, id: DeclId, value: ExprId) {
     let (ty, decl) = (typer.declared(id), *typer.program.decl(id));
+    if decl.kind == DeclKind::Variable
+        && decl.live == Live::Always
+        && typer.program.extent == Extent::Whole
+        && matches!(typer.program.scope_of(decl.scope).kind, ScopeKind::Block | ScopeKind::File)
+        && !matches!(typer.types.kind(ty.id), TyKind::Reference(..) | TyKind::Pointer(_))
+    {
+        if let Some((kind, name)) = constant_call(typer, value) {
+            return typer.refuse_name(typer.start(value), kind, name);
+        }
+    }
     match typer.types.kind(ty.id) {
         TyKind::Class(Owner::Library(k), _) if typer.library.type_name(k) == "std::vector" => {
             let filled = matches!(typer.program.expr_kind(value), ExprKind::Braces { items, .. } if !items.is_empty());
@@ -1566,8 +1971,19 @@ fn constexpr_value(typer: &mut Typer, id: DeclId, value: ExprId) {
             if typer.overflows(value, 0) {
                 return;
             }
+            let source = match typer.program.expr_kind(value) {
+                ExprKind::Binary { op: Op::Plus | Op::Minus | Op::Star | Op::Slash | Op::Percent, left, right }
+                    if number.is_float()
+                        && typer.program.extent == Extent::Whole
+                        && decl.live == Live::Always
+                        && matches!(typer.program.expr_kind(right), ExprKind::Literal(Literal::Number(..))) =>
+                {
+                    left
+                }
+                _ => value,
+            };
             if let (ExprKind::Name { .. }, Some((name, ty))) =
-                (typer.program.expr_kind(value), typer.fraction(value, 0))
+                (typer.program.expr_kind(source), typer.fraction(source, 0))
             {
                 return typer.refuse(typer.start(value), &CONSTEXPR_FRACTION, typed(ty, name));
             }
@@ -1603,6 +2019,85 @@ fn array_size(typer: &mut Typer, size: ExprId, decl: &Decl) {
     if let Some(Constant::Int(value)) = typer.constant(size).filter(|value| matches!(value, Constant::Int(..=0))) {
         let parts = Parts { numbers: [value.max(i64::MIN.into()) as i64, 0], ..Parts::default() };
         typer.refuse(typer.start(size), &SIZE_RANGE, parts);
+    }
+}
+
+pub(super) fn immediate_statement(typer: &mut Typer, expr: ExprId, within: Option<DeclId>) {
+    let ExprKind::Call { callee, args } = typer.program.expr_kind(expr) else { return };
+    let ExprKind::Member { base, path, arrow: false } = typer.program.expr_kind(callee) else { return };
+    let [part] = typer.program.path(path) else { return };
+    if part.args.is_some() || typer.program.extent != Extent::Whole {
+        return;
+    }
+    let name = part.name;
+    let Some(caller) = within.map(|id| typer.program.decl(id)) else { return };
+    if caller.scope != Program::FILE
+        || caller.kind != DeclKind::Function
+        || caller.live != Live::Always
+        || !caller.templates.is_empty()
+        || caller.flags.has(Flags::CONSTEXPR.with(Flags::CONSTEVAL))
+    {
+        return;
+    }
+    let Found::Decl(id) = typer.program.found(base, &typer.library) else { return };
+    let object = *typer.program.decl(id);
+    if object.kind != DeclKind::Variable
+        || object.init != Init::None
+        || object.flags.has(Flags::CONSTEXPR.with(Flags::STATIC))
+        || typer.program.scope_of(object.scope).kind != ScopeKind::Block
+    {
+        return;
+    }
+    let ty = typer.declared(id);
+    let TyKind::Class(Owner::Script(class), _) = typer.types.kind(ty.id) else { return };
+    let owner = typer.program.decl(class);
+    if !owner.flags.has(Flags::SPECIALIZED)
+        || !owner.templates.is_empty()
+        || !typer.program.bases_of(class).is_empty()
+        || owner.inner.is_none_or(|id| typer.program.scope_of(id).unsure)
+    {
+        return;
+    }
+    let [method] = typer.members_named(class, name)[..] else { return };
+    let method = typer.program.decl(method);
+    if method.kind != DeclKind::Function
+        || !method.flags.has(Flags::CONSTEVAL)
+        || method.flags.has(Flags::STATIC.with(Flags::VARIADIC))
+        || !method.templates.is_empty()
+        || method.params.len() != args.len()
+    {
+        return;
+    }
+    let Some(StmtKind::Block(body)) = method.body.map(|id| typer.program.stmt_kind(id)) else { return };
+    let Some(first) = typer.program.list::<StmtId>(body).next() else { return };
+    let blocked = match typer.program.stmt_kind(first) {
+        StmtKind::Quiet => {
+            let at = typer.program.stmts[first.0 as usize].1.start;
+            let tokens = &typer.program.tokens;
+            tokens.name(tokens.at_offset(at)) == Some(Symbol::GOTO)
+        }
+        StmtKind::Local(locals) if locals.len() == 1 && body.len() == 2 => {
+            let Some(id) = typer.program.list::<DeclId>(locals).next() else { return };
+            let Some(last) = typer.program.list::<StmtId>(body).last() else { return };
+            let StmtKind::Return(Some(value)) = typer.program.stmt_kind(last) else { return };
+            let local = *typer.program.decl(id);
+            let Init::Value(init) = local.init else { return };
+            let ExprKind::Literal(Literal::Number(_, Some(Constant::Int(_)))) = typer.program.expr_kind(init) else {
+                return;
+            };
+            let ty = typer.declared(id);
+            local.kind == DeclKind::Variable
+                && local.flags.has(Flags::STATIC)
+                && !local.flags.has(Flags::CONST.with(Flags::CONSTEXPR))
+                && !ty.constant
+                && matches!(typer.types.kind(ty.id), TyKind::Number(_))
+                && typer.program.found(value, &typer.library) == Found::Decl(id)
+        }
+        _ => false,
+    };
+    if blocked {
+        let parts = Parts { names: [name, object.name], ..Parts::default() };
+        typer.refuse(typer.start(callee), &CONSTEVAL, parts);
     }
 }
 

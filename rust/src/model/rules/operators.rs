@@ -2,7 +2,7 @@ use super::{kinds, lifetime, named, typed, DECLARATION};
 use crate::model::library::LibraryName;
 use crate::model::problem::Parts;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, List};
+use crate::model::syntax::{ExprId, ExprKind, List, TypeNode};
 use crate::model::typer::{Place, Typer};
 use crate::model::types::{Binding, Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -258,6 +258,23 @@ pub(super) fn initialized(typer: &mut Typer, init: Init, to: QTy) {
     }
 }
 
+pub(super) fn auto_reference(typer: &mut Typer, decl: &Decl) {
+    let Init::Value(value) = decl.init else { return };
+    let Some(TypeNode::Reference(inner, Binding::Lvalue)) = decl.ty.map(|node| typer.program.node(node)) else {
+        return;
+    };
+    let ExprKind::Member { base, arrow: false, .. } = typer.program.expr_kind(value) else { return };
+    if decl.live != Live::Always || typer.program.node(inner) != TypeNode::Auto {
+        return;
+    }
+    let object = typer.quiet(base);
+    if object.place == Place::Object && !object.ty.constant && typer.plain_class(object.ty).is_some() {
+        if let Some(name) = bit_field(typer, value) {
+            typer.refuse_name(typer.start(value), &BIT_ADDRESS, name);
+        }
+    }
+}
+
 fn bit_field(typer: &mut Typer, expr: ExprId) -> Option<Symbol> {
     let ExprKind::Member { base, path, .. } = typer.program.expr_kind(expr) else { return None };
     let &[part] = typer.program.path(path) else { return None };
@@ -269,6 +286,27 @@ fn bit_field(typer: &mut Typer, expr: ExprId) -> Option<Symbol> {
     let is_field = |id: DeclId| typer.program.decl(id).flags.has(Flags::BIT_FIELD);
     let scope = typer.program.decl(class).inner?;
     typer.program.scope_of(scope).named(part.name).any(is_field).then_some(part.name)
+}
+
+fn appended_bit(typer: &mut Typer, callee: ExprId, arg: ExprId, name: Symbol) -> bool {
+    let ExprKind::Member { base, path, arrow: false } = typer.program.expr_kind(callee) else { return false };
+    let &[part] = typer.program.path(path) else { return false };
+    if part.args.is_some() || typer.program.tokens.names.text(part.name) != "push_back" {
+        return false;
+    }
+    let vector = typer.quiet(base).ty;
+    let TyKind::Class(_, args) = typer.types.kind(vector.id) else { return false };
+    let [item] = typer.types.args(args)[..] else { return false };
+    if !typer.is_of(vector, "std::vector") || vector.constant || !matches!(typer.types.kind(item.id), TyKind::Number(_))
+    {
+        return false;
+    }
+    let ExprKind::Member { base, arrow: false, .. } = typer.program.expr_kind(arg) else { return false };
+    let object = typer.quiet(base);
+    let Some(class) = typer.plain_class(object.ty) else { return false };
+    let [field] = typer.members_named(class, name)[..] else { return false };
+    let Some(node) = typer.program.decl(field).ty else { return false };
+    object.place == Place::Object && !object.ty.constant && typer.resolve(node) == item
 }
 
 pub(super) fn bit_argument(typer: &mut Typer, callee: ExprId, k: usize, arg: ExprId) -> bool {
@@ -285,7 +323,7 @@ pub(super) fn bit_argument(typer: &mut Typer, callee: ExprId, k: usize, arg: Exp
                 is_changeable(typer, ty)
             })
         }
-        _ => false,
+        _ => k == 0 && appended_bit(typer, callee, arg, name),
     };
     let span = typer.program.expr_span(arg);
     let is_new = is_bound && !typer.reported_in(span.start, span.end);
@@ -305,7 +343,7 @@ pub(super) fn address(typer: &mut Typer, expr: ExprId, operand: ExprId) {
         return typer.refuse_name(span.start, &BIT_ADDRESS, name);
     }
     let none = match typer.program.expr_kind(operand) {
-        ExprKind::Name { .. } => {
+        ExprKind::Name { scope, .. } => {
             if let Found::Decl(id) = typer.program.found(operand, &typer.library) {
                 let decl = *typer.program.decl(id);
                 if typer.reported_in(span.start, span.end) {
@@ -314,10 +352,30 @@ pub(super) fn address(typer: &mut Typer, expr: ExprId, operand: ExprId) {
                 if is_key_field(typer, operand).is_some() {
                     typer.refuse_name(span.start, &KEY_ADDRESS, decl.name);
                 } else if decl.kind == DeclKind::Enumerator && is_scoped_enumerator(typer, &decl) {
+                    let before = typer.reports.len();
                     typer.refuse_name(span.start, &ENUMERATOR_ADDRESS, decl.name);
+                    let lambda = typer.field_closure(scope);
+                    if let Some(local) = lambda.and_then(|id| typer.field_variable(id, span.start)) {
+                        if local.init == Init::Value(expr)
+                            && local.ty.is_some_and(|ty| typer.program.node(ty) == TypeNode::Auto)
+                        {
+                            typer.mark_body(before, lambda, span.start);
+                        }
+                    }
                 }
             }
             return;
+        }
+        ExprKind::Unary { op: Op::Amp, value, .. } => {
+            let ExprKind::Name { path, .. } = typer.program.expr_kind(value) else { return };
+            let Found::Decl(id) = typer.program.found(value, &typer.library) else { return };
+            let decl = *typer.program.decl(id);
+            if typer.program.path(path).len() != 2 || decl.kind != DeclKind::Field || decl.flags.has(Flags::STATIC) {
+                return;
+            }
+            let ty = typer.declared(id);
+            typer.program.scope_of(decl.scope).owner.is_some_and(|owner| typer.is_plain_class(owner))
+                && matches!(typer.types.kind(ty.id), TyKind::Number(_))
         }
         ExprKind::Call { .. } => {
             let value = typer.quiet(operand);

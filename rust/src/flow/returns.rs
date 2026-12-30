@@ -102,7 +102,14 @@ fn stops_by_attribute(unit: &Unit, start: usize, end: usize) -> bool {
         return false;
     }
     let text = unit.text.as_str();
-    noreturn_functions(unit).any(|name| word_sites(&text[..end], |word| word == name, start).next().is_some())
+    noreturn_functions(unit).any(|name| {
+        word_sites(&text[..end], |word| word == name, start).any(|word| {
+            let next = skip_space(text, word.start + name.len(), end);
+            let Some(stop) = ident_end(text, next, end) else { return true };
+            byte_at(text, skip_space(text, stop, end)) != b';'
+                || !text[statement_start(&unit.text, word.start)..word.start].trim().is_empty()
+        })
+    })
 }
 
 fn noreturn_functions(unit: &Unit) -> impl Iterator<Item = &str> {
@@ -261,13 +268,19 @@ pub fn rule_return(unit: &Unit, state: &State) -> Vec<Finding> {
                     "void" => format!("void function `{name}` must not return a value"),
                     _ => format!("non-void function `{name}` must return a value"),
                 };
-                out.push(Finding::new("return", file, line, message).with_offsets(vec![at]));
+                let mut finding = Finding::new("return", file, line, message).with_offsets(vec![at]);
+                if value.is_empty() && word_here(text, body.head, "get") {
+                    finding.local = Some(crate::base::LocalCheck::GetterReturn(body.start));
+                } else if value.is_empty() {
+                    finding.local = Some(crate::base::LocalCheck::BareReturn(body.start));
+                }
+                out.push(finding);
             }
         }
         if ret == "void" || entry_point(text, body.head, body.start) || !dead.checks_types(body.start) {
             continue;
         }
-        if flow.block(body.start + 1, body.end, 0, false).0 == Some(true)
+        if flow.with_result(ret).block(body.start + 1, body.end, 0, false).0 == Some(true)
             && !stops_by_attribute(unit, body.start, body.end)
             && opinion().is_none_or(|known| known.gives_a_value(body.head))
         {
@@ -291,7 +304,10 @@ pub fn rule_return(unit: &Unit, state: &State) -> Vec<Finding> {
             let message = "control reaches the end of this lambda without a `return`, and it returns a value";
             let hint = "return a value on every path".to_string();
             let advisory = may_stop_elsewhere(unit, lambda.body, lambda.stop);
-            let finding = Finding::new("return", file, line, message).with_offsets(vec![lambda.start]);
+            let mut finding = Finding::new("return", file, line, message).with_offsets(vec![lambda.start]);
+            if !lambda.generic {
+                finding.local = Some(crate::base::LocalCheck::LambdaResult);
+            }
             out.push(finding.with_hint(Some(hint)).with_advisory(advisory));
         }
     }

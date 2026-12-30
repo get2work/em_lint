@@ -1,14 +1,19 @@
 use super::{handed, kinds, operators, typed, CLASS};
 use crate::base::HashSet;
 use crate::model::library::LibraryName;
-use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, List, Path, TypeNode};
+use crate::model::program::{
+    Access, Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind,
+};
+use crate::model::syntax::{Constant, ExprId, ExprKind, List, Literal, Path, StmtKind, TypeNode};
 use crate::model::typer::{Answer, Call, Choice, Init as HowGiven, Place, Shape, Typer, Value};
-use crate::model::types::{Binding, Owner, QTy, TyId, TyKind};
+use crate::model::types::{Binding, Number, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
 kinds! {
     COPIED CLASS, "{type} cannot be copied; move it with `std::move` or pass a reference";
+    NEEDS_COPY CLASS, "{type} cannot be copied, but this operation needs a copy";
+    FIXED_PART CLASS, "{type} cannot be assigned from another object: `{name}` in a base or member cannot be reassigned";
+    PRIVATE_COPY "access", "the copy constructor of {type} is private";
     IMMOVABLE CLASS, "{type} can be neither copied nor moved: its copy constructor is deleted and it has no other one";
     ASSIGNED CLASS, "{type} cannot be assigned from another object: `{name}` cannot be copied or changed";
     UNASSIGNABLE_PART CLASS, "{type} cannot be assigned from another object: `{name}` has no assignment operator";
@@ -17,6 +22,8 @@ kinds! {
     ASSIGNED_WHOLE CLASS, "{type} cannot be assigned from another object, because it cannot be copied";
     OWNER_FROM_NEW "convert", "`{name}` cannot be set from `new` with `=`; use `std::make_unique` or `std::make_shared`";
     FIXED CLASS, "a `std::vector` cannot build elements of {type}, because they can be neither copied nor moved";
+    RELOCATION CLASS,
+        "`std::vector` cannot relocate {type}: the copy constructor is deleted and the template needs a writable reference";
     FILLED CLASS,
         "{type} cannot be filled from a list: a list copies its elements; add them with `push_back`, `insert` or `emplace`";
     CAPTURED CLASS, "`{name}` cannot be captured by copy: {type} cannot be copied";
@@ -243,6 +250,191 @@ impl Typer {
             && decl.templates.is_empty()
     }
 
+    pub(super) fn local_object(&self, expr: ExprId) -> bool {
+        let ExprKind::Name { path, scope } = self.program.expr_kind(expr) else { return false };
+        let Found::Decl(id) = self.program.found(expr, &self.library) else { return false };
+        let decl = self.program.decl(id);
+        self.program.extent == Extent::Whole
+            && !self.program.scope_of(scope).unsure
+            && matches!(decl.kind, DeclKind::Variable | DeclKind::Parameter)
+            && matches!(self.program.path(path), [part] if part.args.is_none())
+            && !path.global
+            && self.local_copy(scope)
+            && self.local_copy(decl.scope)
+    }
+
+    pub(super) fn implicit_copy_field(&mut self, ty: QTy, kind: &str) -> Option<Symbol> {
+        let class = self.plain_class(ty)?;
+        let decl = self.program.decl(class);
+        if self.program.extent != Extent::Whole
+            || !self.is_plain_class(class)
+            || decl.scope != Program::FILE
+            || decl.flags.has(Flags::UNION)
+            || !self.program.bases_of(class).is_empty()
+            || self.members_of(class).iter().any(|&id| {
+                matches!(
+                    self.program.decl(id).kind,
+                    DeclKind::Constructor | DeclKind::Operator(Op::Assign) | DeclKind::Using | DeclKind::Unsure
+                )
+            })
+        {
+            return None;
+        }
+        let Answer::Yes(name) = self.no_copy(ty, How::Copy) else { return None };
+        let [member] = self.members_named(class, name)[..] else { return None };
+        let field = self.declared(member);
+        (!self.is_open(field) && self.is_of(field, kind)).then_some(name)
+    }
+
+    fn file_class(&self, ty: QTy) -> Option<DeclId> {
+        let id = self.plain_class(ty)?;
+        let decl = self.program.decl(id);
+        (self.program.extent == Extent::Whole
+            && self.is_plain_class(id)
+            && !self.program.scope_of(Program::FILE).unsure
+            && decl.scope == Program::FILE
+            && !decl.flags.has(Flags::UNION)
+            && self.program.scope_of(Program::FILE).named(decl.name).eq([id]))
+        .then_some(id)
+    }
+
+    fn fixed_subobject(&mut self, ty: QTy, members: &[DeclId]) -> Option<Symbol> {
+        let class = self.file_class(ty)?;
+        if members
+            .iter()
+            .any(|&id| matches!(self.program.decl(id).kind, DeclKind::Using | DeclKind::Unsure | DeclKind::Operator(_)))
+        {
+            return None;
+        }
+        let mut parts: Vec<_> = self.plain_bases(class)?.into_iter().map(|base| self.type_of_class(base)).collect();
+        for &id in members {
+            let decl = self.program.decl(id);
+            if decl.kind == DeclKind::Field && !decl.flags.has(Flags::STATIC) {
+                parts.push(self.declared(id));
+            }
+        }
+        parts.into_iter().find_map(|part| {
+            let inner = self.file_class(part)?;
+            if !self.program.bases_of(inner).is_empty() {
+                return None;
+            }
+            let mut assigns = false;
+            let mut fixed = None;
+            for id in self.members_of(inner) {
+                let decl = *self.program.decl(id);
+                match decl.kind {
+                    DeclKind::Operator(Op::Assign) => {
+                        if assigns
+                            || decl.body.is_none()
+                            || !decl.templates.is_empty()
+                            || decl.constraint.is_some()
+                            || decl.params.len() != 1
+                            || self.first_parameter(id, inner) != Some(Some(Binding::Lvalue))
+                        {
+                            return None;
+                        }
+                        assigns = true;
+                    }
+                    DeclKind::Using | DeclKind::Unsure => return None,
+                    DeclKind::Field if !decl.flags.has(Flags::STATIC) => {
+                        let field = self.declared(id);
+                        if matches!(self.types.kind(field.id), TyKind::Reference(to, Binding::Lvalue)
+                            if matches!(self.types.kind(to.id), TyKind::Number(_)))
+                            || field.constant && matches!(self.types.kind(field.id), TyKind::Number(_))
+                        {
+                            fixed = Some(decl.name);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            fixed.filter(|_| assigns)
+        })
+    }
+
+    fn check_mixed_move(&mut self, value: ExprId, ty: QTy) {
+        let ExprKind::Conditional { yes, no, .. } = self.program.expr_kind(value) else { return };
+        let Some(class) = self.file_class(ty) else { return };
+        let (moved, other) = match (self.moved(yes), self.moved(no)) {
+            (Some(_), None) => (yes, no),
+            (None, Some(_)) => (no, yes),
+            _ => return,
+        };
+        let (a, b) = (self.quiet(moved), self.quiet(other));
+        let span = self.program.expr_span(value);
+        if a.ty == ty
+            && b.ty == ty
+            && !ty.constant
+            && a.place == Place::Moved
+            && b.place == Place::Temporary
+            && self.program.bases_of(class).is_empty()
+            && !self.has_copy_constructor(class)
+            && !self.has_open_constructor(class)
+            && self.members_of(class).into_iter().any(|id| {
+                let decl = *self.program.decl(id);
+                decl.kind == DeclKind::Constructor
+                    && decl.params.len() == 1
+                    && decl.constraint.is_none()
+                    && (decl.body.is_some() || decl.flags.has(Flags::DEFAULTED))
+                    && self.first_parameter(id, class) == Some(Some(Binding::Rvalue))
+            })
+            && matches!(self.no_copy(ty, How::Copy), Answer::Yes(_))
+            && !self.reported_in(span.start, span.end)
+        {
+            self.refuse(span.start, &NEEDS_COPY, typed(ty, Symbol::NONE));
+        }
+    }
+
+    fn optional_owner(&mut self, ty: QTy) -> Option<QTy> {
+        let TyKind::Class(_, args) = self.types.kind(ty.id) else { return None };
+        let [element] = self.types.args(args)[..] else { return None };
+        if !self.is_of(ty, "std::optional") || self.is_open(ty) || element.constant {
+            return None;
+        }
+        self.file_class(element)?;
+        self.implicit_copy_field(element, OWNER).map(|_| element)
+    }
+
+    fn extracted_copy(&mut self, value: ExprId) -> Option<QTy> {
+        let ExprKind::Call { callee, args } = self.program.expr_kind(value) else { return None };
+        if args.len() != 1 {
+            return None;
+        }
+        let arg = self.program.list::<ExprId>(args).next()?;
+        match self.program.expr_kind(callee) {
+            ExprKind::Member { base, arrow: false, path } if self.local_object(base) => {
+                let [part] = self.program.path(path) else { return None };
+                if part.args.is_some() || self.program.tokens.names.text(part.name) != "value_or" {
+                    return None;
+                }
+                let ty = self.quiet(base).ty;
+                let element = self.optional_owner(ty)?;
+                (self.quiet(arg).ty == element).then_some(element)
+            }
+            ExprKind::Name { path, .. } if self.local_object(arg) => {
+                let Found::Library(LibraryName::Function(k)) = self.program.found(callee, &self.library) else {
+                    return None;
+                };
+                let [space, part] = self.program.path(path) else { return None };
+                if space.name != Symbol::STD || self.library.function_name(k) != "std::get" {
+                    return None;
+                }
+                let given = part.args.filter(|list| list.len() == 1)?;
+                let node = self.program.list(given).next()?;
+                let ty = self.quiet(arg).ty;
+                let TyKind::Class(_, parts) = self.types.kind(ty.id) else { return None };
+                if !self.is_of(ty, "std::tuple") || self.is_open(ty) {
+                    return None;
+                }
+                let wanted = self.resolve(node);
+                let TyKind::Constant(index) = self.types.kind(wanted.id) else { return None };
+                let item = *self.types.args(parts).get(usize::try_from(index).ok()?)?;
+                self.is_of(item, OWNER).then_some(item)
+            }
+            _ => None,
+        }
+    }
+
     fn deleted_const_copy(&mut self, ty: QTy, method: bool) -> bool {
         let Some(class) = self.plain_class(ty) else { return false };
         if !self.is_plain_class(class) || !self.program.bases_of(class).is_empty() {
@@ -299,6 +491,25 @@ impl Typer {
         let call = Call { object: None, explicit: &[], args: &[source], how: HowGiven::Argument };
         let Choice::One { candidate, .. } = self.choose(&set, call) else { return false };
         candidate.decl == deleted
+    }
+
+    fn check_vector_growth(&mut self, list: QTy, count: ExprId, at: u32) {
+        let TyKind::Class(Owner::Library(k), args) = self.types.kind(list.id) else { return };
+        let [ty] = self.types.args(args)[..] else { return };
+        let ExprKind::Literal(Literal::Number(Number::Int32 | Number::Int64, Some(Constant::Int(size)))) =
+            self.program.expr_kind(count)
+        else {
+            return;
+        };
+        if size > 0
+            && self.library.type_name(k) == "std::vector"
+            && self.program.extent == Extent::Whole
+            && self.plain_class(ty).is_some()
+            && !self.reported_in(at, self.start(count))
+            && self.deleted_const_copy(ty, true)
+        {
+            self.refuse(at, &RELOCATION, typed(ty, Symbol::NONE));
+        }
     }
 
     fn check_const_copy(&mut self, expr: ExprId, to: QTy, function: Option<&Decl>) {
@@ -535,6 +746,9 @@ pub(super) fn variable(typer: &mut Typer, id: DeclId) {
             typer.refuse(typer.start(value), &ARRAY_COPY, Default::default());
         }
     }
+    if matches!(decl.init, Init::Paren(_)) && typer.local_copy(decl.scope) {
+        typer.check_vector_growth(ty, value, decl.at);
+    }
     if let (Init::Paren(_), Some(param)) = (decl.init, only_constructor(typer, ty)) {
         let wanted = typer.declared(param);
         operators::bound(typer, value, wanted);
@@ -554,10 +768,29 @@ pub(super) fn variable(typer: &mut Typer, id: DeclId) {
     if typer.reported_in(decl.at, decl.at) {
         return;
     }
+    if matches!(decl.init, Init::Value(_)) && decl.kind == DeclKind::Variable && decl.live == Live::Always {
+        typer.check_mixed_move(value, ty);
+        if decl.ty.is_some_and(|node| typer.program.node(node) == TypeNode::Auto) {
+            if let Some(item) = typer.extracted_copy(value) {
+                if !typer.reported_in(decl.at, typer.program.expr_span(value).end) {
+                    typer.refuse(typer.start(value), &NEEDS_COPY, typed(item, Symbol::NONE));
+                }
+            }
+        }
+    }
     if let (TyKind::Class(_, args), Init::Value(_)) = (typer.types.kind(ty.id), decl.init) {
         let element = typer.types.args(args).first().copied().filter(|_| typer.is_library(ty, &["std::optional"]));
         if let Some(element) = element.filter(|&element| !typer.is_open(element)) {
             typer.check_copy(value, element);
+            if decl.kind == DeclKind::Variable
+                && decl.live == Live::Always
+                && typer.moved(value).is_some_and(|source| typer.local_object(source))
+                && typer.quiet(value).ty == element
+                && typer.optional_owner(ty).is_some()
+                && !typer.reported_in(decl.at, typer.program.expr_span(value).end)
+            {
+                typer.refuse(typer.start(value), &NEEDS_COPY, typed(element, Symbol::NONE));
+            }
             if typer.reported_in(decl.at, typer.program.expr_span(value).end) {
                 return;
             }
@@ -566,10 +799,97 @@ pub(super) fn variable(typer: &mut Typer, id: DeclId) {
     if typer.is_library(ty, &["std::thread"]) && typer.copied_object(value, ty) {
         typer.refuse(typer.start(value), &COPIED, typed(ty.without_const(), Symbol::NONE));
     }
+    let before = typer.reports.len();
     typer.check_copy(value, ty);
     if matches!(decl.init, Init::Value(_)) && decl.kind == DeclKind::Variable {
+        if typer.reports.len() > before && typer.is_library(ty, NO_COPY) {
+            if let Some(scope) = copied_local(typer, value, ty).filter(|&scope| scope == decl.scope) {
+                typer.mark_body(before, typer.field_closure(scope), typer.start(value));
+            }
+        }
+        if let Some([report]) = typer.reports.get(before..) {
+            if matches!(report.problem, super::Problem::Other { kind, .. } if kind == &IMMOVABLE) {
+                let lambda = moved_local(typer, &decl, value, ty);
+                typer.mark_body(before, lambda, typer.start(value));
+            }
+        }
         typer.check_const_copy(value, ty, None);
+        if typer.reports.len() == before
+            && decl.ty.is_some_and(|node| matches!(typer.program.node(node), TypeNode::Named { .. }))
+        {
+            local_constructor(typer, &decl, ty, value);
+        }
     }
+}
+
+fn local_constructor(typer: &mut Typer, decl: &Decl, ty: QTy, value: ExprId) {
+    let TyKind::Class(Owner::Script(class), args) = typer.types.kind(ty.id) else { return };
+    let owner = *typer.program.decl(class);
+    if !typer.local_object(value)
+        || copied_local(typer, value, ty) != Some(decl.scope)
+        || ty.constant
+        || typer.is_open(ty)
+        || owner.scope != Program::FILE
+        || owner.arguments.is_some()
+        || owner.flags.has(Flags::UNION.with(Flags::SPECIALIZED))
+        || !typer.program.scope_of(Program::FILE).named(owner.name).eq([class])
+        || !typer.program.bases_of(class).is_empty()
+        || !typer.copied_object(value, ty)
+        || typer.reported_in(decl.at, typer.start(value))
+    {
+        return;
+    }
+    let set = typer.constructors(ty);
+    if !set.complete {
+        return;
+    }
+    let mut special = None;
+    for one in set.list.iter() {
+        let Some(id) = one.decl else { return };
+        let ctor = typer.program.decl(id);
+        let sig = typer.types.signature(one.signature);
+        if one.templates != 0 || one.explicit || sig.variadic || ctor.body.is_none() || ctor.constraint.is_some() {
+            return;
+        }
+        if sig.params.is_empty() {
+            continue;
+        }
+        let [param] = sig.params[..] else { return };
+        let (of, binding) = typer.types.referred(param);
+        if of.id != ty.id || sig.required != 1 || special.is_some() {
+            return;
+        }
+        special = Some((of, binding, ctor.access));
+    }
+    let at = typer.start(value);
+    match special {
+        Some((of, Some(Binding::Rvalue), Access::Public)) if !of.constant && !typer.types.args(args).is_empty() => {
+            typer.refuse(at, &COPIED, typed(ty, Symbol::NONE));
+        }
+        Some((of, Some(Binding::Lvalue), Access::Private))
+            if of.constant && typer.is_plain_class(class) && !typer.has_friends(class) =>
+        {
+            typer.refuse(at, &PRIVATE_COPY, typed(ty, Symbol::NONE));
+        }
+        _ => {}
+    }
+}
+
+fn moved_local(typer: &mut Typer, decl: &Decl, value: ExprId, ty: QTy) -> Option<DeclId> {
+    let lambda = typer.field_closure(decl.scope)?;
+    let local = typer.field_variable(lambda, typer.start(value))?;
+    if local.at != decl.at || copied_local(typer, typer.moved(value)?, ty)? != decl.scope {
+        return None;
+    }
+    let class = typer.plain_class(ty)?;
+    if !typer.program.bases_of(class).is_empty() {
+        return None;
+    }
+    let scope = typer.program.scope_of(typer.program.decl(class).inner?);
+    let mut builds = scope.named(Symbol::CONSTRUCTOR).map(|id| typer.program.decl(id)).filter(|d| !d.params.is_empty());
+    let copy = builds.next()?;
+    (builds.next().is_none() && copy.params.len() == 1 && copy.flags.has(Flags::DELETED) && copy.constraint.is_none())
+        .then_some(lambda)
 }
 
 fn only_constructor(typer: &mut Typer, ty: QTy) -> Option<DeclId> {
@@ -687,6 +1007,7 @@ pub(super) fn returned(typer: &mut Typer, function: DeclId, value: ExprId) {
         return;
     }
     let ty = typer.declared(function);
+    typer.check_mixed_move(value, ty);
     let mut is_field = false;
     let lives_on = match typer.program.expr_kind(value) {
         ExprKind::Member { .. } => true,
@@ -704,7 +1025,9 @@ pub(super) fn returned(typer: &mut Typer, function: DeclId, value: ExprId) {
                 DeclKind::Variable => {
                     let own = typer.declared(id);
                     let at = typer.start(value);
-                    let is_fixed = typer.is_immovable(ty) || typer.is_library(ty, &["lock_guard", "mutex"]);
+                    let is_fixed = typer.is_immovable(ty)
+                        || typer.is_library(ty, &["lock_guard", "mutex"])
+                        || typer.local_object(value) && typer.implicit_copy_field(ty, "mutex").is_some();
                     if own.id == ty.id && typer.contains_fixed_object(ty) {
                         typer.check_copy(value, ty);
                         return;
@@ -777,12 +1100,30 @@ pub(super) fn appended(typer: &mut Typer, callee: ExprId, args: List) {
         let is_plain = name != "emplace_back" || args.is_empty();
         let at = typer.start(callee);
         if of_mutexes || is_plain && is_fixed(typer, element) {
+            let before = typer.reports.len();
             typer.refuse(at, &FIXED, typed(element, Symbol::NONE));
+            if matches!(name, "resize" | "reserve")
+                && matches!(typer.program.expr_kind(callee), ExprKind::Member { arrow: false, .. })
+                && matches!(typer.program.path(path), [part] if part.args.is_none())
+                && typer.program.list(args).all(|arg| {
+                    matches!(typer.program.expr_kind(arg), ExprKind::Literal(Literal::Number(_, Some(Constant::Int(n)))) if n > 0)
+                })
+            {
+                let lambda = copied_local(typer, base, list).and_then(|scope| typer.field_closure(scope));
+                if matches!(lambda.and_then(|id| typer.field_statement(id, at)), Some(StmtKind::Expr(call))
+                    if typer.program.expr_kind(call) == ExprKind::Call { callee, args })
+                {
+                    typer.mark_body(before, lambda, at);
+                }
+            }
             return;
         }
         if name == "push_back" || args.len() == 1 {
             let value = ExprId(typer.program.lists[args.start as usize]);
             typer.check_copy(value, element);
+            if name == "reserve" && !list.constant && typer.local_object(base) {
+                typer.check_vector_growth(list, value, at);
+            }
         }
         if typer.is_immovable(element) || typer.contains_fixed_object(element) {
             let end = typer.program.list::<ExprId>(args).last().map_or(at, |last| typer.program.expr_span(last).end);
@@ -793,8 +1134,37 @@ pub(super) fn appended(typer: &mut Typer, callee: ExprId, args: List) {
     }
 }
 
+fn copied_local(typer: &mut Typer, value: ExprId, ty: QTy) -> Option<ScopeId> {
+    let ExprKind::Name { .. } = typer.program.expr_kind(value) else { return None };
+    let Found::Decl(id) = typer.program.found(value, &typer.library) else { return None };
+    let decl = *typer.program.decl(id);
+    (decl.kind == DeclKind::Variable
+        && decl.live == Live::Always
+        && !decl.flags.has(Flags::STATIC)
+        && !decl.flags.has(Flags::EXTERN)
+        && typer.declared(id) == ty)
+        .then_some(decl.scope)
+}
+
 pub(super) fn assigned(typer: &mut Typer, target: ExprId, value: ExprId) {
     let ty = typer.quiet(target).ty;
+    if let ExprKind::Braces { items, designated: false } = typer.program.expr_kind(value) {
+        if items.is_empty() || ty.constant || !typer.is_of(ty, "std::vector") || !typer.local_object(target) {
+            return;
+        }
+        let TyKind::Class(_, args) = typer.types.kind(ty.id) else { return };
+        let [element] = typer.types.args(args)[..] else { return };
+        if !typer.is_of(element, OWNER) || typer.is_open(element) {
+            return;
+        }
+        let values: Vec<ExprId> = typer.program.list(items).collect();
+        if values.into_iter().all(|item| typer.quiet(item).ty.id == element.id)
+            && !typer.reported_in(typer.start(target), typer.program.expr_span(value).end)
+        {
+            typer.refuse(typer.start(value), &FILLED, typed(ty, Symbol::NONE));
+        }
+        return;
+    }
     if let Some(source) = typer.moved(value) {
         let constant = constant_field(typer, ty).filter(|_| typer.copied_object(source, ty));
         let at = typer.start(target);
@@ -808,6 +1178,20 @@ pub(super) fn assigned(typer: &mut Typer, target: ExprId, value: ExprId) {
         }
         return;
     }
+    if !ty.constant
+        && typer.is_of(ty, "std::optional")
+        && typer.local_object(target)
+        && matches!(typer.program.found(value, &typer.library), Found::Library(LibraryName::Constant(_)))
+    {
+        let source = typer.quiet(value);
+        if typer.is_of(source.ty, "std::nullopt_t")
+            && !typer.reported_in(typer.start(target), typer.program.expr_span(value).end)
+        {
+            if let Some(element) = typer.optional_owner(ty) {
+                typer.refuse(typer.start(target), &NEEDS_COPY, typed(element, Symbol::NONE));
+            }
+        }
+    }
     if !typer.copied_object(value, ty) || typer.is_open(ty) {
         return;
     }
@@ -819,11 +1203,32 @@ pub(super) fn assigned(typer: &mut Typer, target: ExprId, value: ExprId) {
     if members.iter().any(is_generic) {
         return;
     }
-    let Answer::Yes(name) = typer.no_copy(ty, How::Assign) else { return };
     let (start, end) = (typer.start(target), typer.program.expr_span(value).end);
+    let Answer::Yes(name) = typer.no_copy(ty, How::Assign) else {
+        if !ty.constant
+            && !members.is_empty()
+            && typer.local_object(target)
+            && typer.local_object(value)
+            && copied_local(typer, target, ty).is_some_and(|scope| copied_local(typer, value, ty) == Some(scope))
+            && !typer.reported_in(start, end)
+        {
+            if let Some(name) = typer.fixed_subobject(ty, &members) {
+                typer.refuse(start, &FIXED_PART, typed(ty, name));
+            }
+        }
+        return;
+    };
     if !typer.reported_in(start, end) {
         let kind = if name == Symbol::NONE { &ASSIGNED_WHOLE } else { &ASSIGNED };
+        let before = typer.reports.len();
         typer.refuse(start, kind, typed(ty.without_const(), name));
+        if name == Symbol::NONE && typer.is_library(ty, NO_COPY) {
+            if let Some(scope) = copied_local(typer, target, ty) {
+                if copied_local(typer, value, ty) == Some(scope) {
+                    typer.mark_body(before, typer.field_closure(scope), start);
+                }
+            }
+        }
     }
 }
 
@@ -864,7 +1269,16 @@ pub(super) fn captures(typer: &mut Typer, lambda: &Decl) {
                     && typer.local_copy(typer.program.decl(id).scope)
                     && typer.deleted_const_copy(ty, false))
         {
+            let before = typer.reports.len();
             typer.refuse(at, &CAPTURED, typed(ty.without_const(), name));
+            let source = typer.program.decl(id);
+            if source.kind == DeclKind::Variable
+                && source.scope == lambda.scope
+                && !source.flags.has(Flags::STATIC)
+                && typer.is_library(ty, NO_COPY)
+            {
+                typer.mark_body(before, typer.field_closure(lambda.scope), at);
+            }
         }
     }
 }

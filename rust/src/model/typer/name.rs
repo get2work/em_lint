@@ -9,7 +9,7 @@ use crate::model::problem::{AccessUse, Kind, Parts, Problem};
 use crate::model::program::{
     Access, Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind,
 };
-use crate::model::syntax::{ExprId, ExprKind, Part, Path};
+use crate::model::syntax::{ExprId, ExprKind, Part, Path, StmtKind};
 use crate::model::types::{Overloads, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 use crate::model::REPEATED;
@@ -188,7 +188,8 @@ impl Typer {
                 if let &[part] = self.program.path(path) {
                     if self.program.is_in_two_spaces(part.name, scope, part.at, &self.library) {
                         let parts = Parts { names: [part.name; 2], ..Parts::default() };
-                        self.report(part.at, Problem::Other { kind: &TWO_SPACES, parts }, &[]);
+                        let checked = self.direct_name_return(expr);
+                        self.report_body(part.at, Problem::Other { kind: &TWO_SPACES, parts }, &[], checked);
                     }
                 }
                 Value::UNKNOWN
@@ -305,6 +306,103 @@ impl Typer {
             self.types.kind(ty.id),
             TyKind::Number(_) | TyKind::Array(..) | TyKind::Pointer(_) | TyKind::Class(Owner::Library(_), _)
         )
+    }
+
+    pub(super) fn check_static_source(&mut self, local: &Decl, expr: ExprId) {
+        let Some((id, at)) = self.static_source(local, expr) else { return };
+        let field = *self.program.decl(id);
+        if !self.is_never_defined(&field) {
+            return;
+        }
+        let ty = self.declared(id);
+        if matches!(self.types.kind(ty.id), TyKind::Number(_) | TyKind::Pointer(_)) && !self.is_open(ty) {
+            let parts = Parts { names: [field.name; 2], ..Parts::default() };
+            self.report(at, Problem::Other { kind: &NEVER_DEFINED, parts }, &[]);
+        }
+    }
+
+    fn static_source(&self, local: &Decl, expr: ExprId) -> Option<(DeclId, u32)> {
+        use crate::model::syntax::TypeNode;
+
+        let p = &self.program;
+        if self.instances.querying || self.context.behind_return || local.live != Live::Always || !p.stuck.is_empty() {
+            return None;
+        }
+        let (owner, name, read) = match p.expr_kind(expr) {
+            ExprKind::Member { base, path, arrow: false } if !path.global => {
+                let &[part] = p.path(path) else { return None };
+                if part.args.is_some() || !matches!(p.node(local.ty?), TypeNode::Named { .. }) {
+                    return None;
+                }
+                let Found::Decl(id) = p.found(base, &self.library) else { return None };
+                let object = p.decl(id);
+                if object.kind != DeclKind::Variable || object.scope != local.scope || object.init != Init::None {
+                    return None;
+                }
+                let TypeNode::Named { path, scope } = p.node(object.ty?) else { return None };
+                let Found::Decl(class) = p.find_path(path, scope, &self.library) else { return None };
+                (class, part, None)
+            }
+            ExprKind::Call { callee, args } if args.is_empty() && matches!(p.node(local.ty?), TypeNode::Auto) => {
+                let ExprKind::Name { path, .. } = p.expr_kind(callee) else { return None };
+                let [owner, part] = p.path(path) else { return None };
+                if path.global || owner.args.is_some() || part.args.is_some() {
+                    return None;
+                }
+                let Found::Functions(ids) = p.found(callee, &self.library) else { return None };
+                let [id] = ids[..] else { return None };
+                let method = p.decl(id);
+                let scope = p.scope_of(method.scope);
+                let class = scope.owner.filter(|_| scope.kind == ScopeKind::Class)?;
+                if method.kind != DeclKind::Function
+                    || method.flags != Flags::STATIC
+                    || method.live != Live::Always
+                    || !method.params.is_empty()
+                    || !method.templates.is_empty()
+                    || method.constraint.is_some()
+                    || method.at >= local.at
+                    || p.decl(class).name != owner.name
+                    || !scope.named(part.name).eq([id])
+                {
+                    return None;
+                }
+                let StmtKind::Block(body) = p.stmt_kind(method.body?) else { return None };
+                let StmtKind::Return(Some(value)) = p.stmt_kind(p.list(body).next()?) else { return None };
+                let ExprKind::Name { path, .. } = p.expr_kind(value) else { return None };
+                let &[field] = p.path(path) else { return None };
+                if path.global || field.args.is_some() || p.scope_of(Program::FILE).named(field.name).next().is_some() {
+                    return None;
+                }
+                (class, field, Some(value))
+            }
+            _ => return None,
+        };
+        let class = p.decl(owner);
+        let inner = class.inner?;
+        let scope = p.scope_of(inner);
+        let id = scope.named(name.name).next()?;
+        let field = p.decl(id);
+        if field.flags != Flags::STATIC
+            || field.live != Live::Always
+            || field.scope != inner
+            || !scope.named(name.name).eq([id])
+            || scope.unsure
+            || !scope.opened.is_empty()
+            || class.kind != DeclKind::Class
+            || class.live != Live::Always
+            || class.flags.has(Flags::UNION.with(Flags::INTERFACE).with(Flags::INCOMPLETE))
+            || class.scope != Program::FILE
+            || !class.templates.is_empty()
+            || class.arguments.is_some()
+            || !p.bases_of(owner).is_empty()
+            || !p.scope_of(Program::FILE).named(class.name).eq([owner])
+            || read.is_some_and(|expr| p.found(expr, &self.library) != Found::Decl(id))
+            || p.scope_of(local.scope).kind != ScopeKind::Block
+            || !self.checked_caller(local.scope, local.at)
+        {
+            return None;
+        }
+        Some((id, name.at))
     }
 
     fn is_never_defined(&self, field: &Decl) -> bool {
@@ -631,6 +729,22 @@ impl Typer {
         }
     }
 
+    fn direct_name_return(&self, expr: ExprId) -> bool {
+        let p = &self.program;
+        let Some(id) = self.context.function.filter(|_| self.context.lambda.is_none()) else { return false };
+        let method = p.decl(id);
+        let ExprKind::Name { path, .. } = p.expr_kind(expr) else { return false };
+        let [part] = p.path(path) else { return false };
+        let Some(StmtKind::Block(stmts)) = method.body.map(|body| p.stmt_kind(body)) else { return false };
+        method.kind == DeclKind::Function
+            && method.live == Live::Always
+            && !method.flags.has(Flags::FRIEND.with(Flags::STATIC))
+            && method.params.is_empty()
+            && !path.global
+            && part.args.is_none()
+            && p.list(stmts).next().is_some_and(|stmt| p.stmt_kind(stmt) == StmtKind::Return(Some(expr)))
+    }
+
     fn may_use_name(&mut self, expr: ExprId, id: DeclId, usage: Use) -> bool {
         let decl = *self.program.decl(id);
         let Some(class) = self.program.scope_of(decl.scope).owner else { return true };
@@ -648,7 +762,14 @@ impl Typer {
             _ => AccessUse::Read,
         };
         let problem = Problem::Private { class, name: decl.name, access };
-        !self.report(self.start(expr), problem, &[Value::object(through, Shape::This)])
+        let checked = decl.kind == DeclKind::Field
+            && decl.access == Access::Private
+            && !decl.flags.has(Flags::STATIC)
+            && self.direct_name_return(expr)
+            && self.program.decl(class).scope == Program::FILE
+            && self.program.decl(class).templates.is_empty()
+            && !self.has_friends(class);
+        !self.report_body(self.start(expr), problem, &[Value::object(through, Shape::This)], checked)
     }
 
     fn function_value(&mut self, expr: ExprId, path: Path, list: &[DeclId], usage: Use) -> Value {

@@ -3,7 +3,7 @@ use super::{Answer, Place, Relation, Shape, Typer, Use, Value};
 use crate::base::{HashMap, HashSet};
 use crate::model::problem::{AccessUse, Kind, Parts, Problem, Report};
 use crate::model::program::{Access, DeclId, DeclKind, Extent, Flags, Found as Meaning, Init, Live, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, Literal, Part, Path, TypeNode, TypeNodeId};
+use crate::model::syntax::{ExprId, ExprKind, Literal, Part, Path, StmtKind, TypeNode, TypeNodeId};
 use crate::model::types::{Number, Overloads, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -68,19 +68,19 @@ static NO_SETTER: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
-static NO_GETTER: Kind = Kind {
+pub(in crate::model) static NO_GETTER: Kind = Kind {
     rule: "const",
     text: "the property `{name}` has no `get`, so it cannot be read",
     live: &[Live::Always],
     silent: None,
 };
-pub(super) static CONST_OBJECT: Kind = Kind {
+pub(in crate::model) static CONST_OBJECT: Kind = Kind {
     rule: "const",
     text: "the property `{name}` cannot be read from a constant object, because its `get` is not constant",
     live: &[Live::Always],
     silent: None,
 };
-static CONST_GETTER: Kind = Kind {
+pub(super) static CONST_GETTER: Kind = Kind {
     rule: "const",
     text:
         "the lambda holds a constant copy here, and the property `{name}` cannot be read from it; capture it with `&`",
@@ -160,6 +160,89 @@ impl Typer {
     /// `int32 k; k = g->raw[0];` compiles for an object `g`.
     fn is_array_behind(&mut self, class: QTy, name: Symbol) -> bool {
         self.field_behind(class, name).is_some_and(|ty| matches!(self.types.kind(ty.id), TyKind::Array(..)))
+    }
+
+    fn named_reference(&self, expr: ExprId) -> bool {
+        let Some(lambda) = self.context.lambda else { return false };
+        let Meaning::Decl(id) = self.program.found(expr, &self.library) else { return false };
+        let decl = self.program.decl(id);
+        decl.kind == DeclKind::Variable
+            && self.program.list(self.program.decl(lambda).inits).any(|capture| {
+                matches!(self.program.expr_kind(capture), ExprKind::Capture {
+                    name: Some(name), by_reference: true, value: None
+                } if name == decl.name)
+            })
+    }
+
+    pub(super) fn check_converted_fields(&mut self, to: QTy, args: &[ExprId]) {
+        let &[first, second] = args else { return };
+        let TyKind::Class(Owner::Library(k), types) = self.types.kind(to.id) else { return };
+        match (self.library.type_name(k), &self.types.args(types)[..]) {
+            ("std::pair", &[left, right]) => {
+                self.check_integer_read(first, Some(left));
+                self.check_integer_read(second, Some(right));
+            }
+            ("std::vector", &[element]) if matches!(self.program.expr_kind(first), ExprKind::Literal(_)) => {
+                self.check_integer_read(second, Some(element));
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn check_integer_read(&mut self, expr: ExprId, converted_to: Option<QTy>) {
+        let ExprKind::Member { base, path, arrow } = self.program.expr_kind(expr) else { return };
+        let &[part] = self.program.path(path) else { return };
+        let Some(object) = self.values[base.0 as usize] else { return };
+        if !self.checks_index_use()
+            || self.context.function.is_some() && !self.in_plain_function()
+            || self.context.arguments.is_some()
+            || self.context.class.is_some()
+            || self.context.lambda.is_some()
+            || object.shape != Shape::Name
+            || part.args.is_some()
+            || self.is_open(object.ty)
+            || !matches!(self.program.found(base, &self.library), Meaning::Decl(id)
+                if self.program.decl(id).kind == DeclKind::Variable)
+            || !matches!(self.target(&object, arrow), Target::WrongArrow)
+        {
+            return;
+        }
+        let class = match self.types.kind(object.ty.id) {
+            TyKind::Pointer(to) if converted_to.is_some() => to,
+            TyKind::Class(..) => object.ty,
+            _ => return,
+        };
+        let Lookup::Found(found) = self.lookup(class, part.name) else { return };
+        let Some((field, decl)) = self.field_of(&found) else { return };
+        let ordinary = match decl {
+            Some(id) => {
+                let field = self.program.decl(id);
+                field.kind == DeclKind::Field && !field.flags.has(Flags::STATIC)
+            }
+            None => self.is_of(class, "std::pair"),
+        };
+        let integer = |ty| self.number_of(ty).is_some_and(|n| n.is_signed() && !n.is_float());
+        if ordinary && integer(field) && converted_to.is_none_or(|to| integer(to) && to.id != field.id) {
+            let problem = Problem::Arrow { base: object.ty, arrow, called: false, library_argument: false };
+            self.report(part.at, problem, &[object]);
+        }
+    }
+
+    pub(super) fn check_weak_binding(&mut self, expr: ExprId, to: QTy) {
+        let ExprKind::Member { base, path, arrow: true } = self.program.expr_kind(expr) else { return };
+        let &[part] = self.program.path(path) else { return };
+        let Some(object) = self.values[base.0 as usize] else { return };
+        if part.args.is_some() || !self.is_of(object.ty, "std::weak_ptr") || !self.in_plain_function() {
+            return;
+        }
+        let Some(held) = self.owned_class(object.ty) else { return };
+        if matches!(object.shape, Shape::Name | Shape::Field)
+            && matches!(self.target(&object, true), Target::WrongArrow)
+            && matches!(self.lookup(object.ty, part.name), Lookup::Nothing)
+            && self.field_behind(held, part.name) == Some(to)
+        {
+            self.report(part.at, Problem::NoMember { base: object.ty, name: part.name, call: false }, &[object]);
+        }
     }
 
     pub(super) fn check_bound_element(&mut self, expr: ExprId) {
@@ -338,6 +421,21 @@ impl Typer {
         Target::Unknown
     }
 
+    pub(super) fn lambda_object(&self, expr: ExprId) -> Option<DeclId> {
+        let ty = self.lambda_storage(expr)?;
+        let TyKind::Class(Owner::Script(id), args) = self.types.kind(ty.id) else { return None };
+        let class = self.program.decl(id);
+        (self.types.args(args).is_empty()
+            && class.templates.is_empty()
+            && class.arguments.is_none()
+            && !class.flags.has(Flags::INCOMPLETE)
+            && !class.flags.has(Flags::UNION)
+            && class.live == Live::Always
+            && self.program.bases_of(id).is_empty()
+            && !self.program.scope_of(class.inner?).unsure)
+            .then_some(id)
+    }
+
     pub(super) fn member_value(&mut self, expr: ExprId, base: ExprId, path: Path, arrow: bool, usage: Use) -> Value {
         let whole = base;
         if matches!(self.program.expr_kind(base), ExprKind::This) && self.is_outside_of_classes() {
@@ -395,7 +493,24 @@ impl Typer {
                     }
                     Some(ty) if is_callable(self, ty) => (behind, Place::Object),
                     Some(ty) if arrow || !matches!(self.types.kind(ty.id), TyKind::Class(..)) => return Value::UNKNOWN,
-                    _ if self.is_captured_by_reference(&object) => return Value::UNKNOWN,
+                    _ if self.is_captured_by_reference(&object) => {
+                        if arrow
+                            && called
+                            && qualifier.is_none()
+                            && last.args.is_none()
+                            && self.program.extent == Extent::Whole
+                            && self.context.arguments.is_none()
+                            && self.is_script_class(behind)
+                            && !self.is_open(behind)
+                            && name != Symbol::DESTRUCTOR
+                            && self.named_reference(whole)
+                            && matches!(self.lookup(behind, name), Lookup::Nothing)
+                        {
+                            let problem = Problem::NoMember { base: behind.without_const(), name, call: true };
+                            self.report(at, problem, &[object]);
+                        }
+                        return Value::UNKNOWN;
+                    }
                     _ => {
                         self.report(at, Problem::Arrow { base: object.ty, arrow, called, library_argument }, &[object]);
                         return Value::UNKNOWN;
@@ -436,12 +551,15 @@ impl Typer {
             None => class,
         };
         let base = class.without_const();
+        let direct = !arrow && qualifier.is_none() && last.args.is_none() && !usage.address && !usage.library_argument;
+        let receiver = |typer: &Typer| direct.then(|| typer.lambda_object(whole)).flatten();
         let found = match self.lookup(searched, name) {
             Lookup::Found(found) => found,
             Lookup::Nothing if name == Symbol::DESTRUCTOR => return Value::UNKNOWN,
             Lookup::Nothing => {
                 if self.context.live != Live::Discarded || self.is_block_local(whole) {
-                    self.report(at, Problem::NoMember { base, name, call: usage.called }, &[object]);
+                    let checked = receiver(self).is_some();
+                    self.report_body(at, Problem::NoMember { base, name, call: usage.called }, &[object], checked);
                 }
                 return Value::UNKNOWN;
             }
@@ -452,7 +570,15 @@ impl Typer {
             Lookup::Unknown | Lookup::Mixed => return Value::UNKNOWN,
         };
         if qualifier.is_none() {
+            let before = self.reports.len();
             if self.is_locked(&found, class, name, usage, at) {
+                if let Some([report]) = self.reports.get(before..) {
+                    if let Problem::Private { class: owner, access: AccessUse::Read, .. } = report.problem {
+                        if report.at == at && receiver(self) == Some(owner) && !self.has_friends(owner) {
+                            self.reports[before].local = self.checked_body(at).map(crate::base::LocalCheck::Body);
+                        }
+                    }
+                }
                 return Value::UNKNOWN;
             }
         } else if !arrow && self.refuse_qualified_member(whole, path, class, &found, usage) {
@@ -461,7 +587,27 @@ impl Typer {
         if let Some((declared, decl)) = self.field_of(&found) {
             // `m.Base::last = 2;` compiles for a constant `m`.
             let ty = if qualifier.is_some() { base } else { class };
-            return self.field_value(Value { ty, place, ..object }, name, declared, decl, usage, at);
+            let before = self.reports.len();
+            let result = self.field_value(Value { ty, place, ..object }, name, declared, decl, usage, at);
+            if let Some([report]) = self.reports.get(before..) {
+                let checked = match report.problem {
+                    Problem::FieldCalled { .. } => self.number_of(declared).is_some() && receiver(self).is_some(),
+                    Problem::Other { kind, .. } if kind == &NO_SETTER || kind == &NO_GETTER => {
+                        !self.is_open(declared)
+                            && receiver(self).is_some_and(|owner| {
+                                decl.is_some_and(|id| {
+                                    self.program.decl(owner).inner == Some(self.program.decl(id).scope)
+                                })
+                            })
+                            && self.field_property(expr, kind == &NO_SETTER)
+                    }
+                    _ => false,
+                };
+                if report.at == at && checked {
+                    self.reports[before].local = self.checked_body(at).map(crate::base::LocalCheck::Body);
+                }
+            }
+            return result;
         }
         self.objects.insert(expr, Value { ty: class, place, ..object });
         let wants_function = usage.wanted.is_some_and(|ty| {
@@ -469,7 +615,10 @@ impl Typer {
         });
         let is_bound = wants_function && !self.has_only_own_methods(&found);
         if !(usage.called || usage.address || usage.written || is_bound) {
-            self.report(at, Problem::MethodRead { base, name }, &[object]);
+            let checked = receiver(self).is_some()
+                && usage.wanted.is_some_and(|to| self.number_of(to).is_some())
+                && matches!(&found.origin, Origin::Script(ids) if matches!(&ids[..], [id] if self.program.decl(*id).body.is_some()));
+            self.report_body(at, Problem::MethodRead { base, name }, &[object], checked);
             return Value::UNKNOWN;
         }
         let key = (found.class.id, name);
@@ -707,6 +856,20 @@ impl Typer {
             && self.method_storage(expr, DeclKind::Parameter) == Some(object.ty)
     }
 
+    fn field_property(&self, expr: ExprId, written: bool) -> bool {
+        let Some(lambda) = self.context.lambda else { return false };
+        let statement = self.field_statement(lambda, self.start(expr));
+        if written {
+            return matches!(statement, Some(StmtKind::Expr(assignment))
+                if matches!(self.program.expr_kind(assignment), ExprKind::Assign { op: Op::Assign, target, .. } if target == expr));
+        }
+        let Some(StmtKind::Defer(inner)) = statement else { return self.direct_field_value(expr) };
+        let StmtKind::Expr(cast) = self.program.stmt_kind(inner) else { return false };
+        matches!(self.program.expr_kind(cast), ExprKind::Cast { value, ty, .. } if value == expr
+            && matches!(self.program.node(ty), TypeNode::Named { path, .. }
+                if matches!(self.program.path(path), [part] if part.name == Symbol::VOID)))
+    }
+
     fn field_value(
         &mut self,
         object: Value,
@@ -854,6 +1017,21 @@ impl Typer {
         if let Some(name) = function.filter(|_| is_static).map(|function| function.name) {
             let parts = Parts { names: [name, Symbol::NONE], ..Parts::default() };
             self.report(self.start(expr), Problem::Other { kind: &NO_THIS, parts }, &[]);
+        } else if self.is_outside_of_classes() && self.plain_operator_body() && self.program.stuck.is_empty() {
+            let tokens = &self.program.tokens;
+            let at = self.start(expr);
+            let k = tokens.at_offset(at);
+            let in_body = function.and_then(|decl| decl.body).is_some_and(|body| {
+                let span = self.program.stmts[body.0 as usize].1;
+                (span.start..span.end).contains(&at)
+            });
+            if in_body
+                && k > 0
+                && (tokens.is(k - 1, Op::Assign) && tokens.is(k + 1, Op::Semicolon)
+                    || tokens.is(k - 1, Op::Semicolon) && tokens.is(k + 1, Op::CloseParen))
+            {
+                self.report(at, Problem::Other { kind: &NO_CLASS, parts: Parts::default() }, &[]);
+            }
         }
         Value::UNKNOWN
     }

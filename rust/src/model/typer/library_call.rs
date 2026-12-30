@@ -256,6 +256,14 @@ impl Typer {
         }
     }
 
+    fn literal_list(&self, item: ExprId) -> bool {
+        let ExprKind::Braces { items, designated: false } = self.program.expr_kind(item) else { return false };
+        items.len() > 1
+            && self.in_plain_function()
+            && !self.context.behind_return
+            && self.program.list(items).all(|id| matches!(self.program.expr_kind(id), ExprKind::Literal(_)))
+    }
+
     fn joins_list(&mut self, args: &[Value]) -> bool {
         let &[list, separator] = args else { return false };
         let Some(expr) = list.expr else { return false };
@@ -273,7 +281,7 @@ impl Typer {
             let ty = self.value(item, Use::default()).ty;
             self.number_of(ty).is_some() || narrow(self, ty)
         });
-        (simple || several)
+        (simple || several || matches!(items[..], [item] if self.literal_list(item)))
             && self.report(self.start(expr), Problem::Other { kind: &JOINED_LIST, parts: Parts::default() }, &[])
     }
 
@@ -293,12 +301,37 @@ impl Typer {
     /// `auto (a, b) = ends({1, 2});`: one value in the list compiles.
     pub(super) fn refuses_list(&mut self, set: &Overloads, args: List, name: Symbol) -> bool {
         let returns_several = |one: &Candidate| one.decl.is_some_and(|id| self.returns_several(id));
-        if set.list.is_empty() || !set.list.iter().all(|one| one.templates == 0 && returns_several(one)) {
+        if !set.list.iter().any(returns_several) || set.list.iter().any(|one| one.templates != 0) {
             return false;
         }
         let is_long =
             |&arg: &ExprId| matches!(self.program.expr_kind(arg), ExprKind::Braces { items, .. } if items.len() > 1);
-        let Some(list) = self.program.list::<ExprId>(args).find(is_long) else { return false };
+        let list = self.program.list::<ExprId>(args).find(is_long);
+        let list = if set.list.iter().all(returns_several) {
+            let nested = |&arg: &ExprId| {
+                matches!(self.program.expr_kind(arg), ExprKind::Braces { items, designated: false }
+                    if items.len() == 1 && self.program.list(items).any(|item| self.literal_list(item)))
+            };
+            let Some(list) = list.or_else(|| self.program.list(args).find(nested)) else { return false };
+            list
+        } else {
+            let Some(list) = list else { return false };
+            let scalar = |one: &Candidate| {
+                let sig = self.types.signature(one.signature);
+                !sig.variadic && matches!(sig.params[..], [ty] if self.number_of(ty).is_some())
+            };
+            if args.len() != 1
+                || !set.complete
+                || !self.literal_list(list)
+                || !set.list.iter().all(|one| {
+                    one.decl.is_some_and(|id| self.program.decl(id).scope == Program::FILE)
+                        && (returns_several(one) || scalar(one))
+                })
+            {
+                return false;
+            }
+            list
+        };
         let parts = Parts { names: [name; 2], ..Parts::default() };
         self.report(self.start(list), Problem::Other { kind: &LISTED_FOR_SEVERAL, parts }, &[])
     }

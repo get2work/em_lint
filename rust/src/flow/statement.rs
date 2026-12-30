@@ -236,16 +236,23 @@ pub(crate) struct Flow<'t> {
     text: &'t str,
     pairs: &'t BracketPairs,
     original: Option<&'t str>,
+    explicit_result: bool,
 }
 
 impl<'t> Flow<'t> {
     pub(crate) fn new(source: &'t Text) -> Self {
-        Flow { source, text: source, pairs: source.index(), original: None }
+        Flow { source, text: source, pairs: source.index(), original: None, explicit_result: false }
     }
 
     #[cfg(feature = "members")]
     pub(crate) fn for_returns(unit: &'t crate::base::Unit) -> Self {
         Flow { original: Some(&unit.source_text), ..Self::new(&unit.text) }
+    }
+
+    #[cfg(feature = "members")]
+    pub(super) fn with_result(&self, ret: &str) -> Self {
+        let explicit_result = crate::calls::is_calls_numeric(ret.strip_suffix('&').unwrap_or(ret));
+        Self { explicit_result, ..*self }
     }
 
     fn close(&self, at: usize, end: usize) -> usize {
@@ -447,6 +454,13 @@ impl<'t> Flow<'t> {
             return statement(next, None, None);
         }
         let literal = if folded { constexpr_literal(unwrapped(condition)) } else { None };
+        #[cfg(all(feature = "names", feature = "members"))]
+        let literal = literal.or_else(|| {
+            if !folded || !self.explicit_result {
+                return None;
+            }
+            super::dead::size_test(unwrapped(self.original?.get(cond + 1..close)?))
+        });
         let value = match literal {
             Some(true) => Condition::True,
             Some(false) => Condition::False,

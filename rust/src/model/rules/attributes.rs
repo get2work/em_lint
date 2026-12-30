@@ -1,7 +1,7 @@
 use super::{decimal, kinds, DECLARATION};
 use crate::base::{HashMap, LocalCheck, LocalPart};
 use crate::model::problem::Parts;
-use crate::model::program::{DeclId, DeclKind, Extent, Flags, Program, ScopeKind};
+use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Program, ScopeKind};
 use crate::model::tokens::TokenKind;
 use crate::model::typer::Typer;
 use crate::model::types::{Owner, QTy, TyKind};
@@ -135,8 +135,46 @@ fn whole_number(text: &str) -> Option<i64> {
     match digits.get(..2) {
         Some("0x" | "0X") => i64::from_str_radix(&digits[2..], 16).ok(),
         Some("0b" | "0B") => i64::from_str_radix(&digits[2..], 2).ok(),
+        _ if digits.starts_with('0') => i64::from_str_radix(digits, 8).ok(),
         _ => decimal(digits),
     }
+}
+
+fn explicit_base(typer: &mut Typer, class: DeclId, offsets: &HashMap<DeclId, i64>) -> Option<(i64, i64)> {
+    let bases = typer.plain_bases(class)?;
+    let &[base] = bases.as_slice() else { return None };
+    if is_virtual(typer, class) || !typer.is_plain_class(base) || !has_plain_layout(typer, base) {
+        return None;
+    }
+    let tokens = &typer.program.tokens;
+    let name = typer.token_of(typer.program.decl(base));
+    let start = name.checked_sub(2).map_or(0, |k| tokens.get(k).end);
+    let open = tokens.get(name + 1);
+    if !tokens.is(name + 1, Op::OpenBrace)
+        || !matches!(tokens.name(name.checked_sub(1)?), Some(Symbol::CLASS | Symbol::STRUCT))
+        || tokens.source.get(start as usize..open.at as usize)?.contains("[[")
+    {
+        return None;
+    }
+    let (mut end, mut widest) = (0, 1);
+    for id in typer.members_of(base) {
+        let decl = typer.program.decl(id);
+        if decl.kind != DeclKind::Field || decl.flags.has(Flags::BIT_FIELD.with(Flags::STATIC)) {
+            return None;
+        }
+        let offset = *offsets.get(&id)?;
+        let ty = typer.declared(id);
+        if !matches!(typer.types.kind(ty.id), TyKind::Number(_)) {
+            return None;
+        }
+        let (size, align) = layout(typer, ty, 0)?;
+        if offset < end || offset % align != 0 {
+            return None;
+        }
+        end = offset.checked_add(size)?;
+        widest = widest.max(align);
+    }
+    Some((end.checked_add(widest - 1)? / widest * widest, widest))
 }
 
 /// Where a field without an offset goes after a step back is not certain.
@@ -147,7 +185,9 @@ fn overlaps(typer: &mut Typer, class: DeclId, offsets: &HashMap<DeclId, i64>) {
     let mut placed: Vec<(Symbol, i64, i64)> = Vec::new();
     let mut end = 0;
     let has_table = is_virtual(typer, class);
-    let Some((first, _)) = before_fields(typer, class, 0) else { return };
+    let Some((first, _)) = before_fields(typer, class, 0).or_else(|| explicit_base(typer, class, offsets)) else {
+        return;
+    };
     if first > 0 {
         placed.push((Symbol::NONE, 0, first));
         end = first;
@@ -162,9 +202,13 @@ fn overlaps(typer: &mut Typer, class: DeclId, offsets: &HashMap<DeclId, i64>) {
         let start = match offsets.get(&id) {
             Some(&offset) => offset,
             None if placed.iter().any(|&(.., to)| to > end) => return,
-            None => (end + align - 1) / align * align,
+            None => {
+                let Some(next) = end.checked_add(align - 1) else { return };
+                next / align * align
+            }
         };
-        end = start + size;
+        let Some(next) = start.checked_add(size) else { return };
+        end = next;
         let over = placed.iter().find(|&&(_, from, to)| start < to && from < end);
         if let Some(&(name, ..)) = over.filter(|_| offsets.contains_key(&id)) {
             let base = typer.plain_bases(class).unwrap_or_default().first().map(|&base| typer.program.decl(base).name);
@@ -318,7 +362,9 @@ pub(super) fn layout(typer: &mut Typer, ty: QTy, depth: u32) -> Option<(i64, i64
 fn is_marked(typer: &Typer, class: DeclId) -> bool {
     let tokens = &typer.program.tokens;
     let name = tokens.at_offset(typer.program.decl(class).at);
-    let Some(end) = tokens.partner(name + 1) else { return true };
+    let inherited =
+        tokens.is(name + 1, Op::Colon) && tokens.name(name + 2).is_some() && tokens.is(name + 3, Op::OpenBrace);
+    let Some(end) = tokens.partner(name + if inherited { 3 } else { 1 }) else { return true };
     let start = name.checked_sub(2).map_or(0, |before| tokens.get(before).at);
     let text = tokens.source.get(start as usize..tokens.get(end).end as usize).unwrap_or("[[");
     text.contains("[[") || text.contains("alignas")
@@ -397,6 +443,23 @@ fn kind_at(typer: &Typer, decls: &[(u32, DeclId)], at: u32) -> Option<Target> {
     })
 }
 
+pub(super) fn specialized_field(typer: &Typer, member: &Decl) -> Option<LocalCheck> {
+    let program = &typer.program;
+    let scope = program.scope_of(member.scope);
+    let owner = program.decl(scope.owner?);
+    if member.kind == DeclKind::Field
+        && program.extent == Extent::Whole
+        && program.stuck.is_empty()
+        && !scope.unsure
+        && owner.scope == Program::FILE
+        && owner.templates.is_empty()
+        && owner.flags.has(Flags::SPECIALIZED)
+    {
+        return Some(LocalCheck::Declaration { part: LocalPart::FieldAttribute, made: Some(scope.local_object?) });
+    }
+    None
+}
+
 fn unknown_name(one: &Attribute) -> bool {
     one.operand.is_none() && ![PLAIN, CLASS, FIELD, FUNCTION].iter().any(|names| names.contains(&one.name.as_str()))
 }
@@ -443,23 +506,9 @@ fn attribute(typer: &mut Typer, one: &Attribute, target: Target) {
             {
                 let before = typer.reports.len();
                 typer.refuse_member(&member, one.at, &UNKNOWN, both);
-                let program = &typer.program;
-                let scope = program.scope_of(member.scope);
-                if let Some(at) = scope.local_object.filter(|_| {
-                    member.kind == DeclKind::Field
-                        && program.extent == Extent::Whole
-                        && program.stuck.is_empty()
-                        && !scope.unsure
-                        && scope.owner.is_some_and(|id| {
-                            let owner = program.decl(id);
-                            owner.scope == Program::FILE
-                                && owner.templates.is_empty()
-                                && owner.flags.has(Flags::SPECIALIZED)
-                        })
-                }) {
+                if let Some(check) = specialized_field(typer, &member) {
                     if let Some(report) = typer.reports.get_mut(before) {
-                        report.local =
-                            Some(LocalCheck::Declaration { part: LocalPart::FieldAttribute, made: Some(at) });
+                        report.local = Some(check);
                     }
                 }
                 return;
@@ -492,13 +541,27 @@ fn attribute(typer: &mut Typer, one: &Attribute, target: Target) {
     let Some(operand) = one.operand.as_deref().map(str::trim) else {
         return layout(typer, &OPERAND, both);
     };
-    if is_calculated(typer, operand) {
+    let field = matches!(target, Target::Field(_));
+    if field && operand.is_empty() {
+        return layout(typer, &OPERAND, both);
+    }
+    let signed = text == "offset" && operand.strip_prefix('+').and_then(|s| decimal(s.trim_start())).is_some();
+    if field && signed || is_calculated(typer, operand) {
         return typer.refuse(one.at, &NUMBER_WANTED, both);
     }
     if text == "offset" {
         return;
     }
-    let number = decimal(operand);
+    let number = decimal(operand).or_else(|| {
+        if field
+            && operand.contains('\'')
+            && operand.split('\'').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        {
+            decimal(&operand.replace('\'', ""))
+        } else {
+            None
+        }
+    });
     let is_wrong = |number: i64| number == 0 || number & (number - 1) != 0 || number > 4096;
     if let Some(number) = number.filter(|&number| number >= 0 && is_wrong(number)) {
         layout(typer, &ALIGNMENT, Parts { numbers: [number, 0], ..Parts::default() });

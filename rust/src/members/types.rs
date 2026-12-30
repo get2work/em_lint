@@ -457,6 +457,25 @@ pub fn rule_type_order(unit: &Unit, state: &State) -> Vec<Finding> {
         return out;
     }
     let mut anywhere = None;
+    #[cfg(all(feature = "model", feature = "decl"))]
+    let makes_a_local = |at: usize| {
+        use crate::base::tokens::{Block, Facts, TokenIndex};
+        use crate::model::words::Op;
+
+        let (tokens, facts) = (TokenIndex::of(unit), Facts::of(unit));
+        let i = tokens.count_before(at);
+        facts.is_complete()
+            && facts.opened.is_empty()
+            && tokens.context(i) == Block::Function
+            && tokens.head(i) == i
+            && tokens.is_name(i + 1)
+            && tokens.is(i + 2, Op::OpenParen)
+            && !facts.in_template(at)
+            && !facts.in_dead_code(at)
+            && !facts.in_generic_lambda(at)
+    };
+    #[cfg(not(all(feature = "model", feature = "decl")))]
+    let makes_a_local = |_: usize| false;
     let others: RefCell<HashMap<&str, bool>> = RefCell::default();
     let is_other = |name| {
         let known = others.borrow().get(name).copied();
@@ -506,7 +525,8 @@ pub fn rule_type_order(unit: &Unit, state: &State) -> Vec<Finding> {
                         **line > i
                             && !NUMERIC.contains(name)
                             && !is_api_type(name)
-                            && uses_a_later_template(unit, unit.starts[i] + column, name)
+                            && (uses_a_later_template(unit, site, name)
+                                || makes_a_local(site) && !is_other(name) && !is_template_parameter(unit, name))
                     };
                     match known.or_else(|| templates.get(name).filter(is_later)) {
                         Some(&line) => (unit.at(line).0, unit.at(line).1),

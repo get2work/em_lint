@@ -1,46 +1,53 @@
 use super::{range, SIZE_RANGE, SIZE_WHOLE};
 use crate::base::{HashSet, LocalCheck};
 use crate::model::problem::{Kind, Parts};
-use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeKind};
+use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{Constant, ExprId, ExprKind, Literal, StmtKind, TypeNode};
 use crate::model::typer::Typer;
 use crate::model::types::{Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
-pub(super) fn check(typer: &mut Typer) {
-    if typer.program.extent != Extent::Whole
-        || !typer.program.stuck.is_empty()
-        || !typer.program.unread.is_empty()
-        || !typer.is_whole()
-        || !typer.program.scope_of(Program::FILE).named(Symbol::MAIN).any(|id| {
+pub(super) fn available(typer: &Typer) -> bool {
+    typer.program.extent == Extent::Whole
+        && typer.program.stuck.is_empty()
+        && typer.program.unread.is_empty()
+        && typer.is_whole()
+        && typer.program.scope_of(Program::FILE).named(Symbol::MAIN).any(|id| {
             let entry = typer.program.decl(id);
             entry.kind == DeclKind::Function && entry.body.is_some() && entry.templates.is_empty()
         })
-    {
-        return;
-    }
+}
+
+pub(super) fn visited_function(typer: &Typer, scope: ScopeId) -> bool {
+    let scope = typer.program.scope_of(scope);
+    let Some(owner) = scope.owner.filter(|_| scope.kind == ScopeKind::Function && !scope.unsure) else { return false };
+    let caller = typer.program.decl(owner);
+    caller.scope == Program::FILE
+        && caller.kind == DeclKind::Function
+        && caller.live == Live::Always
+        && caller.arguments.is_none()
+        && caller.templates.is_empty()
+        && !caller.flags.has(Flags::SPECIALIZED)
+        && typer.bodies.contains_key(&owner)
+}
+
+fn direct_local(typer: &Typer, id: DeclId) -> bool {
+    let block = typer.program.scope_of(typer.program.decl(id).scope);
+    block.kind == ScopeKind::Block
+        && !block.unsure
+        && block.opened.is_empty()
+        && block.parent.is_some_and(|parent| visited_function(typer, parent))
+        && !typer.inactive_locals.contains(&id)
+}
+
+pub(super) fn check(typer: &mut Typer) {
     let mut formed = HashSet::default();
     for id in typer.all_decls() {
         let decl = *typer.program.decl(id);
         if !matches!(decl.kind, DeclKind::Variable | DeclKind::Class) || decl.live != Live::Always {
             continue;
         }
-        let block = typer.program.scope_of(decl.scope);
-        if block.kind != ScopeKind::Block || block.unsure || !block.opened.is_empty() {
-            continue;
-        }
-        let Some(scope) = block.parent.map(|parent| typer.program.scope_of(parent)) else { continue };
-        let Some(owner) = scope.owner.filter(|_| scope.kind == ScopeKind::Function && !scope.unsure) else { continue };
-        let caller = typer.program.decl(owner);
-        if caller.scope != Program::FILE
-            || caller.kind != DeclKind::Function
-            || caller.live != Live::Always
-            || caller.arguments.is_some()
-            || !caller.templates.is_empty()
-            || caller.flags.has(Flags::SPECIALIZED)
-            || !typer.bodies.contains_key(&owner)
-            || typer.inactive_locals.contains(&id)
-        {
+        if !direct_local(typer, id) {
             continue;
         }
         if decl.kind == DeclKind::Class && typer.is_plain_class(id) {
@@ -69,6 +76,45 @@ pub(super) fn check(typer: &mut Typer) {
             }
         }
     }
+}
+
+pub(super) fn enumerator(typer: &Typer, decl: &Decl, value: ExprId) -> Option<LocalCheck> {
+    let program = &typer.program;
+    let scope = program.scope_of(decl.scope);
+    let parent = scope.parent?;
+    let owner = program.scope_of(parent);
+    let class = owner.owner?;
+    let local = program.decl(class);
+    if scope.kind != ScopeKind::Enum
+        || scope.unsure
+        || owner.kind != ScopeKind::Class
+        || !typer.is_plain_class(class)
+        || !direct_local(typer, class)
+        || local.flags.has(Flags::UNION.with(Flags::SPECIALIZED))
+        || !program.bases_of(class).is_empty()
+        || !program.scope_of(local.scope).named(local.name).eq([class])
+    {
+        return None;
+    }
+    let at = typer.start(value);
+    let known = match program.expr_kind(value) {
+        ExprKind::Binary { .. } => super::literal_calculation(program, value),
+        ExprKind::Name { .. } => {
+            let Found::Decl(id) = program.found(value, &typer.library) else { return None };
+            let source = program.decl(id);
+            source.scope == Program::FILE
+                && source.kind == DeclKind::Variable
+                && source.at < local.at
+                && source.live == Live::Always
+                && source.templates.is_empty()
+                && source.arguments.is_none()
+                && !source.flags.has(Flags::SPECIALIZED)
+                && program.scope_of(Program::FILE).named(source.name).eq([id])
+        }
+        ExprKind::Call { callee, args } if args.is_empty() => super::ordinary_call(typer, callee, parent),
+        _ => false,
+    };
+    known.then_some(LocalCheck::Formation { demand: local.at, at })
 }
 
 fn fields(typer: &mut Typer, class: DeclId, instance: Option<QTy>, demand: u32) {
