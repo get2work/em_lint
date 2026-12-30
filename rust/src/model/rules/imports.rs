@@ -2,9 +2,10 @@ use super::{kinds, named, DECLARATION};
 use crate::model::index::ARGUMENT_DEPENDENT;
 use crate::model::library::LibraryName;
 use crate::model::problem::Parts;
-use crate::model::program::{Decl, DeclKind, Extent, Flags, Found, Live, Program, ScopeKind};
-use crate::model::syntax::{ExprKind, Literal, Part, StmtKind, TypeNode};
+use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeKind};
+use crate::model::syntax::{Constant, ExprKind, Literal, Part, StmtKind, TypeNode};
 use crate::model::typer::Typer;
+use crate::model::types::Number;
 use crate::model::words::{Op, Symbol};
 
 kinds! {
@@ -84,6 +85,12 @@ pub(super) fn check(typer: &mut Typer) {
                             }
                             if other.kind == DeclKind::Variable && other.at < decl.at && collides(typer, &decl) {
                                 typer.refuse_name(decl.at, &USING_COLLISION, decl.name);
+                                continue;
+                            }
+                        }
+                        if own && !path.global && scope == decl.scope && parts.len() == 2 {
+                            if let Some(at) = local_collision(typer, id, found) {
+                                typer.refuse_name(at, &USING_COLLISION, decl.name);
                                 continue;
                             }
                         }
@@ -450,6 +457,77 @@ fn std_names(typer: &mut Typer) {
     for (part, kind) in refused {
         typer.refuse_name(part.at, kind, part.name);
     }
+}
+
+fn local_collision(typer: &Typer, using: DeclId, found: DeclId) -> Option<u32> {
+    let p = &typer.program;
+    let import = p.decl(using);
+    let block = p.scope_of(import.scope);
+    let parent = p.scope_of(block.parent?);
+    let function = p.decl(parent.owner?);
+    let body = function.body?;
+    let source = p.decl(found);
+    let space = p.scope_of(source.scope);
+    let file = p.scope_of(Program::FILE);
+    let at = typer.token_of(import);
+    if block.kind != ScopeKind::Block
+        || parent.kind != ScopeKind::Function
+        || function.scope != Program::FILE
+        || function.kind != DeclKind::Function
+        || function.live != Live::Always
+        || !function.templates.is_empty()
+        || function.arguments.is_some()
+        || function.constraint.is_some()
+        || !function.params.is_empty()
+        || function.flags != Flags::default()
+        || p.extent != Extent::Whole
+        || !p.stuck.is_empty()
+        || !p.unread.is_empty()
+        || !file.named(Symbol::MAIN).any(|id| p.decl(id).body.is_some())
+        || [block, parent, file].iter().any(|s| s.unsure || !s.opened.is_empty())
+        || space.kind != ScopeKind::Namespace
+        || space.parent != Some(Program::FILE)
+        || p.is_merged(source.scope)
+        || !space.named(import.name).eq([found])
+        || import.live != Live::Always
+        || source.at >= import.at
+        || p.tokens.name(at.checked_sub(3)?) != Some(Symbol::USING)
+        || !p.tokens.is(at + 1, Op::Semicolon)
+        || typer.direct_statement(body, import.at)? != StmtKind::Quiet
+    {
+        return None;
+    }
+    let mut names = block.named(import.name);
+    if names.next()? != using {
+        return None;
+    }
+    let local = names.next()?;
+    let variable = p.decl(local);
+    let StmtKind::Local(list) = typer.direct_statement(body, variable.at)? else { return None };
+    let number = |decl: &Decl| {
+        let Init::Value(expr) = decl.init else { return None };
+        let TypeNode::Named { path, .. } = p.node(decl.ty?) else { return None };
+        let [part] = p.path(path) else { return None };
+        let ty = Number::named(p.tokens.names.text(part.name))?;
+        (decl.kind == DeclKind::Variable
+            && decl.live == Live::Always
+            && decl.flags == Flags::default()
+            && decl.templates.is_empty()
+            && !typer.is_qualified(decl)
+            && !path.global
+            && part.args.is_none()
+            && ty.is_signed()
+            && !ty.is_float()
+            && p.tokens.names.text(part.name) == ty.text()
+            && matches!(p.expr_kind(expr), ExprKind::Literal(Literal::Number(_, Some(Constant::Int(_))))))
+        .then_some(ty)
+    };
+    (names.next().is_none()
+        && variable.at > import.at
+        && variable.scope == import.scope
+        && p.list::<DeclId>(list).eq([local])
+        && number(source)? == number(variable)?)
+    .then_some(variable.at)
 }
 
 fn collides(typer: &Typer, decl: &Decl) -> bool {

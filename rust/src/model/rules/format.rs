@@ -17,8 +17,10 @@ kinds! {
     TOO_FEW CONSTANT, "this format needs {number} values, but only {number2} are given";
     MALFORMED CONSTANT, "this format has an open or wrong brace";
     BAD_SPEC CONSTANT, "this format has a specifier that does not fit {type}";
+    WIDE_FORMAT CONSTANT, "`std::format` uses {number} values; library expansion may exceed {number2} levels of expression nesting; split the call into smaller named results";
 }
 
+const EXPRESSION_LIMIT: usize = 24;
 const TYPES: &str = "aAbBcdeEfFgGopsxX?";
 const WITHOUT_TEXT: [&str; 12] = [
     "std::array",
@@ -92,7 +94,7 @@ pub(super) fn call(typer: &mut Typer, name: LibraryName, args: List) {
         let parts = Parts { numbers: [needed as i64, values.len() as i64], ..Parts::default() };
         return typer.refuse(at, &TOO_FEW, parts);
     }
-    for field in fields {
+    for field in &fields {
         let ty = typer.quiet(values[field.index]).ty;
         if typer.is_open(ty) {
             continue;
@@ -100,9 +102,22 @@ pub(super) fn call(typer: &mut Typer, name: LibraryName, args: List) {
         if !field.size && !has_text(typer, ty) {
             return typer.refuse(at, &NO_TEXT, typed(ty.without_const(), Symbol::NONE));
         }
-        if !fits(typer, ty, &field) {
+        if !fits(typer, ty, field) {
             return typer.refuse(at, &BAD_SPEC, typed(ty.without_const(), Symbol::NONE));
         }
+    }
+    let program = &typer.program;
+    if values.len() > EXPRESSION_LIMIT
+        && fields.len() == values.len()
+        && fields.iter().enumerate().all(|(i, field)| !field.size && field.index == i)
+        && program.extent == Extent::Whole
+        && program.scope_of(Program::FILE).named(Symbol::MAIN).any(|id| {
+            let decl = program.decl(id);
+            decl.kind == DeclKind::Function && decl.body.is_some()
+        })
+    {
+        let parts = Parts { numbers: [values.len() as i64, EXPRESSION_LIMIT as i64], ..Parts::default() };
+        typer.refuse(at, &WIDE_FORMAT, parts);
     }
 }
 

@@ -3,6 +3,7 @@ use super::{
     Value,
 };
 use crate::model::index::ARGUMENT_DEPENDENT;
+use crate::model::library::LibraryName;
 use crate::model::problem::{Callee, Problem};
 use crate::model::program::{Access, DeclKind, Extent, Found, Live, Program, ScopeKind};
 use crate::model::syntax::{Literal, StmtId, StmtKind};
@@ -11,6 +12,115 @@ use crate::model::types::{Overloads, Owner};
 use crate::model::words::{Op, Symbol};
 
 impl Typer {
+    pub(in crate::model::typer) fn nested_argument(&mut self, arg: &Value) -> Option<QTy> {
+        if !self.is_counted(arg) || arg.ty != QTy::number(Number::Float64) {
+            return None;
+        }
+        let ExprKind::Call { callee, args } = self.program.expr_kind(arg.expr?) else { return None };
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return None };
+        let &[part] = self.program.path(path) else { return None };
+        if path.global || part.args.is_some() || args.len() > 1 {
+            return None;
+        }
+        let caller = self.program.decl(self.context.function?);
+        let (binding, id) = match self.program.found(callee, &self.library) {
+            Found::Decl(id) if args.is_empty() && caller.scope == Program::FILE => {
+                let var = self.program.decl(id);
+                let Init::Value(init) = var.init else { return None };
+                let ExprKind::Lambda(lambda) = self.program.expr_kind(init) else { return None };
+                if var.kind != DeclKind::Variable
+                    || var.live != Live::Always
+                    || self.program.node(var.ty?) != TypeNode::Auto
+                    || self.program.scope_of(var.scope).kind != ScopeKind::Block
+                    || self.has_captures(lambda)
+                    || self.types.kind(self.values[callee.0 as usize]?.ty.id) != TyKind::Closure(lambda)
+                {
+                    return None;
+                }
+                (id, lambda)
+            }
+            Found::Functions(ids) => {
+                let &[id] = &ids[..] else { return None };
+                let function = self.program.decl(id);
+                if function.kind != DeclKind::Function
+                    || function.scope != caller.scope
+                    || !matches!(
+                        (self.program.scope_of(function.scope).kind, args.len()),
+                        (ScopeKind::Class | ScopeKind::Namespace, 0) | (ScopeKind::File, 1)
+                    )
+                {
+                    return None;
+                }
+                (id, id)
+            }
+            _ => return None,
+        };
+        let scopes = std::iter::successors(Some(scope), |&id| self.program.scope_of(id).parent);
+        if self.program.decl(binding).at >= part.at
+            || !scopes.flat_map(|id| self.program.scope_of(id).named(part.name)).eq([binding])
+        {
+            return None;
+        }
+        let decl = self.program.decl(id);
+        if decl.live != Live::Always
+            || decl.body.is_none()
+            || decl.constraint.is_some()
+            || !decl.templates.is_empty()
+            || decl.flags.has(Flags::FRIEND.with(Flags::SPECIALIZED).with(Flags::DELETED))
+            || self.returns_several(id)
+        {
+            return None;
+        }
+        let closure = decl.kind == DeclKind::Lambda;
+        let sig = self.signature(id).yes()?;
+        let sig = self.types.signature(sig).clone();
+        if sig.required as usize != args.len() || sig.params.len() != args.len() || sig.variadic || sig.result != arg.ty
+        {
+            return None;
+        }
+        let name = self.program.tokens.names.text(part.name);
+        let associated = self.library.find(&format!("std::{name}"));
+        let global = self.library.find(name);
+        let library = match (associated, global) {
+            (Some(LibraryName::Function(k)), None) | (None, Some(LibraryName::Function(k))) => k,
+            _ => return None,
+        };
+        let set = self.library.functions(library, &mut self.types);
+        let [one] = set.list[..] else { return None };
+        let other = self.types.signature(one.signature);
+        if !set.complete
+            || one.templates != 0
+            || other.variadic
+            || other.required != 1
+            || other.result != QTy::number(Number::Int64)
+        {
+            return None;
+        }
+        let [wanted] = other.params[..] else { return None };
+        let [param] = sig.params[..] else {
+            // A namespaced library result can still count for a zero-argument function, unlike a local closure.
+            return (closure || global.is_some()).then_some(sig.result);
+        };
+        let (ty, Some(Binding::Lvalue)) = self.types.referred(param) else { return None };
+        let TyKind::Class(_, parts) = self.types.kind(ty.id) else { return None };
+        let [element] = self.types.args(parts)[..] else { return None };
+        let source = self.program.list::<ExprId>(args).next()?;
+        let input = self.values[source.0 as usize]?;
+        if !ty.constant
+            || !self.is_of(ty, "std::vector")
+            || element != QTy::number(Number::Int64)
+            || input.ty != ty
+            || !matches!(self.program.found(source, &self.library), Found::Decl(id) if self.program.decl(id).kind == DeclKind::Parameter)
+            || self.program.may_find_by_argument(part.name, None)
+        {
+            return None;
+        }
+        if associated.is_some() {
+            return (wanted == param).then_some(other.result);
+        }
+        self.convert(&input, wanted, Conversion::Argument).is_no().then_some(sig.result)
+    }
+
     pub(in crate::model::typer) fn deduction_failure(
         &mut self,
         callee: ExprId,

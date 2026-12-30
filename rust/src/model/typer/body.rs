@@ -290,6 +290,7 @@ impl Typer {
             }
         }
         self.drop_unread();
+        self.check_void_initializers();
         self.drop_calls_of_a_fragment();
     }
 
@@ -456,7 +457,7 @@ impl Typer {
         self.direct_statement(decl.body?, at)
     }
 
-    fn direct_statement(&self, block: StmtId, at: u32) -> Option<StmtKind> {
+    pub(in crate::model) fn direct_statement(&self, block: StmtId, at: u32) -> Option<StmtKind> {
         let p = &self.program;
         let StmtKind::Block(list) = p.stmt_kind(block) else { return None };
         let items = &p.lists[list.start as usize..list.end as usize];
@@ -626,6 +627,133 @@ impl Typer {
                 self.number_of(ty).is_some()
                     && p.decl(id).ty.is_some_and(|node| matches!(p.node(node), TypeNode::Named { .. }))
             })
+    }
+
+    fn check_void_initializers(&mut self) {
+        let mut choices = crate::base::HashMap::default();
+        for (i, report) in self.reports.iter().enumerate() {
+            if matches!(report.problem, Problem::Arms { yes: QTy::VOID, .. })
+                && report.live == Live::Always
+                && !report.in_instance
+                && report.local.is_none()
+            {
+                choices.insert(report.at, i);
+            }
+        }
+        if choices.is_empty()
+            || self.program.extent != Extent::Whole
+            || !self.has_main()
+            || !self.program.stuck.is_empty()
+            || !self.program.unread.is_empty()
+        {
+            return;
+        }
+        let selected = self.direct_property_uses();
+        for k in 0..self.program.decls.len() {
+            let id = DeclId(k as u32);
+            let Init::Value(expr) = self.program.decl(id).init else { continue };
+            let ExprKind::Conditional { test, yes, no } = self.program.expr_kind(expr) else { continue };
+            let Some(&i) = choices.get(&self.start(yes)) else { continue };
+            let Some(owner) = self.initializer_body(id, &selected) else { continue };
+            if !self.selected_void(id, test, yes, no) {
+                continue;
+            }
+            let at = self.start(yes);
+            let body = self.visited_body(owner, at);
+            self.reports[i].problem = Problem::VoidValue;
+            self.reports[i].local = body.map(crate::base::LocalCheck::Body);
+        }
+    }
+
+    fn selected_void(&mut self, local: DeclId, test: ExprId, yes: ExprId, no: ExprId) -> bool {
+        let p = &self.program;
+        let decl = p.decl(local);
+        let ExprKind::Call { callee, args } = p.expr_kind(yes) else { return false };
+        let ExprKind::Name { path, scope } = p.expr_kind(callee) else { return false };
+        let Some(target) = self.plain_result_call(yes) else { return false };
+        let source = p.decl(target);
+        if !matches!(p.expr_kind(test), ExprKind::Literal(Literal::Number(Number::Bool, Some(Constant::Int(1)))))
+            || !matches!(p.expr_kind(no), ExprKind::Literal(Literal::Number(_, Some(Constant::Int(_)))))
+            || !matches!(self.values[yes.0 as usize], Some(Value { ty: QTy::VOID, shape: Shape::Call, .. }))
+            || !args.is_empty()
+            || scope != decl.scope
+            || path.global
+            || !matches!(p.path(path), [part] if part.args.is_none())
+            || source.kind != DeclKind::Function
+            || source.live != Live::Always
+            || !source.params.is_empty()
+            || source.at >= decl.at
+            || source.flags != Flags::default()
+            || !p.scope_of(Program::FILE).named(source.name).eq([target])
+            || self.library.has_function_somewhere(p.tokens.names.text(source.name))
+        {
+            return false;
+        }
+        let to = self.declared(local);
+        self.number_of(to).is_some() && self.selected_function(callee, &[]) == Some(target)
+    }
+
+    fn initializer_body(&self, local: DeclId, selected: &crate::base::HashSet<(u32, bool)>) -> Option<DeclId> {
+        let p = &self.program;
+        let decl = p.decl(local);
+        let block = p.scope_of(decl.scope);
+        let owner = p.scope_of(block.parent?).owner?;
+        let function = p.decl(owner);
+        let scope = p.scope_of(function.scope);
+        let class = scope.owner?;
+        let record = p.decl(class);
+        let StmtKind::Local(locals) = self.direct_statement(function.body?, decl.at)? else { return None };
+        if self.single_field_local(locals)?.at != decl.at
+            || !self.bodies.contains_key(&owner)
+            || function.live != Live::Always
+            || !function.templates.is_empty()
+            || function.constraint.is_some()
+            || function.arguments.is_some()
+            || scope.kind != ScopeKind::Class
+            || scope.unsure
+            || !scope.opened.is_empty()
+            || record.live != Live::Always
+            || !record.templates.is_empty()
+            || record.constraint.is_some()
+            || !p.bases_of(class).is_empty()
+            || record.flags.has(Flags::UNION.with(Flags::INCOMPLETE))
+            || !matches!(p.node(decl.ty?), TypeNode::Named { .. })
+            || !block.named(decl.name).eq([local])
+        {
+            return None;
+        }
+        match function.kind {
+            DeclKind::Function if record.scope == Program::FILE && self.selected_accessor(owner, selected) => {}
+            DeclKind::Function
+                if function.params.is_empty()
+                    && function.flags == Flags::default()
+                    && p.tokens.is(p.tokens.at_offset(function.at) + 1, Op::OpenParen)
+                    && scope.local_object.is_some()
+                    && scope.named(function.name).eq([owner])
+                    && (p.scope_of(record.scope).kind == ScopeKind::Block || record.flags.has(Flags::SPECIALIZED)) => {}
+            DeclKind::Lambda
+                if function.params.is_empty()
+                    && !self.has_captures(owner)
+                    && record.arguments.is_none()
+                    && scope.named(Symbol::CONSTRUCTOR).next().is_none() =>
+            {
+                let invoked = scope.decls().any(|id| {
+                    let field = p.decl(id);
+                    let Init::Value(expr) = field.init else { return false };
+                    let ExprKind::Call { callee, args } = p.expr_kind(expr) else { return false };
+                    field.kind == DeclKind::Field
+                        && field.flags == Flags::default()
+                        && args.is_empty()
+                        && p.expr_kind(callee) == ExprKind::Lambda(owner)
+                });
+                if !invoked || record.scope != Program::FILE && scope.local_object.is_none() {
+                    return None;
+                }
+                self.visited_body(owner, decl.at)?;
+            }
+            _ => return None,
+        }
+        Some(owner)
     }
 
     fn choice_function(&self, expr: ExprId) -> Option<SignatureId> {
@@ -2010,6 +2138,9 @@ impl Typer {
                         }
                     }
                     self.check_local_list(to, expr);
+                    if before == self.reports.len() {
+                        self.check_owner_initializer(to, &decl);
+                    }
                 }
                 self.refuse_bound_arms(to, expr);
                 let from = self.value(expr, Use::default());
@@ -2041,22 +2172,49 @@ impl Typer {
                 {
                     return;
                 }
-                self.initialise(to, &args, How::Direct, decl.at);
+                let before = self.reports.len();
+                let fits = self.initialise(to, &args, How::Direct, decl.at);
                 if decl.kind == DeclKind::Variable && !self.is_open(to) {
                     self.check_converted_fields(to, &args);
+                    if fits && before == self.reports.len() {
+                        self.check_owner_initializer(to, &decl);
+                    }
                 }
             }
             Init::Braces(expr) => {
                 let ExprKind::Braces { items, .. } = self.program.expr_kind(expr) else { return };
                 let items: Vec<ExprId> = self.program.list(items).collect();
+                let before = self.reports.len();
                 if self.initialise(to, &items, How::Braces, self.start(expr))
                     && decl.kind == DeclKind::Variable
                     && self.program.scope_of(decl.scope).kind == ScopeKind::Block
                 {
                     if !self.ambiguous_owner(to, &items, decl.at) {
                         self.check_vector_size(to, &items);
+                        if before == self.reports.len() {
+                            self.check_owner_initializer(to, &decl);
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    fn check_owner_initializer(&mut self, to: QTy, local: &Decl) {
+        if self.context.behind_return
+            || self.instances.querying
+            || !self.in_plain_function()
+            || !(matches!(self.types.kind(to.id), TyKind::Pointer(_))
+                || self.is_of(to, "std::vector")
+                || self.is_of(to, "std::pair"))
+        {
+            return;
+        }
+        let Some(body) = self.context.function.and_then(|id| self.program.decl(id).body) else { return };
+        let Some(StmtKind::Local(locals)) = self.direct_statement(body, local.at) else { return };
+        if self.single_field_local(locals).is_some_and(|one| one.at == local.at) {
+            if let Some((at, problem)) = self.late_initializer(to, local.init, local.at) {
+                self.report(at, problem, &[]);
             }
         }
     }
@@ -2915,6 +3073,10 @@ impl Typer {
 
     /// `get(1)` for an own `(int64, int64) get(int64 x)`: the compiler takes `std::get` when it counts the results.
     pub(super) fn is_hidden_call(&self, call: ExprId) -> bool {
+        self.context.arguments.is_none() && self.hidden_results(call)
+    }
+
+    fn hidden_results(&self, call: ExprId) -> bool {
         let ExprKind::Call { callee, .. } = self.program.expr_kind(call) else { return false };
         let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return false };
         let is_get = !path.global
@@ -2930,7 +3092,63 @@ impl Typer {
                     && decl.ty.is_some_and(|ty| self.program.results.contains_key(&ty))
             })
             && self.context.live == Live::Always
-            && self.context.arguments.is_none()
+    }
+
+    fn demanded_binding(&self, locals: List, call: ExprId) -> Option<DeclId> {
+        let arguments = self.context.arguments?;
+        let owner = self.context.lambda.or(self.context.function)?;
+        if !self.instances.binding_calls.contains(&(owner, arguments)) {
+            return None;
+        }
+        let p = &self.program;
+        let first = p.list(locals).next()?;
+        let binding = p.decl(first);
+        let site = self.direct_statement(p.decl(owner).body?, binding.at)?;
+        let first_token = p.tokens.at_offset(binding.at);
+        if site != (StmtKind::Bindings { locals, value: call })
+            || !self.is_in_instance(first)
+            || self.context.behind_return
+            || self.instances.querying
+            || locals.len() != 2
+            || p.node(binding.ty?) != TypeNode::Auto
+            || !p.tokens.is(first_token.checked_sub(1)?, Op::OpenParen)
+            || !self.hidden_results(call)
+        {
+            return None;
+        }
+        let ExprKind::Call { callee, args } = p.expr_kind(call) else { return None };
+        let ExprKind::Name { path, scope } = p.expr_kind(callee) else { return None };
+        let [name] = p.path(path) else { return None };
+        let id = self.plain_result_call(call)?;
+        let f = p.decl(id);
+        let arg = p.list(args).next()?;
+        let param = p.decl(p.list(f.params).next()?);
+        let number = |node| {
+            let TypeNode::Named { path, .. } = p.node(node) else { return None };
+            let [part] = p.path(path) else { return None };
+            Number::named(p.tokens.names.text(part.name)).filter(|_| !path.global && part.args.is_none())
+        };
+        let results = *p.results.get(&f.ty?)?;
+        let n = number(param.ty?)?;
+        (f.kind == DeclKind::Function
+            && f.live == Live::Always
+            && f.at < binding.at
+            && f.params.len() == 1
+            && args.len() == 1
+            && !n.is_float()
+            && n != Number::Bool
+            && name.args.is_none()
+            && scope == binding.scope
+            && p.list::<DeclId>(locals).all(|id| p.scope_of(scope).named(p.decl(id).name).eq([id]))
+            && matches!(p.expr_kind(arg), ExprKind::Literal(Literal::Number(_, Some(Constant::Int(_)))))
+            && results.len() == locals.len()
+            && p.list(results).all(|ty| number(ty).is_some())
+            && p.scope_of(Program::FILE).named(f.name).eq([id])
+            && !p.reaches(scope, |id| {
+                let scope = p.scope_of(id);
+                scope.unsure || !scope.opened.is_empty() || scope.named(Symbol::STD).next().is_some()
+            }))
+        .then_some(id)
     }
 
     pub(super) fn typeless_name(&self, value: &Value, fits: fn(Several) -> bool) -> Option<(Symbol, QTy)> {
@@ -3062,7 +3280,7 @@ impl Typer {
             let parts = Parts { names: [name; 2], numbers, ..Parts::default() };
             self.report(at, Problem::Other { kind: &RESULT_COUNT, parts }, &[]);
         }
-        if value.expr.is_some_and(|call| self.is_hidden_call(call)) {
+        if value.expr.is_some_and(|call| self.is_hidden_call(call) || self.demanded_binding(locals, call).is_some()) {
             self.report(at, Problem::Other { kind: &HIDDEN_RESULTS, parts: Parts::default() }, &[value]);
         }
         let written = self.program.decl(first).ty.map(|node| self.program.node(node));

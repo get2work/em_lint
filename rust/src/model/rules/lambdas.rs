@@ -256,7 +256,11 @@ impl Typer {
             ("std::sort", 1, ExprKind::Binary { op: Op::Less, left, right }) if parameter(right) => left,
             ("std::count_if", 1, ExprKind::Binary { op: Op::Equal, left, right }) if parameter(left) => right,
             ("std::accumulate", 1, ExprKind::Name { .. }) => result,
-            ("std::sort", 2..=3, ExprKind::Binary { op: Op::Equal, left, right }) => {
+            ("std::sort", 1, ExprKind::Binary { op: Op::Less, left, right }) => {
+                self.check_projection(&params, left, right);
+                return None;
+            }
+            ("std::sort", 1..=3, ExprKind::Binary { op: Op::Equal, left, right }) => {
                 let names = self.copied_max(body, &params, left, right)?;
                 self.refuse(self.start(left), &TYPELESS, Parts { names, ..Parts::default() });
                 return None;
@@ -289,6 +293,21 @@ impl Typer {
             || !self.library.functions(k, &mut self.types).complete
         {
             return None;
+        }
+        if body.len() == 1 {
+            let sum = |arg| {
+                let ExprKind::Binary { op: Op::Plus, left, right } = p.expr_kind(arg) else { return None };
+                if !matches!(p.expr_kind(right), ExprKind::Literal(Literal::Number(Number::Int32, _))) {
+                    return None;
+                }
+                let Found::Decl(id) = p.found(left, &self.library) else { return None };
+                params.contains(&id).then_some(p.decl(id).name)
+            };
+            let mut inputs = p.list(args);
+            let first = sum(inputs.next()?)?;
+            sum(inputs.next()?)?;
+            let Found::Decl(id) = p.found(right, &self.library) else { return None };
+            return params.contains(&id).then_some([first, part.name]);
         }
         let mut copies = Vec::new();
         for stmt in p.list(body).take(body.len() - 1) {

@@ -32,6 +32,7 @@ kinds! {
     CONSTEXPR_FRACTION CONSTANT, "`{name}` is {type} and no constant for the compiler; declare it `constexpr`";
     ASSERT_VARIABLE CONSTANT, "`static_assert` needs a constant, but `{name}` is known only at run time";
     ASSERT_ZERO CONSTANT, "`static_assert` needs a constant, but this divides by zero";
+    INDEX_ADDRESS super::DECLARATION, "cannot form this `decltype` template argument from the address of an indexed element";
     ASSERT_FALSE CONSTANT, "this `static_assert` is false";
     SIZE_VARIABLE CONSTANT, "the size of an array must be a constant, but `{name}` is known only at run time";
     SIZE_RANGE CONSTANT, "the size of an array must be positive, not {number}";
@@ -1166,6 +1167,10 @@ fn counted(typer: &mut Typer, id: DeclId) {
 
 pub(super) fn body_assertion(typer: &mut Typer, within: Option<DeclId>, test: ExprId) {
     let before = typer.reports.len();
+    if let Some(at) = within.and_then(|owner| formation::index_address(typer, owner, test)) {
+        typer.refuse(at, &INDEX_ADDRESS, Parts::default());
+        return;
+    }
     assertion(typer, test);
     let Some([report]) = typer.reports.get(before..) else { return };
     let at = typer.start(test);

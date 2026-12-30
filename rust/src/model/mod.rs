@@ -79,7 +79,7 @@ impl Mistake {
         };
         Mistake {
             at: report.at as usize,
-            certain: !matches!(report.problem, Problem::Other { kind, .. } if kind == &typer::DELETE_NOTHING),
+            certain: !matches!(report.problem, Problem::Other { kind, .. } if rules::advisory(kind)),
             in_instance: report.in_instance,
             local: report.local.or_else(|| match &report.problem {
                 Problem::Other { kind, .. } => (kind.rule == "constant").then_some(LocalCheck::Constant),
@@ -205,12 +205,11 @@ pub struct TypeCheck;
 /// The names that `--allow` may permit in this report.
 fn allowable(typer: &Typer, problem: &Problem) -> Vec<String> {
     let Problem::Other { kind, parts } = problem else { return Vec::new() };
-    let about_host = kind.rule == "undeclared" || kind.rule == "redeclared" && kind.text.contains("of the host");
     let names = if *kind == &rules::MISSING_ENUMERATOR {
         &parts.names[1..]
-    } else if about_host {
+    } else if kind.rule == "undeclared" {
         &parts.names[..]
-    } else if *kind == &rules::MISSING_PARAMETER_TYPE {
+    } else if *kind == &rules::MISSING_PARAMETER_TYPE || rules::allows_redeclaration(kind) {
         &parts.names[..1]
     } else if *kind == &typer::NO_OPERAND_TYPE && parts.names[1] != Symbol::NONE {
         &parts.names[1..]

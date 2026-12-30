@@ -662,3 +662,389 @@ fn allow_applies_only_to_the_missing_enumerator_in_a_template_query() {
         assert!(left["findings"][0]["message"].as_str().unwrap().contains("chart_hook"));
     }
 }
+
+#[test]
+fn lexical_exponent_at_the_source_token() {
+    let cli = Cli::new();
+    for mode in MODES {
+        for number in ["28e", "3.25E-", ".7e+"] {
+            let source = format!("int64 main() {{\r\n  auto x = {number};\r\n  return 0;\r\n}}");
+            let report = cli.lint(mode, &source, error("literal"));
+            assert_eq!(report["files"], 1);
+            assert!(report["analysis"].is_null());
+            assert_eq!(
+                report["diagnostics"],
+                json!([{
+                    "rule": "literal", "file": "<stdin>", "line": 2, "severity": "error", "confidence": "high",
+                    "message": format!("floating literal `{number}` has no exponent digits (column 12)")
+                }])
+            );
+            cli.lint(mode, &source.replace(number, &format!("{number}2")), Expect::default());
+        }
+    }
+}
+
+#[test]
+fn lexical_pragma_needs_a_literal_in_parentheses() {
+    let cli = Cli::new();
+    let source = "void f() {\n    _Pragma;\n}\nint64 main() { return 0; }\n";
+    cli.write("main.em", source);
+    for mode in MODES {
+        for args in [&["main.em"][..], &["--bundle", "main.em"]] {
+            let report = cli.report(&[mode, args].concat(), None, error("literal"));
+            assert_eq!(
+                report["diagnostics"],
+                json!([{
+                    "rule": "literal", "file": "main.em", "line": 2, "severity": "error", "confidence": "high",
+                    "message": "`_Pragma` expects a string literal in parentheses (column 5)"
+                }])
+            );
+        }
+        cli.lint(&[mode, &["--rules", "literal"]].concat(), source, error("literal"));
+    }
+}
+
+#[test]
+fn lexical_rejection_requires_the_entire_direct_program() {
+    let cli = Cli::new();
+    for (token, message) in [
+        ("7e+", "invalid number: 7e+"),
+        ("_Pragma", "expected _Pragma(\"text\")"),
+        ("089", "invalid number: 089"),
+        ("$", "invalid token: '$'"),
+    ] {
+        let program = format!("void main() {{\n  {token};\n}}\n");
+        let expanded = cli.cli(&["-E", "-"], &program, 2);
+        assert!(expanded.stdout.is_empty());
+        assert_eq!(expanded.stderr, format!("error: <stdin>:2: {message}\n"));
+        for mode in MODES {
+            for options in [&["--skip", "literal"][..], &["--rules", "stmt"], &["-DOTHER=1"]] {
+                cli.lint(&[mode, options].concat(), &program, problem(message));
+            }
+            for source in [
+                program.replace("main", "helper"),
+                format!("namespace n {{ {program} }}"),
+                format!("void f() {{ {program} }}"),
+                format!("struct C {{ {program} }};"),
+                format!("auto x = {token}; // void main() {{}}"),
+                format!("auto x = {token}; string s = \"void main() {{}}\";"),
+                format!("{{ {program}"),
+                format!("{program}([)]"),
+                format!("{program}{};", " ".repeat(20_000)),
+                format!("{program}{}0{};", "(".repeat(100), ")".repeat(100)),
+                format!("{program}/* note */"),
+                format!("{program}auto s = \"text\";"),
+                format!("{program}auto n = {token};"),
+                format!("{program}auto n = "),
+                format!("{program}auto n = {token}"),
+                format!("int64 C::main() {{ {token}; }}"),
+                format!("int64 main(int a) {{ {token}; }}"),
+                format!("int64 main(); void f() {{ {token}; }}"),
+                format!("void main() {{ {token};"),
+                format!("{program}void unfinished"),
+                format!("{program}/*"),
+                format!("{program}\""),
+                format!("{program}\0"),
+                format!("{program}auto n = 0b2;"),
+                format!("{program}auto n = INT_MAX;"),
+                format!("{program}{};", "a".repeat(4097)),
+                format!("{program}auto x = 9e;"),
+                format!("{program}auto x = `;"),
+                format!("{program}auto x = é;"),
+                format!("{program}auto x = 1u; \\ "),
+                format!("{program}auto s = R\"(text\";"),
+                format!("{program}auto n = __LINE__;"),
+                format!("{program}#if UNKNOWN\n"),
+                format!("#if UNKNOWN\n{program}#else\n{program}#endif\n"),
+                format!("#define BAD {token}\nvoid main() {{ BAD; }}"),
+                format!("#line 90 \"test.em\"\n{program}"),
+                format!("{program}_Pragma(7);"),
+                format!("{program}@"),
+            ] {
+                let report = cli.cli(&[mode, &["--json", "-"]].concat(), &source, 2).json();
+                assert_eq!(report["status"], "incomplete");
+                assert_eq!(report["complete"], false);
+                assert_eq!(report["diagnostics"], json!([]));
+                assert_eq!(report["problems"].as_array().unwrap().len(), 1);
+            }
+            for (directive, first) in [
+                ("#include \"missing.em\"\n", "does not resolve"),
+                ("#unknown\n", "unknown preprocessor directive"),
+                ("#if UNKNOWN(1)\n#endif\n", "unexpected token"),
+            ] {
+                cli.write("main.em", &format!("{directive}{program}"));
+                cli.main_file(mode, problem(first));
+                cli.write("main.em", &format!("{program}{directive}"));
+                cli.main_file(mode, problem(message));
+            }
+        }
+    }
+}
+
+#[test]
+fn lexical_lookalikes_keep_their_meaning() {
+    let cli = Cli::new();
+    cli.accepted(&[
+        "void main() { auto x = 0x1e; auto y = 12e-3; }",
+        "void main() { auto s = \"1e; _Pragma;\"; /* 8e+; */ } // _Pragma;",
+        "#if 0\n_Pragma; 1e;\n#endif\nvoid main() {}",
+        "#define DROP(x)\nvoid main() { DROP(1e) DROP(_Pragma) }",
+        "_Pragma(L\"once\") void main() {}",
+        "float64 operator\"\"_km(float64 v) { return v; } void main() { auto d = 1.5_km; }",
+    ]);
+    cli.rejected("stmt", &[("void main() { auto n = a.08; }", 1, "expected ; got float")]);
+    for mode in MODES {
+        for value in [
+            "1e_km",
+            "1.2.3",
+            "12foo",
+            "1e\\\n+",
+            "_Pragma()",
+            "a._Pragma",
+            "a.7e",
+            "2.e",
+            "07e",
+            "0x1.a",
+            "0x1.8.3",
+            "0x1p_foo",
+            "0x1e+1",
+            "0xp",
+            "1..2",
+            "0b1'2",
+            "1.2d",
+            "1.2f32",
+            "1.2ll_foo",
+            "1.2e3.4",
+            "9i64",
+            "0x1g",
+            "1u8",
+            "08u",
+            "1lulu_km",
+            "1e-foo",
+            "0x1p+foo",
+            "@",
+            "$abc",
+            "`abc`",
+            "a$b",
+            "1.uw",
+            "0x1.8foo",
+        ] {
+            let source = format!("void main() {{ auto n = {value}; }}");
+            assert!(cli.diagnostics(mode, &source, 2).is_empty());
+        }
+    }
+}
+
+#[test]
+fn lexical_radix_and_suffix_errors() {
+    let cli = Cli::new();
+    for (bad, good, reason) in [
+        ("0197", "0177", "invalid digit `9` in octal literal"),
+        ("0b", "0b0", "expected binary digits"),
+        ("0B1012", "0B1011", "invalid digit `2` in binary literal"),
+        ("0b11f", "0b11u", "invalid integer suffix"),
+        ("0x", "0x0", "expected hexadecimal digits"),
+        ("0XG2", "0Xf2", "expected hexadecimal digits"),
+        ("0xA.32", "0xA.32p1", "needs a binary exponent"),
+        ("0x1p", "0x1p0", "has no binary exponent digits"),
+        ("0X1P-", "0X1P-3", "has no binary exponent digits"),
+        ("27ULU", "27ULL", "invalid integer suffix"),
+        ("27lul", "27llu", "invalid integer suffix"),
+        ("27LF", "27L", "invalid integer suffix"),
+        ("4.25ff", "4.25f", "invalid floating suffix"),
+        ("4.25u", "4.25L", "invalid floating suffix"),
+        ("4e-8U", "4e-8F", "invalid floating suffix"),
+    ] {
+        let source = format!("void main() {{\n  auto x = {bad};\n}}\n");
+        let expanded = cli.cli(&["-E", "-"], &source, 2);
+        assert_eq!(expanded.stderr, format!("error: <stdin>:2: invalid number: {bad}\n"));
+        for mode in MODES {
+            cli.lint(mode, &source.replace(bad, good), Expect::default());
+            let report = cli.lint(mode, &source, error("literal"));
+            let d = &report["diagnostics"][0];
+            let message = d["message"].as_str().unwrap();
+            assert!(message.contains(reason) && message.contains(bad) && message.ends_with("(column 12)"), "{message}");
+            assert_eq!(d["line"], 2);
+            assert_eq!(d["severity"], "error");
+            assert_eq!(d["confidence"], "high");
+        }
+    }
+}
+
+#[test]
+fn lexical_stray_punctuation() {
+    let cli = Cli::new();
+    cli.accepted(&["int64 main() { return 0; }", "struct S { void f() {} };"]);
+    cli.rejected(
+        "literal",
+        &[
+            ("int64 main() {\n  ` return 0;\n}", 2, "unexpected character: ` (column 3)"),
+            ("int64 main() {\n  return $;\n}", 2, "unexpected character: $ (column 10)"),
+            ("struct S {\n  void f$() {}\n};", 2, "unexpected character: $ (column 9)"),
+        ],
+    );
+}
+
+#[test]
+fn macro_definition_errors_are_at_the_directive() {
+    let cli = Cli::new();
+    for (definition, message) in [
+        ("PAIR(left, right, left) left + right", "duplicate macro parameter 'left'"),
+        ("TEXT(x) #not_x", "# must be followed by a macro parameter"),
+        ("NUMBER(x) # 2", "# must be followed by a macro parameter"),
+        ("EMPTY() #", "# must be followed by a macro parameter"),
+        ("JOIN(part) ##part", "## requires two operands"),
+        ("END(part) part ##", "## requires two operands"),
+    ] {
+        let source = format!("int64 n = 1;\r\n  #define {definition}\r\nvoid main() {{}}\r\n");
+        for mode in MODES {
+            let report = cli.lint(mode, &source, error("declaration"));
+            assert_eq!(report["analysis"], Value::Null);
+            let d = &report["diagnostics"][0];
+            assert_eq!(d["severity"], "error");
+            assert_eq!(d["confidence"], "high");
+            assert_eq!(d["file"], "<stdin>");
+            assert_eq!(d["line"], 2);
+            assert!(d["message"].as_str().unwrap().contains(message));
+            assert!(d["message"].as_str().unwrap().ends_with("(column 3)"));
+            for flags in [&["--skip", "declaration"][..], &["--rules", "literal"], &["-DFLAG=1"]] {
+                cli.lint(&[mode, flags].concat(), &source, problem(message));
+            }
+        }
+        let strict = cli.cli(&["-E", "-"], &source, 2);
+        assert!(strict.stdout.is_empty());
+        assert!(strict.stderr.contains(&format!("<stdin>:2: {message}")));
+    }
+}
+
+#[test]
+fn macro_definition_on_disk_and_in_a_bundle() {
+    let cli = Cli::new();
+    cli.write("main.em", "int32 main() { return 0; }\n#define NAME(a) #b\n");
+    for mode in MODES {
+        for file in [&["main.em"][..], &["--bundle", "main.em"]] {
+            let args = [mode, &["--rules", "declaration"], file].concat();
+            let report = cli.report(&args, None, error("declaration"));
+            assert_eq!(report["rules"], json!(["declaration"]));
+            let d = &report["diagnostics"][0];
+            assert_eq!(d["file"], "main.em");
+            assert_eq!(d["line"], 2);
+            assert!(d["message"].as_str().unwrap().ends_with("(column 1)"));
+        }
+    }
+}
+
+#[test]
+fn macro_definition_requires_a_single_direct_problem() {
+    let cli = Cli::new();
+    let bad = "#define M(a, a) a\n";
+    let missing = "#include \"absent.em\"\n";
+    for mode in MODES {
+        for text in [
+            bad,
+            &format!("{bad}struct S {{ void main() {{}} }};"),
+            &format!("{bad}void other() {{ void main() {{}} }}"),
+            &format!("{bad}void main() {{"),
+            &format!("{bad}{MAIN}int64 value ="),
+        ] {
+            assert!(cli.diagnostics(mode, text, 2).is_empty());
+        }
+        for text in [
+            "M(a,a",
+            "M(a,a,)",
+            "M(a,a,b b) a",
+            "M(a,a,a) a",
+            "M(a,a) #b",
+            "M(a,a) 1e",
+            "M(a,a) (",
+            "M(a,a,...) a",
+            "M(1,1) 1",
+            "M(1) #b",
+            "5(a) ##a",
+            "M ##a",
+            "M(a) #b #c",
+            "M(a, ...) #b",
+            "INT_MAX(a) #b",
+            "__LINE__(a) #b",
+            "M(a) #M",
+            "M(a) #b\\\n x",
+            "M(a) #b /* tail */",
+        ] {
+            assert!(cli.diagnostics(mode, &format!("#define {text}\n{MAIN}"), 2).is_empty(), "{text}");
+        }
+        for extra in [
+            "#line 10\n",
+            "#define M 2\n",
+            "#undef M\n",
+            "#if 0\n#endif\n",
+            "#error stop\n",
+            "/*",
+            "1e;\n",
+            "_Pragma;\n",
+            "int64 n = M(1,2);\n",
+            "M;\n",
+            "int64 n = INT_MAX;\n",
+            "void other() {\n",
+        ] {
+            assert!(cli.diagnostics(mode, &format!("{bad}{MAIN}{extra}"), 2).is_empty(), "{extra}");
+        }
+        for text in [format!("{missing}{bad}{MAIN}"), format!("{bad}{missing}{MAIN}")] {
+            cli.write("main.em", &text);
+            cli.main_file(mode, problem(if text.starts_with(bad) { "duplicate" } else { "absent.em" }));
+        }
+        cli.write("part.em", bad);
+        cli.write("main.em", &format!("#include \"part.em\"\n{MAIN}"));
+        cli.main_file(mode, problem("part.em:1: duplicate"));
+        cli.lint(mode, &format!("#ifndef MAYBE\n{bad}#endif\n"), problem("duplicate"));
+        cli.lint(mode, &format!("{}{}", bad, " ".repeat(16_385)), problem("duplicate"));
+        cli.lint(mode, "#define JOIN(x,y) x##y\nJOIN(+,*)", problem("single token"));
+    }
+}
+
+#[test]
+fn macro_definition_valid_forms() {
+    Cli::new().accepted(&[
+        "#define NAME(x) #x",
+        "#define JOIN(x,y) x ## y",
+        "#define PAIR(a,b) a + b",
+        "#define M (a,a) a",
+        "#define F(1) 1",
+        "#define F(a,b) a ## ## b",
+        "#define F(...) __VA_OPT__(## 1)",
+        "#define F(...) __VA_OPT__(1 ##)",
+        "#if 0\n#define BAD(x,x) x\n#endif",
+        "// #define F(x) #y",
+    ]);
+}
+
+#[test]
+fn direct_errors_need_their_own_rule_and_no_other_preprocessing_failure() {
+    let cli = Cli::new();
+    let definition = "#define JOIN(x) x ##\n";
+    let literal = "void main() { auto n = 08; }\n";
+    let both = ["--rules", "literal,declaration"];
+    for mode in MODES {
+        for (source, rule, other, cause) in [
+            (literal.to_owned(), "literal", "declaration", "invalid number"),
+            (format!("{definition}{MAIN}"), "declaration", "literal", "two operands"),
+        ] {
+            let selected = [mode, &both, &["--skip", other, "--allow", "JOIN"]].concat();
+            let report = cli.lint(&selected, &source, error(rule));
+            assert_eq!(report["rules"], json!([rule]));
+            assert_eq!(report["analysis"], Value::Null);
+            cli.lint(&[mode, &both, &["--skip", rule]].concat(), &source, problem(cause));
+        }
+        for flags in [&both[..], &["--rules", "literal"], &["--rules", "declaration"], &[]] {
+            let args = [mode, flags].concat();
+            for (text, first) in [
+                (format!("{definition}{literal}"), "two operands"),
+                (format!("{literal}{definition}"), "invalid number"),
+            ] {
+                let report = cli.lint(&args, &text, problem(first));
+                assert_eq!(report["diagnostics"], json!([]));
+            }
+        }
+        cli.lint(mode, &literal.replace("void", "int32"), problem("invalid number"));
+        cli.lint(mode, &format!("#if 0\n{definition}{literal}#endif\n{MAIN}"), Expect::default());
+    }
+}

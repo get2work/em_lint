@@ -121,9 +121,15 @@ impl Twice<'_> {
                 format!("redefinition of {name} (first declared at {file}:{number})")
             };
             let advisory = !has_entry_point(unit) && [i, at].iter().any(|&k| self.has_an_unknown_type(k));
+            let local = place == Place::Function
+                && matches!((first, kind), (Kind::Enumerator(_), Kind::Variable))
+                && self.is_checked(at);
             self.report(i, message);
             if let Some(told) = self.out.last_mut() {
                 told.advisory = advisory;
+                if local {
+                    told.add_checked_site(unit, place_at);
+                }
                 if place == Place::Class && (two_fields() || matches!(kind, Kind::Enumerator(_))) {
                     told.local = Some(crate::base::LocalCheck::RepeatedMember { first: at, second: i });
                 }

@@ -1,10 +1,11 @@
 use super::{range, SIZE_RANGE, SIZE_WHOLE};
 use crate::base::{HashSet, LocalCheck};
+use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{Constant, ExprId, ExprKind, Literal, StmtKind, TypeNode};
 use crate::model::typer::Typer;
-use crate::model::types::{Owner, QTy, TyKind};
+use crate::model::types::{Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
 pub(super) fn available(typer: &Typer) -> bool {
@@ -164,6 +165,91 @@ fn bound(typer: &mut Typer, class: &Decl, ty: QTy, expr: ExprId) -> Option<i64> 
     let Constant::Int(n) = typer.constant_for(ty, expr)? else { return None };
     let (low, _) = range(number)?;
     (low..=0).contains(&n).then_some(n as i64)
+}
+
+pub(super) fn index_address(typer: &mut Typer, owner: DeclId, test: ExprId) -> Option<u32> {
+    let p = &typer.program;
+    let ExprKind::Name { path, scope } = p.expr_kind(test) else { return None };
+    let [space, name] = p.path(path) else { return None };
+    let args = name.args.filter(|list| list.len() == 2)?;
+    let (left, right) = {
+        let mut nodes = p.list(args);
+        (nodes.next()?, nodes.next()?)
+    };
+    let TypeNode::Decltype(expr) = p.node(left) else { return None };
+    let TypeNode::Pointer(expected) = p.node(right) else { return None };
+    let ExprKind::Unary { op: Op::Amp, value, postfix: false } = p.expr_kind(expr) else { return None };
+    let ExprKind::Index { base, args } = p.expr_kind(value) else { return None };
+    let index = p.list(args).next()?;
+    let ExprKind::Literal(Literal::Number(n, Some(Constant::Int(_)))) = p.expr_kind(index) else { return None };
+    let ExprKind::Name { path: local, scope: here } = p.expr_kind(base) else { return None };
+    let Found::Decl(id) = p.found(base, &typer.library) else { return None };
+    let decl = p.decl(id);
+    let tokens = &p.tokens;
+    let keyword = tokens.at_offset(name.at) + 2;
+    let close = tokens.partner(keyword + 1)?;
+    if path.global
+        || space.name != Symbol::STD
+        || space.args.is_some()
+        || !matches!(p.found(test, &typer.library), Found::Library(trait_name @ LibraryName::Constant(_))
+            if Some(trait_name) == typer.library.find("std::is_same_v"))
+        || typer.direct_statement(p.decl(owner).body?, space.at)? != StmtKind::Assert(test)
+        || tokens.name(keyword) != Some(Symbol::DECLTYPE)
+        || tokens.get(keyword + 2).at != typer.start(expr)
+        || !tokens.is(keyword + 1, Op::OpenParen)
+        || tokens.get(close.checked_sub(1)?).end != p.expr_span(expr).end
+        || !tokens.is(close + 1, Op::Comma)
+        || args.len() != 1
+        || n == Number::Bool
+        || n.is_float()
+        || local.global
+        || !matches!(p.path(local), [part] if part.args.is_none())
+        || here != scope
+        || decl.scope != scope
+        || decl.at >= space.at
+        || decl.kind != DeclKind::Variable
+        || decl.flags != Flags::default()
+        || decl.live != Live::Always
+        || !p.scope_of(scope).named(decl.name).eq([id])
+        || !direct_local(typer, id)
+        || p.scope_of(p.scope_of(scope).parent?).owner != Some(owner)
+        || std::iter::successors(Some(scope), |&id| p.scope_of(id).parent)
+            .any(|id| p.scope_of(id).named(Symbol::STD).next().is_some() || !p.scope_of(id).opened.is_empty())
+        || !available(typer)
+    {
+        return None;
+    }
+    let at = tokens.get(keyword).at;
+    let written = p.node(decl.ty?);
+    let ty = typer.declared(id);
+    let element = match (written, typer.types.kind(ty.id)) {
+        (TypeNode::Pointer(_), TyKind::Pointer(of)) => of,
+        (TypeNode::Named { .. }, TyKind::Class(Owner::Library(_), list)) if typer.is_of(ty, "std::vector") => {
+            let [of] = typer.types.args(list)[..] else { return None };
+            of
+        }
+        _ => return None,
+    };
+    if element.constant || typer.is_open(element) || typer.resolve(expected) != element {
+        return None;
+    }
+    match typer.types.kind(element.id) {
+        TyKind::Number(n) if n != Number::Bool => Some(at),
+        TyKind::Class(Owner::Script(class), _)
+            if typer.is_plain_class(class)
+                && typer.program.decl(class).scope == Program::FILE
+                && !typer.program.decl(class).flags.has(Flags::UNION.with(Flags::INTERFACE))
+                && typer.program.bases_of(class).is_empty() =>
+        {
+            let members = typer.program.scope_of(typer.program.decl(class).inner?);
+            if !members.decls().all(|id| typer.program.decl(id).kind == DeclKind::Field) {
+                return None;
+            }
+            let address = typer.operators(Op::Amp, element, None);
+            (address.complete && address.list.is_empty()).then_some(at)
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn assertion(typer: &mut Typer, id: DeclId, test: ExprId) -> Option<u32> {

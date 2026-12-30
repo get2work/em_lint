@@ -18,7 +18,7 @@ pub use member::rule_member;
 pub use types::{is_always_given, rule_type_literal, rule_type_order};
 
 use crate::base::{has_entry_point, Finding, State, Unit};
-use crate::calls::{check_calls, check_intrinsics};
+use crate::calls::{check_calls, intrinsic_sites};
 
 pub fn rule_call_type(unit: &Unit, state: &State) -> Vec<Finding> {
     let found = check_calls(unit, state);
@@ -28,6 +28,5 @@ pub fn rule_call_type(unit: &Unit, state: &State) -> Vec<Finding> {
 }
 
 pub fn rule_intrinsics(unit: &Unit, state: &State) -> Vec<Finding> {
-    let found = check_intrinsics(unit, state);
-    found.into_iter().map(|(file, line, message)| Finding::new("intrinsics", file, line, message)).collect()
+    intrinsic_sites(unit, state).into_items().map(|(_, finding)| finding).collect()
 }

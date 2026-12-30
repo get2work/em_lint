@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 use super::{classes, code, constants, jumps, lambdas, method, templates};
 use super::{Decl, DeclId, DeclKind, ExprId, ExprKind, Extent, Flags, Found, Init, Kind, Live, Problem, Program};
 use super::{ScopeKind, Symbol, TypeNode, Typer};
-use crate::base::{HashMap, LocalCheck};
+use crate::base::{HashMap, HashSet, LocalCheck};
 use crate::model::program::Access;
 use crate::model::syntax::{List, Literal, StmtId, StmtKind};
 use crate::model::typer::{CONST_OBJECT, NO_ADDRESS, NO_COPY};
@@ -102,6 +102,59 @@ fn stored(typer: &Typer) -> HashMap<DeclId, Option<u32>> {
         }
     }
     closures
+}
+
+impl Typer {
+    pub(in crate::model) fn direct_property_uses(&self) -> HashSet<(u32, bool)> {
+        let mut selected = HashSet::default();
+        if self.property_uses.is_empty() {
+            return selected;
+        }
+        let p = &self.program;
+        let uses: HashMap<_, _> = self.property_uses.iter().map(|&(at, site, write)| ((site, write), at)).collect();
+        for &id in self.bodies.keys() {
+            let f = p.decl(id);
+            if f.scope != Program::FILE
+                || f.kind != DeclKind::Function
+                || f.live != Live::Always
+                || !f.templates.is_empty()
+                || f.arguments.is_some()
+                || f.constraint.is_some()
+            {
+                continue;
+            }
+            let Some(block) = f.body else { continue };
+            let StmtKind::Block(list) = p.stmt_kind(block) else { continue };
+            for stmt in p.list(list) {
+                let (member, write) = match p.stmt_kind(stmt) {
+                    StmtKind::Local(_) => continue,
+                    StmtKind::Expr(expr) => match p.expr_kind(expr) {
+                        ExprKind::Assign { op: Op::Assign, target, value } if numeric(p, value) => (target, true),
+                        _ => continue,
+                    },
+                    StmtKind::Return(Some(value)) => (value, false),
+                    _ => break,
+                };
+                if let ExprKind::Member { path, arrow: false, .. } = p.expr_kind(member) {
+                    if let [part] = p.path(path) {
+                        if let Some(&property) = uses.get(&(part.at, write)) {
+                            selected.insert((property, write));
+                        }
+                    }
+                }
+                if !write {
+                    break;
+                }
+            }
+        }
+        selected
+    }
+
+    pub(in crate::model) fn selected_accessor(&self, id: DeclId, selected: &HashSet<(u32, bool)>) -> bool {
+        let Some(accessor) = body(self, id, &OnceCell::new()) else { return false };
+        let LocalCheck::SelectedQuery { property, setter, .. } = accessor.proof else { return false };
+        selected.contains(&(property, setter))
+    }
 }
 
 fn body(typer: &Typer, id: DeclId, closures: &OnceCell<HashMap<DeclId, Option<u32>>>) -> Option<Body> {

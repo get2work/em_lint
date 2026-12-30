@@ -38,14 +38,13 @@ static DELEGATE_ARGUMENT: Kind = Kind {
 };
 static COPIED_ARGUMENT: Kind = Kind {
     rule: "call-type",
-    text:
-        "a template finds no type for `{name}`, because its `auto` comes from a property or a delegate; write its type",
+    text: "a template finds no type for `{name}`, because its `auto` comes from a property or a delegate",
     live: &[Live::Always],
     silent: None,
 };
 static SET_ARGUMENT: Kind = Kind {
     rule: "call-type",
-    text: "a template finds no type for `{name}` of a `set`; copy it to a variable with a written type first",
+    text: "a template finds no type for `{name}` of a `set`",
     live: &[Live::Always],
     silent: None,
 };
@@ -634,7 +633,7 @@ impl Typer {
         match (&choice, &set.list[..]) {
             (Choice::One { candidate, .. }, _) => {
                 if !has_expansion || set.complete && set.list.len() == 1 {
-                    let site = (!has_expansion && self.reports.len() == count).then_some(expr);
+                    let site = (!has_expansion && self.reports.len() == count).then_some((expr, selected));
                     self.request_instance(&set, candidate, call, site);
                 }
                 self.refuse_read_indexes(candidate, name, &values, set.complete);
@@ -2915,19 +2914,25 @@ impl Typer {
         call: Call,
         name: Symbol,
     ) -> Option<(u32, Problem)> {
-        let [arg] = call.args else { return None };
-        let value = arg.expr?;
         let p = &self.program;
-        let kind = p.expr_kind(value);
-        if !matches!(kind, ExprKind::Braces { .. } | ExprKind::Member { arrow: false, .. }) {
-            return None;
-        }
         let [one] = set.list[..] else { return None };
         let sig = self.types.signature(one.signature);
         if !sig.variadic || !sig.params.is_empty() {
             return None;
         }
         let made = self.made_in_place(set, call, name)?;
+        let single = match call.args {
+            [arg] => Some((arg, arg.expr?)),
+            _ => None,
+        };
+        let list_or_member = single.is_some_and(|(_, value)| {
+            matches!(p.expr_kind(value), ExprKind::Braces { .. } | ExprKind::Member { arrow: false, .. })
+        });
+        if !list_or_member
+            && !call.args.iter().any(|arg| arg.shape == Shape::Call && self.owned_class(arg.ty).is_some())
+        {
+            return None;
+        }
         let (scope, factory) = match (p.expr_kind(callee), one.library?, call.object, call.explicit) {
             (ExprKind::Name { path, scope }, lib @ LibraryName::Function(_), None, [_]) => {
                 let [space, _] = p.path(path) else { return None };
@@ -2973,11 +2978,16 @@ impl Typer {
             }
             StmtKind::Return(Some(result))
                 if factory
+                    && list_or_member
                     && matches!(p.expr_kind(result), ExprKind::Unary { op: Op::Star, value, .. } if value == expr) => {}
             StmtKind::Expr(statement) if !factory && statement == expr => {}
             _ => return None,
         }
-        let (kind, name) = match kind {
+        if !list_or_member {
+            return self.late_constructor(made, call.args).map(|problem| (self.start(expr), problem));
+        }
+        let (arg, value) = single?;
+        let (kind, name) = match p.expr_kind(value) {
             ExprKind::Braces { items, designated: false } if items.len() > 1 => {
                 self.forwarding_record(made)?;
                 let literal = |item| {

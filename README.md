@@ -92,6 +92,8 @@ Line 4 is where the next entry starts. Add a comma **after the closing brace on 
 
 Check the exit code or `status`, not `complete` alone. With `--json` (schema `1`), `diagnostics` includes errors and warnings with `severity`, `rule`, `file`, `line` and `message`. `file` and `line` can be `null` when the location is unknown. Some entries also include a `hint`.
 
+A malformed exponent such as `28e` or a duplicate macro parameter can stop linting with a blocking error (exit 1) before type checks run. `"complete": true` doesn't mean every rule ran. Fix the error and rerun the linter. Unresolved includes still yield `incomplete` (exit 2).
+
 **For a coding agent**, adapt the entry path in this instruction:
 
 > After editing `.em` files, run `em_lint --json --root . main.em` from the project root. Fix errors and rerun on exit 1. If the command is missing or exits 2, report the check as incomplete. Report warnings separately.

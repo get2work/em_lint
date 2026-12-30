@@ -36,9 +36,12 @@ impl Typer {
                             && start + 4 < end
                             && tokens.name(start + 4) == Some(Symbol::NEW))
             });
+        let bindings = !self.program.several.is_empty()
+            && !self.instances.known.is_empty()
+            && self.program.stmts.iter().any(|(stmt, _)| matches!(stmt, StmtKind::Bindings { .. }));
         let generic = |decl: &Decl| decl.kind == DeclKind::Lambda && decl.live == Live::WhenInstantiated;
         if self.program.extent != Extent::Whole
-            || !specialized && !sizes && !self.program.decls.iter().any(generic)
+            || !bindings && !specialized && !sizes && !self.program.decls.iter().any(generic)
             || self.program.scope_of(Program::FILE).unsure
             || !self.has_main()
             || !self.program.stuck.is_empty()
@@ -66,8 +69,14 @@ impl Typer {
                     StmtKind::Local(locals) => {
                         sites.extend(self.program.list(locals).filter_map(|id| self.lambda_destination(id)))
                     }
-                    StmtKind::Expr(expr) if specialized || sizes => {
-                        let Some(instance) = self.direct_instance(expr) else {
+                    StmtKind::Expr(expr) if bindings || specialized || sizes => {
+                        let direct = self.direct_instance(expr);
+                        if bindings && caller.arguments.is_none() && caller.constraint.is_none() {
+                            if let Some(instance) = self.binding_instance(expr, direct) {
+                                self.instances.binding_calls.insert(instance);
+                            }
+                        }
+                        let Some(instance) = direct else {
                             if sizes {
                                 queries.extend(self.direct_size_call(expr));
                             }
@@ -203,6 +212,63 @@ impl Typer {
         }
         let bound = self.deduced_arguments(&one, &[], &values).yes()?;
         let instance = (id, self.types.arguments(&bound));
+        self.instances.known.contains(&instance).then_some(instance)
+    }
+
+    fn binding_instance(&mut self, expr: ExprId, direct: Option<(DeclId, ArgsId)>) -> Option<(DeclId, ArgsId)> {
+        use crate::model::syntax::{Constant, Literal};
+        let p = &self.program;
+        let ExprKind::Call { callee, args } = p.expr_kind(expr) else { return None };
+        let ExprKind::Name { path, scope } = p.expr_kind(callee) else { return None };
+        let [part] = p.path(path) else { return None };
+        let arg = p.list::<ExprId>(args).next()?;
+        let ExprKind::Literal(Literal::Number(n, Some(Constant::Int(_)))) = p.expr_kind(arg) else { return None };
+        if args.len() != 1
+            || n == Number::Bool
+            || n.is_float()
+            || path.global
+            || part.args.is_some()
+            || p.reaches(scope, |id| {
+                let block = p.scope_of(id);
+                block.unsure || !block.opened.is_empty() || block.named(Symbol::STD).next().is_some()
+            })
+        {
+            return None;
+        }
+        if let Some((id, bound)) = direct {
+            let function = p.decl(id);
+            return (function.templates.len() == 1
+                && self.types.args(bound)[..] == [QTy::number(n)]
+                && !self.library.has_function_somewhere(p.tokens.names.text(function.name))
+                && self.selected_function(callee, &[self.values[arg.0 as usize]?]) == Some(id))
+            .then_some((id, bound));
+        }
+        let Found::Decl(var) = p.found(callee, &self.library) else { return None };
+        let local = p.decl(var);
+        let Init::Value(init) = local.init else { return None };
+        let ExprKind::Lambda(id) = p.expr_kind(init) else { return None };
+        let lambda = p.decl(id);
+        let param = p.decl(p.list(lambda.params).next()?);
+        if local.scope != scope
+            || local.at >= part.at
+            || local.kind != DeclKind::Variable
+            || local.live != Live::Always
+            || self.inactive_locals.contains(&var)
+            || !p.scope_of(scope).named(local.name).eq([var])
+            || p.node(local.ty?) != TypeNode::Auto
+            || lambda.live != Live::WhenInstantiated
+            || self.has_captures(id)
+            || !lambda.templates.is_empty()
+            || lambda.constraint.is_some()
+            || lambda.params.len() != 1
+            || param.init != Init::None
+            || param.flags.has(Flags::PACK)
+            || p.node(param.ty?) != TypeNode::Auto
+            || self.types.kind(self.values[callee.0 as usize]?.ty.id) != TyKind::Closure(id)
+        {
+            return None;
+        }
+        let instance = (id, self.types.arguments(&[QTy::number(n)]));
         self.instances.known.contains(&instance).then_some(instance)
     }
 

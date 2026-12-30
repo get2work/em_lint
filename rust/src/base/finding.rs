@@ -72,6 +72,13 @@ impl Finding {
         self
     }
 
+    #[cfg(feature = "flow")]
+    pub(crate) fn add_checked_site(&mut self, unit: &super::Unit, at: usize) {
+        if super::has_entry_point(unit) && super::opinion::Opinion::of(unit).is_some() {
+            self.offsets.push(at);
+        }
+    }
+
     pub fn with_advisory(mut self, advisory: bool) -> Finding {
         self.advisory = advisory;
         self

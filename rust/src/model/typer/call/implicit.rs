@@ -40,9 +40,9 @@ impl Typer {
                 (None, [a, b]) if set.list.len() == 1 && (1..=2).contains(&first.templates) => {
                     self.paired_arguments(callee, first, a, b)
                 }
-                (None, [arg]) if set.list.len() == 1 && (1..=2).contains(&first.templates) => {
-                    self.moved_scalar(callee, first, arg)
-                }
+                (None, [arg]) if set.list.len() == 1 && (1..=2).contains(&first.templates) => self
+                    .moved_scalar(callee, first, arg)
+                    .or_else(|| self.setter_copy(callee, first, arg).map(Callee::Script)),
                 _ => None,
             };
             if let Some(target) = refusal {
@@ -763,6 +763,11 @@ impl Typer {
 
     fn paired_arguments(&mut self, callee: ExprId, one: &Candidate, a: &Value, b: &Value) -> Option<Callee> {
         let (left, right) = (a.expr?, b.expr?);
+        if one.decl.is_some() && one.templates == 1 {
+            if let Some(id) = self.nested_conflict(callee, one, a, b) {
+                return Some(Callee::Script(id));
+            }
+        }
         if one.decl.is_some() && one.templates == 1 && !self.typeless.is_empty() {
             let from_results = |arg: &Value| {
                 self.typeless_name(arg, |kind| kind == Several::Other).filter(|&(_, ty)| self.number_of(ty).is_some())
@@ -836,6 +841,144 @@ impl Typer {
             return (self.delegate_result(right)? == first && first.1 == a.ty).then_some(target);
         }
         self.namesake_conflict(a, b, one.library.is_some()).then_some(target)
+    }
+
+    pub(in crate::model) fn check_projection(&mut self, params: &[DeclId], left: ExprId, right: ExprId) {
+        let project = |call, param| {
+            let ExprKind::Call { callee, args } = self.program.expr_kind(call) else { return None };
+            let arg = self.program.list(args).next()?;
+            let Found::Functions(ids) = self.program.found(callee, &self.library) else { return None };
+            let [id] = ids[..] else { return None };
+            (args.len() == 1
+                && self.program.found(arg, &self.library) == Found::Decl(param)
+                && self.checked_call(callee))
+            .then_some((id, callee))
+        };
+        let &[x, y] = params else { return };
+        let Some((id, callee)) = project(left, x) else { return };
+        let Some((other, _)) = project(right, y) else { return };
+        let function = *self.program.decl(id);
+        let Some(template) = self.program.list(function.templates).next() else { return };
+        let Some(TypeNode::Named { path, scope }) = function.ty.map(|node| self.program.node(node)) else { return };
+        if id == other
+            && function.at < self.start(callee)
+            && !function.flags.has(Flags::DELETED.with(Flags::FRIEND))
+            && self.program.find_path(path, scope, &self.library) == Found::Decl(template)
+            && self.simple_template(id, function.name, 1, 1).is_some_and(|t| t.ty.is_none())
+            && self.plain_parameters(id, false)
+            && self.program.list(function.params).all(|id| self.program.decl(id).init == Start::None)
+        {
+            let problem = Problem::NoOverload { callee: Callee::Script(id), member: Symbol::NONE, given: 1 };
+            self.report(self.start(callee), problem, &[]);
+        }
+    }
+
+    fn nested_conflict(&mut self, callee: ExprId, one: &Candidate, a: &Value, b: &Value) -> Option<DeclId> {
+        let (index, plain) = match (self.program.expr_kind(a.expr?), self.program.expr_kind(b.expr?)) {
+            (ExprKind::Call { args, .. }, ExprKind::Name { .. })
+                if args.len() == 1 && b.ty == QTy::number(Number::Int64) =>
+            {
+                (0, b)
+            }
+            (ExprKind::Name { .. }, ExprKind::Call { .. }) => (1, a),
+            _ => return None,
+        };
+        let Found::Decl(param) = self.program.found(plain.expr?, &self.library) else { return None };
+        let caller = self.program.decl(self.context.function?);
+        if self.program.decl(param).kind != DeclKind::Parameter
+            || self.program.scope_of(self.program.decl(param).scope).owner != self.context.function
+            || self.program.decl(param).at == caller.at
+            || !matches!(self.number_of(plain.ty), Some(Number::Int64 | Number::Float64))
+        {
+            return None;
+        }
+        let mut values = [*a, *b];
+        let ty = self.nested_argument(&values[index])?;
+        let id = self.direct_deduction(callee, one, 2)?;
+        values[index] = Value::temporary(ty, Shape::Call);
+        self.deduce(one, &[], &values).is_no().then_some(id)
+    }
+
+    fn setter_copy(&mut self, callee: ExprId, one: &Candidate, arg: &Value) -> Option<DeclId> {
+        if one.templates != 1 || self.context.class.is_none() || arg.shape != Shape::Name {
+            return None;
+        }
+        let Found::Decl(local) = self.program.found(arg.expr?, &self.library) else { return None };
+        let copy = self.program.decl(local);
+        let Start::Value(init) = copy.init else { return None };
+        let Found::Decl(input) = self.program.found(init, &self.library) else { return None };
+        let setter = self.program.decl(self.context.function?);
+        let source = self.program.decl(input);
+        if source.kind != DeclKind::Parameter
+            || source.at != setter.at
+            || !self.program.list::<DeclId>(setter.params).eq([input])
+            || copy.kind != DeclKind::Variable
+            || copy.live != Live::Always
+            || self.library.has_enumerator(self.program.tokens.names.text(copy.name))
+            || copy.flags.has(Flags::STATIC)
+            || !matches!(self.program.node(copy.ty?), TypeNode::Named { .. })
+            || !matches!(self.direct_statement(setter.body?, copy.at), Some(StmtKind::Local(locals)) if self.program.list::<DeclId>(locals).eq([local]))
+            || !(self.number_of(arg.ty).is_some() || self.is_of(arg.ty, "std::string"))
+            || self.declared(input) != arg.ty
+        {
+            return None;
+        }
+        self.direct_deduction(callee, one, 1)
+    }
+
+    fn direct_deduction(&mut self, callee: ExprId, one: &Candidate, count: usize) -> Option<DeclId> {
+        let caller = self.program.decl(self.context.function?);
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return None };
+        let &[part] = self.program.path(path) else { return None };
+        let id = one.decl?;
+        let sig = self.types.signature(one.signature);
+        let StmtKind::Expr(statement) = self.direct_statement(caller.body?, part.at)? else { return None };
+        if !matches!(self.program.expr_kind(statement), ExprKind::Call { callee: target, .. } if target == callee)
+            || self.context.live != Live::Always
+            || self.context.behind_return
+            || self.context.arguments.is_some()
+            || self.context.lambda.is_some()
+            || self.instances.querying
+            || self.asked != 0
+            || self.program.extent != Extent::Whole
+            || !self.program.scope_of(Program::FILE).named(Symbol::MAIN).any(|id| self.program.decl(id).body.is_some())
+            || !self.program.unread.is_empty()
+            || !self.program.stuck.is_empty()
+            || caller.kind != DeclKind::Function
+            || caller.live != Live::Always
+            || !caller.templates.is_empty()
+            || caller.flags.has(Flags::SPECIALIZED.with(Flags::FRIEND))
+            || caller.constraint.is_some()
+            || caller.arguments.is_some()
+            || self.context.class.is_some_and(|id| {
+                let class = self.program.decl(id);
+                class.scope != Program::FILE
+                    || !class.templates.is_empty()
+                    || class.arguments.is_some()
+                    || !self.program.bases_of(id).is_empty()
+            })
+            || path.global
+            || part.args.is_some()
+            || self.program.reaches(scope, |id| {
+                let here = self.program.scope_of(id);
+                here.unsure
+                    || here.named(Symbol::STD).next().is_some()
+                    || here.opened.iter().any(|&(_, at)| at != ARGUMENT_DEPENDENT)
+            })
+            || !matches!(self.program.found(callee, &self.library), Found::Functions(ids) if ids == [id])
+            || self.program.decl(id).at >= part.at
+            || self.program.decl(id).flags.has(Flags::FRIEND.with(Flags::DELETED))
+            || one.first != 0
+            || sig.required as usize != count
+            || sig.params.len() != count
+            || sig.variadic
+            || !sig.params.iter().all(|ty| self.types.kind(ty.id) == TyKind::Parameter(0))
+            || !self.plain_parameters(id, false)
+            || self.simple_template(id, part.name, 1, count)?.ty.is_some()
+        {
+            return None;
+        }
+        Some(id)
     }
 
     fn namesake_conflict(&mut self, a: &Value, b: &Value, maximum: bool) -> bool {

@@ -11,6 +11,12 @@ use std::time::{Duration, Instant};
 
 #[path = "cli/cases.rs"]
 mod cases;
+#[path = "cli/constructors.rs"]
+mod constructors;
+#[path = "cli/deduction.rs"]
+mod deduction;
+#[path = "cli/depth.rs"]
+mod depth;
 #[path = "cli/names.rs"]
 mod names;
 #[path = "cli/options.rs"]

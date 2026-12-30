@@ -2929,11 +2929,11 @@ template<typename... T> int64 all(T... x) { return 1; }
 void plain(int64 x) { }
 void g(A& a, std::vector<int64>& v, say_t d, std::string s) { same(std::move(d(1))); }
 int64 main() { return 0; }
-== set_value_given_to_a_vector 2: a template finds no type for `value` of a `set`; copy it to a variable with a written type first
+== set_value_given_to_a_vector 2: a template finds no type for `value` of a `set`
 template<typename T> int64 same(T x) { return 1; }
 struct R { int64 m; property int64 p { get { return m; } set { m = value; std::vector<int64> w; w.push_back(value); w.emplace_back(value); } } };
 int64 main() { return 0; }
-== set_value_given_to_std_move 2: a template finds no type for `value` of a `set`; copy it to a variable with a written type first
+== set_value_given_to_std_move 2: a template finds no type for `value` of a `set`
 template<typename T> int64 same(T x) { return 1; }
 struct R { std::string m; property std::string p { get { return m; } set { m = std::move(value); } } };
 int64 main() { return 0; }
@@ -3088,11 +3088,11 @@ struct R { void m(int64 n = sizeof(int32[])) { } };
 int64 main() { return 0; }
 == method_as_constant_in_a_local_class 1: a `constexpr` variable needs a constant, but `f` is no `constexpr` function
 int64 main() { struct Zq { int64 zv; int64 zm() { struct S { int64 a; int64 f() const { return a; } }; constexpr S s{1}; constexpr int64 n = s.f(); return 0; } }; return 0; }
-== set_value_given_to_a_template_in_a_lambda 2: a template finds no type for `value` of a `set`; copy it to a variable with a written type first
+== set_value_given_to_a_template_in_a_lambda 2: a template finds no type for `value` of a `set`
 template<typename T> int64 same(T x) { return 1; }
 struct R { int64 m; property int64 p { get { return m; } set { m = value; auto l = [&]() { same(value); }; } } };
 int64 main() { return 0; }
-== auto_copy_of_a_set_value_given_to_a_template 2: a template finds no type for `v`, because its `auto` comes from a property or a delegate; write its type
+== auto_copy_of_a_set_value_given_to_a_template 2: a template finds no type for `v`, because its `auto` comes from a property or a delegate
 template<typename T> int64 same(T x) { return 1; }
 struct R { int64 m; property int64 p { get { return m; } set { auto v = value; m = v; same(v); } } };
 int64 main() { return 0; }

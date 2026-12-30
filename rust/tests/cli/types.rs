@@ -2084,3 +2084,257 @@ fn optional_cast_payload_domains() {
         "void collect() {\n    json_value item;\n    auto text = static_cast<std::optional<std::string>>(item);\n}\n",
     ]);
 }
+
+#[test]
+fn intrinsic_call_sites() {
+    let cli = Cli::new();
+    let alias = "void f() { float32 low; float64 high; using Limit = decltype(std::max(low, high)); }";
+    let pointer = "void g() {\n    decltype(std::max(1.0f, 2.0))* limit = nullptr;\n}";
+    cli.check_pair(alias, &alias.replace("float32", "float64"), "intrinsics", 1);
+    cli.check_pair(pointer, &pointer.replace("2.0", "2.0f"), "intrinsics", 2);
+    let unread = "bool test = noexcept(std::max(1.0f, 2.0));";
+    let read = "using Limit = decltype(std::max(1.0f, 2.0));";
+    let call = "std::max(1.0f, 2.0);";
+    cli.accepted(&[
+        &format!("void f() {{ {unread} }}"),
+        &format!("void f() {{ {unread} if constexpr (false) {{ {call} }} }}"),
+        &format!("void f(auto x) {{ {call} }}"),
+        &alias.replace("std::max", "std::max<float64>"),
+        "float32 a; void f(float64 b) { float64 a = b; using T = decltype(std::max(a, b)); }",
+    ]);
+    let expanded = pointer.replace("std::max", "LARGER");
+    cli.write("part.em", &format!("#pragma once\n#define LARGER(a,b) std::max(a,b)\n{expanded}"));
+    cli.write("main.em", &format!("#include \"part.em\"\n{MAIN}"));
+    for mode in MODES {
+        for body in [format!("{unread} {read}"), format!("{read} {unread}"), format!("{call} {call}")] {
+            let source = format!("void f() {{ {body} }}");
+            let report = cli.lint(mode, &source, error("intrinsics"));
+            assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
+            let only = [mode, &["--rules", "intrinsics", "--allow", "max"]].concat();
+            cli.lint(&only, &source, error("intrinsics"));
+        }
+        let report = cli.main_file(mode, error("intrinsics"));
+        assert_eq!(report["findings"][0]["file"], "part.em");
+        assert_eq!(report["findings"][0]["line"], 4);
+        cli.lint(&[mode, &["--skip", "intrinsics"]].concat(), pointer, Expect::default());
+        assert!(cli.diagnostics(mode, pointer, 0).is_empty());
+        assert_eq!(cli.diagnostics(mode, &format!("void g() {{ {call} }}"), 1)[0]["rule"], "intrinsics");
+    }
+}
+
+#[test]
+fn enumerator_and_local_sites() {
+    let cli = Cli::new();
+    let types = "template<class T> struct Box {}; template<> struct Box<int64>";
+    let method = "int64 size() { enum Unit { size }; int64 size = 2; return 1; }";
+    for call in ["", "box.size();"] {
+        let source = format!("{types} {{ {method} }}; int64 main() {{ Box<int64> box; {call} return 0; }}");
+        cli.check_pair(&source, &source.replace("int64 size =", "int64 width ="), "redeclared", 1);
+        for mode in MODES {
+            let only = [mode, &["--rules", "redeclared"]].concat();
+            let report = cli.lint(&only, &source, error("redeclared"));
+            assert!(report["findings"][0]["message"].as_str().unwrap().contains("once as an enumerator"));
+            cli.lint(&only, &source.replace("enum Unit", "enum class Unit"), Expect::default());
+        }
+    }
+}
+
+#[test]
+fn selected_void_initializer() {
+    let cli = Cli::new();
+    let message = "a call without a result is used as a value";
+    let getter = "void notify() {}\nstruct Box { property int64 size { get { int64 n = true ?\n notify() : 2; return n; } } };\nint64 main() { Box box; return box.size; }";
+    let setter = "void notify() {}\nstruct Box { property int64 size { get { return 0; } set { int64 n = true ? notify() : 2; } } };\nint64 main() { Box box; box.size = 2; return 0; }";
+    let field = "void notify() {}\nint64 main() { struct Box { int64 size = []() -> int64 { int64 n = true ? notify() : 2; return n; }(); }; Box box; return 0; }";
+    cli.rejected("convert", &[(getter, 3, message), (setter, 2, message), (field, 2, message)]);
+    cli.accepted(&[
+        &getter.replace("void notify() {}", "int64 notify() { return 1; }"),
+        &setter.replace("true ? notify()", "true ? 3"),
+        &field.replace("notify() :", "1 :"),
+        &getter.replace("true ?", "false ?"),
+        &getter.replace("return box.size;", "return 0;"),
+        &setter.replace("box.size = 2; return 0;", "return box.size;"),
+        &getter.replace("void notify() {}", "void notify() {} void notify(int64 n) {}"),
+        &getter.replace("int64 n = true ?\n notify() : 2; return n;", "defer (void)(true ? notify() : 2); return 1;"),
+        "void notify() {} template<class T> struct Box {}; template<> struct Box<int64> { int64 x = []() -> int64 { int64 n = true ? notify() : 1; return n; }(); };",
+    ]);
+    for mode in MODES {
+        let both = setter.replace("return 0; } set", "int64 a = true ? notify() : 2; return a; }\n set");
+        let selected = cli.diagnostics(&[mode, &["--allow", "notify"]].concat(), &both, 1);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0]["line"], 3);
+        assert_eq!(selected[0]["message"], message);
+    }
+}
+
+#[test]
+fn demanded_result_binding() {
+    let cli = Cli::new();
+    let pair = "(int64, int64) get(int64 x) { return (x, x); }\n";
+    let generic =
+        format!("{pair}template<class T> void run(T x) {{\n auto (a, b) = get(3); }}\nvoid use_it() {{ run(1); }}");
+    let lambda =
+        format!("{pair}void run() {{ auto read = [](auto key) {{\n auto (a, b) = get(3); return a; }}; read(1); }}");
+    let message =
+        "the compiler counts the results of `std::get` here, not those of your `get`; give your function another name";
+    cli.rejected("call-type", &[(&generic, 3, message), (&lambda, 3, message)]);
+    cli.accepted(&[
+        &generic.replace("run(1);", ""),
+        &generic.replace("get", "parts"),
+        &generic.replace("run(1);", "if constexpr (false) { run(1); }"),
+        &lambda.replace("read(1);", ""),
+        &lambda.replace("get", "parts"),
+        &lambda.replace("read(1);", "auto other = [](auto key) { return key; }; other(1);"),
+        &generic.replace("auto (a, b)", "auto [a, b]"),
+        &generic.replace("auto (a, b)", "if constexpr (false) { auto (a, b)").replace("get(3);", "get(3); }"),
+        &generic.replace("void use_it", "void run(int32 n) {} void use_it"),
+        &generic.replace("template<class T>", "int64 get(std::string s) { return 1; } template<class T>"),
+    ]);
+}
+
+#[test]
+fn required_index_address_type() {
+    let cli = Cli::new();
+    let message = "cannot form this `decltype` template argument from the address of an indexed element";
+    let pointer = "int64 main() { int32 x = 1; int32* p = &x;\n static_assert(std::is_same_v<\n decltype(&p[1]), int32*>); return 0; }";
+    let vector = "int64 main() { std::vector<int64> items;\n static_assert(std::is_same_v<decltype(&items[0]), int64*>); return 0; }";
+    let record = "struct Item { int64 key; };\nint64 main() { std::vector<Item> items;\n static_assert(std::is_same_v<decltype(&items[0]), Item*>); return 0; }";
+    cli.rejected("declaration", &[(pointer, 3, message), (vector, 2, message), (record, 3, message)]);
+    cli.accepted(&[
+        &pointer.replace("&p[1]), int32*", "p[1]), int32&"),
+        &pointer.replace("&p[1]", "&x"),
+        &vector.replace("&items[0]), int64*", "items[0]), int64&"),
+        &vector.replace("static_assert", "if constexpr (false) static_assert"),
+        "void f() { int64* p; using Address = decltype(&p[0]); }",
+        &vector.replace("items[0]", "items[index]").replace("static_assert", "int64 index = 0; static_assert"),
+        &vector.replace("std::vector<int64>", "List").replace(
+            "int64 main",
+            "struct List { int64 n; int64& operator[](int64 i) { return this->n; } }; int64 main",
+        ),
+        &record.replace("int64 key;", "int64 key; Item* operator&() { return nullptr; }"),
+    ]);
+}
+
+#[test]
+fn imported_variable_and_local() {
+    let cli = Cli::new();
+    let source =
+        "namespace config { int64 size = 4; }\nint64 main() { using config::size;\n int64 size = 3; return size; }";
+    let message = "`using` brings in `size`, but a variable with that name is declared in the same scope";
+    cli.rejected("redeclared", &[(source, 3, message)]);
+    cli.accepted(&[
+        &source.replace("int64 size = 3;", ""),
+        &source.replace("int64 size = 3;", "{ int64 size = 3; }"),
+        &source.replace("int64 size = 3;", "int64 width = 3;"),
+        &source.replace("using config::size;", "using namespace config;"),
+        &source.replace("using config::size;", "{ using config::size; }"),
+    ]);
+    for mode in MODES {
+        cli.lint(&[mode, &["--rules", "redeclared", "--allow", "size"]].concat(), source, error("redeclared"));
+        cli.diagnostics(mode, &source.replace("main", "run"), 0);
+    }
+}
+
+#[test]
+fn direct_property_initializer_use() {
+    let cli = Cli::new();
+    let source = "void notify() {}\nstruct Box { property int64 size { get { return 0; } set { int64 n = true ? notify() : 2; } } };\nint64 main() { Box b; b.size = 3; return 0; }";
+    let setter = |usage: &str| source.replace("b.size = 3; return 0;", usage);
+    cli.accepted(&[
+        &setter("if constexpr (true) return 0; defer { b.size = 3; }"),
+        &setter("return 0; defer { b.size = 3; }"),
+        &setter("if constexpr (true) return 0; b.size = 3; return 0;"),
+        &setter("if constexpr (false) { b.size = 3; } return 0;"),
+        &setter("return b.size;"),
+    ]);
+    cli.check_pair(source, &setter("return 0;"), "convert", 2);
+    let field = "void notify() {}\nstruct Box { int64 size = []() -> int64 { int64 n = true ? notify() : 1; return n; }(); };\nint64 main() { return 0; }";
+    cli.check_pair(field, &field.replace("true ?", "false ?"), "convert", 2);
+    cli.accepted(&[
+        &field.replace("void notify() {}", "int64 notify() { return 0; }"),
+        &field.replace("struct Box", "template<class T> struct Box"),
+    ]);
+}
+
+#[test]
+fn independent_intrinsic_statements() {
+    let cli = Cli::new();
+    let query = "using M = decltype(std::max(1.0f, 2.0));";
+    let conversion = "int32 y = \"s\";";
+    for mode in MODES {
+        for (first, second) in [(query, conversion), (conversion, query)] {
+            let text = format!("void main() {{ {first} {second} }}");
+            let found = cli.diagnostics(mode, &text, 1);
+            assert_eq!(found.len(), 2, "{found:?}");
+            for rule in ["convert", "intrinsics"] {
+                let only = cli.diagnostics(&[mode, &["--rules", rule]].concat(), &text, 1);
+                assert_eq!(only.len(), 1);
+                assert!(found.contains(&only[0]));
+            }
+            cli.lint(mode, &text.replace("2.0", "2.0f"), error("convert"));
+            cli.lint(mode, &text.replace("\"s\"", "1"), error("intrinsics"));
+        }
+    }
+}
+
+#[test]
+fn explicit_import_is_not_a_host_name() {
+    let cli = Cli::new();
+    let text = "namespace n { int64 x = 4; } void main() { using n::x; int64 x = 3; }";
+    for mode in MODES {
+        for name in ["using", "x", "n"] {
+            let flags = [mode, &["--allow", name]].concat();
+            cli.lint(&flags, text, error("redeclared"));
+            cli.lint(&flags, &text.replace("int64 x = 3;", "int64 y = 3;"), Expect::default());
+        }
+    }
+}
+
+#[test]
+fn distinct_enumerator_sites_after_proof() {
+    let cli = Cli::new();
+    let first = "template<> struct Box<int64> { int64 size() { enum Unit { size }; int64 size = 2; return 1; } };";
+    let second = first.replace("Box<int64>", "Box<int32>");
+    let pair = |other: &str| {
+        format!("template<class T> struct Box {{}}; {first} {other} void main() {{ Box<int64> a; Box<int32> b; }}")
+    };
+    for mode in MODES {
+        let one = cli.lint(mode, &pair(&second), error("redeclared"));
+        assert_eq!(one["diagnostics"].as_array().unwrap().len(), 1);
+        for other in [second.replace("size", "width"), format!("\n{second}")] {
+            let found = cli.diagnostics(mode, &pair(&other), 1);
+            assert_eq!(found.len(), 2, "{found:?}");
+            assert_ne!(found[0], found[1]);
+        }
+    }
+}
+
+#[test]
+fn allow_only_host_redeclarations() {
+    let cli = Cli::new();
+    let host = "int64 render(int64 a);";
+    let conflict = "namespace app { int64 render() { return 1; } enum E { render }; }";
+    let both = format!("{host} {conflict} void main() {{}}");
+    for mode in MODES {
+        let allowed = [mode, &["--allow", "render"]].concat();
+        let user = cli.lint(mode, conflict, error("redeclared"));
+        let found = cli.diagnostics(mode, &both, 1);
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|d| d["rule"] == "redeclared"));
+        cli.lint(&allowed, host, Expect::default());
+        let kept = cli.lint(&allowed, &both, error("redeclared"));
+        assert_eq!(kept["diagnostics"], user["diagnostics"]);
+        let unrelated = conflict.replace("render", "width");
+        cli.lint(&allowed, &unrelated, error("redeclared"));
+        cli.lint(&[mode, &["--allow", "width"]].concat(), &unrelated, error("redeclared"));
+        for (name, text) in [
+            ("render", host),
+            ("normal", "int64 normal = 1;"),
+            ("key_down", "enum E { key_down };"),
+            ("nullptr_t", "struct nullptr_t {};"),
+        ] {
+            cli.lint(mode, text, error("redeclared"));
+            cli.lint(&[mode, &["--allow", name]].concat(), text, Expect::default());
+        }
+    }
+}

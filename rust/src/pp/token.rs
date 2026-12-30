@@ -277,12 +277,6 @@ fn run(bytes: &[u8], at: usize, digit: fn(&u8) -> bool) -> usize {
     at + bytes[at..].iter().take_while(|b| digit(b)).count()
 }
 
-fn is_exponent(rest: &[u8]) -> bool {
-    let at = usize::from(matches!(rest.first(), Some(b'+' | b'-')));
-    let end = run(rest, at, u8::is_ascii_digit);
-    end > at && matches!(rest[end..], [] | [b'f' | b'F' | b'l' | b'L'])
-}
-
 fn is_integer_suffix(rest: &[u8]) -> bool {
     match rest {
         [] | [b'u' | b'U' | b'l' | b'L'] => true,
@@ -294,51 +288,100 @@ fn is_integer_suffix(rest: &[u8]) -> bool {
     }
 }
 
+pub(super) enum NumberError {
+    BinaryDigits,
+    HexDigits,
+    BinaryDigit(u8),
+    OctalDigit(u8),
+    HexPoint,
+    HexExponent,
+    Exponent,
+    IntegerSuffix,
+    FloatSuffix,
+    Unknown,
+}
+
+fn builtin_suffix(rest: &[u8]) -> bool {
+    !rest.is_empty() && rest.iter().all(|b| matches!(b, b'u' | b'U' | b'l' | b'L' | b'f' | b'F'))
+}
+
+fn number_core(bytes: &[u8]) -> Result<(), NumberError> {
+    use NumberError::*;
+    if let [b'0', b'b' | b'B', digits @ ..] = bytes {
+        let end = run(digits, 0, |b| matches!(b, b'0' | b'1'));
+        return if digits.is_empty() {
+            Err(BinaryDigits)
+        } else if end > 0 && is_integer_suffix(&digits[end..]) {
+            Ok(())
+        } else if end > 0 && builtin_suffix(&digits[end..]) {
+            Err(IntegerSuffix)
+        } else if end > 0 && digits[end..].iter().all(u8::is_ascii_digit) {
+            Err(BinaryDigit(digits[end]))
+        } else {
+            Err(Unknown)
+        };
+    }
+    let hex = matches!(bytes, [b'0', b'x' | b'X', ..]);
+    let start = if hex { 2 } else { 0 };
+    let digit = if hex { u8::is_ascii_hexdigit } else { u8::is_ascii_digit };
+    let end = run(bytes, start, digit);
+    let octal = !hex && end > 1 && bytes[0] == b'0';
+    if end > start && is_integer_suffix(&bytes[end..]) {
+        if octal {
+            if let Some(&bad) = bytes[..end].iter().find(|&&d| d > b'7') {
+                return Err(if end == bytes.len() { OctalDigit(bad) } else { Unknown });
+            }
+        }
+        return Ok(());
+    }
+    let point = bytes.get(end) == Some(&b'.');
+    let last = if point { run(bytes, end + 1, digit) } else { end };
+    if end == start && last == end + usize::from(point) {
+        let no_hex = match &bytes[start..] {
+            [] => true,
+            [b'p' | b'P', ..] => false,
+            [first, rest @ ..] => first.is_ascii_alphabetic() && rest.iter().all(u8::is_ascii_digit),
+        };
+        return Err(if hex && no_hex { HexDigits } else { Unknown });
+    }
+    let clear = !octal && (!point || bytes.get(end + 1).is_some_and(u8::is_ascii_digit));
+    let rest = &bytes[last..];
+    let exponent = matches!((hex, rest.first()), (true, Some(b'p' | b'P')) | (false, Some(b'e' | b'E')));
+    if hex && !exponent {
+        return Err(if clear && point && end > start && rest.is_empty() { HexPoint } else { Unknown });
+    }
+    let suffix = if exponent {
+        let at = 1 + usize::from(matches!(rest.get(1), Some(b'+' | b'-')));
+        let stop = run(rest, at, u8::is_ascii_digit);
+        if stop == at {
+            if !clear || stop != rest.len() {
+                return Err(Unknown);
+            }
+            return Err(if hex { HexExponent } else { Exponent });
+        }
+        &rest[stop..]
+    } else {
+        rest
+    };
+    match suffix {
+        [] | [b'f' | b'F' | b'l' | b'L'] => Ok(()),
+        _ if !hex && clear && builtin_suffix(suffix) => {
+            Err(if point || exponent { FloatSuffix } else { IntegerSuffix })
+        }
+        _ => Err(Unknown),
+    }
+}
+
+pub(super) fn number(text: &str) -> Result<(), NumberError> {
+    let Some((core, suffix)) = text.split_once('_') else { return number_core(text.as_bytes()) };
+    if suffix.is_empty() || id_end(suffix.as_bytes(), 0) != suffix.len() {
+        return Err(NumberError::Unknown);
+    }
+    number_core(core.as_bytes()).map_err(|_| NumberError::Unknown)
+}
+
 pub(super) fn is_valid_number(text: &str) -> bool {
-    let (core, suffix) = text.split_at(text.find('_').unwrap_or(text.len()));
-    if !suffix.is_empty() && (suffix.len() < 2 || id_end(suffix.as_bytes(), 0) != suffix.len()) {
-        return false;
-    }
-    let bytes = core.as_bytes();
-    match bytes {
-        [b'0', b'x' | b'X', ..] => {
-            let end = run(bytes, 2, u8::is_ascii_hexdigit);
-            if end > 2 && is_integer_suffix(&bytes[end..]) {
-                return true;
-            }
-            let mut last = end;
-            let mut digits = end - 2;
-            if bytes.get(end) == Some(&b'.') {
-                last = run(bytes, end + 1, u8::is_ascii_hexdigit);
-                digits += last - end - 1;
-            }
-            digits > 0 && matches!(bytes.get(last), Some(b'p' | b'P')) && is_exponent(&bytes[last + 1..])
-        }
-        [b'0', b'b' | b'B', ..] => {
-            let end = run(bytes, 2, |b| matches!(b, b'0' | b'1'));
-            end > 2 && is_integer_suffix(&bytes[end..])
-        }
-        _ => {
-            let end = run(bytes, 0, u8::is_ascii_digit);
-            if end > 0 && is_integer_suffix(&bytes[end..]) {
-                return bytes[0] != b'0' || bytes[..end].iter().all(|b| (b'0'..=b'7').contains(b));
-            }
-            let mut last = end;
-            let mut digits = end;
-            if bytes.get(end) == Some(&b'.') {
-                last = run(bytes, end + 1, u8::is_ascii_digit);
-                digits += last - end - 1;
-            }
-            digits > 0
-                && match &bytes[last..] {
-                    [] => true,
-                    [b'e' | b'E', rest @ ..] => is_exponent(rest),
-                    [b'f' | b'F'] => true,
-                    [b'l' | b'L'] => last > end,
-                    _ => false,
-                }
-        }
-    }
+    number(text).is_ok()
 }
 
 pub(super) fn check_number(text: &str) -> Result<(), Cow<'_, str>> {
@@ -361,7 +404,7 @@ pub(super) fn check_number(text: &str) -> Result<(), Cow<'_, str>> {
     }
 }
 
-fn ppm_validate(token: &PpmToken) -> Result<(), PpError> {
+pub(super) fn ppm_validate(token: &PpmToken) -> Result<(), PpError> {
     let text: &str = &token.text;
     if is_number(text) {
         check_number(text)

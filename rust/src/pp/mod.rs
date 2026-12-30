@@ -1,5 +1,7 @@
 mod condition;
+mod definition;
 mod input;
+mod lexical;
 mod lines;
 mod macros;
 mod paths;
@@ -9,6 +11,8 @@ mod tests;
 mod text;
 mod token;
 
+#[cfg(feature = "cli")]
+pub(crate) use input::prepare;
 pub use input::{build, decode_utf8_sig, input_path, pp_source, rule_cycle, rule_pragma, Source};
 pub use paths::strerror;
 pub use session::OpenBranches;
@@ -18,6 +22,7 @@ use crate::base::LintInputError;
 pub(crate) enum PpError {
     Value { message: String, line: Option<i64> },
     Input(LintInputError),
+    Definition(definition::Issue),
 }
 
 impl PpError {
@@ -33,6 +38,7 @@ impl PpError {
         match self {
             PpError::Value { message, .. } => message,
             PpError::Input(error) => error.to_string(),
+            PpError::Definition(issue) => issue.message(),
         }
     }
 
@@ -42,6 +48,7 @@ impl PpError {
                 LintInputError::new(format!("{name}:{}", at.unwrap_or(line)), message)
             }
             PpError::Input(error) => error,
+            PpError::Definition(issue) => LintInputError::new(format!("{name}:{line}"), issue.message()),
         }
     }
 }

@@ -1,6 +1,6 @@
 use super::macros::{pp_predefines, PpMacros};
 use super::paths::{self, strerror};
-use super::session::{OpenBranches, Session, PPS_INPUT_LIMIT};
+use super::session::{Direct, OpenBranches, Session, PPS_INPUT_LIMIT};
 use super::text::repr;
 use super::token::is_id;
 use super::PpError;
@@ -207,7 +207,7 @@ type Expanded = (String, String, Vec<IncludedFile>, OpenBranches);
 
 pub fn pp_source(source: &Source, defines: &[String], warnings: &mut Vec<String>) -> Result<Expanded, LintInputError> {
     let mut macros = pps_seed(defines)?;
-    expand_source(source, &mut macros, warnings, false)
+    expand_source(source, &mut macros, warnings, false, &mut Direct::default())
 }
 
 fn expand_source(
@@ -215,6 +215,7 @@ fn expand_source(
     macros: &mut PpMacros,
     warnings: &mut Vec<String>,
     may_be_part: bool,
+    direct: &mut Direct,
 ) -> Result<Expanded, LintInputError> {
     if let Some(text) = source.text {
         let name = source.entry.map_or("<text>".to_string(), file_name);
@@ -224,14 +225,14 @@ fn expand_source(
         }
         let raw = text.strip_prefix('\u{feff}').unwrap_or(text).to_string();
         let raw = input_normalize(raw, at, "text input")?;
-        let session = Session::new(None, macros, warnings, may_be_part);
+        let session = Session::new(None, macros, warnings, may_be_part, direct);
         let (raw, flags, branches) = session.run(None, &name, Some(raw), "text input")?;
         return Ok((raw, name, flags, branches));
     }
     if let Some(bundle) = source.bundle {
         let path = input_path(bundle)?;
         let name = file_name(&path);
-        let session = Session::new(None, macros, warnings, may_be_part);
+        let session = Session::new(None, macros, warnings, may_be_part, direct);
         let (raw, flags, branches) = session.run(Some(path), &name, None, "bundle")?;
         return Ok((raw, name, flags, branches));
     }
@@ -251,7 +252,7 @@ fn expand_source(
         Ok(_) => {}
     }
     let name = input_name(&path, &search)?;
-    let session = Session::new(Some(search), macros, warnings, may_be_part);
+    let session = Session::new(Some(search), macros, warnings, may_be_part, direct);
     let (raw, flags, branches) = session.run(Some(path), &name, None, "entry")?;
     Ok((raw, name, flags, branches))
 }
@@ -284,9 +285,23 @@ fn input_unit(
 }
 
 pub fn build(source: &Source, deep: bool, defines: &[String]) -> Result<(Unit, State), LintInputError> {
+    prepare(source, deep, defines, &[]).map(|(unit, state, _)| (unit, state))
+}
+
+pub(crate) fn prepare(
+    source: &Source,
+    deep: bool,
+    defines: &[String],
+    rules: &[&str],
+) -> Result<(Unit, State, Vec<Finding>), LintInputError> {
     let mut macros = pps_seed(defines)?;
     let mut warnings = Vec::new();
-    let (mut raw, name, flags, mut branches) = expand_source(source, &mut macros, &mut warnings, true)?;
+    let mut direct = Direct {
+        literals: defines.is_empty() && rules.contains(&"literal"),
+        definitions: defines.is_empty() && rules.contains(&"declaration"),
+        findings: Vec::new(),
+    };
+    let (mut raw, name, flags, mut branches) = expand_source(source, &mut macros, &mut warnings, true, &mut direct)?;
     let shown_source = match (source.text, source.bundle.or(source.entry)) {
         (Some(_), _) => source.entry.map_or("<text>".to_string(), shown),
         (None, Some(path)) => shown(&input_path(path)?),
@@ -318,10 +333,10 @@ pub fn build(source: &Source, deep: bool, defines: &[String]) -> Result<(Unit, S
         state.api.builtin = Some(crate::api::is_host_name);
     }
     #[cfg(feature = "flow")]
-    {
+    if direct.findings.is_empty() {
         (state.known, state.file_scope) = crate::base::declarations(&unit);
     }
-    Ok((unit, state))
+    Ok((unit, state, direct.findings))
 }
 
 pub fn rule_pragma(_unit: &Unit, state: &State) -> Vec<Finding> {

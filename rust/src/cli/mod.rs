@@ -33,7 +33,7 @@ pub use rules::parse_rule_option;
 pub use text::Console;
 
 use crate::base::{LintError, LintInputError, StripError, API_RULES};
-use crate::pp::{build, decode_utf8_sig, pp_source, strerror, Source};
+use crate::pp::{decode_utf8_sig, pp_source, prepare, strerror, Source};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -232,7 +232,8 @@ impl Run<'_, '_> {
                 Err(error) => Err(format!("<stdout>: cannot write expanded source: {error}")),
             };
         }
-        let (unit, mut state) = guarded(|| build(&source, args.deep, &args.defines)).map_err(unprepared)?;
+        let (unit, mut state, direct) =
+            guarded(|| prepare(&source, args.deep, &args.defines, &self.rules)).map_err(unprepared)?;
 
         let mut problems: Vec<String> = state
             .bundle_errors
@@ -248,8 +249,11 @@ impl Run<'_, '_> {
 
         let mut records = (args.json || args.deep || args.diagnostics).then(Vec::new);
         let (mut findings, mut advisories, mut analysis) = Default::default();
-        if problems.is_empty() {
-            let strict = args.deep || args.rules.is_some();
+        let strict = args.deep || args.rules.is_some();
+        if problems.is_empty() && !direct.is_empty() {
+            let checked = Checked { proven: direct, ..Checked::default() };
+            (findings, advisories) = check::diagnostics(checked, strict, records.as_mut());
+        } else if problems.is_empty() {
             let types = check::start_type_check(&unit, &self.rules);
             let mut ahead = Ahead::default();
             let checked = guarded(|| {

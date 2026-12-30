@@ -1,3 +1,4 @@
+use super::definition::Issue;
 use super::text::{json_string, prefix, repr};
 use super::token::{
     check_number, count_newlines, id_end, is_id, is_number, number_end, ppm_end, ppm_render, ppm_scan, Hide, PpmToken,
@@ -37,7 +38,10 @@ struct Definition {
     options: Vec<(usize, usize)>,
 }
 
-fn ppm_params<'t>(tokens: &'t [PpmToken]) -> Result<(Vec<&'t str>, usize), PpError> {
+pub(super) fn ppm_params<'t>(
+    tokens: &'t [PpmToken],
+    mut repeated: Option<&str>,
+) -> Result<(Vec<&'t str>, usize), PpError> {
     let mut params: Vec<&'t str> = Vec::new();
     let mut known: HashMap<&'t str, ()> = HashMap::default();
     let mut i = 2;
@@ -57,8 +61,8 @@ fn ppm_params<'t>(tokens: &'t [PpmToken]) -> Result<(Vec<&'t str>, usize), PpErr
         if !(is_id(word) || number) || is_variadic_name(word) {
             return Err(PpError::new("expected macro parameter name or ..."));
         }
-        if known.insert(word, ()).is_some() {
-            return Err(PpError::new(format!("duplicate macro parameter {}", repr(prefix(word, 60)))));
+        if known.insert(word, ()).is_some() && repeated.take() != Some(word) {
+            return Err(PpError::Definition(Issue::Duplicate(prefix(word, 60).to_string())));
         }
         params.push(word);
         i += 1;
@@ -78,7 +82,7 @@ fn ppm_params<'t>(tokens: &'t [PpmToken]) -> Result<(Vec<&'t str>, usize), PpErr
 impl Definition {
     fn new(tokens: &[PpmToken], id: u32) -> Result<Self, PpError> {
         let function = tokens.get(1).is_some_and(|t| &*t.text == "(" && t.gap.is_empty());
-        let (params, start) = if function { ppm_params(tokens)? } else { (Vec::new(), 1) };
+        let (params, start) = if function { ppm_params(tokens, None)? } else { (Vec::new(), 1) };
         let names = params.iter().enumerate().filter(|(_, name)| !name.starts_with(|c: char| c.is_ascii_digit()));
         let index: HashMap<&str, usize> = names.map(|(i, name)| (*name, i)).collect();
         let body: Vec<BodyToken> = tokens[start..]
@@ -109,10 +113,10 @@ impl Definition {
             let word = &self.body[i];
             let next = if i + 1 < stop { self.body.get(i + 1) } else { None };
             if word.is("##") && !optional && (i == start || next.is_none()) {
-                return Err(PpError::new("## requires two operands"));
+                return Err(PpError::Definition(Issue::Paste));
             }
             if word.is("#") && self.function && next.is_none_or(|t| t.param.is_none() && !t.is(VA_OPT)) {
-                return Err(PpError::new("# must be followed by a macro parameter"));
+                return Err(PpError::Definition(Issue::Stringize));
             }
             if is_variadic_name(&word.text) && !self.variadic {
                 return Err(PpError::new(format!("{} requires a variadic macro", word.text)));
@@ -683,7 +687,19 @@ impl PpMacros {
         header: bool,
         splices: &[usize],
     ) -> Result<String, PpError> {
-        let (mut tokens, tail) = ppm_scan(text, line, PPM_TOKEN_LIMIT, splices)?;
+        let scanned = ppm_scan(text, line, PPM_TOKEN_LIMIT, splices)?;
+        self.expand_scanned(text, filename, line, header, splices, scanned)
+    }
+
+    pub(super) fn expand_scanned<'a>(
+        &mut self,
+        text: &str,
+        filename: &str,
+        line: i64,
+        header: bool,
+        splices: &[usize],
+        (mut tokens, tail): (Tokens<'a>, Text<'a>),
+    ) -> Result<String, PpError> {
         if self.defines_prefix() {
             tokens = self.split_prefixes(tokens);
         }

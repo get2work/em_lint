@@ -255,8 +255,7 @@ impl Checked {
             found.extend(separate);
             found
         });
-        let is_allowed = |f: &Finding| f.message.split('`').nth(1).is_some_and(|name| state.allowed.contains(name));
-        let keep = |f: &Finding| rules.contains(&f.rule) && (f.rule != "redeclared" || !is_allowed(f));
+        let keep = |f: &Finding| rules.contains(&f.rule);
         #[cfg(feature = "model")]
         let keep = |f: &Finding| keep(f) && is_proven(unit, f) && !broken.explain(f);
         let proven =
@@ -276,7 +275,7 @@ impl Checked {
             proven.dedup_by(|a, b| (&a.file, a.line, a.rule, &a.message) == (&b.file, b.line, b.rule, &b.message));
             proven.retain(|new| new.rule != "stmt" || !checked.guessed.iter().any(|old| tells_syntax(old, new)));
         }
-        checked.keep_one_message();
+        checked.keep_one_message(unit);
         #[cfg(feature = "model")]
         if !has_entry_point(unit) {
             trust_the_including_file(unit, state, &mut checked.guessed, &mut checked.proven);
@@ -284,16 +283,28 @@ impl Checked {
         checked
     }
 
-    fn keep_one_message(&mut self) {
+    fn keep_one_message(&mut self, unit: &Unit) {
         let mut certain: HashMap<(&str, usize), HashSet<&str>> = HashMap::default();
+        let mut intrinsic = HashMap::default();
+        let statement = |&at: &usize| crate::base::statement_start(&unit.text, at);
         for f in self.guessed.iter().filter(|f| !f.advisory && !auto_advisory(f.rule)) {
+            if f.rule == "intrinsics" && !f.offsets.is_empty() {
+                let sites: HashSet<_> = f.offsets.iter().map(statement).collect();
+                intrinsic.insert((f.file.as_str(), f.line), sites);
+                continue;
+            }
             let words = IDENT.find_iter(&f.message).map(|word| word.as_str());
             certain.entry((&f.file, f.line)).or_default().extend(words);
         }
         self.proven.retain(|new| {
-            certain
-                .get(&(new.file.as_str(), new.line))
-                .is_none_or(|told| new.unknown_value.as_deref().is_some_and(|name| !told.contains(name)))
+            let key = (new.file.as_str(), new.line);
+            if let Some(told) = certain.get(&key) {
+                return new.unknown_value.as_deref().is_some_and(|name| !told.contains(name));
+            }
+            new.unknown_value.is_some()
+                || intrinsic
+                    .get(&key)
+                    .is_none_or(|sites| new.offsets.iter().map(statement).any(|at| !sites.contains(&at)))
         });
         let mut guessed = ByLine::default();
         for old in &self.guessed {

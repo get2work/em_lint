@@ -280,5 +280,11 @@ pub fn add_plain_findings(
     findings.retain(|old| !dropped.next().unwrap_or(false) && !broken.explain(old));
     findings.append(&mut kept);
     findings.sort_by(|a, b| (&a.file, a.line, a.rule, &a.message).cmp(&(&b.file, b.line, b.rule, &b.message)));
+    findings.dedup_by(|a, b| {
+        a.rule == "redeclared"
+            && !a.offsets.is_empty()
+            && !b.offsets.is_empty()
+            && (a.rule, &a.file, a.line, &a.message, a.advisory) == (b.rule, &b.file, b.line, &b.message, b.advisory)
+    });
     broken
 }

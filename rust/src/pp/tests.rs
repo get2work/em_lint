@@ -80,6 +80,28 @@ fn a_part_without_a_chosen_branch_is_no_error() {
 }
 
 #[test]
+fn lexical_errors_still_stop_the_preprocessor_and_public_build() {
+    for (word, message) in [
+        ("8e-", "invalid number: 8e-"),
+        ("_Pragma", "expected _Pragma(\"text\")"),
+        ("08", "invalid number: 08"),
+        ("0B102", "invalid number: 0B102"),
+        ("0x1p", "invalid number: 0x1p"),
+        ("1uul", "invalid number: 1uul"),
+        ("1.5u", "invalid number: 1.5u"),
+        ("`", "invalid token: '`'"),
+    ] {
+        let text = format!("int64 main() {{\n    {word};\n    return 0;\n}}\n");
+        let source = Source { text: Some(&text), ..Source::default() };
+        let expected = format!("<text>:2: {message}");
+        assert_eq!(expand(&text).unwrap_err(), expected);
+        for deep in [false, true] {
+            assert_eq!(super::build(&source, deep, &[]).err().unwrap().to_string(), expected);
+        }
+    }
+}
+
+#[test]
 fn errors_name_the_place() {
     for (text, expected) in [
         ("x\n1'000w\n", "<text>:2: invalid number: 1000w"),
@@ -234,5 +256,23 @@ fn odd_directives_the_compiler_accepts() {
     assert!(holds("1 << 70").is_ok());
     for expression in ["'\\101' == 65", "'\\12' == 10", "1 and 1", "0 or 1", "not 0"] {
         assert_eq!(holds(expression), Ok(true), "{expression}");
+    }
+}
+
+#[test]
+fn malformed_definitions_remain_input_errors_for_build_and_expansion() {
+    for (definition, cause) in [
+        ("M(x, x) x", "duplicate macro parameter 'x'"),
+        ("M(a, a, b b)", "duplicate macro parameter 'a'"),
+        ("M(a) #b", "# must be followed by a macro parameter"),
+        ("M(a) a ##", "## requires two operands"),
+    ] {
+        let text = format!("\n#define {definition}\nvoid main() {{}}\n");
+        let source = Source { text: Some(&text), ..Source::default() };
+        let expected = format!("<text>:2: {cause}");
+        assert_eq!(expand(&text).unwrap_err(), expected);
+        for deep in [false, true] {
+            assert_eq!(super::build(&source, deep, &[]).err().unwrap().to_string(), expected);
+        }
     }
 }

@@ -121,3 +121,27 @@ fn redirected_streams_keep_utf8() {
     assert_eq!(report["complete"], false);
     assert!(report["problems"][0].as_str().unwrap().contains("雪.em"));
 }
+
+#[cfg(feature = "model")]
+#[test]
+fn lexical_error_is_a_finding_only_in_lint_mode() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lexical");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("entry.em"), "int64 main() {\n  return 42e-;\n}\n").unwrap();
+    let lint = command().current_dir(&dir).args(["--quiet", "entry.em"]).output().unwrap();
+    assert_eq!(
+        stdout(lint, 1).trim(),
+        "entry.em:2: literal: floating literal `42e-` has no exponent digits (column 10)"
+    );
+    let expand = command().current_dir(&dir).args(["-E", "entry.em"]).output().unwrap();
+    assert_eq!(expand.status.code(), Some(2));
+    assert!(expand.stdout.is_empty());
+    assert_eq!(String::from_utf8(expand.stderr).unwrap().trim(), "error: entry.em:2: invalid number: 42e-");
+    for data in [b"\xff".as_slice(), b"\0"] {
+        fs::write(dir.join("entry.em"), [b"void main() { _Pragma; }".as_slice(), data].concat()).unwrap();
+        let lint = command().current_dir(&dir).args(["--json", "entry.em"]).output().unwrap();
+        let report: Value = serde_json::from_str(&stdout(lint, 2)).unwrap();
+        assert_eq!(report["complete"], false);
+        assert_eq!(report["diagnostics"], serde_json::json!([]));
+    }
+}

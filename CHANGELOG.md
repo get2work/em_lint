@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.4 (2026-12-30)
+
+### New lint checks
+
+- A malformed number such as `28e` or a duplicate macro parameter can now stop linting with an error (exit 1) before type checks run. Fix the error and rerun the linter.
+- `call-type` catches more constructor calls with incompatible smart pointers and more cases where a nested call prevents template argument deduction.
+- `constant` suggests splitting large `std::format` calls that may hit the compiler's nesting limit. This is only a warning, even with `--deep`.
+
+### Fixed
+
+- `--allow NAME` still permits a clash with a host name but no longer hides conflicting declarations of that name in your own code.
+
 ## 0.4.3 (2026-12-29)
 
 ### New lint checks

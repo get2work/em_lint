@@ -3,10 +3,11 @@ use super::input::{input_error, input_key, input_line, input_name, input_read, R
 use super::lines::{next_event, pps_quote_end, Lines, QuoteEnd};
 use super::macros::PpMacros;
 use super::text::{prefix, repr};
-use super::token::{count_newlines, id_end, is_id, is_id_start};
+use super::token::{count_newlines, id_end, is_id, is_id_start, ppm_scan, PPM_TOKEN_LIMIT};
 use super::PpError;
 use crate::base::{
-    char_count, has_entry_point, is_word_char, HashMap, HashSet, IncludedFile, LintInputError, Unit, IDENT, KEYWORDS,
+    char_count, has_entry_point, is_word_char, Finding, HashMap, HashSet, IncludedFile, LintInputError, Unit, IDENT,
+    KEYWORDS,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -125,10 +126,18 @@ fn has_entry(text: &str) -> bool {
     Unit::new(text, "").map_or(true, |unit| has_entry_point(&unit))
 }
 
+#[derive(Default)]
+pub(super) struct Direct {
+    pub literals: bool,
+    pub definitions: bool,
+    pub findings: Vec<Finding>,
+}
+
 pub(super) struct Session<'s> {
     root: Option<PathBuf>,
     macros: &'s mut PpMacros,
     warnings: &'s mut Vec<String>,
+    direct: &'s mut Direct,
     files: Vec<Snapshot>,
     by_key: HashMap<Option<OsString>, usize>,
     // Both go on across the ends of files: an included file may open what another one closes.
@@ -201,11 +210,13 @@ impl<'s> Session<'s> {
         macros: &'s mut PpMacros,
         warnings: &'s mut Vec<String>,
         may_be_part: bool,
+        direct: &'s mut Direct,
     ) -> Self {
         Session {
             root,
             macros,
             warnings,
+            direct,
             files: Vec::new(),
             by_key: HashMap::default(),
             conditions: Vec::new(),
@@ -370,8 +381,7 @@ impl<'s> Session<'s> {
             self.output.push_str(text);
             return Ok(());
         }
-        self.mark_uses(text);
-        let expanded = self.macros.expand(text, name, line, false, splices).map_err(|error| match error {
+        let located = |error| match error {
             PpError::Value { message, line: at } => match include_line {
                 Some(at) if message.contains("unterminated call to macro") => {
                     input_error(name, at, "#include inside macro arguments")
@@ -379,7 +389,19 @@ impl<'s> Session<'s> {
                 _ => input_error(name, at.unwrap_or(line), message),
             },
             error => error,
-        })?;
+        };
+        let scanned = ppm_scan(text, line, PPM_TOKEN_LIMIT, splices).map_err(located)?;
+        if self.direct.literals && file == 0 && line == 1 && splices.is_empty() {
+            let raw = &*self.files[0].raw;
+            if text == raw || text.strip_suffix('\n') == Some(raw) {
+                if let Some(finding) = super::lexical::diagnose(text, name, self.macros, &scanned.0) {
+                    self.direct.findings.push(finding);
+                    return self.emit(text);
+                }
+            }
+        }
+        self.mark_uses(text);
+        let expanded = self.macros.expand_scanned(text, name, line, false, splices, scanned).map_err(located)?;
         if char_count(&expanded) as i64 > self.remaining {
             return Err(input_error(name, line, "preprocessor output limit exceeded"));
         }
@@ -612,10 +634,22 @@ impl<'s> Session<'s> {
                 let name = Rc::clone(&frame.name);
                 let place = Place { name: &name, line: frame.line };
                 match op {
-                    "define" => {
-                        self.macros.define(arg, frame.line, &splices)?;
-                        self.settle(op, arg);
-                    }
+                    "define" => match self.macros.define(arg, frame.line, &splices) {
+                        Ok(()) => self.settle(op, arg),
+                        Err(PpError::Definition(issue))
+                            if self.direct.definitions
+                                && is_entry
+                                && self.conditions.is_empty()
+                                && !held
+                                && span == 1 =>
+                        {
+                            let Some(finding) = issue.diagnose(&raw, &name, frame.line, arg, self.macros) else {
+                                return Err(PpError::Definition(issue));
+                            };
+                            self.direct.findings.push(finding);
+                        }
+                        Err(error) => return Err(error),
+                    },
                     "undef" if arg.is_empty() || is_id(arg) => {
                         self.macros.undef(pps_identifier(arg, op)?)?;
                         self.settle(op, arg);

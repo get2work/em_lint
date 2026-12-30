@@ -61,6 +61,15 @@ macro_rules! kinds {
 }
 use kinds;
 
+pub(super) fn advisory(kind: &Kind) -> bool {
+    kind == &format::WIDE_FORMAT || kind == &super::typer::DELETE_NOTHING
+}
+
+pub(super) fn allows_redeclaration(kind: &Kind) -> bool {
+    use declarations::{HOST_ALIAS, HOST_ENUMERATOR, HOST_NAME, HOST_NAMESPACE};
+    [&HOST_NAMESPACE, &HOST_NAME, &HOST_ALIAS, &HOST_ENUMERATOR].contains(&kind)
+}
+
 pub fn check(typer: &mut Typer) {
     typer.read_late_specifiers();
     let known = typer.reports.len();

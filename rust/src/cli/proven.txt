@@ -267,8 +267,8 @@
 0,4000,200000,10000000,80000000,80080000,8000000000,10000000000 a template argument must be a constant, but _ is known only at run time
 0,4000,200000,10000000,20000000,40000000,80000000,80080000,8000000000,10000000000 a template argument must be a constant, but _ is no _ function
 0~2018180ff712608 a template cannot stand inside a function
-0,20000000,20000002 a template finds no type for _ of a _; copy it to a variable with a written type first
-0,20000000 a template finds no type for _, because its _ comes from a property or a delegate; write i
+0,20000000,20000002 a template finds no type for _ of a _
+0,20000000 a template finds no type for _, because its _ comes from a property or a delegate
 0,200000,10000000,14000000,20000000,20000002,40000000,40000002,80000000,810000000,4010000000,8000000000,8010000000,10000000000,800000004000,800000200000,1008000000000,200000000080000 a template finds no type for the property _; copy it to a variable first or write the type
 0,400 a template parameter of _ already has a default in the declaration above
 0,4000,80000,8000000,80000000,4000000000,8000000000,200000000080000 an alignment must be a power of two and at most #, not #

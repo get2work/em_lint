@@ -6,6 +6,7 @@ mod cast;
 mod condition;
 mod constant;
 mod constness;
+mod construction;
 mod convert;
 mod deduce;
 mod dotted;
@@ -234,6 +235,7 @@ pub struct Typer {
     /// The scopes of the classes with a field whose elements a method above it cannot hand on.
     pub(super) early_classes: Option<Rc<HashSet<ScopeId>>>,
     method_names: OnceCell<HashSet<Symbol>>,
+    name_counts: OnceCell<HashMap<Symbol, usize>>,
     library_functions: HashMap<Symbol, bool>,
     pub(super) decls_by_name: OnceCell<HashMap<Symbol, Vec<DeclId>>>,
     pub(super) run_time_constants: HashMap<DeclId, bool>,
@@ -266,6 +268,7 @@ impl Typer {
             loop_ranges: OnceCell::new(),
             early_classes: None,
             method_names: OnceCell::new(),
+            name_counts: OnceCell::new(),
             library_functions: HashMap::default(),
             decls_by_name: OnceCell::new(),
             run_time_constants: HashMap::default(),

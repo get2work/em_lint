@@ -5,7 +5,7 @@ use super::text::{calls_literal_float, calls_namespace_functions, is_name, split
 use crate::base::opinion::mixes_floats;
 use crate::base::{
     byte_at, char_before, closing_paren, in_span, is_word_char, span_index, trim_space, trim_space_end,
-    trim_space_start, HashSet, Shared, SpanIndex, State, Unit, TYPE_BODY,
+    trim_space_start, Finding, OrderedMap, Shared, SpanIndex, State, Unit, TYPE_BODY,
 };
 use crate::flow::{call_at, dead_code, matching_bracket, tables, Body};
 
@@ -86,7 +86,14 @@ fn is_method(text: &str, body: &Body, types: &SpanIndex) -> bool {
 }
 
 pub fn check_intrinsics<'u>(unit: &'u Unit, state: &State) -> Vec<(&'u Shared<str>, usize, String)> {
-    let mut out = Vec::new();
+    intrinsic_sites(unit, state)
+        .into_items()
+        .map(|((file, line), finding)| (&unit.files[file as usize], line, finding.message))
+        .collect()
+}
+
+pub(crate) fn intrinsic_sites(unit: &Unit, state: &State) -> OrderedMap<(u32, usize), Finding> {
+    let mut out = OrderedMap::default();
     let text: &str = &unit.text;
     let unqualified = |at: usize| char_before(text, at) != Some(':');
     let sites: Vec<_> = std_calls(text).filter(|call| call.1 == "max" && unqualified(call.0)).collect();
@@ -102,7 +109,6 @@ pub fn check_intrinsics<'u>(unit: &'u Unit, state: &State) -> Vec<(&'u Shared<st
     let (blocked, globals, aliases) = (directive_lines(unit), globals(unit), Aliases::default());
     let reader = Reader { text: &unit.text, aliases: &aliases, known: &is_builtin, past_heads: false };
     let mut declarations = None;
-    let mut seen = HashSet::default();
     for body in &tables(unit, state).bodies {
         let inside = sites.partition_point(|site| site.0 < body.start)..sites.partition_point(|site| site.0 < body.end);
         if inside.is_empty() || is_method(text, body, &types) {
@@ -131,12 +137,11 @@ pub fn check_intrinsics<'u>(unit: &'u Unit, state: &State) -> Vec<(&'u Shared<st
         reader.walk(body, declarations, calls.iter().map(|call| call.at), |index, scopes| {
             let call = &calls[index];
             let [left, right] = call.arguments.map(|(a, b)| argument_type(&text[a..b], scopes, &globals));
-            let (file, line) = unit.at(call.line);
-            if (left, right) == (Some("float32"), Some("float64"))
-                && mixes_floats(unit, call.at)
-                && seen.insert((unit.file_id(call.line), line))
-            {
-                out.push((file, line, MESSAGE.to_string()));
+            if (left, right) == (Some("float32"), Some("float64")) && mixes_floats(unit, call.at) {
+                let (file, line) = unit.at(call.line);
+                let key = (unit.file_id(call.line), line);
+                let finding = out.or_insert_with(key, || Finding::new("intrinsics", file, line, MESSAGE));
+                finding.add_checked_site(unit, call.at);
             }
         });
     }

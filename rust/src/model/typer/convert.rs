@@ -158,6 +158,21 @@ impl Typer {
         self.sequence(from, param, how, true)
     }
 
+    pub(super) fn converts_by_template(&mut self, from: &Value, to: QTy) -> bool {
+        let Some(Sequence { sure: true, user: Some((signature, Rank::Exact)), .. }) =
+            self.argument_sequence(from, to, Init::Argument).yes()
+        else {
+            return false;
+        };
+        let set = self.constructors(to);
+        set.complete && set.list.iter().any(|one| {
+            one.signature == signature && one.templates > 0 && !one.explicit
+                && self.deduce(one, &[], &[*from]).yes().is_some_and(|id| {
+                    matches!(self.types.signature(id).params[..], [param] if self.types.referred(param).0.id == from.ty.id)
+                })
+        })
+    }
+
     /// What a conversion that may not exist is at best.
     pub(super) fn sequence_at_best(&mut self, from: &Value, to: QTy) -> Option<Sequence> {
         let target = self.types.referred(to).0;

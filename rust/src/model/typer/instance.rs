@@ -29,6 +29,7 @@ pub(super) struct Instances {
     pub(super) omitted: HashMap<u32, Vec<u32>>,
     known: HashSet<(DeclId, ArgsId)>,
     pub(super) direct: HashSet<(DeclId, ArgsId)>,
+    pub(super) binding_calls: HashSet<(DeclId, ArgsId)>,
     pub(super) definition_calls: HashSet<DeclId>,
     pub(super) value_calls: HashSet<(DeclId, ArgsId)>,
     waiting: Vec<(DeclId, ArgsId)>,
@@ -117,7 +118,7 @@ impl Typer {
         set: &Overloads,
         candidate: &Candidate,
         call: Call,
-        site: Option<ExprId>,
+        site: Option<(ExprId, Option<DeclId>)>,
     ) {
         let in_field = self.context.class.is_some() && self.context.function.is_none() && self.context.lambda.is_none();
         let Some(id) = candidate.decl.filter(|_| self.context.live == Live::Always && !in_field) else { return };
@@ -219,14 +220,15 @@ impl Typer {
             && self.instances.active_default.is_none()
             && self.instances.element.is_none()
             && call.object.is_none()
-            && site.is_some_and(|expr| {
-                matches!(self.program.expr_kind(expr), ExprKind::Call { callee, .. } if self.checked_call(callee))
+            && site.is_some_and(|(expr, selected)| {
+                let ExprKind::Call { callee, .. } = self.program.expr_kind(expr) else { return false };
+                self.checked_call(callee) || selected == Some(id) && self.explicit_definition_call(callee, id, call)
             })
         {
             self.instances.definition_calls.insert(id);
         }
         let site = site.filter(|_| is_only && call.args.len() < params.len() && call.object.is_none());
-        let call_site = site.and_then(|expr| self.default_call(id, expr));
+        let call_site = site.and_then(|(expr, _)| self.default_call(id, expr));
         for (index, &param) in params.iter().enumerate().skip(call.args.len()) {
             if !matches!(self.program.decl(param).init, Init::Value(_)) {
                 continue;
@@ -247,6 +249,28 @@ impl Typer {
                 None => *demand = Some(DefaultDemand { wanted, call, others: Vec::new() }),
             }
         }
+    }
+
+    fn explicit_definition_call(&mut self, callee: ExprId, id: DeclId, call: Call) -> bool {
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return false };
+        let &[part] = self.program.path(path) else { return false };
+        let decl = *self.program.decl(id);
+        !path.global
+            && part.name == decl.name
+            && part.at > decl.at
+            && self.asked == 0
+            && call.explicit.len() == decl.templates.len()
+            && call.explicit.iter().all(|&ty| self.number_of(ty).is_some())
+            && call.args.len() == decl.params.len()
+            && call
+                .args
+                .iter()
+                .all(|arg| matches!(arg.shape, Shape::Literal | Shape::Name) && self.number_of(arg.ty).is_some())
+            && self.checked_caller(scope, part.at)
+            && self.program.stuck.is_empty()
+            && !self.program.may_find_by_argument(part.name, None)
+            && !self.has_library_function(part.name)
+            && self.is_head_certain(id)
     }
 
     fn default_call(&mut self, function: DeclId, expr: ExprId) -> Option<u32> {
