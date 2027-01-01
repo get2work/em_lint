@@ -48,22 +48,29 @@ em_lint --self-test
 
 ### Use it yourself
 
-From your project root, lint the file that defines `main`:
+From your project root, lint the **entry file** (the file that defines `main`), not individual includes. Both modes check the entry and follow all active `#include` directives. Neither scans every `.em` file in the folder.
 
-```console
-em_lint main.em
-```
+| Default | Stricter (`--deep`) |
+| --- | --- |
+| `em_lint --root . main.em` | `em_lint --deep --root . main.em` |
 
-If your entry file is in `src`, run `em_lint --root . src/main.em` to also search the project root for includes. The linter follows `#include` for you. Fix the reported errors, then run the same command again.
+Both modes run semantic checks. `--deep` shows confidence and turns `inference`, `template` and `overload` warnings into blocking errors. Other warnings stay warnings.
+
+For quoted includes, `em_lint` looks beside the file containing the `#include` first, then in the entry file's directory. `--root .` changes that fallback to the current working directory. `--deep` neither requires nor sets `--root`.
+
+- If `main.em` is at the project root, `em_lint main.em` is enough for the default check.
+- If `src/main.em` includes files relative to the project root, use `em_lint --deep --root . src/main.em` for the stricter check.
+
+Fix any errors and rerun the same command.
 
 ### Prompt for your AI
 
 ```text
 After editing .em files, run this from the project root:
-em_lint --json --root . main.em
-Replace main.em with the actual entry file, not an individual include.
-Exit 0: report no blocking errors. Exit 1: fix the errors and rerun.
-Exit 2 or command missing: report the check as incomplete and explain why.
+em_lint --deep --json --root . main.em
+Replace main.em with the path to the file that defines main.
+Exit 0: no blocking errors. Exit 1: fix the errors and rerun.
+Exit 2 or command missing: explain why the check is incomplete. Don't report a pass.
 Report warnings separately. Don't compile or run the script unless I ask.
 ```
 
@@ -104,9 +111,9 @@ Issues are public. Redact private code, paths and credentials from both the exam
 
 | Command | When to use it |
 | --- | --- |
-| `em_lint --root . src/main.em` | Search the project root as a fallback for quoted includes. |
+| `em_lint --root . src/main.em` | Check a nested entry with project-relative includes in default mode. |
 | `em_lint --bundle flattened.em` | Check a single, already flattened file with no `#include` directives. |
-| `em_lint --deep main.em` | Treat `inference`, `template` and `overload` findings as errors and show confidence. |
+| `em_lint --deep main.em` | Run the stricter check with the default include search. |
 | `em_lint --deep --json main.em` | Get one JSON object on stdout for an editor, agent or CI job. |
 | `em_lint --help` | Show command-line help. |
 
