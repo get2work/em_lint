@@ -321,7 +321,7 @@ impl Parser<'_> {
         for (name, part) in names.iter_mut().zip(parts) {
             *name = part.name;
         }
-        self.is_type_name(&names[..parts.len()], path.global)
+        self.is_type_name(&names[..parts.len()], path.global, parts.last().is_some_and(|part| part.args.is_some()))
     }
 
     fn constructed(&mut self, ty: TypeNodeId, start: u32) -> ExprId {

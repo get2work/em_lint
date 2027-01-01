@@ -36,7 +36,7 @@ pub struct Parser<'p> {
     pub trailing: Flags,
 }
 
-type Known = RefCell<HashMap<(ScopeId, Symbol, Symbol), Option<bool>>>;
+type Known = RefCell<HashMap<(ScopeId, Symbol, Symbol, bool), Option<bool>>>;
 
 const SPELLED: [(&str, Op); 11] = [
     ("and", Op::And),
@@ -132,8 +132,8 @@ impl<'p> Parser<'p> {
         self.program.tokens.operator(self.at).filter(|(_, count)| self.at + count <= self.end)
     }
 
-    fn is_type_name(&self, names: &[Symbol], global: bool) -> Option<bool> {
-        let ask = || self.program.is_type_name(names, global, self.scope, self.library);
+    fn is_type_name(&self, names: &[Symbol], global: bool, list: bool) -> Option<bool> {
+        let ask = || self.program.is_type_name(names, global, list, self.scope, self.library);
         let (Some(known), false, &[first, ref rest @ ..]) = (&self.known, global, names) else { return ask() };
         if rest.len() > 1 {
             return ask();
@@ -148,7 +148,7 @@ impl<'p> Parser<'p> {
             let (true, Some(parent)) = (plain, scope.parent) else { return ask() };
             home = parent;
         }
-        let key = (home, first, rest.first().copied().unwrap_or(Symbol::NONE));
+        let key = (home, first, rest.first().copied().unwrap_or(Symbol::NONE), list);
         if let Some(&answer) = known.borrow().get(&key) {
             return answer;
         }

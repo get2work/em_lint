@@ -271,7 +271,7 @@ impl Parser<'_> {
         let TokenKind::Name(name) = self.kind(k - 1) else { return false };
         !name.is_reserved()
             && self.kind(k.wrapping_sub(2)) != TokenKind::Op(Op::Scope)
-            && self.is_type_name(&[name], false) == Some(true)
+            && self.is_type_name(&[name], false, false) == Some(true)
     }
 
     fn compares(&self, less: u32) -> bool {
@@ -287,6 +287,7 @@ impl Parser<'_> {
                         !decl.is_type()
                             && !matches!(decl.kind, DeclKind::Concept | DeclKind::Unsure)
                             && decl.templates.is_empty()
+                            && self.is_type_name(&[name], false, true) != Some(true)
                     }
                     _ => false,
                 }
@@ -299,7 +300,7 @@ impl Parser<'_> {
         if skimmed.certain {
             return Some(true);
         }
-        self.is_type_name(skimmed.names.slice(), skimmed.names.global)
+        self.is_type_name(skimmed.names.slice(), skimmed.names.global, skimmed.list)
     }
 
     /// The library lists the concepts of `std` as types.

@@ -13056,3 +13056,47 @@ int64 main() {
     std::make_format_args(42);
     return 0;
 }
+== no_template_behind_a_method 1: member: `List` is a method and no value
+struct Group { int64 List() const { return 1; } void use() { List<int64> all; } };
+int64 main() { return 0; }
+== template_of_another_namespace_behind_a_method 2: member: `List` is a method and no value
+namespace other { template<typename T> class List { public: T last; }; }
+struct Group { int64 List() const { return 1; } void use() { List<int64> all; } };
+int64 main() { return 0; }
+== template_behind_a_function_template 3: undeclared: `all` is not declared
+template<typename T> class List { public: T last; };
+namespace n { template<typename T> T List(T a) { return a; }
+void f() { List<int64> all; all.last = 2; } }
+int64 main() { return 0; }
+== member_of_a_template_behind_a_method 2: member: no method `nope`
+template<typename T> class List { public: T last; };
+struct Group { int64 List() const { return 1; } void use() { List<int64> all; all.nope(); } };
+int64 main() { return 0; }
+== argument_of_a_template_behind_a_method 2: call-type: argument 1 (`item`) of `List::push_back`
+template<typename T> class List { public: void push_back(T item) { } };
+struct Group { int64 List() const { return 1; } void use() { List<int64> all; all.push_back("a"); } };
+int64 main() { return 0; }
+== host_function_in_another_namespace 1: undeclared: 'get_text_size' is not visible here
+namespace other { vec2 f() { return get_text_size(0, "a"); } }
+int64 main() { return 0; }
+== host_function_in_a_nested_namesake 1: undeclared: 'get_text_size' is not visible here
+namespace other { namespace render { vec2 f() { return get_text_size(0, "a"); } } }
+int64 main() { return 0; }
+== unknown_function_in_a_host_namespace 1: undeclared: undefined function 'get_text_sizes'
+namespace render { void f() { get_text_sizes(0, "a"); } }
+int64 main() { return 0; }
+== count_for_a_host_function_in_its_namespace 1: api-arity: call to `render::get_text_size` passes 1 argument(s)
+namespace render { vec2 f() { return get_text_size(0); } }
+int64 main() { return 0; }
+== member_of_a_global_type_in_a_host_namespace 2: member: no field `nope` on type `clip_pop`
+struct clip_pop { int64 k = 1; };
+namespace render { int64 f() { clip_pop p; return p.nope; } }
+int64 main() { return 0; }
+== argument_of_a_method_template_beside_a_template 2: call-type: argument 1 (`a`) of `Group::List`
+template<typename T> class List { public: T last; };
+struct Group { template<typename U> int64 List(U a) { return 1; } void f() { List<int64>("a"); } };
+int64 main() { return 0; }
+== member_of_a_std_template_behind_a_method 2: member: no method `nope`
+using namespace std;
+struct Group { int64 vector() { return 1; } void f() { vector<int64> all; all.nope(); } };
+int64 main() { return 0; }

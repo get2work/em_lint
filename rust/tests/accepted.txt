@@ -16533,3 +16533,146 @@ int64 main() {
     std::make_format_args(count);
     return 0;
 }
+== template_behind_a_method
+template<typename T> class List { public: T last; };
+struct Group {
+    int64 List() const { return 1; }
+    void use() { List<int64> all; all.last = List(); }
+    bool is_short() const { return List() < 3 && List() > 0; }
+};
+int64 main() { return 0; }
+== template_behind_an_inherited_method
+template<typename T> class List { public: T last; };
+struct Base { int64 List() const { return 1; } };
+struct Derived : Base { void use() { List<Base*> all; all.last = this; } };
+int64 main() { return 0; }
+== template_behind_a_static_method
+template<typename T> class List { public: T last; };
+struct Group { static int64 List() { return 1; } void use() { List<int64> all; all.last = 2; } };
+int64 main() { return 0; }
+== constructed_template_behind_a_method
+template<typename T> class List { public: List() { } List(int64 k) { } };
+struct Group {
+    int64 List() const { return 1; }
+    void use() { List<int64> a = List<int64>(3); List<int64>* b = new List<int64>(); }
+};
+int64 main() { return 0; }
+== alias_template_behind_a_method
+template<typename T> class List { public: T last; };
+template<typename T> using Row = List<T>;
+struct Group { int64 Row() const { return 1; } void use() { Row<int64> all; all.last = 2; } };
+int64 main() { return 0; }
+== template_beside_a_method_template
+template<typename T> class List { public: T last; };
+struct Group {
+    template<typename U> int64 List(U a) const { return 1; }
+    int64 use() { List<int64> all; return List<int64>(4) + all.last; }
+};
+int64 main() { return 0; }
+== template_behind_a_field
+template<typename T> class List { public: T last; };
+struct Group { int64 List = 1; void use() { std::map<int64, List<int64>> all; bool b = List < 3; } };
+int64 main() { return 0; }
+== template_behind_a_local
+template<typename T> class List { public: T last; };
+void take(bool a, bool b) { }
+void f(int64 a, int64 b) {
+    int64 List = 1;
+    std::vector<List<int64>> all;
+    take(List < 3, a > 2);
+    take(List < a, b > (2));
+}
+int64 main() { return 0; }
+== template_behind_a_parameter
+template<typename T> class List { public: T last; };
+void f(int64 List) { List<int64> all; all.last = List; }
+int64 main() { return 0; }
+== template_behind_a_function
+template<typename T> class List { public: T last; };
+namespace n { int64 List() { return 1; } void f() { List<int64> all; all.last = List(); } }
+int64 main() { return 0; }
+== template_behind_an_enumerator
+template<typename T> class List { public: T last; };
+namespace n { enum Kind { List, Other }; void f() { List<int64> all; all.last = 2; } }
+int64 main() { return 0; }
+== host_function_in_its_namespace
+namespace render {
+    vec2 measure(int64 font, const std::string& text) { return get_text_size(font, text); }
+    namespace own { float64 width(int64 font) { return get_text_size(font, "a").x; } }
+}
+int64 main() { return 0; }
+== host_function_in_a_class_of_its_namespace
+namespace render { struct Pen { vec2 size = get_text_size(0, "a"); vec2 measure(); }; }
+vec2 render::Pen::measure() { return get_text_size(0, "a"); }
+int64 main() { return 0; }
+== host_constant_in_its_namespace
+namespace vk { int64 first() { return lbutton; } }
+int64 main() { return 0; }
+== std_names_in_std
+namespace std { vector<int64> parts(int64 k) { vector<int64> all; all.push_back(to_string(k).size()); return all; } }
+int64 main() { return 0; }
+== host_function_beside_a_global_one
+int64 get_text_size(int64 a) { return a; }
+namespace render { vec2 f() { return get_text_size(get_text_size(4), "a"); } }
+int64 main() { return 0; }
+== global_type_with_the_name_of_a_host_function
+struct draw_mesh { int64 k = 1; };
+template<typename T> struct clip_pop { T k; };
+namespace render { int64 f() { draw_mesh* p = nullptr; clip_pop<int64> q; return p == nullptr ? 1 : q.k; } }
+int64 main() { return 0; }
+== global_enumerator_with_the_name_of_a_host_function
+enum Kind { clip_pop, other };
+namespace render { int64 f() { return clip_pop; } }
+int64 main() { return 0; }
+== template_behind_a_binding
+template<typename T> class List { public: T last; };
+int64 f() { auto [List, other] = std::make_pair(1, 2); List<int64> all; all.last = List; return other; }
+int64 main() { return 0; }
+== template_behind_a_method_and_a_plain_class
+template<typename T> class List { public: T last; };
+namespace n {
+    struct List { int64 k = 1; };
+    struct Group { int64 List() { return 1; } void f() { List<int64> all; all.last = 2; } };
+}
+int64 main() { return 0; }
+== std_template_behind_a_method
+using namespace std;
+struct Group { int64 vector() { return 1; } void f() { vector<int64> all; all.push_back(vector()); } };
+int64 main() { return 0; }
+== method_called_beside_its_template
+template<typename T> class List { public: List() { } };
+struct Group { int64 List(int64 a) { return a; } int64 f() { List(3); List<int64> all; return List(4); } };
+int64 main() { return 0; }
+== local_multiplied_beside_its_template
+template<typename T> class List { public: T last; };
+int64 f(int64 a) { int64 List = 2; List<int64> all; return (List) * a; }
+int64 main() { return 0; }
+== opened_names_in_a_host_namespace
+namespace other {
+    struct draw_mesh { int64 k = 1; };
+    template<typename T> struct clip_pop { T k; };
+    enum Kind { clip_push };
+}
+namespace render {
+    using namespace other;
+    int64 f() { draw_mesh* p = nullptr; clip_pop<int64> q; q.k = 1; return p == nullptr ? q.k : 2; }
+    int64 g() { return clip_push; }
+}
+int64 main() { return 0; }
+== variable_template_with_the_name_of_a_host_function
+template<typename T> constexpr int64 clip_pop = 3;
+namespace render { int64 f() { return clip_pop<int64>; } }
+int64 main() { return 0; }
+== global_names_of_host_constants
+int64 left() { return 1; }
+template<typename T> struct right { T k; };
+namespace vk { int64 f() { right<int64> a; a.k = left(); return a.k; } }
+int64 main() { return 0; }
+== host_function_beside_a_global_variable
+int64 get_text_size = 1;
+namespace render { vec2 f() { return get_text_size(0, "a"); } }
+int64 main() { return 0; }
+== variable_template_nearer_than_a_class_template
+template<typename T> class List { public: T last; };
+namespace n { template<typename T> constexpr int64 List = 3; int64 f() { return List<int64>; } }
+int64 main() { return 0; }

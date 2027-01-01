@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.9 (Unreleased)
+
+### Fixed
+
+The linter no longer reports these false errors:
+
+- `stmt`, `undeclared` and `member`: `List<int64> all;` when a method, field, variable, parameter, enumerator or function named `List` is nearer than the class template.
+- `undeclared`: a host name without its namespace inside that namespace, such as `get_text_size` in `namespace render { ... }`. The same goes for `vk`, `kernel` and `std`.
+
 ## 0.4.8 (2027-01-01)
 
 ### New lint checks
