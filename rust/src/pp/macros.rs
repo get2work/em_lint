@@ -1,4 +1,5 @@
 use super::definition::Issue;
+use super::directive::Fault;
 use super::text::{json_string, prefix, repr};
 use super::token::{
     check_number, count_newlines, id_end, is_id, is_number, number_end, ppm_end, ppm_render, ppm_scan, Hide, PpmToken,
@@ -9,8 +10,8 @@ use crate::base::{char_count, HashMap};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const VA_ARGS: &str = "__VA_ARGS__";
-const VA_OPT: &str = "__VA_OPT__";
+pub(super) const VA_ARGS: &str = "__VA_ARGS__";
+pub(super) const VA_OPT: &str = "__VA_OPT__";
 
 fn is_variadic_name(text: &str) -> bool {
     text == VA_ARGS || text == VA_OPT
@@ -40,7 +41,7 @@ struct Definition {
 
 pub(super) fn ppm_params<'t>(
     tokens: &'t [PpmToken],
-    mut repeated: Option<&str>,
+    mut allowed: Option<&Issue>,
 ) -> Result<(Vec<&'t str>, usize), PpError> {
     let mut params: Vec<&'t str> = Vec::new();
     let mut known: HashMap<&'t str, ()> = HashMap::default();
@@ -51,17 +52,34 @@ pub(super) fn ppm_params<'t>(
     while i < tokens.len() {
         let word: &str = &tokens[i].text;
         if word == "..." {
-            if tokens.get(i + 1).is_none_or(|t| &*t.text != ")") {
-                return Err(PpError::new("... must be the last macro parameter"));
+            if tokens.get(i + 1).is_some_and(|t| &*t.text == ")") {
+                params.push(VA_ARGS);
+                return Ok((params, i + 2));
             }
-            params.push(VA_ARGS);
-            return Ok((params, i + 2));
+            if !matches!(allowed.take(), Some(Issue::NotLast)) || tokens.get(i + 1).is_none_or(|t| &*t.text != ",") {
+                return Err(PpError::Definition(Issue::NotLast));
+            }
+            i += 2;
+            continue;
+        }
+        if matches!(word, "," | ")") {
+            if !matches!(allowed.take(), Some(Issue::Empty)) {
+                return Err(PpError::Definition(Issue::Empty));
+            }
+            if word == ")" {
+                return Ok((params, i + 1));
+            }
+            i += 1;
+            continue;
         }
         let number = word.bytes().all(|byte| byte.is_ascii_digit());
-        if !(is_id(word) || number) || is_variadic_name(word) {
+        if !is_id(word) && !number {
             return Err(PpError::new("expected macro parameter name or ..."));
         }
-        if known.insert(word, ()).is_some() && repeated.take() != Some(word) {
+        if is_variadic_name(word) && !matches!(allowed.take(), Some(Issue::Reserved)) {
+            return Err(PpError::Definition(Issue::Reserved));
+        }
+        if known.insert(word, ()).is_some() && !matches!(allowed.take(), Some(Issue::Duplicate(name)) if name == word) {
             return Err(PpError::Definition(Issue::Duplicate(prefix(word, 60).to_string())));
         }
         params.push(word);
@@ -69,6 +87,12 @@ pub(super) fn ppm_params<'t>(
         if let Some(t) = tokens.get(i) {
             if &*t.text == ")" {
                 return Ok((params, i + 1));
+            }
+            if &*t.text == "..." && tokens.get(i + 1).is_some_and(|t| &*t.text == ")") {
+                if !matches!(allowed.take(), Some(Issue::Named)) {
+                    return Err(PpError::Definition(Issue::Named));
+                }
+                return Ok((params, i + 2));
             }
             if &*t.text != "," {
                 return Err(PpError::new("expected comma or ) in macro parameter list"));
@@ -119,14 +143,14 @@ impl Definition {
                 return Err(PpError::Definition(Issue::Stringize));
             }
             if is_variadic_name(&word.text) && !self.variadic {
-                return Err(PpError::new(format!("{} requires a variadic macro", word.text)));
+                return Err(PpError::Definition(Issue::Variadic(word.text.to_string())));
             }
             if word.is(VA_OPT) {
                 if optional {
-                    return Err(PpError::new("nested __VA_OPT__ is not allowed"));
+                    return Err(PpError::Definition(Issue::Nested));
                 }
                 if next.is_none_or(|t| !t.is("(")) {
-                    return Err(PpError::new("expected ( after __VA_OPT__"));
+                    return Err(PpError::Definition(Issue::Group));
                 }
                 let mut depth = 1;
                 let end = (i + 2..stop).find(|&at| {
@@ -243,14 +267,14 @@ impl<'a> Expansion<'a> {
                 }
                 if args.len() != macro_.params {
                     let message = format!("wrong argument count for macro {}", name());
-                    return Err(PpError::at(message, call.line));
+                    return Err(PpError::invocation(Fault::Arguments, message, call.line));
                 }
                 return Ok((args, t));
             }
             if kind == "," && depth == 0 && !(macro_.variadic && args.len() == macro_.params) {
                 if args.len() >= macro_.params {
                     let message = format!("too many arguments for macro {}", name());
-                    return Err(PpError::at(message, call.line));
+                    return Err(PpError::invocation(Fault::Arguments, message, call.line));
                 }
                 args.push(Vec::new());
             } else {
@@ -294,8 +318,9 @@ impl<'a> Expansion<'a> {
         self.charge(line, 1, char_count(&left.text) + char_count(&right.text))?;
         let word = [&*left.text, &*right.text].concat();
         if ppm_end(&word, 0, line)? != word.len() {
-            let message = format!("## does not form a single token: {}", repr(prefix(&word, 60)));
-            return Err(PpError::at(message, line));
+            let shown = prefix(&word, 60);
+            let message = format!("## does not form a single token: {}", repr(shown));
+            return Err(PpError::invocation(Fault::Paste { truncated: shown.len() < word.len() }, message, line));
         }
         let hide = intersection(&left.hide, &right.hide);
         Ok(PpmToken {
@@ -628,7 +653,7 @@ impl PpMacros {
                 return Definition::new(&tokens, self.next_id).map(|_| ());
             }
             Some(t) if is_variadic_name(&t.text) => return Ok(()),
-            _ => return Err(PpError::new("expected macro name after #define")),
+            _ => return Err(PpError::Definition(Issue::Name)),
         };
         if tokens.iter().any(|t| t.gap.contains('\n')) {
             return Err(PpError::new("expected one logical #define line"));
@@ -640,7 +665,7 @@ impl PpMacros {
         let old = self.defs.get(name);
         if old.is_some_and(|old| !old.same_as(&macro_)) {
             let message = format!("incompatible redefinition of macro {}", repr(prefix(name, 60)));
-            return Err(PpError::new(message));
+            return Err(PpError::directive(Fault::Redefinition, message));
         }
         if old.is_none() {
             let cost = (256 + 64 * tokens.len() + char_count(text)) as i64;

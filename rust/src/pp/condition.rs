@@ -1,3 +1,4 @@
+use super::directive::Fault;
 use super::macros::PpMacros;
 use super::text::{prefix, repr};
 use super::token::{char_width, id_end, is_id, is_id_start, is_ppm_space};
@@ -111,13 +112,13 @@ fn ppi_defined(text: &str, macros: &PpMacros) -> Result<String, PpError> {
             (at, name) = tokens.next()?.unwrap_or((0, ""));
         }
         if !is_id(name) {
-            return Err(PpError::new("expected a macro name after defined in #if"));
+            return Err(PpError::directive(Fault::Defined, "expected a macro name after defined in #if"));
         }
         start = at + name.len();
         if parens {
             match tokens.next()? {
                 Some((at, ")")) => start = at + 1,
-                _ => return Err(PpError::new("expected ')' after defined macro name in #if")),
+                _ => return Err(PpError::directive(Fault::Defined, "expected ')' after defined macro name in #if")),
             }
         }
         out.push_str(if macros.defined(name) { " 1 " } else { " 0 " });
@@ -181,15 +182,18 @@ fn split_integer(token: &str) -> Option<(u32, &str, &str)> {
 }
 
 fn ppi_number(token: &str) -> Result<Number, PpError> {
-    let shown = || repr(prefix(token, 40));
     let Some((base, digits, suffix)) = split_integer(token) else {
+        let shown = prefix(token, 40);
         let hex = token.starts_with("0x") || token.starts_with("0X");
         let exponent = if hex { ['p', 'P'] } else { ['e', 'E'] };
-        return Err(PpError::new(if token.contains('.') || token.contains(exponent) {
-            format!("floating-point literal not allowed in #if: {}", shown())
-        } else {
-            format!("invalid integer literal in #if: {}", shown())
-        }));
+        return Err(PpError::directive(
+            Fault::Number { truncated: shown.len() < token.len() },
+            if token.contains('.') || token.contains(exponent) {
+                format!("floating-point literal not allowed in #if: {}", repr(shown))
+            } else {
+                format!("invalid integer literal in #if: {}", repr(shown))
+            },
+        ));
     };
     let digits = digits.replace('\'', "");
     let digits = digits.trim_start_matches('0');
@@ -308,8 +312,8 @@ fn ppi_apply(op: &str, left: Left, right: Number, live: bool) -> Result<Number, 
         "&" => a & b,
         "|" => a | b,
         "^" => a ^ b,
-        "/" if b == 0 => return Err(PpError::new("division by zero in #if")),
-        "%" if b == 0 => return Err(PpError::new("modulo by zero in #if")),
+        "/" if b == 0 => return Err(PpError::directive(Fault::Zero, "division by zero in #if")),
+        "%" if b == 0 => return Err(PpError::directive(Fault::Zero, "modulo by zero in #if")),
         "/" => a / b,
         "%" => a % b,
         _ => return Err(PpError::new(format!("invalid #if operator: {}", repr(op)))),
@@ -390,7 +394,7 @@ fn evaluate(text: &str) -> Result<bool, PpError> {
         };
         let Some(mut value) = current else {
             current = match token.as_bytes() {
-                [] => return Err(PpError::new("expected operand at end of #if expression")),
+                [] => return Err(PpError::directive(Fault::Expression, "expected operand at end of #if expression")),
                 [b'(' | b'+' | b'-' | b'!' | b'~'] => {
                     pending.push(Pending { op: token, live, left: Left::None });
                     depth += 1;
@@ -400,9 +404,13 @@ fn evaluate(text: &str) -> Result<bool, PpError> {
                 [b'0'..=b'9' | b'.', ..] => Some(ppi_number(token)?),
                 _ if is_id(token) => Some((i128::from(token == "true"), false)),
                 _ => {
-                    let shown = repr(prefix(token, 40));
-                    let message = format!("expected #if operand at column {}, got {shown}", column(pos));
-                    return Err(PpError::new(message));
+                    let short = prefix(token, 40);
+                    let shown = repr(short);
+                    let reason = format!("expected #if operand, got {shown}");
+                    return Err(PpError::directive(
+                        Fault::Operand { reason, truncated: short.len() < token.len() },
+                        format!("expected #if operand at column {}, got {shown}", column(pos)),
+                    ));
                 }
             };
             if depth > PPI_MAX_DEPTH {
@@ -411,8 +419,13 @@ fn evaluate(text: &str) -> Result<bool, PpError> {
             continue;
         };
         if token == "(" || (priority(token).is_none() && !token.is_empty() && token != ")") {
-            let shown = repr(prefix(token, 40));
-            return Err(PpError::new(format!("unexpected token in #if at column {}: {shown}", column(pos))));
+            let short = prefix(token, 40);
+            let shown = repr(short);
+            let reason = format!("unexpected token in #if: {shown}");
+            return Err(PpError::directive(
+                Fault::Unexpected { reason, truncated: short.len() < token.len() },
+                format!("unexpected token in #if at column {}: {shown}", column(pos)),
+            ));
         }
         let limit = if token == "?" { 2 } else { priority(token).unwrap_or(1) };
         while let Some(top) = pending.last() {
@@ -433,7 +446,7 @@ fn evaluate(text: &str) -> Result<bool, PpError> {
                 return match opener {
                     None => Ok(value.0 != 0),
                     Some("(") => Err(PpError::new("missing ')' in #if")),
-                    Some(_) => Err(PpError::new("missing ':' in #if")),
+                    Some(_) => Err(PpError::directive(Fault::Expression, "missing ':' in #if")),
                 }
             }
             ")" => {
@@ -446,7 +459,7 @@ fn evaluate(text: &str) -> Result<bool, PpError> {
             }
             ":" => {
                 let Some(Pending { op: "?", live: outer, left: Left::Value((condition, _)) }) = pending.pop() else {
-                    return Err(PpError::new("unexpected ':' in #if"));
+                    return Err(PpError::directive(Fault::Expression, "unexpected ':' in #if"));
                 };
                 pending.push(Pending { op: ":", live: outer, left: Left::Arm(condition != 0, value) });
                 live = outer && condition == 0;

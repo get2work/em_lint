@@ -1433,9 +1433,9 @@ impl Typer {
             && (self.scaled_operand(left) || self.scaled_operand(right))
     }
 
-    pub(super) fn binary_value(&mut self, _expr: ExprId, op: Op, left: ExprId, right: ExprId) -> Value {
+    pub(super) fn binary_value(&mut self, expr: ExprId, op: Op, left: ExprId, right: ExprId) -> Value {
         if op == Op::Comma && self.is_noexcept(right) {
-            return self.noexcept_value(left);
+            return self.noexcept_value(expr, left);
         }
         let count = self.reports.len();
         let (a, b) = (self.value(left, Use::default()), self.value(right, Use::default()));
@@ -1554,8 +1554,7 @@ impl Typer {
         matches!(self.program.expr_kind(right), ExprKind::Literal(Literal::Number(Number::Bool, None)))
     }
 
-    /// The compiler looks only for the function here: `noexcept(one("a"))` and `noexcept(NOPE)` compile.
-    fn noexcept_value(&mut self, operand: ExprId) -> Value {
+    fn noexcept_value(&mut self, expr: ExprId, operand: ExprId) -> Value {
         let count = self.reports.len();
         self.without_instances(|typer| typer.value(operand, Use::default()));
         let new = self.reports.split_off(count);
@@ -1565,6 +1564,7 @@ impl Typer {
             Problem::Other { kind, .. } => *kind == UNKNOWN_FUNCTION,
             _ => false,
         }));
+        self.check_noexcept_call(expr, operand, count);
         Value::temporary(QTy::BOOL, Shape::Computed)
     }
 

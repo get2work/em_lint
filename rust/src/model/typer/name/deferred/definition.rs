@@ -2,6 +2,8 @@ use super::{
     Decl, DeclId, DeclKind, ExprId, ExprKind, Flags, Found, HashMap, HashSet, Init, Literal, Live, LocalCheck, Number,
     Op, Part, Program, ScopeKind, StmtKind, Symbol, TokenKind, TypeNode, Typer, ARGUMENT_DEPENDENT,
 };
+use crate::model::library::LibraryName;
+use crate::model::problem::Kind;
 use crate::model::program::ScopeId;
 use crate::model::syntax::StmtId;
 
@@ -45,7 +47,7 @@ impl Typer {
                     let decl = p.decl(param);
                     decl.kind != DeclKind::TypeParameter || decl.flags.has(Flags::PACK) || decl.constraint.is_some()
                 })
-                || !self.instances.definition_calls.contains(&id)
+                || !self.checks_definition(id)
             {
                 continue;
             }
@@ -55,6 +57,12 @@ impl Typer {
                 let p = &self.program;
                 let stmt = p.stmt_kind(p.lists[k as usize].into());
                 match stmt {
+                    StmtKind::Local(locals) if !partial && k == list.start && locals.len() == 1 => {
+                        let Some(local) = p.list(locals).next() else { continue };
+                        if let Some((part, kind)) = self.missing_local_type(p.decl(local), declared) {
+                            self.report_name(part, kind);
+                        }
+                    }
                     StmtKind::Return(Some(expr)) if !partial => {
                         let site = self.start(expr);
                         if let Some(part) = self.returned_lookup(expr, declared) {
@@ -174,7 +182,54 @@ impl Typer {
             .then_some((at, suffix))
     }
 
-    fn clear_lookup(&self, scope: ScopeId) -> bool {
+    fn missing_local_type(&self, local: &Decl, declared: &HashSet<Symbol>) -> Option<(Part, &'static Kind)> {
+        static KEY: Kind =
+            Kind { rule: "undeclared", text: "unknown type `{name}`", live: &[Live::Always], silent: None };
+        static GLOBAL: Kind =
+            Kind { rule: "undeclared", text: "unknown type `::{name}`", live: &[Live::Always], silent: None };
+        let p = &self.program;
+        let TypeNode::Named { path, scope } = p.node(local.ty?) else { return None };
+        let &[part] = p.path(path) else { return None };
+        let k = p.tokens.at_offset(part.at);
+        if local.kind != DeclKind::Variable
+            || local.init != Init::None
+            || local.flags != Flags::default()
+            || local.live != Live::WhenInstantiated
+            || scope != local.scope
+            || p.scope_of(scope).kind != ScopeKind::Block
+            || p.tokens.name(k.wrapping_sub(1)).is_some()
+            || part.name.is_reserved()
+            || part.args.is_some()
+            || declared.contains(&part.name)
+            || !self.clear_lookup(scope)
+            || p.tokens.get(k + 1).at != local.at
+            || !p.tokens.is(k + 2, Op::Semicolon)
+            || p.find_path(path, scope, &self.library) != Found::Nothing
+        {
+            return None;
+        }
+        let text = p.tokens.names.text(part.name);
+        if path.global {
+            self.only_in_std(text).then_some((part, &GLOBAL))
+        } else {
+            (crate::api::is_key_name(text)
+                && matches!(self.library.find(&format!("vk::{text}")), Some(LibraryName::Enumerator(..))))
+            .then_some((part, &KEY))
+        }
+    }
+
+    pub(in crate::model) fn checks_definition(&self, id: DeclId) -> bool {
+        self.instances.definition_calls.contains(&id)
+    }
+
+    pub(in crate::model) fn only_in_std(&self, text: &str) -> bool {
+        self.program.scope_of(Program::FILE).named(Symbol::STD).next().is_none()
+            && !crate::api::is_global_name(text)
+            && self.library.find(text).is_none()
+            && matches!(self.library.find(&format!("std::{text}")), Some(ty @ LibraryName::Type(_)) if self.library.is_complete(ty))
+    }
+
+    pub(in crate::model) fn clear_lookup(&self, scope: ScopeId) -> bool {
         let p = &self.program;
         std::iter::successors(Some(scope), |&id| p.scope_of(id).parent).all(|id| {
             let here = p.scope_of(id);

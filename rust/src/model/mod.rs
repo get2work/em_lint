@@ -90,7 +90,7 @@ impl Mistake {
             message: render::message(typer, &report.problem),
             unknown,
             name_group: None,
-            allowable: allowable(typer, &report.problem),
+            allowable: allowable(typer, report),
         }
     }
 }
@@ -203,10 +203,12 @@ struct Ended(Result<Option<Analysis>, String>);
 pub struct TypeCheck;
 
 /// The names that `--allow` may permit in this report.
-fn allowable(typer: &Typer, problem: &Problem) -> Vec<String> {
-    let Problem::Other { kind, parts } = problem else { return Vec::new() };
+fn allowable(typer: &Typer, report: &Report) -> Vec<String> {
+    let Problem::Other { kind, parts } = &report.problem else { return Vec::new() };
     let names = if *kind == &rules::MISSING_ENUMERATOR {
         &parts.names[1..]
+    } else if report.local == Some(LocalCheck::Lookup) {
+        &parts.names[..1]
     } else if kind.rule == "undeclared" {
         &parts.names[..]
     } else if *kind == &rules::MISSING_PARAMETER_TYPE || rules::allows_redeclaration(kind) {

@@ -1,3 +1,4 @@
+mod aggregate;
 mod lists;
 mod suppliers;
 
@@ -16,6 +17,7 @@ use crate::model::words::{Op, Symbol};
 pub(super) struct OtherOwners {
     count: usize,
     direct: Vec<(TypeNodeId, Number)>,
+    forwarded: Vec<DeclId>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -76,11 +78,11 @@ impl Typer {
     }
 
     // A normal conversion anywhere in the program can supply the instance needed by a later phase.
-    fn missing_owner_instance(
+    pub(super) fn missing_owner_instance(
         &mut self,
         args: &[Value],
         params: impl Iterator<Item = QTy>,
-        shared_list: bool,
+        other_uses: bool,
     ) -> Option<()> {
         let mut producers = HashMap::default();
         let mut previous = None;
@@ -95,7 +97,7 @@ impl Typer {
             {
                 continue;
             }
-            let source = if shared_list && self.context.class.is_some() {
+            let source = if other_uses && self.context.class.is_some() {
                 self.member_owner_source(arg)?
             } else {
                 self.owner_source(arg)?
@@ -137,7 +139,7 @@ impl Typer {
                 let uses = self.name_count(name);
                 uses == count + 1
                     || uses == count + 1 + self.isolated_count(name)
-                    || shared_list && self.other_owner_uses((source, parent), from, to, uses, count + 1)
+                    || other_uses && self.other_owner_uses((source, parent), from, to, uses, count + 1)
             })
             .then_some(())
     }
@@ -436,7 +438,7 @@ impl Typer {
         part.args
     }
 
-    fn written_record(&self, node: TypeNodeId) -> Option<DeclId> {
+    pub(super) fn written_record(&self, node: TypeNodeId) -> Option<DeclId> {
         let p = &self.program;
         let TypeNode::Named { path, scope } = p.node(node) else { return None };
         let [part] = p.path(path) else { return None };

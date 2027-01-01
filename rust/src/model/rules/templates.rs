@@ -1,3 +1,5 @@
+mod fields;
+
 use std::rc::Rc;
 
 use super::{kinds, typed, CONSTANT, DECLARATION};
@@ -153,6 +155,7 @@ pub(super) fn check(typer: &mut Typer) {
         }
     }
     stored_fields(typer);
+    fields::check(typer);
     signature_classes(typer);
     for k in 0..if bare.is_empty() { 0 } else { typer.program.exprs.len() } {
         let (ExprKind::Member { base, .. }, span) = typer.program.exprs[k] else { continue };
@@ -270,6 +273,29 @@ impl Typer {
             return;
         }
         let at = tokens.get(head).at;
+        let allocation = match self.program.expr_kind(expr) {
+            ExprKind::Binary { op: Op::Plus, left, right }
+                if matches!(
+                    self.program.expr_kind(left),
+                    ExprKind::Literal(Literal::Number(_, Some(Constant::Int(_))))
+                ) =>
+            {
+                right
+            }
+            _ => expr,
+        };
+        if let ExprKind::New { ty, args: Some(args), braces: false, size: None } = self.program.expr_kind(allocation) {
+            if args.is_empty()
+                && !self.context.behind_return
+                && self.context.in_body_prefix
+                && self.program.stuck.is_empty()
+            {
+                if let Some(part) = self.absent_argument(ty) {
+                    self.refuse_name(at, &MISSING_ALLOCATION, part.name);
+                }
+            }
+            return;
+        }
         match self.program.expr_kind(expr) {
             ExprKind::Binary { op: Op::Plus, left, right }
                 if matches!(self.program.expr_kind(left), ExprKind::Literal(Literal::Number(..))) =>

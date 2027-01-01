@@ -14,6 +14,8 @@ pub enum LocalCheck {
     Declaration { part: LocalPart, made: Option<u32> },
     DefaultArgument { call: u32, at: u32 },
     DefinitionLookup { body: u32, site: u32, at: u32 },
+    ConstraintName { body: u32, at: u32 },
+    Lookup,
     Formation { demand: u32, at: u32 },
     IndependentCall { class: u32, body: Option<u32> },
     ForwardMethod { body: u32, at: u32 },

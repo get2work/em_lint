@@ -39,8 +39,7 @@ pub enum Kind {
     Twice,
     Name,
     Capture,
-    #[cfg(feature = "forms")]
-    Literal,
+    Standalone,
 }
 
 impl Kind {
@@ -49,11 +48,7 @@ impl Kind {
     }
 
     fn stands_alone(self) -> bool {
-        #[cfg(feature = "forms")]
-        if self == Kind::Literal {
-            return true;
-        }
-        matches!(self, Kind::Name | Kind::Capture)
+        matches!(self, Kind::Standalone | Kind::Name | Kind::Capture)
     }
 }
 
@@ -176,15 +171,18 @@ pub fn plain_findings(unit: &Unit, state: &State) -> Vec<(Kind, Finding)> {
         (Kind::Name, rule_qualified_name),
         (Kind::Capture, rule_captures),
         #[cfg(feature = "forms")]
-        (Kind::Literal, forms::rule_literal),
+        (Kind::Standalone, forms::rule_literal),
     ];
     checks.iter().flat_map(|&(kind, check)| check(unit, state).into_iter().map(move |new| (kind, new))).collect()
 }
 
-fn without_followers(found: Vec<(Kind, Finding)>, rules: &[&str]) -> Vec<(Kind, Finding)> {
+fn without_followers(unit: &Unit, found: Vec<(Kind, Finding)>, rules: &[&str]) -> Vec<(Kind, Finding)> {
     let mut out: Vec<(Kind, Finding)> = Vec::new();
     let mut lines: HashMap<(String, usize), Vec<usize>> = HashMap::default();
-    for (kind, new) in found.into_iter().filter(|(_, new)| rules.contains(&new.rule)) {
+    for (mut kind, new) in found.into_iter().filter(|(_, new)| rules.contains(&new.rule)) {
+        if kind == Kind::Syntax && new.rule == "separator" && super::places::activation_only(unit, &new) {
+            kind = Kind::Standalone;
+        }
         let line = lines.entry((new.file.clone(), new.line)).or_default();
         let is_told = line.iter().map(|&i| &out[i]).any(|(earlier, old)| {
             matches!(kind, Kind::Name | Kind::Capture) && !earlier.stands_alone()
@@ -210,7 +208,7 @@ pub fn add_plain_findings(
     if findings.iter().any(|old| old.rule == "balance") || !RULES.iter().any(|rule| rules.contains(rule)) {
         return broken;
     }
-    let found = without_followers(found(), rules);
+    let found = without_followers(unit, found(), rules);
     let places = statements(unit, &found);
     let mut lines: BTreeMap<(&str, usize), Vec<usize>> = BTreeMap::new();
     for (i, old) in findings.iter().enumerate() {

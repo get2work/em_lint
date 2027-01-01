@@ -219,6 +219,20 @@ impl Library {
         })
     }
 
+    pub(super) fn namespace_enumerator(&self, name: &str) -> Option<(&'static str, LibraryName)> {
+        let mut owners = self.types.iter().filter(|owner| owner.enumerators.contains(&name));
+        let owner = owners.next()?;
+        let (space, _) = owner.name.rsplit_once("::")?;
+        if owners.next().is_some() || owner.form != (TypeForm::Enum { scoped: Some(false) }) {
+            return None;
+        }
+        if !self.is_complete(self.find(space)?) {
+            return None;
+        }
+        let value @ LibraryName::Enumerator(..) = self.find(&format!("{space}::{name}"))? else { return None };
+        (self.find(&format!("{}::{name}", owner.name)) == Some(value)).then_some((space, value))
+    }
+
     pub fn has_enumerator(&self, name: &str) -> bool {
         self.types.iter().any(|one| one.enumerators.contains(&name))
     }

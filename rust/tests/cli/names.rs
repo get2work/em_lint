@@ -1520,3 +1520,363 @@ fn independent_link_demands() {
         cli.diagnostics(mode, &format!("{prototype}void work() {{ return; auto p = &read_value; }}"), 0);
     }
 }
+
+#[test]
+fn lookup_constraint_names() {
+    let cli = Cli::new();
+    for condition in ["(std::readable<T>)", "(!std::readable<T>)", "(std::integral<T> && std::readable<T>)"] {
+        let code = format!("template<class T>\nrequires {condition} void scan(T arg) {{ }}");
+        cli.check_pair(&code, &code.replace("readable", "floating_point"), "undeclared", 2);
+    }
+    cli.accepted(&[
+        "template<class T> requires std::readable<T> int64 scan(T arg);",
+        "template<std::readable T> void scan(T arg) { }",
+        "template<class T> requires (std::is_same_v<T, int32>) void scan(T arg) { }",
+        "template<class T> requires requires(T arg) { arg.read(); } void scan(T arg) { }",
+        "template<class T> requires (T::template check<T>) void scan(T arg) { }",
+    ]);
+}
+
+#[test]
+fn lookup_method_constraint() {
+    let cli = Cli::new();
+    for (method, use_it) in [
+        ("void scan(T arg) requires std::readable<T> { }", "void run() { Reader<int32> item; }"),
+        ("template<class U> requires std::readable<U> void scan(U arg) { }", ""),
+    ] {
+        let code = format!("template<class T> struct Reader {{\n{method}\n}}; {use_it}");
+        cli.check_pair(&code, &code.replace("readable", "integral"), "undeclared", 2);
+    }
+}
+
+#[test]
+fn lookup_template_namespace_alias() {
+    let cli = Cli::new();
+    let head = "namespace layout { namespace data { struct Cell { int32 row; }; } }\nnamespace view { namespace grid = layout::data; }\n";
+    let idle = format!("{head}template<class T> void draw(T t) {{\nview::grid::Cell c;\n}}");
+    let code = format!("{idle} void run() {{ draw(3); }}");
+    cli.check_pair(&code, &code.replace("view::grid", "layout::data"), "undeclared", 4);
+    cli.accepted(&[
+        &idle,
+        &format!("{idle} void run() {{ if constexpr (false) {{ draw(3); }} }}"),
+        &format!("{head}using Item = view::grid::Cell;"),
+        &format!("{head}namespace cells = layout::data; template<class T> void draw(T t) {{ cells::Cell c; }}"),
+        "namespace view { namespace grid { struct Cell { }; } } template<class T> void f() { view::grid::Cell c; }",
+    ]);
+}
+
+#[test]
+fn lookup_library_roles() {
+    let cli = Cli::new();
+    for (bad, good) in [("std::integral* p", "std::string* p"), ("std::integral<int32>* p", "std::is_const<int32>* p")]
+    {
+        let body = |decl: &str| format!("void scan() {{\n{decl} = nullptr;\n}}");
+        cli.check_pair(&body(bad), &body(good), "undeclared", 2);
+    }
+    for (bad, good) in [
+        ("std::abs<int32>::value", "std::abs(-3)"),
+        ("std::max<int32>::value", "std::max<int32>(1, 2)"),
+        ("std::integral<int32>::value", "std::integral<int32>"),
+        ("std::is_same_v", "std::is_same_v<int32, int32>"),
+        ("std::is_const<int32>", "std::is_const<int32>::value"),
+        ("std::numeric_limits<int32>", "std::numeric_limits<int32>::is_signed"),
+    ] {
+        let body = |expr: &str| format!("void scan() {{\nbool ok = {expr};\n}}");
+        cli.check_pair(&body(bad), &body(good), "undeclared", 2);
+    }
+    cli.accepted(&[
+        "void scan() { std::numeric_limits<int32>* p = nullptr; }",
+        "void scan() { auto m = std::numeric_limits<int32>::min(); }",
+        "void scan() { if constexpr (false) { auto m = std::abs<int32>::value; } }",
+        "void scan() { int32 x = 1; auto m = std::max(x, x); }",
+    ]);
+}
+
+#[test]
+fn lookup_local_type_role() {
+    let cli = Cli::new();
+    cli.check_pair(
+        "namespace palette { enum Shade { dark }; } using namespace palette;\nvoid paint() { dark x = 1; }",
+        "namespace palette { enum Shade { dark }; } using namespace palette;\nvoid paint() { Shade x = dark; }",
+        "undeclared",
+        2,
+    );
+    cli.check_pair(
+        "struct Level { int32 n; };\nvoid read_level() { int32 Level = 2; Level item; }",
+        "struct Level { int32 n; };\nvoid read_level() { int32 Level = 2; struct Level item; }",
+        "undeclared",
+        2,
+    );
+    cli.accepted(&["struct Level { }; void read_level() { Level item; int32 Level = 2; }"]);
+}
+
+#[test]
+fn lookup_call_outside_argument_namespace() {
+    let cli = Cli::new();
+    let head = concat!(
+        "namespace items { struct Row { int32 id; };\n",
+        "template<class T> int32 inspect(T a) { return 0; } }\n",
+        "struct Local { items::Row value; };\n",
+    );
+    for statement in [
+        "items::Row a; (inspect)(a);",
+        "Local a; inspect(a);",
+        "items::Row a; auto wrap = [a]() { return 3; }; inspect(wrap);",
+        "inspect(&items::Row::id);",
+    ] {
+        let code = format!("{head}void scan() {{ {statement} }}");
+        let fixed = format!("{head}void scan() {{ {} }}", statement.replace("inspect", "items::inspect"));
+        cli.check_pair(&code, &fixed, "undeclared", 4);
+    }
+    cli.accepted(&[
+        &format!("{head}void scan() {{ items::Row a; inspect(a); }}"),
+        &format!("{head}void scan() {{ using items::inspect; Local a; inspect(a); }}"),
+        &format!("{head}void scan() {{ Local a; inspect(a); }} void inspect(Local a) {{ }}"),
+        &format!("{head}void scan() {{ Local a; if constexpr (false) {{ inspect(a); }} }}"),
+        &format!("{head}template<class T> void scan(T a) {{ inspect(a); }}"),
+        &format!("{head}struct Child : items::Row {{ }}; void scan() {{ Child a; inspect(a); }}"),
+    ]);
+}
+
+#[test]
+fn lookup_global_call_collision() {
+    let cli = Cli::new();
+    let record = "struct Op { int32 operator()(int32 a, int32 b, int32 c, int32 d) const { return a; } }";
+    for name in ["min", "lerp", "print", "sleep_ms"] {
+        let code = format!("{record} {name};\nint32 scan() {{ return {name}(1, 2, 3, 4); }}");
+        cli.check_pair(&code, &code.replace(name, "custom_op"), "undeclared", 2);
+    }
+    cli.accepted(&[
+        &format!("{record}; int32 scan() {{ Op min; return min(1, 2, 3, 4); }}"),
+        &format!("{record}; int32 scan() {{ std::pair<int32, Op> t; auto [k, min] = t; return min(1, 2, 3, 4); }}"),
+        &format!("{record} min; void scan() {{ }}"),
+    ]);
+}
+
+#[test]
+fn lookup_rules_and_peers() {
+    let cli = Cli::new();
+    let bad = "void scan() { bool m = std::is_const<int32>; }";
+    for mode in MODES {
+        cli.lint(&[mode, &["--rules", "undeclared"]].concat(), bad, error("undeclared"));
+        cli.lint(&[mode, &["--skip", "undeclared"]].concat(), bad, Expect::default());
+        cli.lint(&[mode, &["--allow", "is_const"]].concat(), bad, Expect::default());
+        cli.diagnostics(mode, bad, 0);
+        for body in [
+            "bool m = std::is_const<int32>; int32 n = missing_number;",
+            "int32 n = missing_number; bool m = std::is_const<int32>;",
+        ] {
+            let source = entry(&format!("void scan() {{ {body} }}"));
+            let findings = cli.diagnostics(mode, &source, 1);
+            assert!(findings.iter().any(|d| d["message"].as_str().unwrap().contains("missing_number")));
+        }
+    }
+}
+
+#[test]
+fn lookup_global_declarator() {
+    let cli = Cli::new();
+    for (before, after) in [("", ""), ("namespace rows {", "}"), ("namespace rows { namespace grid {", "} }")] {
+        let code = format!("{before} struct Cell {{ }};\nstruct Sheet(Cell) {{ }}; {after}");
+        cli.check_pair(&code, &code.replace("(Cell)", ": Cell"), "undeclared", 2);
+    }
+    cli.accepted(&[
+        "struct Sheet; struct Cell { }; struct Sheet : Cell { };",
+        "struct Sheet { }; struct Sheet cell { };",
+    ]);
+}
+
+#[test]
+fn lookup_global_type_roles() {
+    let cli = Cli::new();
+    for (bad, good) in [
+        ("std::vector<vector<int32>> rows;", "std::vector<std::vector<int32>> rows;"),
+        ("namespace items { ::string label; }", "namespace items { std::string label; }"),
+        ("struct Value { }; max* item = new Value();", "struct Value { }; Value* item = new Value();"),
+    ] {
+        cli.check_pair(bad, good, "undeclared", 1);
+    }
+    cli.accepted(&[
+        "using namespace std; std::vector<vector<int32>> rows;",
+        "template<class T> void scan() { ::string s; }",
+        "template<class T> struct Row { T value; }; std::vector<Row<int32>> rows;",
+    ]);
+}
+
+#[test]
+fn lookup_alias_type_demand() {
+    let cli = Cli::new();
+    let code = "using Lock = std::mutex;\nvoid enter() { Lock m; m.lock(); }";
+    cli.check_pair(code, &code.replace("std::mutex", "mutex"), "undeclared", 2);
+    cli.accepted(&[
+        "using Lock = std::mutex;",
+        "using Lock = std::mutex; void enter() { if constexpr (false) { Lock m; } }",
+        "using Lock = std::mutex; void enter() { using Lock = int32; Lock m; }",
+    ]);
+}
+
+#[test]
+fn lookup_before_namespace_directive() {
+    let cli = Cli::new();
+    let head = "namespace values { int32 score_total = 1; }\n";
+    let body = "template<class T> void scan(T a) { int32 n = score_total; }";
+    let directive = "using namespace values;";
+    cli.check_pair(&format!("{head}{body}\n{directive}"), &format!("{head}{directive}\n{body}"), "undeclared", 2);
+    cli.accepted(&[
+        &format!("{head}int32 score_total = 3; {body}\n{directive}"),
+        &format!("{head}template<class T> void scan(T score_total) {{ int32 n = score_total; }}\n{directive}"),
+    ]);
+}
+
+#[test]
+fn lookup_braced_argument() {
+    let cli = Cli::new();
+    let code = concat!(
+        "namespace chart { struct Pt { vec2 pos; }; int32 draw_point(const Pt& pt) { return 1; } }\n",
+        "void scan() { int32 n = draw_point({vec2(0.0, 1.0)}); }",
+    );
+    cli.check_pair(code, &code.replace("= draw_point", "= chart::draw_point"), "undeclared", 2);
+    cli.accepted(&[&code.replace("= draw_point({", "= draw_point(chart::Pt{")]);
+}
+
+#[test]
+fn lookup_demanded_local_type() {
+    let cli = Cli::new();
+    let implicit = "template<class T> void walk(T a) { x row; }";
+    let explicit = "template<class T> void show() { ::string label; }";
+    let first = format!("{implicit}\nvoid run() {{ walk(1); }}");
+    let second = format!("{explicit}\nvoid run() {{ show<int64>(); }}");
+    cli.check_pair(&first, &first.replace("x row", "T row"), "undeclared", 1);
+    cli.check_pair(&second, &second.replace("::string", "std::string"), "undeclared", 1);
+    cli.accepted(&[
+        implicit,
+        explicit,
+        &format!("{implicit} void run() {{ if constexpr (false) {{ walk(1); }} }}"),
+        &format!("{explicit} void run() {{ bool ok = noexcept(show<int64>()); }}"),
+        &first.replace("x row;", "if constexpr (false) { x row; }"),
+        &format!("struct x {{ }}; {first}"),
+        &format!("void walk(int32 n) {{ }} {first}"),
+    ]);
+}
+
+#[test]
+fn lookup_directive_after_function() {
+    let cli = Cli::new();
+    let body = "void line() { draw_line(vec2(), vec2(), color(), 1.0); }";
+    let using = "using namespace render;";
+    cli.check_pair(&format!("{body}\n{using}"), &format!("{using}\n{body}"), "undeclared", 1);
+    cli.accepted(&[
+        &format!("{}\n{using}", body.replace("draw_line", "render::draw_line")),
+        &format!("void draw_line(vec2 a, vec2 b, color c, float64 d) {{ }}\n{body}\n{using}"),
+    ]);
+}
+
+#[test]
+fn lookup_same_line_declaration_and_assertion() {
+    let cli = Cli::new();
+    let global = "std::vector<vector<int32>> rows;";
+    let peer = "void main() { static_assert(false); }";
+    let message = "`vector` is not visible here - it is declared in namespace `std`";
+    for mode in MODES {
+        let selected = [mode, &["--rules", "undeclared,inference"]].concat();
+        for (a, b) in [(global, peer), (peer, global)] {
+            let joined = format!("{a} {b}");
+            for flags in [selected.clone(), [mode, &["--rules", "inference,undeclared", "--allow", "std"]].concat()] {
+                let results = cli.diagnostics(&flags, &joined, 1);
+                assert_eq!(results.len(), 2, "{joined}: {results:?}");
+                assert!(results.iter().all(|d| d["line"] == 1 && d["severity"] == "error"));
+                assert!(results.iter().any(|d| d["rule"] == "undeclared" && d["message"] == message));
+                assert!(results.iter().any(|d| d["rule"] == "inference" && d["message"] == "static assertion failed"));
+                let split = cli.diagnostics(&flags, &format!("{a}\n{b}"), 1);
+                assert_eq!(split.len(), 2);
+                for (line, part) in [(1, a), (2, b)] {
+                    let rule = if part == peer { "inference" } else { "undeclared" };
+                    assert!(split.iter().any(|d| d["rule"] == rule && d["line"] == line));
+                }
+            }
+            cli.lint(&[&selected[..], &["--allow", "vector"]].concat(), &joined, error("inference"));
+            cli.lint(&[mode, &["--rules", "undeclared"]].concat(), &joined, error("undeclared"));
+            cli.lint(&[mode, &["--rules", "inference"]].concat(), &joined, error("inference"));
+            cli.lint(&[mode, &["--skip", "undeclared"]].concat(), &joined, error("constant"));
+            let results = cli.diagnostics(mode, &joined, 1);
+            assert_eq!(results.len(), 2);
+            assert!(results.iter().any(|d| d["rule"] == "constant"));
+            assert!(results.iter().any(|d| d["rule"] == "undeclared"));
+        }
+    }
+}
+
+#[test]
+fn lookup_same_line_separate_scopes() {
+    let cli = Cli::new();
+    let global = "namespace rows { std::vector<vector<int32>> data; }";
+    let local = "void read() { bool flag = std::is_const<int32>; }";
+    for mode in MODES {
+        let flags = [mode, &["--rules", "undeclared,inference"]].concat();
+        for lookup in [global, local] {
+            for peer in ["void main() { static_assert(false); }", "static_assert(false); void main() { }"] {
+                for source in [format!("{lookup} {peer}"), format!("{peer} {lookup}")] {
+                    let results = cli.diagnostics(&flags, &source, 1);
+                    assert_eq!(results.len(), 2, "{source}: {results:?}");
+                    assert!(results.iter().any(|d| d["rule"] == "undeclared"));
+                    assert!(results.iter().any(|d| d["rule"] == "inference"));
+                }
+            }
+        }
+        let body = "void main() { bool ok = std::is_const<int32>; static_assert(false); }";
+        let mixed = format!("{global} {body}");
+        let results = cli.diagnostics(&flags, &mixed, 1);
+        assert_eq!(results.iter().filter(|d| d["rule"] == "undeclared").count(), 2);
+        assert_eq!(results.iter().filter(|d| d["rule"] == "inference").count(), 1);
+    }
+}
+
+#[test]
+fn lookup_allow_only_the_missing_name() {
+    let cli = Cli::new();
+    let data = "namespace data { struct Row { }; template<class T> void send(T n) { } }";
+    let call = "struct A { }; void main() { A a; send(a); }";
+    let alias = concat!(
+        "namespace layout { namespace data { struct Cell { int32 row; }; } } ",
+        "namespace view { namespace grid = layout::data; } ",
+        "template<class T> void draw(T t) { view::grid::Cell c; } void main() { draw(3); }",
+    );
+    for (source, name, context) in [
+        ("std::vector<vector<int32>> rows; void main() { }", "vector", "std"),
+        (&format!("{data} {call}"), "send", "data"),
+        (&format!("{data} {}", call.replace("send(a)", "(send)(a)")), "send", "data"),
+        ("void main() { bool flag = std::max<int32>::value; }", "max", "value"),
+        (alias, "grid", "view"),
+        ("void main() { draw_line(vec2(), vec2(), color(), 1.0); } using namespace render;", "draw_line", "render"),
+        (&format!("namespace data {{ void send(int32 n) {{ }} }} {call}"), "send", "data"),
+    ] {
+        for mode in MODES {
+            let expected = cli.diagnostics(mode, source, 1);
+            assert_eq!(expected.len(), 1);
+            assert!(expected[0]["message"].as_str().unwrap().contains(name));
+            for flags in [mode.to_vec(), [mode, &["--rules", "undeclared"]].concat()] {
+                let context_only = [&flags[..], &["--allow", context]].concat();
+                assert_eq!(cli.diagnostics(&context_only, source, 1), expected);
+                cli.lint(&[&flags[..], &["--allow", name]].concat(), source, Expect::default());
+                cli.lint(&[&context_only[..], &["--allow", name]].concat(), source, Expect::default());
+            }
+            cli.lint(&[mode, &["--skip", "undeclared"]].concat(), source, Expect::default());
+        }
+    }
+}
+
+#[test]
+fn lookup_allow_same_spelling_in_another_role() {
+    let cli = Cli::new();
+    let first = "bool a = std::integral<int32>::value;";
+    let second = "bool b = std::max<int32>::integral;";
+    for mode in MODES {
+        for body in [format!("{first} {second}"), format!("{second} {first}")] {
+            let source = format!("void main() {{ {body} }}");
+            let flags = [mode, &["--allow", "integral"]].concat();
+            let report = cli.lint(&flags, &source, error("undeclared"));
+            assert_eq!(report["findings"][0]["message"], "`std::max` does not name a scope for `integral`");
+            cli.lint(&[&flags[..], &["--allow", "max"]].concat(), &source, Expect::default());
+        }
+    }
+}

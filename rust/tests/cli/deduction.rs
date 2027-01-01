@@ -523,3 +523,335 @@ fn formatted_key_beside_a_template_call() {
         }
     }
 }
+
+#[test]
+fn competing_text_receivers() {
+    let cli = Cli::new();
+    let head = "void update(text_input_t field) { int64 handle = 2;";
+    for arg in ["0", "handle", "{}"] {
+        for (name, tail) in [("get", ""), ("set", ", \"label\"")] {
+            let call = format!("{name}({arg}{tail})");
+            let source = format!("{head}\n{call}; }}");
+            for mode in MODES {
+                let report = cli.lint(mode, &source, error("call-type"));
+                let finding = &report["findings"][0];
+                assert_eq!(finding["line"], 2);
+                assert_eq!(
+                    finding["message"],
+                    format!("call to `{name}` is ambiguous: more than one overload fits equally well")
+                );
+            }
+            cli.accepted(&[&format!("{head}\n{name}(field{tail}); }}")]);
+        }
+    }
+    cli.accepted(&[
+        "void read_label(text_editor_t field) { get(field); }",
+        "void write_label(inline_text_input_t field) { set(field, \"new\"); }",
+        "void update(frame_t parent) { int64 handle = 1; create_widget(handle, \"title\", 1, true); create_widget({}, \"title\", 1, true); }",
+    ]);
+}
+
+#[test]
+fn shared_factory_argument() {
+    let cli = Cli::new();
+    let head = "void build(layer_t layer, sidebar_section_t section) { std::vector<std::string> options;";
+    for (name, args, handle, index) in [
+        ("create_popup", "\"title\", vec2(1.0, 2.0), vec2(3.0, 4.0), layer", "layer", 4),
+        ("create_multi_options", "section, \"title\", options, 1", "section", 1),
+    ] {
+        let call = format!("{name}({args})");
+        cli.accepted(&[&format!("{head}\n{call}; }}")]);
+        for bad in ["nullptr", "\"other\"", &format!("&{handle}")] {
+            let source = format!("{head}\n{}; }}", call.replace(handle, bad));
+            for mode in MODES {
+                let report = cli.lint(mode, &source, error("call-type"));
+                let finding = &report["findings"][0];
+                assert_eq!(finding["line"], 2);
+                let message = finding["message"].as_str().unwrap();
+                assert!(message.starts_with(&format!("argument {index} of `{name}`")), "{message}");
+                assert!(message.contains(if index == 1 { "sidebar_section_t" } else { "layer_t" }));
+            }
+        }
+    }
+}
+
+#[test]
+fn factory_as_a_value() {
+    let cli = Cli::new();
+    let call = "create_default_frame(\"box\", vec2(1.0, 2.0), vec2(2.0, 4.0), nullptr)";
+    for target in ["frame_t local", "current"] {
+        let source = format!("frame_t current; void build(layer_t layer) {{\n{target} = {call}; }}");
+        cli.check_pair(&source, &source.replace("nullptr", "layer"), "call-type", 2);
+    }
+}
+
+#[test]
+fn library_handle_needs_a_direct_call() {
+    let cli = Cli::new();
+    let head = "void visit(std::vector<std::string> labels) {";
+    for (name, args) in [("get", "0"), ("set", "{}, \"a\""), ("create_multi_dropdown", "nullptr, \"label\", labels, 1")]
+    {
+        let call = format!("{name}({args})");
+        let source = format!("{head}\n{call}; }}");
+        let user = format!("void {name}(int64 n) {{ }}");
+        for mode in MODES {
+            for opt in [["--allow", name], ["--rules", "call-type"]] {
+                let report = cli.lint(&[mode, &opt].concat(), &source, error("call-type"));
+                assert_eq!(report["findings"][0]["line"], 2);
+            }
+            cli.lint(&[mode, &["--skip", "call-type"]].concat(), &source, Expect::default());
+            assert!(!cli.diagnostics(mode, &source, 0).iter().any(|d| d["severity"] == "error"));
+            for quiet in [
+                format!("{source}\n{user}"),
+                format!("template<class T> {source}"),
+                format!("{head} return; {call}; }}"),
+                format!("{head} if constexpr (false) {{ {call}; }} }}"),
+                format!("{head} int64 bytes = sizeof({call}); }}"),
+                format!("{head} bool ok = noexcept({call}); }}"),
+                format!("{head} {name}<int64>({args}); }}"),
+            ] {
+                cli.lint(&[mode, &["--rules", "call-type"]].concat(), &quiet, Expect::default());
+            }
+        }
+    }
+    cli.accepted(&[
+        "void get(int32 n) { } void run() { get(0); }",
+        "namespace ui { void set(int32 item, const char* s) {} } using namespace ui; void run() { set(0, \"label\"); }",
+        "void run() { int64 n = 1; get(text_input_t(n)); set(text_editor_t(n), \"label\"); }",
+        "void run() { create_popup(\"ok\", vec2(1.0, 1.0), vec2(2.0, 3.0), {}); }",
+        "void run() { int64 n = 1; create_popup(\"ok\", vec2(1.0, 1.0), vec2(2.0, 3.0), n); }",
+        "void run() { auto get = [](int32 n) { }; get(0); }",
+        "void set(int32** out, int32* p) { *out = p; } void run(int32* p) { set(&p, p); }",
+        "namespace ui { struct List {}; void create_multi_options(int32* x, const char* s, List a, int32 n) {} } void run(ui::List items) { create_multi_options(nullptr, \"ok\", items, 1); }",
+    ]);
+}
+
+#[test]
+fn handle_beside_an_independent_call() {
+    let cli = Cli::new();
+    let first = "get(0);";
+    let second = "create_draggable_frame(\"box\", vec2(1.0, 1.0), vec2(2.0, 2.0), nullptr);";
+    for (left, right) in [(first, second), (second, first)] {
+        let source = format!("void main() {{ {left} {right} static_assert(false); }}");
+        for mode in MODES {
+            let both = cli.diagnostics(&[mode, &["--rules", "call-type"]].concat(), &source, 1);
+            assert_eq!(both.len(), 2, "{both:?}");
+            for name in ["get", "create_draggable_frame"] {
+                assert!(both.iter().any(|d| d["message"].as_str().unwrap().contains(name) && d["line"] == 1));
+            }
+            cli.lint(&[mode, &["--skip", "call-type"]].concat(), &source, error("constant"));
+        }
+    }
+}
+
+#[test]
+fn alias_range_arguments() {
+    let cli = Cli::new();
+    let head = "template<class T> int64 count_one(T item) { return 1; }";
+    for (container, binding, init) in [
+        ("std::map<std::string, int64>", "auto&", "int64 n = count_one(x)"),
+        ("std::map<std::string, int64>", "const auto&", "auto n = std::make_pair(x, 3)"),
+        ("std::map<std::string, int64>", "auto", "int64 n = count_one(y)"),
+        ("std::vector<std::pair<std::string, int64>>", "const auto&", "auto n = std::make_pair(y, 3)"),
+        ("std::vector<std::pair<std::string, int64>>", "const auto&", "std::string n = std::format(\"{}\", y)"),
+    ] {
+        let source = format!("{head}\nusing Rows = {container};\nvoid run() {{ Rows rows; for ({binding} [x, y] : rows) {{\n{init}; }} }}");
+        cli.check_pair(&source, &source.replace("Rows rows", &format!("{container} rows")), "call-type", 4);
+        cli.accepted(&[
+            &source.replace("Rows rows", "auto rows = Rows{}"),
+            &source.replace("for (", "return; for ("),
+            &source.replace("void run", "template<class U> void run"),
+            &source.replace(init, &format!("if constexpr (false) {{ {init}; }}")),
+        ]);
+    }
+}
+
+#[test]
+fn alias_binding_needs_an_unopposed_enumerator() {
+    let cli = Cli::new();
+    let head = "typedef std::map<std::string, int64> Table; template<class T> int64 count_one(T item) { return 1; }";
+    let body = "void run() { Table rows; for (const auto& [key, v] : rows) {\nint64 n = count_one(v); } }";
+    let source = format!("{head}\n{body}");
+    for mode in MODES {
+        let report = cli.lint(mode, &source, error("call-type"));
+        let finding = &report["findings"][0];
+        assert_eq!(finding["line"], 3);
+        assert!(finding["message"].as_str().unwrap().contains("vk::codes"));
+        assert!(!cli.diagnostics(mode, &source, 0).iter().any(|d| d["severity"] == "error"));
+        cli.lint(&[mode, &["--skip", "call-type"]].concat(), &source, Expect::default());
+    }
+    cli.accepted(&[
+        &source.replace("key, v", "key, number").replace("(v)", "(number)"),
+        &source.replace("(v)", "(v + 1)"),
+        &source.replace("(v)", "((v))"),
+        &format!("enum class Key {{ v }}; {source}"),
+        &source.replace("int64 n = count_one(v)", "int64 n = 0; n = count_one(v)"),
+        &source.replace("int64 n = count_one(v)", "int64 n = count_one(v) + 1"),
+        &source.replace("count_one(v)", "count_one<int64>(v)"),
+        &source.replace("int64 n", "int64 copy = v; int64 n").replace("(v)", "(copy)"),
+        &format!("int64 v = 1; {source}"),
+        &format!("int64 count_one(int64 i) {{ return i; }} {source}"),
+    ]);
+}
+
+#[test]
+fn shared_factory_position() {
+    let cli = Cli::new();
+    let head = "void draw() { const char* title = \"title\"; vec2 pos; color tint;";
+    let source = format!("{head}\ncreate_popup(title, pos, pos, get_default_layer()); }}");
+    for bad in ["nullptr", "tint"] {
+        cli.check_pair(&source.replace("title, pos", &format!("title, {bad}")), &source, "call-type", 2);
+    }
+    let source = "void draw() {\nframe_t f = create_default_frame(\"title\", vec2(1.0, 1.0), vec2(2.0, 2.0), get_default_layer()); }";
+    for broken in [source.replace("\"title\"", "7"), source.replace("vec2(1.0, 1.0), vec2(2.0, 2.0)", "1.0, 2.0")] {
+        cli.check_pair(&broken, source, "call-type", 2);
+    }
+}
+
+#[test]
+fn unsigned_argument_between_signed_overloads() {
+    let cli = Cli::new();
+    for call in ["data.push_value(n)", "data.set_key(\"count\", n)"] {
+        let source = format!("void save(uint64 n) {{ json_value data;\n{call}; }}");
+        cli.check_pair(&source, &source.replace("uint64", "int64"), "call-type", 2);
+        cli.accepted(&[
+            &source.replace("uint64", "int32"),
+            &source.replace(call, &format!("if constexpr (false) {call}")),
+            &source.replace(call, &format!("return; {call}")),
+            &format!("template<class T> {source}"),
+        ]);
+    }
+}
+
+#[test]
+fn constraint_on_a_sized_class() {
+    let cli = Cli::new();
+    let types = "struct Record { int64 id; };
+        template<class T> concept Scalar = std::is_integral_v<T> || std::is_floating_point_v<T>;
+        template<Scalar T> struct Bucket { T item; };";
+    for ty in ["Record", "std::string"] {
+        let bad = format!("{types}\nvoid inspect() {{ int64 bytes = sizeof(Bucket<{ty}>); }}");
+        cli.check_pair(&bad, &bad.replace(&format!("Bucket<{ty}>"), "Bucket<int32>"), "declaration", 4);
+    }
+    cli.accepted(&[
+        &format!("{types}\nvoid inspect() {{ int64 bytes = sizeof(Bucket<Record>*); }}"),
+        &format!("{types}\ntemplate<class U> void inspect() {{ int64 bytes = sizeof(Bucket<U>); }}"),
+        &format!("{types}\nvoid inspect() {{ if constexpr (false) {{ int64 bytes = sizeof(Bucket<Record>); }} }}"),
+    ]);
+}
+
+#[test]
+fn constraint_on_an_identity_specialization() {
+    let cli = Cli::new();
+    let types = "struct Mark { int64 id; };
+        template<class T> concept Scalar = std::is_arithmetic_v<T>;
+        template<class T> struct Code { static constexpr int32 n = 4; };
+        template<Scalar U> struct Code<U> { static constexpr int32 n = 9; };";
+    let bad = format!("{types}\nvoid inspect() {{ static_assert(Code<Mark>::n == 9); }}");
+    cli.check_pair(&bad, &bad.replace("== 9", "== 4"), "constant", 5);
+    cli.accepted(&[
+        &bad.replace("Code<Mark>", "Code<int64>"),
+        &bad.replace("void inspect", "template<> struct Code<Mark> { static constexpr int32 n = 9; }; void inspect"),
+    ]);
+}
+
+#[test]
+fn requires_free_call_on_a_function_parameter() {
+    let cli = Cli::new();
+    let head = "template<class T> int64 magnitude(T item) requires requires { std::abs(item); } { return 2; }";
+    let bad = format!("{head}\nint64 main() {{ int64 n = 4; return magnitude(n); }}");
+    cli.check_pair(&bad, &bad.replace("std::abs(item)", "item + item"), "call-type", 2);
+    cli.accepted(&[
+        head,
+        &format!(
+            "{head}\nint64 magnitude(int64 n) {{ return n; }}\nint64 main() {{ int64 n = 4; return magnitude(n); }}"
+        ),
+        &format!("{head}\nint64 main() {{ int64 n = 4; if constexpr (false) {{ return magnitude(n); }} return 0; }}"),
+        &bad.replace("int64 n = 4;", "int64 n = 4; auto magnitude = [](int64 x) { return x; };"),
+        &bad.replace("return magnitude(n)", "return sizeof(1 + magnitude(n))"),
+        &bad.replace("return magnitude(n)", "{ return 0; } return magnitude(n)"),
+        &bad.replace("return magnitude(n)", "if (n) { return 0; } else { return 1; } return magnitude(n)"),
+    ]);
+    for mode in MODES {
+        for flags in [["--rules", "call-type"], ["--allow", "magnitude"]] {
+            cli.lint(&[mode, &flags].concat(), &bad, error("call-type"));
+        }
+        let both = bad.replace("return magnitude", "int64 x = missing_total; return magnitude");
+        for flags in [["--rules", "undeclared"], ["--skip", "call-type"]] {
+            cli.lint(&[mode, &flags].concat(), &both, error("undeclared"));
+        }
+        cli.lint(&[mode, &["--allow", "missing_total"]].concat(), &both, error("call-type"));
+    }
+}
+
+#[test]
+fn requires_index_on_a_function_parameter() {
+    let cli = Cli::new();
+    let source = "template<class T> int64 first(const T& items) requires requires { items[0]; } { return 1; }
+        int64 main() { std::vector<int64> values = {3}; return first(values); }";
+    cli.check_pair(source, &source.replace("requires { items[0]", "requires(T v) { v[0]"), "call-type", 2);
+}
+
+#[test]
+fn requires_call_in_a_query() {
+    let cli = Cli::new();
+    let head = "struct Item { int64 score() { return 1; } };
+        template<class T> int64 weight(T v) requires requires { v.score(); } { return 1; }";
+    for (body, rule) in [
+        ("return sizeof(weight(item));", "call-type"),
+        ("if constexpr (requires { weight(item); }) { return 1; } return 0;", "constant"),
+    ] {
+        let bad = format!("{head}\nint64 main() {{ Item item; {body} }}");
+        cli.check_pair(&bad, &bad.replace("requires { v.score()", "requires(T x) { x.score()"), rule, 3);
+        cli.accepted(&[
+            &bad.replace("int64 main", "int64 weight(Item item) { return 3; } int64 main"),
+            &bad.replace("int64 main", "template<class U> int64 unused"),
+            &bad.replace("Item item;", "Item item; { return 0; }"),
+            &bad.replace("Item item;", "Item item; if (true) { return 0; } else { return 1; }"),
+            &bad.replace(body, &format!("if constexpr (false) {{ {body} }} return 0;")),
+        ]);
+    }
+    cli.accepted(&[
+        &format!("{head}\nint64 main() {{ Item item; return sizeof(1 + weight(item)); }}"),
+        &format!("{head}\nint64 main() {{ Item item; return sizeof(weight(item) + 1); }}"),
+        &format!("{head}\nint64 main() {{ Item item; return sizeof(weight(item, 1)); }}"),
+    ]);
+}
+
+#[test]
+fn constraint_with_an_unbound_method_receiver() {
+    let cli = Cli::new();
+    let source = "struct Reading { int64 sample() const { return 1; } };
+        template<class T> concept Measured = requires(const T x) { other.sample(); };
+        template<class T> requires Measured<T> int64 rate(T t) { return 2; }
+        template<class T> int64 rate(T t) { return 1; }
+        int64 main() { Reading r; return rate(r); }";
+    cli.check_pair(source, &source.replace("other.sample", "x.sample"), "call-type", 5);
+    cli.accepted(&[
+        &source.replace("return rate(r);", "return 0;"),
+        &source.replace("int64 main", "int64 rate(Reading x) { return 3; } int64 main"),
+        &source.replace("template<class T> concept", "Reading other; template<class T> concept"),
+        &source.replace("return rate(r);", "{ return 0; } return rate(r);"),
+    ]);
+}
+
+#[test]
+fn iterator_predicate_constraint() {
+    let cli = Cli::new();
+    let any = "void check(std::vector<std::string> names) {\nany_of(names.begin(), names.end()); }";
+    let find = "std::vector<int32> entries;\nvoid check() { std::find_if(entries.begin(), entries.end()); }";
+    cli.check_pair(
+        any,
+        &any.replace("names.begin(), names.end()", "names, [](std::string s) { return true; }"),
+        "call-type",
+        2,
+    );
+    cli.check_pair(find, &find.replace("entries.end()", "entries.end(), [](int32 n) { return true; }"), "call-type", 2);
+    cli.accepted(&[
+        &format!("template<class A, class B> bool any_of(A a, B b) {{ return false; }}\n{any}"),
+        &any.replace("any_of(", "if constexpr (false) any_of("),
+        &find.replace("std::find_if(", "if constexpr (false) std::find_if("),
+        &any.replace("any_of(", "{ return; } any_of("),
+        &find.replace("std::find_if(", "if (true) { return; } else { return; } std::find_if("),
+    ]);
+}

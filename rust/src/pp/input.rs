@@ -299,6 +299,8 @@ pub(crate) fn prepare(
     let mut direct = Direct {
         literals: defines.is_empty() && rules.contains(&"literal"),
         definitions: defines.is_empty() && rules.contains(&"declaration"),
+        conditions: defines.is_empty() && rules.contains(&"constant"),
+        arity: defines.is_empty() && rules.contains(&"arity"),
         findings: Vec::new(),
     };
     let (mut raw, name, flags, mut branches) = expand_source(source, &mut macros, &mut warnings, true, &mut direct)?;

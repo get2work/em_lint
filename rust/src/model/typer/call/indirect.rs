@@ -1,6 +1,6 @@
 use super::{
-    Call, Choice, ExprId, ExprKind, Extent, Flags, Found, Live, Number, Overloads, Owner, QTy, Start, TyKind, TypeNode,
-    Typer, Value,
+    Access, Call, Candidate, Choice, DeclId, DeclKind, ExprId, ExprKind, Extent, Flags, Found, Live, Number, Op,
+    Overloads, Owner, Place, Program, QTy, Start, TyKind, TypeNode, TypeNodeId, Typer, Value,
 };
 use crate::model::syntax::StmtKind;
 use crate::model::typer::Known;
@@ -59,6 +59,149 @@ impl Typer {
             }
         }
         None
+    }
+
+    fn indirect_owner_parameter(&self, callee: ExprId, candidate: Candidate) -> Option<TypeNodeId> {
+        let p = &self.program;
+        let called = self.values[callee.0 as usize]?;
+        let kind = self.types.kind(called.ty.id);
+        let target = match p.expr_kind(callee) {
+            ExprKind::Lambda(id) if kind == TyKind::Closure(id) => id,
+            ExprKind::Construct { ty, args, braces: false } if args.is_empty() => {
+                self.owner_operator(called.ty, ty, candidate)?
+            }
+            ExprKind::Name { scope, .. } => {
+                let Found::Decl(id) = p.found(callee, &self.library) else { return None };
+                let decl = p.decl(id);
+                if decl.kind == DeclKind::Parameter {
+                    let TyKind::Delegate(delegate) = kind else { return None };
+                    if decl.flags != Flags::default()
+                        || decl.init != Start::None
+                        || decl.live != Live::Always
+                        || p.scope_of(scope).parent != Some(decl.scope)
+                        || self.written_record(decl.ty?)? != delegate
+                    {
+                        return None;
+                    }
+                    delegate
+                } else {
+                    let local = self.direct_owner_local(callee)?;
+                    let written = local.ty?;
+                    match (kind, local.init) {
+                        (TyKind::Closure(lambda), Start::Value(init))
+                            if p.node(written) == TypeNode::Auto && p.expr_kind(init) == ExprKind::Lambda(lambda) =>
+                        {
+                            lambda
+                        }
+                        (TyKind::Delegate(delegate), Start::Value(init))
+                            if self.written_record(written)? == delegate
+                                && self.single_function(init)? == candidate.signature =>
+                        {
+                            delegate
+                        }
+                        (TyKind::Class(..), Start::None) => self.owner_operator(called.ty, written, candidate)?,
+                        (TyKind::Pointer(_) | TyKind::Function(_) | TyKind::Functions(_), Start::Value(init)) => {
+                            let Found::Functions(ids) = p.found(init, &self.library) else { return None };
+                            let [function] = ids[..] else { return None };
+                            let f = p.decl(function);
+                            if f.scope != Program::FILE
+                                || f.at >= local.at
+                                || f.kind != DeclKind::Function
+                                || !p.scope_of(f.scope).named(f.name).eq([function])
+                                || self.single_function(init)? != candidate.signature
+                            {
+                                return None;
+                            }
+                            match p.node(written) {
+                                TypeNode::Auto => function,
+                                TypeNode::Pointer(of) => {
+                                    let TypeNode::Function { params, variadic: false, .. } = p.node(of) else {
+                                        return None;
+                                    };
+                                    return p.list(params).next();
+                                }
+                                _ => return None,
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            _ => return None,
+        };
+        let decl = p.decl(target);
+        if decl.params.len() != 1
+            || !decl.templates.is_empty()
+            || decl.arguments.is_some()
+            || decl.constraint.is_some()
+            || decl.live != Live::Always
+            || decl.flags.has(Flags::STATIC.with(Flags::FRIEND).with(Flags::DELETED))
+            || decl.kind == DeclKind::Delegate && decl.scope != Program::FILE
+        {
+            return None;
+        }
+        let param = p.decl(p.list(decl.params).next()?);
+        (param.flags == Flags::default() && param.init == Start::None).then_some(param.ty?)
+    }
+
+    fn owner_operator(&self, ty: QTy, written: TypeNodeId, candidate: Candidate) -> Option<DeclId> {
+        let p = &self.program;
+        let id = candidate.decl?;
+        let method = p.decl(id);
+        let class = self.written_record(written)?;
+        (candidate.on_object
+            && method.kind == DeclKind::Operator(Op::Call)
+            && method.access == Access::Public
+            && method.flags == Flags::default()
+            && method.body.is_some()
+            && self.forwarding_record(ty)? == method.scope
+            && p.decl(class).inner == Some(method.scope))
+        .then_some(id)
+    }
+
+    pub(super) fn indirect_owner(
+        &mut self,
+        callee: ExprId,
+        set: &Overloads,
+        call: Call,
+        candidate: Candidate,
+    ) -> Option<QTy> {
+        let [arg] = call.args else { return None };
+        if arg.place != Place::Temporary
+            || !set.complete
+            || set.list[..] != [candidate]
+            || candidate.library.is_some()
+            || candidate.templates != 0
+            || !call.explicit.is_empty()
+            || !self.context.in_body_prefix
+            || self.asked != 0
+            || self.instances.element.is_some()
+            || !self.program.stuck.is_empty()
+            || !self.in_plain_function()
+            || self.owned_class(arg.ty).is_none()
+            || self.is_constrained(&candidate)
+            || !self.fixed_signature(candidate.signature)
+        {
+            return None;
+        }
+        let sig = self.types.signature(candidate.signature);
+        let [to] = sig.params[..] else { return None };
+        if sig.required != 1 || to == arg.ty || self.owned_class(to).is_none() {
+            return None;
+        }
+        let p = &self.program;
+        let ExprKind::Call { callee: make, args } = p.expr_kind(arg.expr?) else { return None };
+        let ExprKind::Name { scope, .. } = p.expr_kind(make) else { return None };
+        let StmtKind::Expr(expr) = self.forwarding_statement(callee, scope)? else { return None };
+        if !args.is_empty()
+            || !matches!(p.expr_kind(expr), ExprKind::Call { callee: target, .. } if target == callee)
+            || !self.written_owner(self.indirect_owner_parameter(callee, candidate)?, to)
+            || !self.needs_specialization(to, arg)
+        {
+            return None;
+        }
+        self.missing_owner_instance(call.args, std::iter::once(to), true)?;
+        Some(to)
     }
 
     pub(in crate::model::typer) fn needs_specialization(&mut self, target: QTy, arg: &Value) -> bool {

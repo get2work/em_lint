@@ -5,7 +5,7 @@ use super::json::Json;
 #[cfg(feature = "model")]
 use super::part::trust_the_including_file;
 #[cfg(feature = "model")]
-use super::places::is_proven;
+use super::places::{activation_only, is_proven};
 #[cfg(feature = "model")]
 use super::plain::{add_plain_findings, plain_findings, words_of};
 use super::rules::{auto_advisory, ADVISORY_RULES, DEEP_RULES, DIRECT_RULES, TYPE_CHECKED_RULES, TYPE_RULES};
@@ -289,7 +289,10 @@ impl Checked {
                 }
                 same
             });
-            proven.retain(|new| new.rule != "stmt" || !checked.guessed.iter().any(|old| tells_syntax(old, new)));
+            proven.retain(|new| {
+                new.rule != "stmt"
+                    || !checked.guessed.iter().any(|old| tells_syntax(old, new) && !activation_only(unit, old))
+            });
         }
         checked.keep_one_message(unit);
         #[cfg(feature = "model")]
@@ -307,6 +310,10 @@ impl Checked {
             if f.rule == "intrinsics" && !f.offsets.is_empty() {
                 let sites: HashSet<_> = f.offsets.iter().map(statement).collect();
                 intrinsic.insert((f.file.as_str(), f.line), sites);
+                continue;
+            }
+            #[cfg(feature = "model")]
+            if !self.proven.is_empty() && activation_only(unit, f) {
                 continue;
             }
             let words = IDENT.find_iter(&f.message).map(|word| word.as_str());
@@ -351,6 +358,10 @@ impl Checked {
         let mut proven: HashMap<(&str, usize), HashSet<&str>> = HashMap::default();
         for new in self.proven.iter().filter(|new| !new.advisory) {
             let key = (new.file.as_str(), new.line);
+            #[cfg(feature = "model")]
+            if guessed.contains_key(&key) && activation_only(unit, new) {
+                continue;
+            }
             let names = proven.entry(key).or_default();
             if new.rule == "undeclared" {
                 names.extend(asked_names(new));
@@ -386,7 +397,7 @@ struct Statements {
 
 #[cfg(feature = "model")]
 impl Statements {
-    fn statement(unit: &Unit, at: usize) -> Option<(usize, usize)> {
+    fn statement(unit: &Unit, at: usize, outer: bool) -> Option<(Option<usize>, usize)> {
         use crate::base::tokens::{Block, TokenIndex};
         use crate::model::words::{Op, Symbol};
 
@@ -396,7 +407,12 @@ impl Statements {
             return None;
         }
         for _ in 0..16 {
-            let parent = tokens.parent(i)?;
+            let parent = tokens.parent(i);
+            if outer && parent.is_none_or(|up| tokens.block(up) == Some(Block::Namespace)) {
+                let head = tokens.head(i);
+                return (tokens.parent(head) == parent).then_some((None, head));
+            }
+            let parent = parent?;
             tokens.partner(parent)?;
             if tokens.is(parent, Op::OpenParen) || tokens.block(parent) == Some(Block::Init) {
                 i = parent;
@@ -419,7 +435,8 @@ impl Statements {
                         _ => false,
                     }
                 });
-            return (before == parent || tokens.is(before, Op::Semicolon) || after_block).then_some((parent, head));
+            return (before == parent || tokens.is(before, Op::Semicolon) || after_block)
+                .then_some((Some(parent), head));
         }
         None
     }
@@ -434,14 +451,17 @@ impl Statements {
     }
 
     fn record(&mut self, unit: &Unit, finding: &Finding) {
+        let lookup = finding.local == Some(crate::base::LocalCheck::Lookup);
         self.uncertain |= finding.offsets.is_empty();
         for &at in &finding.offsets {
             let site = if finding.rule == "call-type" { Self::sort_site(unit, at).unwrap_or(at) } else { at };
-            let Some((body, head)) = Self::statement(unit, site) else {
+            let Some((body, head)) = Self::statement(unit, site, lookup) else {
                 self.uncertain = true;
                 return;
             };
-            self.uncertain |= *self.body.get_or_insert(body) != body;
+            if let Some(parent) = body.filter(|_| !lookup) {
+                self.uncertain |= *self.body.get_or_insert(parent) != parent;
+            }
             self.heads.insert(head);
         }
     }
@@ -449,8 +469,9 @@ impl Statements {
     fn independent(&self, unit: &Unit, finding: &Finding) -> bool {
         !self.uncertain
             && finding.offsets.iter().any(|&at| {
-                Self::statement(unit, at)
-                    .is_some_and(|(body, head)| self.body == Some(body) && !self.heads.contains(&head))
+                Self::statement(unit, at, self.body.is_none()).is_some_and(|(body, head)| {
+                    (self.body.is_none() || self.body == body) && !self.heads.contains(&head)
+                })
             })
     }
 }

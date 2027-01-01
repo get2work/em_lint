@@ -650,6 +650,124 @@ fn forwarded_literals_need_a_whole_entry() {
 }
 
 #[test]
+fn closed_integer_arguments() {
+    let cli = Cli::new();
+    let local = concat!(
+        "int32 read_at(const int32* address) { return 0; }\n",
+        "int32 probe() { const int32 tag = 9; const int32* ptr = &tag;\n",
+        "    return read_at(\n        *ptr); }\n"
+    );
+    let returned = concat!(
+        "int32 key = 5;\nint32& edit() { return key; }\nconst int32& current() { return key; }\n",
+        "int32 read_at(const char* address) { return 0; }\nint32 probe() { return read_at(current()); }\n"
+    );
+    for mode in MODES {
+        for (src, line, target) in [
+            (local, 4, "const int32*"),
+            (returned, 5, "const char*"),
+            (&local.replace("const int32* address", "std::string_view address"), 4, "std::string_view"),
+            (&returned.replace("const char*", "const std::string&"), 5, "const std::string&"),
+        ] {
+            let report = cli.lint(mode, src, error("call-type"));
+            let found = &report["diagnostics"][0];
+            assert_eq!(found["severity"], "error");
+            assert_eq!(found["line"], line);
+            assert_eq!(
+                found["message"],
+                format!("argument 1 (`address`) of `read_at` is `const int32`, but `{target}` is wanted")
+            );
+            cli.lint(&[mode, &["--skip", "call-type"]].concat(), src, Expect::default());
+        }
+        assert!(cli.diagnostics(mode, local, 0).is_empty());
+        let same = local.replace("return read_at", "read_at(0); return read_at").replace("(\n        *ptr", "(*ptr");
+        let findings = cli.lint(&[mode, &["--rules", "call-type"]].concat(), &same, error("call-type"));
+        assert_eq!(findings["diagnostics"][0]["line"], 3);
+    }
+    cli.accepted(&[
+        &local.replace("*ptr", "ptr"),
+        &local.replace("*ptr", "0"),
+        &local.replace("const int32* address", "int32 address"),
+        &local.replace("int32 probe", "int32 read_at(int32 n) { return n; } int32 probe"),
+        &returned.replace("current());", "\"file\");"),
+    ]);
+}
+
+#[test]
+fn closed_integer_arguments_need_all_uses() {
+    let cli = Cli::new();
+    let local = concat!(
+        "int32 take(int32* x) { return 1; }\n",
+        "int32 run() { const int32 id = 6; const int32* p = &id; return take(*p); }\n"
+    );
+    let global = concat!(
+        "int32 id = 9; int32& edit() { return id; } const int32& source() { return id; }\n",
+        "int32 take(int32* x) { return 1; }\nint32 run() { return take(source()); }\n"
+    );
+    cli.accepted(&[
+        &local.replace("= 6", "= 0"),
+        &local.replace("= 6", "= 6 - 6"),
+        &local.replace("return take", "p = nullptr; return take"),
+        &local.replace("return take", "auto q = p; return take"),
+        &local.replace("return take", "auto& ref = id; return take"),
+        &local.replace("return take(*p);", "if constexpr (false) return take(*p); return 0;"),
+        &local.replace("int32 run()", "template<typename T> int32 run()"),
+        &local.replace("int32* x", "int64* x"),
+        &local.replace("int32* x", "int32** x"),
+        &local.replace("int32* x", "int32* x = nullptr"),
+        &local.replace("return take(*p);", "return noexcept(take(*p));"),
+        &format!("{local}int32 take(int32 x) {{ return x; }}"),
+        &global.replace("= 9", "= 0"),
+        &global.replace("= 9", "= 1 - 1"),
+        &global.replace("source() {", "source() { if (id) return id;"),
+        &global.replace("return take", "edit() = 0; return take"),
+        &format!("{global}void change() {{ id = 0; }}"),
+        &format!("{global}auto alias = &edit;"),
+        &format!("{global}auto& alias = source();"),
+        &global.replace("return take(source());", "return 0; take(source());"),
+        &global.replace("int32 run() { return take(source()); }", "void run(int32 a = take(source())) { }"),
+    ]);
+}
+
+#[test]
+fn missing_literal_tuple_element() {
+    let cli = Cli::new();
+    let get = "std::get<4>(std::make_tuple(2, 5))";
+    for (site, line) in [
+        ("int64 read() { return\n    ITEM; }", 2),
+        ("void run() { int64 key = ITEM; }", 1),
+        ("int64 read(int32 n, int64 k = ITEM) { return n; }", 1),
+        ("int64 read(int64 k = ITEM);\nint64 read(int64 k) { return k; }", 1),
+        ("struct Row {\n    Row(int64 k = ITEM) { } };", 2),
+        ("struct Row { int64 read(int64 k = ITEM) const { return k; } };", 1),
+    ] {
+        let source = site.replace("ITEM", get);
+        for mode in MODES {
+            let report = cli.lint(mode, &source, error("call-type"));
+            let found = &report["diagnostics"][0];
+            assert_eq!(found["severity"], "error");
+            assert_eq!(found["line"], line);
+            assert!(found["message"].as_str().unwrap().contains("2 part(s), so there is no `std::get<4>`"));
+            cli.lint(&[mode, &["--skip", "call-type"]].concat(), &source, Expect::default());
+            cli.lint(mode, &source.replace("<4>", "<1>"), Expect::default());
+        }
+    }
+    cli.check_pair(
+        "int64 main() { return std::get<0>(std::make_tuple()); }",
+        "int64 main() { return std::get<0>(std::make_tuple(0)); }",
+        "call-type",
+        1,
+    );
+    cli.accepted(&[
+        "void f() { auto t = std::get<3>(std::make_tuple(1, 2)); }",
+        "void f() { std::get<2>(std::make_tuple(1, 2)); }",
+        "template<typename T> int64 f() { return std::get<2>(std::make_tuple(1)); }",
+        "template<typename... T> int64 f(T... t) { return std::get<2>(std::make_tuple(t...)); }",
+        "void f() { int64 n = noexcept(std::get<4>(std::make_tuple(1))); }",
+        "void f() { if constexpr (false) { int64 n = std::get<3>(std::make_tuple(1)); } }",
+    ]);
+}
+
+#[test]
 fn literal_zero_for_string() {
     let cli = Cli::new();
     let message =
@@ -2599,6 +2717,720 @@ fn allow_only_host_redeclarations() {
         ] {
             cli.lint(mode, text, error("redeclared"));
             cli.lint(&[mode, &["--allow", name]].concat(), text, Expect::default());
+        }
+    }
+}
+
+#[test]
+fn formed_nested_union_members() {
+    let cli = Cli::new();
+    let record = "struct Pixel { union { uint32 word;\nstruct { uint16 lo, hi; }; }; };";
+    cli.rejected(
+        "class",
+        &[(record, 2, "an unnamed `struct` needs a member name; only a union can be anonymous here")],
+    );
+    cli.accepted(&[
+        &record.replace("hi; };", "hi; } halves;"),
+        "struct Pixel { union { uint32 word; uint16 halves[2]; }; };",
+    ]);
+}
+
+#[test]
+fn formed_delegate_elements() {
+    let cli = Cli::new();
+    let source = |holder: &str, use_site: &str| {
+        format!("template<typename E> struct Signal {{ delegate void Notify(E n); {holder} subscribers; }};\nvoid run() {{\n    {use_site}\n}}")
+    };
+    let use_site = "Signal<int32> bus;";
+    for holder in ["std::vector<Notify>", "std::map<int32, Notify>"] {
+        let broken = source(holder, use_site);
+        for mode in MODES {
+            let report = cli.lint(mode, &broken, error("declaration"));
+            let d = &report["findings"][0];
+            assert_eq!(d["line"], 3);
+            assert!(d["message"].as_str().unwrap().contains("`subscribers` stores the nested delegate `Notify`"));
+            cli.diagnostics(mode, &broken, 0);
+            cli.lint(&[mode, &["--skip", "declaration"]].concat(), &broken, Expect::default());
+            for item in
+                ["", "Signal<int32>* ptr;", "if constexpr(false) { Signal<int32> s; }", "return; Signal<int32> s;"]
+            {
+                cli.diagnostics(mode, &entry(&source(holder, item)), 0);
+            }
+            for control in [
+                source("Notify", use_site),
+                source(&format!("{holder}*"), use_site),
+                format!("delegate void Notify(int32 x); {broken}"),
+                format!("{broken}\nusing Notify = int32;"),
+                broken.replace("void run", "template<> struct Signal<int32> {}; void run"),
+                source(holder, "struct Signal {}; Signal s;"),
+            ] {
+                cli.diagnostics(mode, &entry(&control), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn formed_specialized_field_types() {
+    let cli = Cli::new();
+    for (head, selected, other) in [
+        ("template<> struct Cell<int32>", "int32", "int64"),
+        ("template<typename V> struct Cell<V*>", "int32*", "int32"),
+    ] {
+        let make = |item: &str, body: &str| {
+            format!("template<typename T> struct Cell {{}};\n{head} {{ {item} }};\nint64 main() {{\n    {body} return 0; }}")
+        };
+        let field = "auto* entry = 7;";
+        let local = format!("Cell<{selected}> c;");
+        for mode in MODES {
+            let report = cli.lint(mode, &make(field, &local), error("class"));
+            assert_eq!(report["findings"][0]["line"], 4);
+            assert!(report["findings"][0]["message"].as_str().unwrap().contains("field `entry`"));
+            for body in [
+                String::new(),
+                format!("Cell<{other}> c;"),
+                format!("Cell<{selected}>* p;"),
+                format!("if constexpr(false) {{ {local} }}"),
+            ] {
+                cli.diagnostics(mode, &make(field, &body), 0);
+            }
+            if selected.ends_with('*') {
+                let competing =
+                    make(field, &local).replace("int64 main", "template<> struct Cell<int32*> {}; int64 main");
+                cli.diagnostics(mode, &competing, 0);
+            }
+            for item in ["int32 entry = 7;", "static inline auto entry = 7;"] {
+                cli.diagnostics(mode, &make(item, &local), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn formed_vector_results() {
+    let cli = Cli::new();
+    let head = "template<class E> (E, E) edges(const std::vector<E>& xs) { return (xs[0], xs[1]); }";
+    let source = |call: &str| format!("{head}\nvoid run() {{\n    auto (lo, hi) = {call};\n}}");
+    for mode in MODES {
+        for call in ["edges<int32>({3, 4})", "edges(std::vector<int64>{3, 4})"] {
+            let bad = source(call);
+            let report = cli.lint(mode, &bad, error("declaration"));
+            assert_eq!(report["findings"][0]["line"], 3);
+            assert!(report["findings"][0]["message"].as_str().unwrap().contains("`std::vector<E>`"));
+            cli.diagnostics(mode, &bad, 0);
+            cli.diagnostics(mode, &entry(&bad.replace("void run() {", "void run() { return;")), 0);
+            cli.diagnostics(mode, &entry(&format!("using E = int32; {bad}")), 0);
+            cli.diagnostics(mode, &entry(&bad.replace("void run", "template<class U> void run")), 0);
+            cli.diagnostics(mode, &entry(&bad.replace("<E>", "<int32>").replace("(E, E)", "(int32, int32)")), 0);
+        }
+        cli.diagnostics(mode, &entry(head), 0);
+    }
+}
+
+#[test]
+fn formed_allocated_element() {
+    let cli = Cli::new();
+    for mode in MODES {
+        for expr in ["new Item()", "1 + new Item()"] {
+            let bad = format!("void fill() {{\n    std::vector<decltype({expr})> cells;\n}}");
+            let report = cli.lint(mode, &bad, error("undeclared"));
+            let d = &report["findings"][0];
+            assert_eq!(d["line"], 2);
+            assert_eq!(d["message"], "cannot form this `decltype` template argument: unknown type `Item`");
+            cli.diagnostics(mode, &bad, 0);
+            cli.lint(&[mode, &["--allow", "Item"]].concat(), &bad, Expect::default());
+            cli.lint(&[mode, &["--skip", "undeclared"]].concat(), &bad, Expect::default());
+            for control in [
+                format!("struct Item {{}}; {bad}"),
+                format!("{bad}\nusing Item = int32;"),
+                format!("#define Item int32\n{bad}"),
+                bad.replace("void fill() {", "void fill() { if constexpr (false) {").replace("cells;", "cells; }"),
+            ] {
+                cli.diagnostics(mode, &entry(&control), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn formed_match_arrays() {
+    let cli = Cli::new();
+    let source = |declaration: &str| {
+        format!("int64 main() {{\n    match (1) {{ 1 => {{\n        {declaration}\n    }}, _ => {{ }} }}; return 0; }}")
+    };
+    cli.rejected(
+        "constant",
+        &[
+            (&source("int64 buffer[];"), 3, "the array `buffer` needs a size or values in braces"),
+            (&source("int64 buffer[0];"), 3, "the size of an array must be positive, not 0"),
+        ],
+    );
+    cli.accepted(&[
+        &source("int64 buffer[3];"),
+        &source("int64 buffer[] = {1, 2};"),
+        &source("int64 buffer[0];").replace("match (1)", "match (2)"),
+    ]);
+}
+
+#[test]
+fn formed_multiple_results_in_braces() {
+    let cli = Cli::new();
+    let values = "(int64, bool) split(int64 n) {\n    return {n, true};\n}";
+    cli.rejected("return", &[(values, 2, "return multiple results in parentheses, not in braces")]);
+    cli.accepted(&[
+        &values.replace("{n, true}", "(n, true)"),
+        &values.replace("(int64, bool)", "std::pair<int64, bool>"),
+    ]);
+    for mode in MODES {
+        cli.diagnostics(mode, values, 0);
+        cli.diagnostics(mode, &entry(&format!("template<class U> {values}")), 0);
+    }
+}
+
+#[test]
+fn formed_missing_vector_element() {
+    let cli = Cli::new();
+    let definition =
+        "template<class V> class Store { std::vector<Element> data; public: Store(int64 n) { data.resize(n); } };";
+    let made = "int64 main() {\n    Store<int32> cache(5); return 0; }";
+    let broken = format!("{definition}\n{made}");
+    for mode in MODES {
+        let report = cli.lint(mode, &broken, error("undeclared"));
+        let d = &report["findings"][0];
+        assert_eq!(d["line"], 3);
+        assert!(d["message"].as_str().unwrap().contains("unknown type `Element`"));
+        cli.lint(&[mode, &["--allow", "Element"]].concat(), &broken, Expect::default());
+        for control in [
+            entry(definition),
+            broken.replace("Element", "V"),
+            broken.replace("cache(5)", "*cache"),
+            format!("{broken}\nusing Element = int32;"),
+            format!("#define Element int32\n{broken}"),
+            format!("{definition}\ntemplate<> class Store<int32> {{ public: Store(int64 n) {{ }} }};\n{made}"),
+        ] {
+            cli.diagnostics(mode, &control, 0);
+        }
+    }
+}
+
+#[test]
+fn query_class_argument_needs_the_outer_signature() {
+    let cli = Cli::new();
+    let source = |query: &str| {
+        format!("struct Item {{ int32 id; }}; int32 load(int32 id) {{ return id; }}\nvoid inspect(Item item) {{ bool safe = noexcept({query}); }}")
+    };
+    for mode in MODES {
+        for arg in ["load(item)", "1 + load(item)", "load(Item())"] {
+            let report = cli.lint(mode, &source(arg), error("call-type"));
+            assert_eq!(report["findings"][0]["line"], 2);
+            assert!(report["findings"][0]["message"].as_str().unwrap().contains("`Item`"));
+        }
+        let both = source("load(load(item))); bool next = noexcept(load(item)");
+        cli.lint(&[mode, &["--rules", "call-type", "--allow", "load"]].concat(), &both, error("call-type"));
+        cli.lint(&[mode, &["--skip", "call-type"]].concat(), &both, Expect::default());
+    }
+    let direct = source("load(item)");
+    let method = direct.replace("void inspect(Item item)", "Item item; struct Reader { void inspect()")
+        + " }; int64 main() { Reader r; r.inspect(); return 0; }";
+    cli.check_pair(&method, &method.replace("load(item)", "load(item.id)"), "call-type", 2);
+    cli.accepted(&[
+        &source("load(load(item))"),
+        &source("load(\"id\")"),
+        &source("load(item.id)"),
+        &source("load(1, 2).get()"),
+        &direct.replace("int32 id;", "int32 id; operator int32() const { return id; }"),
+        &direct.replace("void inspect", "int32 load(Item i) { return i.id; } void inspect"),
+        &direct.replace("bool safe", "if constexpr (false) bool safe"),
+        &direct.replace("void inspect", "template<class T> void inspect"),
+    ]);
+}
+
+#[test]
+fn query_library_signatures() {
+    let cli = Cli::new();
+    let source = |expr: &str| format!("void inspect() {{ bool safe = noexcept({expr}); }}");
+    for mode in MODES {
+        for expr in ["print()", "1 + println()", "println(1, 2)", "float_to_str(1, 2)", "std::swap(1)"] {
+            let text = source(expr);
+            cli.lint(mode, &text, error("api-arity"));
+            cli.lint(&[mode, &["--rules", "api-arity"]].concat(), &text, error("api-arity"));
+            cli.lint(&[mode, &["--skip", "api-arity"]].concat(), &text, Expect::default());
+        }
+    }
+}
+
+#[test]
+fn query_deduced_arguments() {
+    let cli = Cli::new();
+    let source = |expr: &str| format!("void inspect() {{ bool safe = noexcept({expr}); }}");
+    for expr in ["std::min(1, 0.5)", "std::max(1, \"a\")", "1 + std::max(1, \"a\")"] {
+        cli.check_pair(&source(expr), &source("std::max(1, 2)"), "call-type", 1);
+    }
+    for expr in
+        ["sin()", "abs()", "std::to_string()", "std::max(1.0f, 2.0)", "std::min<float64>(1, 0.5)", "println(\"ok\")"]
+    {
+        cli.accepted(&[&source(expr)]);
+    }
+    cli.accepted(&[
+        &format!("int32 take(int32 n) {{ return n; }} {}", source("take(println())")),
+        &source("println()").replace("bool safe", "if constexpr (false) { bool safe").replace("; }", "; } }"),
+        &source("println()").replace("bool safe", "auto println = []() { return 1; }; bool safe"),
+    ]);
+}
+
+#[test]
+fn query_written_template_argument() {
+    let cli = Cli::new();
+    let text = "template<uint8 Count> int64 total() { return Count; }\nint64 main() { bool ok = noexcept(total<256>()); return 0; }";
+    cli.check_pair(text, &text.replace("256", "255"), "constant", 2);
+    cli.accepted(&[&text.replace("bool ok", "if constexpr (false) bool ok")]);
+}
+
+#[test]
+fn query_direct_cast_calls() {
+    let cli = Cli::new();
+    let source = |call: &str| {
+        format!("int32 fetch(int32 n) {{ return n; }}\nvoid inspect() {{ bool safe = noexcept(static_cast<int64>({call})); }}")
+    };
+    cli.check_pair(&source("fetch(1, 2)"), &source("fetch(1)"), "arity", 2);
+    cli.check_pair(&source("absent(1)"), &source("fetch(1)"), "undeclared", 2);
+    cli.accepted(&[&source("fetch(absent(1))"), &source("fetch(\"id\")")]);
+}
+
+#[test]
+fn query_suffix_needs_the_literal_itself() {
+    let cli = Cli::new();
+    let f = "bool inspect() { return noexcept(12_ticks); }";
+    cli.check_pair(f, &format!("int64 _ticks(int64 a) {{ return a; }} {f}"), "literal", 1);
+    cli.check_pair(&f.replace("12_ticks", "12_000"), &f.replace("12_ticks", "12000"), "literal", 1);
+    cli.accepted(&[
+        &format!("int64 take(int64 x) {{ return x; }} {}", f.replace("12_ticks", "take(12_ticks)")),
+        &format!("template<class T> {f}"),
+    ]);
+}
+
+#[test]
+fn query_omitted_default() {
+    let cli = Cli::new();
+    let source = |call: &str| {
+        format!("void open_file(int64 level = noexcept(absent(3)) ? 1 : 2) {{}}\nvoid check() {{ {call} }}")
+    };
+    let used = source("open_file();");
+    cli.check_pair(&used, &source("open_file(2);"), "undeclared", 1);
+    cli.accepted(&[
+        &source(""),
+        &source("if constexpr (false) { open_file(); }"),
+        &source("bool q = noexcept(open_file());"),
+        &used.replace("absent(3)", "absent"),
+        &format!("int64 absent(int64 x) {{ return x; }} {used}"),
+    ]);
+    for mode in MODES {
+        cli.lint(&[mode, &["--allow", "absent"]].concat(), &used, Expect::default());
+        cli.lint(&[mode, &["--skip", "undeclared"]].concat(), &used, Expect::default());
+        cli.lint(&[mode, &["--rules", "undeclared"]].concat(), &used, error("undeclared"));
+    }
+}
+
+#[test]
+fn query_specification_is_a_constant_context() {
+    let cli = Cli::new();
+    let head = "int32 pick(int32 n) { return n; }";
+    let source = |expr: &str, member: bool| {
+        let f = format!("void run() noexcept({expr}) {{}}");
+        if member {
+            format!("{head}\nstruct Runner {{ {f} }};\nint64 main() {{ Runner r; r.run(); return 0; }}")
+        } else {
+            format!("{head}\n{f}\nint64 main() {{ run(); return 0; }}")
+        }
+    };
+    for member in [false, true] {
+        let valid = source("true", member);
+        for expr in ["pick(missing(1))", "pick(new Missing())", "sizeof(missing) == 4"] {
+            cli.check_pair(&source(expr, member), &valid, "constant", 2);
+        }
+        cli.accepted(&[
+            &source("sizeof(int32) == 4", member),
+            &source("noexcept(pick(1))", member),
+            &source("pick(1)", member).replace("int32 pick", "constexpr int32 pick"),
+        ]);
+    }
+}
+
+#[test]
+fn query_method_bodies_need_live_demand() {
+    let cli = Cli::new();
+    for (query, rule) in [("read_id(item)", "call-type"), ("total<256>()", "constant")] {
+        let source = |use_it: &str| {
+            format!(
+                "struct Item {{ int32 id; }}; Item item; int32 read_id(int32 n) {{ return n; }}\n\
+                template<uint8 Count> int64 total() {{ return Count; }}\n\
+                struct Reader {{ void inspect() {{ bool ok = noexcept({query}); }} }};\n\
+                int64 main() {{ Reader reader; {use_it} return 0; }}"
+            )
+        };
+        let unread = "bool quiet = noexcept(reader.inspect());";
+        for mode in MODES {
+            for body in ["", unread, "return 1; reader.inspect();", "if constexpr (false) { reader.inspect(); }"] {
+                cli.lint(mode, &source(body), Expect::default());
+            }
+            for body in [format!("reader.inspect(); {unread}"), format!("{unread} reader.inspect();")] {
+                let found = cli.lint(mode, &source(&body), error(rule));
+                assert_eq!(found["findings"][0]["line"], 3);
+            }
+        }
+    }
+}
+
+fn initialized_field(before: &str, body: &str, uses: &str) -> String {
+    format!(
+        "{before}\nint64 main() {{ struct Entry {{ int64 count = []() -> int64 {{\n{body}\nreturn 1; }}(); }}; {uses} return 0; }}"
+    )
+}
+
+#[test]
+fn initializer_demand_needs_the_method_and_the_default() {
+    let cli = Cli::new();
+    let prototype = "struct Source { int32 readout(); };";
+    let call = "Source s; s.readout();";
+    let made = "Entry item;";
+    let program = initialized_field(prototype, call, made);
+    for mode in MODES {
+        let found = cli.lint(mode, &program, error("undeclared"));
+        let d = &found["diagnostics"][0];
+        assert_eq!(d["line"], 3);
+        assert!(d["message"].as_str().unwrap().starts_with("method 'Source::readout' is declared"));
+        for uses in
+            ["", "Entry* ptr;", "Entry item{4};", "return 0; Entry item;", "if constexpr (false) { Entry item; }"]
+        {
+            cli.diagnostics(mode, &initialized_field(prototype, call, uses), 0);
+        }
+        for body in [
+            "return 1; Source s; s.readout();",
+            "Source s; if constexpr (false) { s.readout(); }",
+            "auto f = []() { Source s; s.readout(); };",
+        ] {
+            cli.diagnostics(mode, &initialized_field(prototype, body, made), 0);
+        }
+        cli.diagnostics(mode, &program.replace("readout(); }", "readout() { return 2; } }"), 0);
+        cli.diagnostics(mode, &program.replace("int64 count", "Entry() : count(1) {} int64 count"), 0);
+        cli.diagnostics(&[mode, &["--skip", "undeclared"]].concat(), &program, 0);
+        for uses in ["Entry other{4}; Entry item;", "Entry item; Entry other{4};"] {
+            let source = initialized_field(prototype, "Source s; s.readout(); s.readout();", uses);
+            cli.lint(&[mode, &["--rules", "undeclared"]].concat(), &source, error("undeclared"));
+        }
+    }
+}
+
+#[test]
+fn initializer_demand_for_delegate_list_arguments() {
+    let cli = Cli::new();
+    let functions = "delegate int32 Step(int32 n); int32 inc(int32 n) { return n + 1; } int32 scale(const int32& n) { return n * 2; } Step select_step(const std::vector<Step>& options) { return options[0]; }";
+    let bad = "Step transform = select_step({inc, scale, inc});";
+    let field = initialized_field(functions, bad, "Entry item;");
+    let special = |uses: &str| {
+        format!("{functions}\ntemplate<class T> struct Holder {{}}; template<> struct Holder<int32> {{ int32 count = [](int32 n) -> int32 {{\n{bad}\nreturn transform(n); }}(4); }}; int64 main() {{ {uses} return 0; }}")
+    };
+    for mode in MODES {
+        for source in [&field, &special("Holder<int32> h;")] {
+            let found = cli.lint(mode, source, error("call-type"));
+            assert_eq!(found["diagnostics"][0]["line"], 3);
+            assert!(found["diagnostics"][0]["message"].as_str().unwrap().contains("`select_step`"));
+            cli.diagnostics(mode, &source.replace("const int32&", "int32"), 0);
+            cli.diagnostics(&[mode, &["--skip", "call-type"]].concat(), source, 0);
+        }
+        for uses in ["", "Holder<int64> h;", "Holder<int32>* p;", "Holder<int32> h{1};", "return 0; Holder<int32> h;"] {
+            cli.diagnostics(mode, &special(uses), 0);
+        }
+        cli.diagnostics(mode, &initialized_field(functions, bad, ""), 0);
+        cli.diagnostics(mode, &field.replace(bad, &format!("return 2; {bad}")), 0);
+        cli.diagnostics(mode, &field.replace(bad, &format!("if constexpr (false) {{ {bad} }}")), 0);
+        let generic = field.replace("int64 main()", "template<class T> int64 helper(T v)");
+        cli.diagnostics(mode, &format!("{generic}\n{MAIN}"), 0);
+        let unused = format!(
+            "{functions}\ntemplate<class T> struct Box {{ int32 n = []() -> int32 {{ {bad} return 0; }}(); }};\n{MAIN}"
+        );
+        cli.diagnostics(mode, &unused, 0);
+        let overloaded = field.replace("Step select_step", "int32 scale(int32 n) { return n; } Step select_step");
+        cli.diagnostics(mode, &overloaded, 0);
+    }
+}
+
+#[test]
+fn initializer_demand_follows_the_selected_side() {
+    let cli = Cli::new();
+    let functions = "delegate int32 Step(int32 n); int32 scale(const int32& n) { return n * 2; } Step choose_step(const std::vector<Step>& steps) { return steps[0]; }";
+    let bad = "Step fn = choose_step({scale, scale, scale});";
+    let program = |get: &str, set: &str, uses: &str| {
+        format!("{functions}\nstruct Meter {{ property int32 amount {{ get {{\n{get}\nreturn 2; }} set {{\n{set}\n}} }} }}; int64 main() {{ Meter m; {uses} }}")
+    };
+    for mode in MODES {
+        for (uses, line) in [("return m.amount;", 3), ("m.amount = 2; return 0;", 5)] {
+            let source = program(bad, bad, uses);
+            let d = cli.diagnostics(mode, &source, 1);
+            assert_eq!(d.len(), 1);
+            assert_eq!(d[0]["line"], line);
+            assert_eq!(d[0]["rule"], "call-type");
+            cli.diagnostics(mode, &source.replace("const int32&", "int32"), 0);
+        }
+        for uses in ["return 1;", "return 1; m.amount = 2;", "if constexpr (false) { m.amount = 2; } return 1;"] {
+            cli.diagnostics(mode, &program(bad, bad, uses), 0);
+        }
+        cli.diagnostics(mode, &program("", bad, "return m.amount;"), 0);
+        cli.diagnostics(mode, &program(bad, "", "m.amount = 1; return 2;"), 0);
+        let both = program(bad, bad, "m.amount = 2; return m.amount;");
+        assert_eq!(cli.diagnostics(mode, &both, 1).len(), 2);
+    }
+}
+
+#[test]
+fn initializer_demand_checks_specific_operations() {
+    let cli = Cli::new();
+    let cases = [
+        ("void send(const std::vector<std::string>& batch) {}", "send({3, 5});", "send({\"a\", \"b\"});", "call-type"),
+        ("int32 price() { return 2; } void pay(float64 n) {}", "pay(price);", "pay(price());", "call-type"),
+        ("void push(int32 n) {} void push(float64 n) {}", "defer { push(\"x\"); }", "defer { push(1); }", "call-type"),
+        ("", "defer { return; }", "defer { int32 n = 1; }", "stmt"),
+        ("", "continue;", "while (false) { continue; }", "stmt"),
+        (
+            "",
+            "int64 n = 1; switch (n) { case 2: { case 2: break; } }",
+            "int64 n = 1; switch (n) { case 2: { case 3: break; } }",
+            "switch",
+        ),
+        (
+            "enum class Mode { light, dark };",
+            "Mode m = Mode::dark; switch (m) { case 1: break; }",
+            "Mode m = Mode::dark; switch (m) { case Mode::dark: break; }",
+            "operand",
+        ),
+        (
+            "template<class T, class U = int32> struct Duo { T a; U b; };",
+            "Duo<int32, int64, int32> d;",
+            "Duo<int32, int64> d;",
+            "separator",
+        ),
+        ("", "vec2 direction; direction.cross(direction);", "vec2 direction; direction.length();", "member"),
+        (
+            "(int32, int32) split(int32 n) { return (n, n); }",
+            "auto (a, b) = split(4); return std::max(a, b);",
+            "auto (a, b) = split(4); return std::max<int32>(a, b);",
+            "call-type",
+        ),
+        (
+            "namespace calc { struct Point { int32 x; }; (Point, Point) pair_of(Point p) { return (p, p); } }",
+            "calc::Point p; auto (a, b) = calc::pair_of(p); std::vector<calc::Point> list = {a, b};",
+            "calc::Point p; auto (a, b) = calc::pair_of(p); std::vector<calc::Point> list = {p, p};",
+            "convert",
+        ),
+    ];
+    for mode in MODES {
+        for (before, bad, fixed, rule) in cases {
+            let made = "Entry item;";
+            let found = cli.lint(mode, &initialized_field(before, bad, made), error(rule));
+            assert_eq!(found["diagnostics"][0]["line"], 3);
+            cli.diagnostics(mode, &initialized_field(before, fixed, made), 0);
+            cli.diagnostics(mode, &initialized_field(before, bad, ""), 0);
+            cli.diagnostics(mode, &initialized_field(before, bad, "Entry x{1};"), 0);
+            cli.diagnostics(mode, &initialized_field(before, &format!("return 2; {bad}"), made), 0);
+        }
+    }
+}
+
+#[test]
+fn initializer_demand_keeps_independent_sites() {
+    let cli = Cli::new();
+    let head = "void send(const std::vector<std::string>& batch) {}";
+    let a = "send({1, 2});";
+    let b = "return vk::absent_key;";
+    for mode in MODES {
+        let source = initialized_field(head, &format!("{a} {b}"), "Entry item;");
+        let found = cli.diagnostics(mode, &source, 1);
+        assert_eq!(found.len(), 2);
+        for (allow, rule) in [(["--allow", "absent_key"], "call-type"), (["--skip", "call-type"], "undeclared")] {
+            let one = cli.lint(&[mode, &allow].concat(), &source, error(rule));
+            assert_eq!(one["diagnostics"][0]["line"], 3);
+        }
+        cli.diagnostics(mode, &initialized_field(head, &format!("{a} {b}"), ""), 0);
+        let other = "int64 second = []() -> int64 { send({3, 4}); return 0; }();";
+        let same = initialized_field(head, a, "Entry item;").replace("int64 count", &format!("{other} int64 count"));
+        assert_eq!(cli.diagnostics(mode, &same, 1).len(), 2);
+        let idle = same.replace("Entry item;", "Entry item{2, 3};");
+        cli.diagnostics(mode, &idle, 0);
+    }
+}
+
+#[test]
+fn initializer_demand_beside_another_statement() {
+    let cli = Cli::new();
+    let head = "struct Source { int32 readout(); }; void send(const std::vector<std::string>& batch) {}";
+    let entry = "struct Entry { int64 count = []() -> int64 { Source src; src.readout(); return 1; }(); }; Entry item;";
+    let peer = "send({2, 4});";
+    for mode in MODES {
+        let idle = "struct Idle { int64 n = []() -> int64 { Source alt; alt.readout(); return 2; }(); };";
+        let mixed = format!("{idle} {peer}");
+        for (first, second) in [(entry, peer), (peer, entry), (&mixed, entry), (entry, &mixed)] {
+            let source = format!("{head}\nint64 main() {{ {first} {second} return 0; }}");
+            let found = cli.diagnostics(mode, &source, 1);
+            assert_eq!(found.len(), 2, "{found:?}");
+            for rule in ["undeclared", "call-type"] {
+                let single = cli.diagnostics(&[mode, &["--rules", rule]].concat(), &source, 1);
+                assert_eq!(single.len(), 1);
+                assert!(found.contains(&single[0]));
+            }
+        }
+    }
+}
+
+fn independent_conversion(source: &str, rule: &str, line: u32) {
+    let cli = Cli::new();
+    for mode in MODES {
+        let alone = |name: &str| {
+            let one = cli.diagnostics(&[mode, &["--rules", name]].concat(), source, 1);
+            assert_eq!(one.len(), 1, "{one:?}");
+            assert_eq!(one[0]["rule"], name);
+            assert_eq!(one[0]["severity"], "error");
+            one
+        };
+        let conversion = alone("convert");
+        assert_eq!(conversion[0]["line"], line);
+        let other = alone(rule);
+        assert_eq!(cli.diagnostics(&[mode, &["--skip", rule]].concat(), source, 1), conversion);
+        assert_eq!(cli.diagnostics(&[mode, &["--skip", "convert"]].concat(), source, 1), other);
+        let mut both = [conversion, other].concat();
+        both.sort_by_key(|d| d["line"].as_u64());
+        assert_eq!(cli.diagnostics(mode, source, 1), both, "{mode:?}\n{source}");
+        assert_eq!(cli.diagnostics(&[mode, &["--rules", &format!("{rule},convert")]].concat(), source, 1), both);
+    }
+}
+
+#[test]
+fn independent_conversion_beside_suffix() {
+    let source = "bool f() { int64* p = \"x\"; return noexcept(7_ticks); } void main() {}";
+    independent_conversion(source, "literal", 1);
+    independent_conversion(&source.replace("7_ticks", "7_000"), "literal", 1);
+}
+
+#[test]
+fn independent_conversion_beside_field_arguments() {
+    let head = "template<class T, class U = int32> struct Duo {};";
+    let field = "struct Entry { int32 n = []() -> int32 { Duo<int32, int64, int32> d; return 0; }(); }; Entry e;";
+    for gap in [" ", "\n"] {
+        let other = format!("int64* p ={gap}\"x\";");
+        let source = format!("{head}\nvoid main() {{ {field} {other} }}");
+        let line = if gap == " " { 2 } else { 3 };
+        independent_conversion(&source, "separator", line);
+        independent_conversion(&format!("{head}\nvoid main() {{ {other} {field} }}"), "separator", line);
+    }
+}
+
+#[test]
+fn formation_after_nested_exits() {
+    let cli = Cli::new();
+    let vector = "template<class T> (T, T) edges(const std::vector<T>& xs) { return (xs[0], xs[1]); }";
+    let total = "template<uint8 Count> int64 total() { return Count; }";
+    for (head, operation, rule) in [
+        (vector, "auto (a, b) = edges(std::vector<int32>{2, 3});", "declaration"),
+        (total, "bool ok = noexcept(total<256>());", "constant"),
+        ("", "match (7) { 7 => { int32 vals[]; }, _ => {} };", "constant"),
+        ("", "match (7) { 7 => { int32 vals[0]; }, _ => {} };", "constant"),
+        ("", "return noexcept(12_units);", "literal"),
+    ] {
+        let source = |prefix: &str| format!("{head}\nint64 main() {{ {prefix}\n{operation} return 0; }}");
+        for mode in MODES {
+            let only = [mode, &["--rules", rule]].concat();
+            for prefix in [
+                "return 1;",
+                "{ return 1; }",
+                "{ { return 1; } }",
+                "if (true) { return 1; } else { return 0; }",
+                "if constexpr (true) { return 1; }",
+                "if constexpr (!false) return 1;",
+                "if constexpr (1 == 1) return 1;",
+                "if constexpr (1 > 2) {} else { return 1; }",
+            ] {
+                cli.diagnostics(mode, &source(prefix), 0);
+                cli.diagnostics(&only, &source(prefix), 0);
+            }
+            for prefix in ["{ int32 n = 1; }", "if constexpr (false) { return 1; }", "if constexpr (!true) return 1;"] {
+                cli.lint(mode, &source(prefix), error(rule));
+                cli.lint(&only, &source(prefix), error(rule));
+                cli.diagnostics(&[mode, &["--skip", rule]].concat(), &source(prefix), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn constrained_pointer_field_selection() {
+    let cli = Cli::new();
+    let head = "template<class T> concept Never = false; template<class T> struct Cell {};";
+    let source = |param: &str, ty: &str| {
+        format!("{head}\n{param} struct Cell<U*> {{ auto* entry = 7; }};\nvoid main() {{ Cell<{ty}*> cell; }}")
+    };
+    for mode in MODES {
+        for (param, ty) in [
+            ("template<Never U>", "int32"),
+            ("template<class U> requires Never<U>", "int32"),
+            ("template<std::integral U>", "float64"),
+        ] {
+            let quiet = source(param, ty);
+            cli.diagnostics(mode, &quiet, 0);
+            cli.diagnostics(&[mode, &["--rules", "class"]].concat(), &quiet, 0);
+            cli.lint(mode, &source("template<class U>", ty), error("class"));
+        }
+    }
+}
+
+#[test]
+fn definition_lookup_needs_a_reached_call() {
+    let cli = Cli::new();
+    let alias =
+        "namespace space { namespace data { struct Cell {}; } } namespace view { namespace grid = space::data; }";
+    for (head, body, call) in [
+        ("", "x row;", "walk(1);"),
+        ("", "::string label;", "walk<int32>(1);"),
+        (alias, "view::grid::Cell c;", "walk(1);"),
+    ] {
+        let source = |uses: &str| format!("{head}\ntemplate<class T> void walk(T a) {{ {body} }}\n{uses}");
+        let active = format!("void main() {{ {call} }}");
+        for mode in MODES {
+            for exit in ["{ return; }", "if constexpr (!false) return;", "if (b) return; else return;"] {
+                let dead = format!("void side(bool b) {{ {exit} {call} }}");
+                let quiet = source(&format!("{dead} void main() {{}}"));
+                cli.diagnostics(mode, &quiet, 0);
+                cli.diagnostics(&[mode, &["--rules", "undeclared"]].concat(), &quiet, 0);
+                for pair in [format!("{dead} {active}"), format!("{active} {dead}")] {
+                    let live = source(&pair);
+                    cli.lint(mode, &live, error("undeclared"));
+                    cli.diagnostics(&[mode, &["--skip", "undeclared"]].concat(), &live, 0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn initializer_demand_uses_a_reached_specialization() {
+    let cli = Cli::new();
+    let head = concat!(
+        "void send(const std::vector<std::string>& a) {} template<class T> struct Entry {};\n",
+        "template<> struct Entry<int32> { int32 n = []() -> int32 { send({2, 4}); return 1; }(); };\n",
+    );
+    let active = "void main() { Entry<int32> live; }";
+    for mode in MODES {
+        for prefix in ["{ return; }", "if constexpr (1 == 1) return;", "if (b) return; else return;", ""] {
+            let side = format!("void side(bool b) {{ {prefix} Entry<int32> other; }}");
+            for pair in [format!("{side} {active}"), format!("{active} {side}")] {
+                let source = format!("{head}{pair}");
+                let one = cli.diagnostics(mode, &source, 1);
+                assert_eq!(one.len(), 1, "{one:?}");
+                assert_eq!(one[0]["rule"], "call-type");
+                assert_eq!(cli.diagnostics(&[mode, &["--rules", "call-type"]].concat(), &source, 1), one);
+                cli.diagnostics(&[mode, &["--skip", "call-type"]].concat(), &source, 0);
+            }
+            if !prefix.is_empty() {
+                cli.diagnostics(mode, &format!("{head}{side} void main() {{ Entry<int64> other; }}"), 0);
+            }
         }
     }
 }

@@ -1,3 +1,5 @@
+mod queries;
+
 use super::constant::{is_true, Typed};
 use super::{Call, Choice, Context, Place, Shape, Typer, Use, Value};
 use crate::model::library::LibraryName;
@@ -1655,7 +1657,7 @@ impl Typer {
                 |parser| Some(parser.expression()),
                 |typer, value| {
                     let names = typer.query_inputs(value, word, simple);
-                    let conflict = if check_pair { typer.query_deduction(value) } else { None };
+                    let conflict = if check_pair { typer.query_deduction(value, word) } else { None };
                     (names, conflict)
                 },
             )
@@ -1673,26 +1675,32 @@ impl Typer {
         }
     }
 
-    fn query_deduction(&mut self, expr: ExprId) -> Option<(u32, Problem)> {
+    fn query_deduction(&mut self, expr: ExprId, word: Symbol) -> Option<(u32, Problem)> {
         let ExprKind::Call { callee, args } = self.program.expr_kind(expr) else { return None };
         let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
-        let [space, name] = self.program.path(path) else { return None };
+        let &[space, name] = self.program.path(path) else { return None };
         if space.name != Symbol::STD || args.len() != 2 || !self.checked_call(callee) {
             return None;
         }
         let Found::Library(target @ LibraryName::Function(k)) = self.program.found(callee, &self.library) else {
             return None;
         };
-        let mut values = [Value::UNKNOWN; 2];
-        for (value, arg) in values.iter_mut().zip(self.program.list(args)) {
-            let ExprKind::Literal(Literal::Number(number, Some(_))) = self.program.expr_kind(arg) else {
-                return None;
-            };
-            if !number.is_float() {
+        let pair = {
+            let mut items = self.program.list(args);
+            [items.next()?, items.next()?].map(|expr| self.program.expr_kind(expr))
+        };
+        let [ExprKind::Literal(a), ExprKind::Literal(b)] = pair else { return None };
+        let float = |arg| matches!(arg, Literal::Number(n, Some(_)) if n.is_float());
+        if word == Symbol::NOEXCEPT {
+            let integer = |arg| matches!(arg, Literal::Number(Number::Int32 | Number::Int64, Some(Constant::Int(_))));
+            let other = |arg| float(arg) || matches!(arg, Literal::Text { wide: false, .. });
+            if !(integer(a) && other(b) || integer(b) && other(a)) {
                 return None;
             }
-            *value = Value::temporary(QTy::number(number), Shape::Literal);
+        } else if !float(a) || !float(b) {
+            return None;
         }
+        let values = [self.literal_value(a), self.literal_value(b)];
         let set = self.library.functions(k, &mut self.types);
         if !set.complete || values[0].ty == values[1].ty {
             return None;

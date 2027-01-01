@@ -17,6 +17,7 @@ pub(super) enum Part {
     Definition,
     Program,
     Literal(usize),
+    Invocation(usize),
 }
 
 pub(super) fn closed(tokens: &[PpmToken], macros: &PpMacros, part: Part) -> bool {
@@ -25,7 +26,7 @@ pub(super) fn closed(tokens: &[PpmToken], macros: &PpMacros, part: Part) -> bool
     let mut entry = false;
     for (i, token) in tokens.iter().enumerate() {
         let current = word(i);
-        if current.len() > 4096 || macros.defined(current) {
+        if current.len() > 4096 || macros.defined(current) && !matches!(part, Part::Invocation(at) if i == at) {
             return false;
         }
         if !matches!(part, Part::Literal(at) if i == at) && (current == "_Pragma" || ppm_validate(token).is_err()) {
@@ -41,7 +42,8 @@ pub(super) fn closed(tokens: &[PpmToken], macros: &PpMacros, part: Part) -> bool
                 if entry
                     || !close.is_empty()
                     || !matches!(word(i.wrapping_sub(2)), "" | ";" | "}")
-                    || !(matches!(result, "int64" | "void") || matches!(part, Part::Program) && result == "int32")
+                    || !(matches!(result, "int64" | "void")
+                        || matches!(part, Part::Program | Part::Invocation(_)) && result == "int32")
                     || [word(i + 1), word(i + 2), word(i + 3)] != ["(", ")", "{"]
                 {
                     return false;

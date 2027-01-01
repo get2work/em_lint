@@ -1048,3 +1048,392 @@ fn direct_errors_need_their_own_rule_and_no_other_preprocessing_failure() {
         cli.lint(mode, &format!("#if 0\n{definition}{literal}#endif\n{MAIN}"), Expect::default());
     }
 }
+
+fn directive_pair(bad: &str, good: &str, rule: &str, reason: &str, strict: &str) {
+    let cli = Cli::new();
+    let source = format!("int64 n = 1;\r\n  {bad}\r\n{MAIN}");
+    let expanded = cli.cli(&["-E", "-"], &source, 2);
+    assert!(expanded.stdout.is_empty());
+    assert!(expanded.stderr.contains(&format!("<stdin>:2: {strict}")), "{}", expanded.stderr);
+    cli.write("main.em", &source);
+    for mode in MODES {
+        let report = cli.lint(mode, &source, error(rule));
+        assert_eq!(report["analysis"], Value::Null);
+        let d = &report["diagnostics"][0];
+        assert_eq!(d["confidence"], "high");
+        assert_eq!(d["severity"], "error");
+        assert_eq!(d["file"], "<stdin>");
+        assert_eq!(d["line"], 2);
+        let message = d["message"].as_str().unwrap();
+        assert!(message.contains(reason) && message.ends_with("(column 3)"), "{message}");
+        for file in [&["main.em"][..], &["--bundle", "main.em"]] {
+            let selected = [mode, &["--rules", rule, "--allow", "M"], file].concat();
+            let report = cli.report(&selected, None, error(rule));
+            assert_eq!(report["rules"], json!([rule]));
+            let d = &report["diagnostics"][0];
+            assert_eq!(d["file"], "main.em");
+            assert_eq!(d["line"], 2);
+            assert_eq!(d["message"], message);
+        }
+        for flags in [&["--skip", rule][..], &["--rules", "literal"], &["-DOTHER=1"]] {
+            cli.lint(&[mode, flags].concat(), &source, problem(strict));
+        }
+        cli.lint(mode, &source.replace(bad, good), Expect::default());
+    }
+}
+
+#[test]
+fn directive_condition_grammar() {
+    directive_pair(
+        "#if 2 ? 1\nint64 branch;\n#endif",
+        "#if 2 ? 1 : 0\nint64 branch;\n#endif",
+        "constant",
+        "missing ':'",
+        "missing ':'",
+    );
+    for (bad, good, reason) in [
+        ("if", "if 0", "expected operand at end"),
+        ("if 3 +", "if 3 + 1", "expected operand at end"),
+        ("if 0 ? 1", "if 0 ? 1 : 2", "missing ':'"),
+        ("if 1 : 2", "if 1 ? 1 : 2", "unexpected ':'"),
+        ("if 2 ? : 3", "if 2 ? 1 : 3", "expected #if operand"),
+        ("if 3 = 1", "if 3 == 1", "unexpected token in #if"),
+        ("if 1 2", "if 1 + 2", "unexpected token in #if"),
+        ("if 0.5", "if 5", "floating-point literal not allowed"),
+        ("if 4_000", "if 4000", "invalid integer literal"),
+        ("if 12 / 0", "if 0 && 12 / 0", "division by zero"),
+        ("if 12 % 0", "if 1 || 12 % 0", "modulo by zero"),
+        ("if defined(42)", "if defined(FLAG)", "expected a macro name"),
+        ("if defined(X Y)", "if defined(X)", "expected ')' after defined"),
+        ("ifdef", "ifdef FLAG", "#ifdef expects one macro name"),
+        ("ifndef X Y", "ifndef X", "#ifndef expects one macro name"),
+    ] {
+        directive_pair(&format!("#{bad}\n#endif"), &format!("#{good}\n#endif"), "constant", reason, reason);
+    }
+}
+
+#[test]
+fn directive_line_grammar() {
+    for (bad, reason) in [
+        ("", "decimal line number"),
+        (" -2", "decimal line number"),
+        (" 0x30", "decimal line number"),
+        (" 5u", "decimal line number"),
+        (" 1.5", "decimal line number"),
+        (" 0", "out of range"),
+        (" 2147483648", "out of range"),
+        (" 8 label", "quoted filename"),
+        (" 3 \"file\" extra", "quoted filename"),
+        (" 9 + 2", "quoted filename"),
+    ] {
+        directive_pair(&format!("#line{bad}"), "#line 40 \"file\"", "declaration", reason, "expected #line N");
+    }
+}
+
+#[test]
+fn directive_macro_grammar() {
+    directive_pair("#undef", "#undef M", "declaration", "expects one macro name", "#undef expects");
+    for (bad, good, reason, strict) in [
+        ("", " M", "expected macro name", "expected macro name"),
+        (" + 1", " M 1", "expected macro name", "expected macro name"),
+        (" M(a,) a", " M(a) a", "empty macro parameter", "expected macro parameter"),
+        (" M(,a) a", " M(a) a", "empty macro parameter", "expected macro parameter"),
+        (" M(xs...) xs", " M(...) __VA_ARGS__", "named variadic", "expected comma"),
+        (" M(...,x) x", " M(x,...) x", "last macro parameter", "... must be the last"),
+        (" M(__VA_ARGS__) 1", " M(x) 1", "reserved macro parameter", "expected macro parameter"),
+        (" M(x) __VA_ARGS__", " M(...) __VA_ARGS__", "requires a variadic", "__VA_ARGS__ requires"),
+        (" M(x) __VA_OPT__(x)", " M(x,...) __VA_OPT__(x)", "requires a variadic", "__VA_OPT__ requires"),
+        (" M(...) __VA_OPT__ x", " M(...) __VA_OPT__(x)", "expected ( after", "expected ( after"),
+        (" M(...) __VA_OPT__(__VA_OPT__(1))", " M(...) __VA_OPT__(1)", "nested __VA_OPT__", "nested __VA_OPT__"),
+    ] {
+        directive_pair(&format!("#define{bad}"), &format!("#define{good}"), "declaration", reason, strict);
+    }
+}
+
+#[test]
+fn directive_closure_and_selection() {
+    let cli = Cli::new();
+    for mode in MODES {
+        for problem_line in ["#if 1 ? 2\n#endif\n", "#line 3 label\n", "#define M(args...) args\n"] {
+            for text in [
+                problem_line.to_owned(),
+                format!("{problem_line}struct S {{ void main() {{}} }};"),
+                format!("{problem_line}void main() {{"),
+                format!("{problem_line}{MAIN}int64 n ="),
+                format!("{problem_line}{MAIN}auto n = 7e;"),
+                format!("{problem_line}{MAIN}_Pragma;"),
+                format!("{problem_line}{MAIN}auto n = INT_MAX;"),
+                format!("{problem_line}{MAIN}{}", " ".repeat(16_385)),
+                format!("{problem_line}{MAIN}{};", "a".repeat(4097)),
+                format!("{problem_line}{MAIN}/*"),
+                format!("{problem_line}{MAIN}#define X(a,a) a\n"),
+                format!("{problem_line}{MAIN}#line 0\n"),
+                format!("#line 5\n{problem_line}{MAIN}"),
+                format!("#if 1\n{problem_line}#endif\n{MAIN}"),
+                format!("#if UNSET(1)\n#endif\n{problem_line}{MAIN}"),
+            ] {
+                assert!(cli.diagnostics(mode, &text, 2).is_empty(), "{text}");
+            }
+            let missing = "#include \"absent.em\"\n";
+            for text in [format!("{missing}{problem_line}{MAIN}"), format!("{problem_line}{missing}{MAIN}")] {
+                cli.write("main.em", &text);
+                assert_eq!(cli.main_file(mode, problem("main.em:1:"))["diagnostics"], json!([]));
+            }
+            cli.write("problem.em", problem_line);
+            cli.write("main.em", &format!("#include \"problem.em\"\n{MAIN}"));
+            cli.main_file(mode, problem("problem.em:1:"));
+            cli.lint(mode, &format!("#if 0\n{problem_line}#endif\n{MAIN}"), Expect::default());
+        }
+        for head in [
+            "#if 1 ? 2",
+            "#if 1 ? 2\n#else\n#endif",
+            "#if 1 ? 2\n#endif extra",
+            "#if 1 ? 2\nvoid main() {}\n#endif",
+            "#if 1 ? 2\n0b2;\n#endif",
+            "#if 1 ? 2\n{\n#endif",
+            "#if (1\n#endif",
+            "#if defined(NAME\n#endif",
+            "#if defined(4) MAYBE\n#endif",
+            "#if 1.\n#endif",
+            "#if MAYBE(1)\n#endif",
+            "#if 1 / 0 +\n#endif",
+            "#if 1_000 + 3.5\n#endif",
+            "#if 1 \\\n+\n#endif",
+            "#if 1.2.3\n#endif",
+            "#if \"unterminated\n#endif",
+            "#line 3 \"open",
+            "#line 0 bad",
+            "#line 0x55 other",
+            "#line 1 /* comment */ label",
+            "#define M(args...) args\nM(2);",
+            "#define M(x,x,)",
+            "#define M(a,,)",
+            "#define M(..., a, ...)",
+            "#define M(args...) #args",
+            "#define M(__VA_ARGS__) __VA_ARGS__",
+            "#define M(...) __VA_OPT__(1",
+            "#define M(...) __VA_OPT__(__VA_OPT__)",
+            "#define M(...) __VA_OPT__ x __VA_OPT__ y",
+            "#define M(x) __VA_OPT__",
+        ] {
+            assert!(cli.diagnostics(mode, &format!("{head}\n{MAIN}"), 2).is_empty(), "{head}");
+        }
+    }
+}
+
+fn macro_call_pair(definition: &str, bad: &str, good: &str, rule: &str, cause: &str) {
+    let cli = Cli::new();
+    let source = format!("int64 n = 1;\r\n  #define {definition}\r\nint64 main() {{\r\n  return {bad};\r\n}}\r\n");
+    let strict = cli.cli(&["-E", "-"], &source, 2);
+    assert!(strict.stdout.is_empty());
+    assert!(strict.stderr.contains(&format!("<stdin>:4: {cause}")), "{}", strict.stderr);
+    cli.write("main.em", &source);
+    for mode in MODES {
+        let report = cli.lint(mode, &source, error(rule));
+        assert_eq!(report["analysis"], Value::Null);
+        let d = &report["diagnostics"][0];
+        assert_eq!(d["file"], "<stdin>");
+        assert_eq!(d["line"], 4);
+        assert_eq!(d["confidence"], "high");
+        assert_eq!(d["severity"], "error");
+        let message = d["message"].as_str().unwrap();
+        assert!(message.contains(cause) && message.ends_with("(column 10)"), "{message}");
+        for file in [&["main.em"][..], &["--bundle", "main.em"]] {
+            let selected = [mode, &["--rules", rule, "--allow", "M"], file].concat();
+            let report = cli.report(&selected, None, error(rule));
+            assert_eq!(report["rules"], json!([rule]));
+            let d = &report["diagnostics"][0];
+            assert_eq!(d["file"], "main.em");
+            assert_eq!(d["line"], 4);
+            assert_eq!(d["message"], message);
+        }
+        let other = if rule == "arity" { "declaration" } else { "arity" };
+        for flags in [&["--skip", rule][..], &["--rules", other], &["-DFLAG=1"]] {
+            cli.lint(&[mode, flags].concat(), &source, problem(cause));
+        }
+        cli.lint(mode, &source.replace(bad, good), Expect::default());
+    }
+}
+
+#[test]
+fn macro_call_arity() {
+    for (definition, bad, good, cause) in [
+        ("M(x,y) (x + y)", "M(3)", "M(3, 2)", "wrong argument count"),
+        ("M() 2", "M(1)", "M()", "wrong argument count"),
+        ("M(x) 2", "M(,)", "M()", "too many arguments"),
+        ("M(x,y) 2", "M()", "M(,)", "wrong argument count"),
+        ("M(x,y,...) 2", "M(1)", "M(1,2)", "wrong argument count"),
+        ("M(x) 2", "M({3, 2})", "M((3, 2))", "too many arguments"),
+        ("M(x) 2", "M(std::pair<int64, int64>)", "M((std::pair<int64, int64>))", "too many arguments"),
+        ("M(x,y) 2", "M(\r\n    (3, 2)\r\n  )", "M(3, 2)", "wrong argument count"),
+    ] {
+        macro_call_pair(definition, bad, good, "arity", &format!("{cause} for macro 'M'"));
+    }
+}
+
+#[test]
+fn macro_call_paste() {
+    for (bad, paste) in [("M(+, 2)", "+2"), ("M(n, .)", "n."), ("M(-, n)", "-n"), ("M(/, *)", "/*")] {
+        let cause = format!("## does not form a single token: '{paste}'");
+        macro_call_pair("M(x,y) x ## y", bad, "M(1, 2)", "declaration", &cause);
+    }
+}
+
+#[test]
+fn macro_call_redefinition() {
+    let cli = Cli::new();
+    let cause = "incompatible redefinition of macro 'M'";
+    for (first, second) in [("M 1", "M 2"), ("M", "M 3"), ("M 1", "M() 1"), ("M(a) (a)", "M(a) (a + 1)")] {
+        let source = format!("  #define {first}\r\n\r\n #define {second}\r\n{MAIN}");
+        let strict = cli.cli(&["-E", "-"], &source, 2);
+        assert_eq!(strict.stderr, format!("error: <stdin>:3: {cause}\n"));
+        for mode in MODES {
+            let d = &cli.lint(mode, &source, error("declaration"))["diagnostics"][0];
+            assert_eq!(d["file"], "<stdin>");
+            assert_eq!(d["line"], 3);
+            assert_eq!(d["message"], format!("{cause} (column 2)"));
+            cli.lint(&[mode, &["--skip", "declaration"]].concat(), &source, problem(cause));
+            cli.lint(mode, &format!("#define {first}\n#define {first}\n{MAIN}"), Expect::default());
+        }
+    }
+}
+
+#[test]
+fn macro_call_scope() {
+    let cli = Cli::new();
+    for mode in MODES {
+        for body in [
+            "#define M(a,b) a\nint64 value = M(1);",
+            "#define M(a,b) a ## b\nint64 value = M(+,2);",
+            "#define M 3\n#define M 4",
+        ] {
+            for text in [
+                body.to_owned(),
+                format!("{body}\nvoid main() {{"),
+                format!("{body}\nstruct C {{void main() {{}}}};"),
+                format!("{body}\nvoid main() {{}}\nint x ="),
+                format!("{body}\nvoid main() {{}}\nint x = 9e;"),
+                format!("{body}\nvoid main() {{}}\nint x = INT_MIN;"),
+                format!("{body}\nvoid main() {{}}\n_Pragma;"),
+                format!("{body}\nvoid main() {{}}\n/*"),
+                format!("{body}\n{MAIN}#line 0\n"),
+                format!("{body}\n{MAIN}#define M(x,x) x\n"),
+                format!("{body}\n{MAIN}int64 extra = M(2);"),
+                format!("{body}\n{MAIN}{}", " ".repeat(16_385)),
+                format!("#if 1\n{body}\n#endif\n{MAIN}"),
+                format!("#define OTHER 1\n{body}\n{MAIN}"),
+                format!("#line 2\n{body}\n{MAIN}"),
+            ] {
+                assert!(cli.diagnostics(mode, &text, 2).is_empty(), "{text}");
+            }
+            let missing = "#include \"missing.em\"\n";
+            for text in [format!("{body}\n{missing}{MAIN}"), format!("{missing}{body}\n{MAIN}")] {
+                cli.write("main.em", &text);
+                cli.main_file(mode, problem("main.em:"));
+            }
+            cli.write("child.em", &format!("{body}\n{MAIN}"));
+            cli.write("main.em", "#include \"child.em\"\n");
+            cli.main_file(mode, problem("child.em:"));
+            cli.lint(mode, &format!("#if 0\n{body}\n#endif\n{MAIN}"), Expect::default());
+        }
+        for prefix in [
+            "#define M(a,b) 1\nint64 g = M(0;",
+            "#define M(a) 1\nint64 g = M(0, 1;",
+            "#define M(a) 1\nint64 g = M(0, 9e);",
+            "#define M(a,b) 1\nint64 g = M(M(1));",
+            "#define M(a,b) 1\nint64 g = M(2) + M(3);",
+            "#define M(a,b) 1\nint64 g = M(1,\\\n2,3);",
+            "#define M(a,b) (\nint64 g = M(1);",
+            "#define M(a,b) a ## b\nint64 g = M(1,a);",
+            "#define M(a,b) a ## b\nint64 g = M(n,@);",
+            "#define M(a,b) a ## ## b\nint64 g = M(+,1);",
+            "#define M(a,b) a ## b\nint64 g = M(+,1) #;",
+            "#define M(a,b) M(a)\nint64 g = M(1);",
+            "#define M(a,b) 1\n#if M(1)\n#endif",
+            "#define M 1\n#define M 2\nint64 g = M;",
+            "#define M 1\n#define M 9e",
+            "#define M 1\n#define M (",
+            "#define INT_MAX 4",
+        ] {
+            assert!(cli.diagnostics(mode, &format!("{prefix}\n{MAIN}"), 2).is_empty(), "{prefix}");
+        }
+    }
+}
+
+#[test]
+fn directive_unfinished_operand_at_eof() {
+    let cli = Cli::new();
+    for (head, suffix, cause) in [
+        ("#define M(...) __VA_OPT__", "(45)", "expected ( after __VA_OPT__"),
+        ("#define", " M 2", "expected macro name"),
+        ("#undef", " M", "expects one macro name"),
+        ("#line", " 12", "expected #line N"),
+    ] {
+        let source = format!("void main() {{}}\n{head}");
+        let expanded = cli.cli(&["-E", "-"], &source, 2);
+        assert!(expanded.stdout.is_empty() && expanded.stderr.contains(cause));
+        cli.write("main.em", &format!("{source} \t"));
+        for mode in MODES {
+            let incomplete = cli.lint(mode, &source, problem(cause));
+            assert_eq!(incomplete["diagnostics"], json!([]));
+            let args = [mode, &["--rules", "declaration", "--bundle", "main.em"]].concat();
+            cli.report(&args, None, problem(cause));
+            cli.lint(mode, &format!("{source}{suffix}"), Expect::default());
+            cli.lint(mode, &format!("{source}\r\n"), error("declaration"));
+        }
+    }
+    for mode in MODES {
+        cli.lint(mode, "void main() {}\n#define M(a,a) a", error("declaration"));
+        cli.lint(mode, "void main() {}\n#define M(...) __VA_OPT__ 45", error("declaration"));
+    }
+}
+
+#[test]
+fn directive_defined_requires_an_isolated_operand() {
+    let cli = Cli::new();
+    for mode in MODES {
+        for expr in ["defined 4 MAYBE", "defined 4 5", "defined 4 MAYBE NEXT", "defined(4) MAYBE"] {
+            let source = format!("#if {expr}\n#endif\nvoid main(){{}}");
+            let report = cli.lint(mode, &source, problem("expected a macro name after defined"));
+            assert_eq!(report["diagnostics"], json!([]));
+        }
+        for expr in ["defined 4", "defined(4)", "defined(A B)"] {
+            cli.lint(mode, &format!("#if {expr}\n#endif\n{MAIN}"), error("constant"));
+        }
+        cli.lint(mode, &format!("#if defined FLAG MAYBE\n#endif\n{MAIN}"), problem("unexpected token in #if"));
+        cli.lint(mode, &format!("#if defined FLAG\n#endif\n{MAIN}"), Expect::default());
+    }
+}
+
+fn shortened_token(source: &str, rule: &str, prefix: &str, truncated: bool) {
+    let cli = Cli::new();
+    let strict = cli.cli(&["-E", "-"], source, 2);
+    assert!(strict.stdout.is_empty() && strict.stderr.ends_with(&format!("'{prefix}'\n")), "{}", strict.stderr);
+    for mode in MODES {
+        let d = &cli.lint(mode, source, error(rule))["diagnostics"][0];
+        let message = d["message"].as_str().unwrap();
+        assert!(message.contains(&format!("'{prefix}'")), "{message}");
+        assert_eq!(message.contains("(truncated)"), truncated, "{message}");
+        cli.lint(&[mode, &["--skip", rule]].concat(), source, problem(&format!("'{prefix}'")));
+    }
+}
+
+#[test]
+fn directive_shortened_number() {
+    let digits = "0".repeat(40);
+    shortened_token(&format!("#if {digits}.5\n#endif\n{MAIN}"), "constant", &digits, true);
+    shortened_token(&format!("#if 1 {digits}0\n#endif\n{MAIN}"), "constant", &digits, true);
+    let quoted = format!("\"{digits}\"");
+    shortened_token(&format!("#if {quoted}\n#endif\n{MAIN}"), "constant", &quoted[..40], true);
+    let exact = format!("{}.5", "0".repeat(38));
+    shortened_token(&format!("#if {exact}\n#endif\n{MAIN}"), "constant", &exact, false);
+}
+
+#[test]
+fn macro_call_shortened_paste() {
+    let word = "a".repeat(60);
+    let code = |name: &str| format!("#define CAT(a,b) a ## b\nvoid main() {{ CAT({name}, .); }}");
+    shortened_token(&code(&word), "declaration", &word, true);
+    let exact = &word[..59];
+    shortened_token(&code(exact), "declaration", &format!("{exact}."), false);
+}

@@ -7,6 +7,12 @@ use crate::model::syntax::{Constant, ExprId, ExprKind, Literal, StmtKind, TypeNo
 use crate::model::types::{Binding, Candidate, Number, Overloads, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
+static LOOP_ARGUMENT: Kind = Kind {
+    rule: "call-type",
+    text: "`{name}` deduces {type} for `{name2}`, but the loop binding is {type2}; write out the range type instead of its alias",
+    live: &[Live::Always],
+    silent: None,
+};
 static UNDEDUCED: Kind = Kind {
     rule: "call-type",
     text: "`{name}` cannot deduce the type of argument {number} here; copy it to a variable with a written type first",
@@ -288,7 +294,9 @@ impl Typer {
         let [arg] = args else { return None };
         let [to] = self.types.signature(one.signature).params[..] else { return None };
         let function = *self.program.decl(id);
-        if !matches!(self.types.kind(to.id), TyKind::Pointer(_) | TyKind::Class(Owner::Library(_), _))
+        let text_ref = matches!(self.types.kind(to.id), TyKind::Reference(of, Binding::Lvalue)
+            if of.constant && self.is_of(of, "std::string") && arg.ty == QTy::INT32.with_const(true));
+        if !(text_ref || matches!(self.types.kind(to.id), TyKind::Pointer(_) | TyKind::Class(Owner::Library(_), _)))
             || one.templates != 0
             || function.kind != DeclKind::Function
             || function.scope != Program::FILE
@@ -301,9 +309,11 @@ impl Typer {
             || self.program.may_find_by_argument(function.name, None)
             || self.has_library_function(function.name)
             || self.is_loosely_typed(arg, false)
-            || !self.refuses_parameter_copy(to, arg)
         {
             return None;
+        }
+        if !self.refuses_parameter_copy(to, arg) {
+            self.closed_integer_argument(callee, id, arg, to)?;
         }
         let param = self.program.decl(self.program.list(function.params).next()?).name;
         let problem =
@@ -1391,6 +1401,239 @@ impl Typer {
                 .list::<ExprId>(args)
                 .all(|id| self.values[id.0 as usize].is_some_and(|v| !self.is_open(v.ty)))
             && self.doubled_object(expr).is_some()
+    }
+
+    pub(super) fn alias_loop_argument(
+        &mut self,
+        callee: ExprId,
+        set: &Overloads,
+        call: Call,
+        selected: Option<DeclId>,
+    ) -> Option<Problem> {
+        if self.loop_parts.is_empty()
+            || call.object.is_some()
+            || !call.explicit.is_empty()
+            || self.asked != 0
+            || self.instances.element.is_some()
+            || !self.program.stuck.is_empty()
+        {
+            return None;
+        }
+        let arg = match (&set.list[..], call.args) {
+            ([one], [arg]) if set.complete && one.templates == 1 => {
+                let id = self.checked_template(callee, one, 1)?;
+                let f = self.program.decl(id);
+                if selected != Some(id)
+                    || self.name_count(f.name) != 2
+                    || !self.plain_parameters(id, false)
+                    || self.types.signature(one.signature).result != QTy::number(Number::Int64)
+                    || f.flags.has(Flags::FRIEND.with(Flags::DELETED))
+                    || f.at >= self.start(callee)
+                {
+                    return None;
+                }
+                arg
+            }
+            (_, [a, b]) => self.loop_library_argument(callee, set, a, b)?,
+            _ => return None,
+        };
+        let (binding, enumerator) = self.loop_enumerator(callee, arg)?;
+        let ty = self.library.constant(enumerator, &mut self.types);
+        if !self.convert(arg, ty, Init::Argument).is_no() {
+            return None;
+        }
+        let parts = Parts {
+            names: [self.called_part(callee)?.name, binding],
+            types: [Some(ty), Some(arg.ty)],
+            ..Parts::default()
+        };
+        Some(Problem::Other { kind: &LOOP_ARGUMENT, parts })
+    }
+
+    fn loop_library_argument<'a>(
+        &mut self,
+        callee: ExprId,
+        set: &Overloads,
+        a: &'a Value,
+        b: &'a Value,
+    ) -> Option<&'a Value> {
+        let lib @ LibraryName::Function(k) = set.list.first()?.library? else { return None };
+        let api = crate::api::function(self.library.function_name(k))?;
+        let p = &self.program;
+        let ExprKind::Name { path, .. } = p.expr_kind(callee) else { return None };
+        let [space, part] = p.path(path) else { return None };
+        if space.name != Symbol::STD
+            || !self.checked_call(callee)
+            || !api.source.is_enma()
+            || p.found(callee, &self.library) != Found::Library(lib)
+            || p.may_find_by_argument(part.name, None)
+            || set.list != self.library.functions(k, &mut self.types).list
+        {
+            return None;
+        }
+        match set.list[..] {
+            [one]
+                if set.complete
+                    && one.templates == 2
+                    && api.ranges == [(2, Some(2))]
+                    && self.integer_literal(b.expr?) =>
+            {
+                let sig = self.types.signature(one.signature);
+                let [x, y] = sig.params[..] else { return None };
+                let TyKind::Class(_, pair) = self.types.kind(sig.result.id) else { return None };
+                (sig.required == 2
+                    && !sig.variadic
+                    && self.types.kind(x.id) == TyKind::Parameter(0)
+                    && self.types.kind(y.id) == TyKind::Parameter(1)
+                    && self.is_of(sig.result, "std::pair")
+                    && self.types.args(pair)[..] == [x, y])
+                .then_some(a)
+            }
+            [short, long]
+                if !set.complete
+                    && api.ranges == [(1, None)]
+                    && short.templates == 0
+                    && long.templates == 1
+                    && matches!(p.expr_kind(a.expr?), ExprKind::Literal(Literal::Text { wide: false, .. })) =>
+            {
+                let plain = self.types.signature(short.signature);
+                let pack = self.types.signature(long.signature);
+                let [text, value] = pack.params[..] else { return None };
+                let (input, binding) = self.types.referred(text);
+                let (item, reference) = self.types.referred(value);
+                (plain.params[..] == [text]
+                    && plain.required == 1
+                    && !plain.variadic
+                    && pack.required == 2
+                    && pack.variadic
+                    && binding == Some(Binding::Lvalue)
+                    && input.constant
+                    && self.is_of(input, "std::string")
+                    && reference == Some(Binding::Rvalue)
+                    && self.types.kind(item.id) == TyKind::Parameter(0)
+                    && plain.result == pack.result
+                    && self.is_of(pack.result, api.result?)
+                    && self.convert(a, text, Init::Argument).yes().is_some())
+                .then_some(b)
+            }
+            _ => None,
+        }
+    }
+
+    fn loop_enumerator(&self, callee: ExprId, arg: &Value) -> Option<(Symbol, LibraryName)> {
+        let p = &self.program;
+        let expr = arg.expr?;
+        let ExprKind::Name { path, scope } = p.expr_kind(expr) else { return None };
+        let [part] = p.path(path) else { return None };
+        let Found::Decl(id) = p.found(expr, &self.library) else { return None };
+        let tokens = &p.tokens;
+        let index = tokens.at_offset(part.at);
+        let before = index.checked_sub(1)?;
+        let first = tokens.is(before, Op::OpenParen)
+            && before.checked_sub(1)? == tokens.at_offset(self.called_part(callee)?.at);
+        if path.global
+            || part.args.is_some()
+            || !(first || tokens.is(before, Op::Comma))
+            || !self.loop_parts.contains(&id)
+            || self.is_named_outside(part.name)
+            || self.is_open(arg.ty)
+            || p.reaches(scope, |s| p.scope_of(s).named(part.name).any(|other| other != id))
+        {
+            return None;
+        }
+        let StmtKind::Each { locals, bindings: true, range, body } = self.forwarding_statement(callee, scope)? else {
+            return None;
+        };
+        let StmtKind::Block(list) = p.stmt_kind(body) else { return None };
+        let StmtKind::Local(result) = p.stmt_kind(p.list(list).next()?) else { return None };
+        let local = p.decl(p.list(result).next()?);
+        let Start::Value(init) = local.init else { return None };
+        if self.context.prefix_range != Some(range)
+            || locals.len() != 2
+            || result.len() != 1
+            || local.flags.has(Flags::STATIC.with(Flags::EXTERN))
+            || !matches!(p.expr_kind(init), ExprKind::Call { callee: target, .. } if target == callee)
+            || !self.is_local_name(range)
+            || !self.is_open_name(range)
+        {
+            return None;
+        }
+        let position = p.list::<DeclId>(locals).position(|item| item == id)?;
+        let reference = match p.node(p.decl(id).ty?) {
+            TypeNode::Auto => false,
+            TypeNode::Reference(inner, Binding::Lvalue) => match p.node(inner) {
+                TypeNode::Auto => true,
+                TypeNode::Const(node) if p.node(node) == TypeNode::Auto => true,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let source = self.written_loop_range(range, position, reference, arg.ty)?;
+        if !first && !self.is_vector(self.values[range.0 as usize]?.ty) {
+            return None;
+        }
+        let text = p.tokens.names.text(part.name);
+        let (space, enumerator) = self.library.namespace_enumerator(text)?;
+        if p.tokens
+            .names
+            .find(space)
+            .is_some_and(|name| p.reaches(scope, |s| p.scope_of(s).named(name).next().is_some()))
+            || p.find(&[part.name], false, source.scope, part.at, &self.library) != Found::Nothing
+        {
+            return None;
+        }
+        Some((part.name, enumerator))
+    }
+
+    fn written_loop_range(&self, range: ExprId, position: usize, reference: bool, ty: QTy) -> Option<&Decl> {
+        let p = &self.program;
+        let Found::Decl(source) = p.found(range, &self.library) else { return None };
+        let object = p.decl(source);
+        let TypeNode::Named { path, scope: declaration } = p.node(object.ty?) else { return None };
+        let Found::Decl(alias) = p.find_path(path, declaration, &self.library) else { return None };
+        let alias = p.decl(alias);
+        let TypeNode::Named { path: written, scope: origin } = p.node(alias.ty?) else { return None };
+        let Found::Library(LibraryName::Type(owner)) = p.find_path(written, origin, &self.library) else { return None };
+        let container = self.values[range.0 as usize]?.ty;
+        let TyKind::Class(Owner::Library(class), args) = self.types.kind(container.id) else { return None };
+        if class != owner
+            || self.is_open(container)
+            || container.constant
+            || object.init != Start::None
+            || object.flags.has(Flags::STATIC.with(Flags::EXTERN))
+            || alias.kind != DeclKind::Alias
+            || alias.scope != Program::FILE
+            || !alias.templates.is_empty()
+            || alias.at >= object.at
+            || !matches!(p.path(path), [name] if name.args.is_none())
+            || path.global
+            || !matches!(self.direct_statement(p.decl(self.context.function?).body?, object.at)?, StmtKind::Local(ids) if p.list::<DeclId>(ids).eq([source]))
+            || [Symbol::BEGIN, Symbol::END].iter().any(|&name| {
+                p.scope_of(Program::FILE).named(name).next().is_some() || p.may_find_by_argument(name, None)
+            })
+        {
+            return None;
+        }
+        let fields = match self.types.args(args)[..] {
+            [_, _] if self.is_of(container, "std::map") && (position == 1 || reference && ty.constant) => args,
+            [item]
+                if self.is_vector(container)
+                    && reference
+                    && ty.constant
+                    && position == 1
+                    && self.is_of(item, "std::pair") =>
+            {
+                let TyKind::Class(_, fields) = self.types.kind(item.id) else { return None };
+                fields
+            }
+            _ => return None,
+        };
+        let [key, value] = self.types.args(fields)[..] else { return None };
+        (self.is_of(key, "std::string")
+            && !key.constant
+            && value == QTy::number(Number::Int64)
+            && ty.id == [key, value].get(position)?.id)
+            .then_some(object)
     }
 
     fn alias_element(&self, expr: ExprId) -> bool {

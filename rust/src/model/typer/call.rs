@@ -234,7 +234,7 @@ static NO_ALTERNATIVE: Kind =
     Kind { rule: "call-type", text: "{type} never holds {type2}", live: &[Live::Always], silent: None };
 static NO_FORMAT: Kind =
     Kind { rule: "call-type", text: "`std::format` cannot write {type}", live: &[Live::Always], silent: None };
-static UNCHECKABLE: Kind = Kind {
+pub(super) static UNCHECKABLE: Kind = Kind {
     rule: "call-type",
     text: "the requirement of `{name}` cannot be evaluated for this argument",
     live: &[Live::Always],
@@ -246,7 +246,7 @@ static UNCHECKED_REQUIREMENT: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
-static UNSATISFIED: Kind = Kind {
+pub(super) static UNSATISFIED: Kind = Kind {
     rule: "call-type",
     text: "the constraint of the template `{name}` does not take {type}",
     live: &[Live::Always],
@@ -507,6 +507,10 @@ impl Typer {
         if site.is_some() && matches!(choice, Choice::One { .. } | Choice::Unknown) {
             if let Some(refusal) = self.indirect_argument(callee, &set, call) {
                 choice = refusal;
+            } else if let Choice::One { candidate, .. } = choice {
+                if let Some(to) = self.indirect_owner(callee, &set, call, candidate) {
+                    choice = Choice::Argument { candidate, index: 0, to };
+                }
             }
         }
         let unsatisfied = self.unsatisfied.filter(|_| matches!(choice, Choice::Nothing));
@@ -525,6 +529,10 @@ impl Typer {
         let nothing = values.iter().find(|value| value.ty.id == QTy::VOID.id && value.shape == Shape::Call);
         if let Some(&value) = nothing.filter(|_| self.is_library_template(&set, values.len())) {
             self.report(value.expr.map_or(at, |expr| self.start(expr)), Problem::VoidValue, &[value]);
+            return Value::UNKNOWN;
+        }
+        if let Some(problem) = site.filter(|_| !set.complete).and_then(|id| self.predicate_range(id, &set, &values)) {
+            self.report(at, problem, &values);
             return Value::UNKNOWN;
         }
         if let Some((at, problem)) = site.and_then(|id| self.vector_algorithm(expr, id, &set, call, &choice)) {
@@ -618,6 +626,10 @@ impl Typer {
                 if let Some(ty) = self.refused_member_test(callee, &set, call) {
                     return self.refuse_argument(at, name, ty);
                 }
+            }
+            if let Some(problem) = site.and_then(|id| self.required_argument(expr, id, &set, call, &choice)) {
+                self.report(at, problem, &[]);
+                return Value::UNKNOWN;
             }
             if site.is_some() && self.uncheckable_call(callee, &set, call, &choice) {
                 let parts = Parts { names: [name; 2], ..Parts::default() };
@@ -716,11 +728,19 @@ impl Typer {
                     self.note_value_call(callee, id, call.explicit);
                     self.omitted_reference(expr, callee, id, candidate);
                 }
+                if set.complete && set.list.len() == 1 && call.args.is_empty() && call.explicit.is_empty() {
+                    self.selected_query(expr, callee, id, candidate);
+                }
                 self.note_prototype(callee, &set, id, call);
                 self.selected_defaults(callee, &set, id, call);
                 if set.complete && set.list.len() == 1 && values.iter().any(|arg| arg.place == Place::Moved) {
                     self.moved_list_parameter(callee, id, candidate, call);
                 }
+            }
+        }
+        if self.context.prefix_range.is_some() && site.is_some() && self.reports.len() == count {
+            if let Some(problem) = self.alias_loop_argument(callee, &set, call, selected) {
+                self.report(at, problem, &[]);
             }
         }
         match choice {
@@ -755,6 +775,13 @@ impl Typer {
             Choice::Count { .. } | Choice::Argument { .. } if self.is_class_too(&set) => Value::UNKNOWN,
             Choice::Count { .. } if self.has_outer_defaults(&set, values.len()) => Value::UNKNOWN,
             Choice::Ambiguous if set.list.iter().any(|one| matches!(one.library, Some(LibraryName::Type(_)))) => {
+                if site.is_some()
+                    && self.reports.len() == count
+                    && self.tied_unsigned_member(callee, &set, call).is_some()
+                {
+                    let (callee, member) = self.callee_of(&set, name);
+                    self.report(at, Problem::Ambiguous { callee, member }, &[called]);
+                }
                 self.only_result(&set).map_or(Value::UNKNOWN, |ty| self.value_of(ty, Shape::Call))
             }
             _ if unsatisfied.is_none() && !self.is_proven(&set)
@@ -1446,8 +1473,10 @@ impl Typer {
             set = self.library.functions(k, &mut self.types);
             if !typed {
                 self.check_format_operand(callee, &set, values, true);
-                if let Some(problem) =
-                    self.associated_count(callee, &set, values).or_else(|| self.associated_offset(callee, &set, values))
+                if let Some(problem) = self
+                    .associated_count(callee, &set, values)
+                    .or_else(|| self.associated_offset(callee, &set, values))
+                    .or_else(|| self.predicate_range(callee, &set, values))
                 {
                     self.report(self.start(callee), problem, values);
                 }

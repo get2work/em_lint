@@ -1411,9 +1411,20 @@ pub(super) fn match_blocks(typer: &mut Typer, expr: ExprId) {
         return;
     }
     let Some(found) = typer.program.matches.get(&expr) else { return };
-    for arm in found.arms.clone() {
+    let literal = match typer.program.expr_kind(found.test) {
+        ExprKind::Literal(Literal::Number(_, Some(Constant::Int(n)))) => i64::try_from(n).ok(),
+        _ => None,
+    };
+    for (index, arm) in found.arms.clone().into_iter().enumerate() {
         if let Arm::Block(body) = arm {
-            match_locals(typer, body, 0);
+            let tokens = &typer.program.tokens;
+            let open = tokens.at_offset(typer.program.stmts[body.0 as usize].1.start);
+            let selected = index == 0
+                && open >= 3
+                && tokens.is(open - 3, Op::OpenBrace)
+                && literal.is_some()
+                && typer.number_at(open - 2) == literal;
+            match_locals(typer, body, 0, selected);
         }
     }
 }
@@ -1455,8 +1466,8 @@ fn visited_match(typer: &Typer, mut scope: ScopeId) -> bool {
     formation::visited_function(typer, scope)
 }
 
-fn match_bound(typer: &mut Typer, decl: &Decl) {
-    let Some(TypeNode::Array(element, Some(size))) = decl.ty.map(|node| typer.program.node(node)) else { return };
+fn match_bound(typer: &mut Typer, decl: &Decl, selected: bool) {
+    let Some(TypeNode::Array(element, size)) = decl.ty.map(|node| typer.program.node(node)) else { return };
     if decl.kind != DeclKind::Variable
         || decl.live != Live::Always
         || decl.init != Init::None
@@ -1476,7 +1487,22 @@ fn match_bound(typer: &mut Typer, decl: &Decl) {
     {
         return;
     }
+    let direct = selected
+        && decl.tokens.is_none()
+        && typer.program.stuck.is_empty()
+        && visited_match(typer, decl.scope)
+        && !crate::base::in_span(typer.after_exits(), decl.at as usize);
+    let Some(size) = size else {
+        if direct {
+            let ty = typer.resolve(element);
+            if matches!(typer.types.kind(ty.id), TyKind::Number(_)) {
+                typer.refuse_name(decl.at, &UNSIZED, decl.name);
+            }
+        }
+        return;
+    };
     let known = match typer.program.expr_kind(size) {
+        ExprKind::Literal(Literal::Number(_, Some(Constant::Int(0)))) => direct,
         ExprKind::Literal(Literal::Number(_, Some(Constant::Float(_)))) => true,
         ExprKind::Name { .. } => {
             let Found::Decl(id) = typer.program.found(size, &typer.library) else { return };
@@ -1509,17 +1535,17 @@ fn match_bound(typer: &mut Typer, decl: &Decl) {
     }
 }
 
-fn match_locals(typer: &mut Typer, stmt: StmtId, depth: u32) {
+fn match_locals(typer: &mut Typer, stmt: StmtId, depth: u32, selected: bool) {
     if depth > DEPTH {
         return;
     }
     match typer.program.stmt_kind(stmt) {
         StmtKind::Block(list) => {
             for k in list.start..list.end {
-                match_locals(typer, StmtId(typer.program.lists[k as usize]), depth + 1);
+                match_locals(typer, StmtId(typer.program.lists[k as usize]), depth + 1, selected && k == list.start);
             }
         }
-        StmtKind::Defer(inner) => match_locals(typer, inner, depth + 1),
+        StmtKind::Defer(inner) => match_locals(typer, inner, depth + 1, false),
         StmtKind::If { first: None, constant: true, test: Some(test), .. } => match_test(typer, test),
         StmtKind::Assert(test) if depth == 1 => match_assertion(typer, test),
         StmtKind::Local(locals) => {
@@ -1527,7 +1553,7 @@ fn match_locals(typer: &mut Typer, stmt: StmtId, depth: u32) {
                 let id = DeclId(typer.program.lists[k as usize]);
                 let decl = *typer.program.decl(id);
                 if depth == 1 {
-                    match_bound(typer, &decl);
+                    match_bound(typer, &decl, selected);
                 }
                 let Init::Value(value) = decl.init else { continue };
                 if decl.kind != DeclKind::Variable || decl.live != Live::Always || decl.flags.has(Flags::STATIC) {

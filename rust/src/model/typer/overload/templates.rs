@@ -1,3 +1,5 @@
+mod requirements;
+
 use std::cmp::Ordering;
 
 use super::{Fit, Sequence, Trial};

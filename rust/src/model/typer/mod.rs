@@ -9,6 +9,8 @@ mod constness;
 mod construction;
 mod convert;
 mod deduce;
+#[cfg(feature = "cli")]
+pub(crate) mod demand;
 mod dotted;
 mod in_place;
 mod init;
@@ -143,6 +145,7 @@ pub enum Init {
 pub struct Context {
     pub live: Live,
     pub behind_return: bool,
+    pub after_exit: bool,
     pub in_body_prefix: bool,
     pub prefix_range: Option<ExprId>,
     pub function: Option<DeclId>,
@@ -235,14 +238,17 @@ pub struct Typer {
     pub(super) named_outside: OnceCell<HashSet<Symbol>>,
     pub(super) sorted_exprs: OnceCell<Vec<ExprId>>,
     pub(super) constant_places: OnceCell<SpanIndex>,
+    skipped: Vec<(usize, usize)>,
+    after_exits: OnceCell<SpanIndex>,
     pub(super) loop_ranges: OnceCell<HashMap<DeclId, ExprId>>,
     /// The scopes of the classes with a field whose elements a method above it cannot hand on.
     pub(super) early_classes: Option<Rc<HashSet<ScopeId>>>,
     direct_receivers: HashMap<DeclId, HashSet<ExprId>>,
     method_names: OnceCell<HashSet<Symbol>>,
     name_counts: OnceCell<HashMap<Symbol, construction::Uses>>,
+    unused_accessors: OnceCell<HashMap<DeclId, usize>>,
     isolated_owners: OnceCell<HashMap<Symbol, usize>>,
-    other_owners: OnceCell<HashMap<(DeclId, DeclId), construction::OtherOwners>>,
+    other_owners: OnceCell<HashMap<(DeclId, DeclId, &'static str), construction::OtherOwners>>,
     shared_sources: OnceCell<Option<(DeclId, u32, bool)>>,
     library_functions: HashMap<Symbol, bool>,
     pub(super) decls_by_name: OnceCell<HashMap<Symbol, Vec<DeclId>>>,
@@ -273,11 +279,14 @@ impl Typer {
             named_outside: OnceCell::new(),
             sorted_exprs: OnceCell::new(),
             constant_places: OnceCell::new(),
+            skipped: Vec::new(),
+            after_exits: OnceCell::new(),
             loop_ranges: OnceCell::new(),
             early_classes: None,
             direct_receivers: HashMap::default(),
             method_names: OnceCell::new(),
             name_counts: OnceCell::new(),
+            unused_accessors: OnceCell::new(),
             isolated_owners: OnceCell::new(),
             other_owners: OnceCell::new(),
             shared_sources: OnceCell::new(),

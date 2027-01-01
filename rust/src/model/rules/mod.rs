@@ -578,7 +578,7 @@ impl Typer {
         }
     }
 
-    fn is_named_outside(&self, name: Symbol) -> bool {
+    pub(in crate::model) fn is_named_outside(&self, name: Symbol) -> bool {
         let names = || {
             let is_outside = |decl: &&Decl| {
                 decl.kind == DeclKind::Enumerator

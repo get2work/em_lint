@@ -1,5 +1,8 @@
+mod values;
+
 use super::constant::is_true;
 use super::{Answer, Call, Choice, Context, Init as How, Member, Place, Several, Shape, Typer, Use, Value};
+use crate::base::{merge_spans, span_index, SpanIndex};
 use crate::model::library::LibraryName;
 use crate::model::problem::{Callee, Kind, Parts, Problem, Report};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
@@ -54,6 +57,12 @@ static UNRELATED_INSTANCE: Kind = Kind {
 static BINDING_COUNT: Kind = Kind {
     rule: "convert",
     text: "{type} has {number} fields, but {number2} names are bound to it",
+    live: &[Live::Always],
+    silent: None,
+};
+static RESULT_LIST: Kind = Kind {
+    rule: "return",
+    text: "return multiple results in parentheses, not in braces",
     live: &[Live::Always],
     silent: None,
 };
@@ -171,6 +180,12 @@ static MIXED_LIST: Kind = Kind {
 static ASSERT_INSTANCE: Kind = Kind {
     rule: "constant",
     text: "this `static_assert` is false for the template arguments of a call",
+    live: &[Live::Always],
+    silent: None,
+};
+static VECTOR_RESULTS: Kind = Kind {
+    rule: "declaration",
+    text: "cannot form the parameter `std::vector<{name}>` for this call to `{name2}` with multiple results; use a concrete element type",
     live: &[Live::Always],
     silent: None,
 };
@@ -1246,6 +1261,8 @@ impl Typer {
                 if new.is_empty() {
                     if let Some(from) = self.refused_value_default(value, to) {
                         self.report(start, Problem::Convert { how: How::Copy, from: from.ty, to }, &[from]);
+                    } else if let Some(problem) = self.missing_tuple_part(value, to, Some(param)) {
+                        self.report(self.program.decl(param).at, problem, &[]);
                     }
                 }
                 if new.iter().all(|report| report.at > start) {
@@ -1304,8 +1321,9 @@ impl Typer {
         self.statement_after(stmt, None);
     }
 
-    fn statement_after(&mut self, stmt: StmtId, guard: Option<u32>) {
-        match self.program.stmt_kind(stmt) {
+    fn statement_after(&mut self, stmt: StmtId, guard: Option<u32>) -> bool {
+        let statement = self.program.stmt_kind(stmt);
+        match statement {
             StmtKind::Local(locals) => self.each(locals, |typer, local| {
                 if typer.context.behind_return || typer.context.live == Live::Discarded {
                     typer.inactive_locals.insert(DeclId(local));
@@ -1318,8 +1336,15 @@ impl Typer {
                 }
             }),
             StmtKind::Bindings { locals, value } => {
-                let value = self.value(value, Use::default());
-                self.bind(locals, value);
+                let before = self.reports.len();
+                let result = self.value(value, Use::default());
+                self.bind(locals, result);
+                if self.reports.len() == before && !self.program.results.is_empty() {
+                    if let Some((at, names)) = self.vector_result_parameter(locals, value) {
+                        let parts = Parts { names, ..Parts::default() };
+                        self.report(at, Problem::Other { kind: &VECTOR_RESULTS, parts }, &[]);
+                    }
+                }
             }
             StmtKind::Expr(expr) => {
                 let count = self.reports.len();
@@ -1334,6 +1359,8 @@ impl Typer {
             StmtKind::Block(list) => {
                 // The compiler never reads a `defer` behind the `return` of its block.
                 let mut returned = false;
+                let mut exited = false;
+                let outer_exit = self.context.after_exit;
                 let outside = self.context.behind_return;
                 let prefix = self.context.in_body_prefix;
                 self.context.in_body_prefix =
@@ -1345,12 +1372,21 @@ impl Typer {
                     if returned && matches!(kind, StmtKind::Defer(_)) {
                         continue;
                     }
-                    if returned && self.starts_path(inner) {
+                    if (returned || exited) && self.starts_path(inner) {
                         self.context.behind_return = outside;
+                        exited = false;
+                    }
+                    self.context.after_exit = outer_exit || exited;
+                    if exited && !outer_exit && self.context.arguments.is_none() {
+                        let span = self.program.stmts[inner.0 as usize].1;
+                        self.skipped.push((span.start as usize, span.end as usize));
                     }
                     let before = self.reports.len();
-                    self.statement_after(inner, guard);
+                    exited |= self.statement_after(inner, guard);
                     if self.context.in_body_prefix && self.reports.len() == before {
+                        if let Some((at, problem)) = self.constraint_query(kind) {
+                            self.report(at, problem, &[]);
+                        }
                         if let Some((at, problem)) = self.shared_vector_statement(kind) {
                             self.report(at, problem, &[]);
                         }
@@ -1367,19 +1403,30 @@ impl Typer {
                     }
                 }
                 self.context.behind_return = outside;
+                self.context.after_exit = outer_exit;
                 self.context.in_body_prefix = prefix;
+                return exited;
             }
             StmtKind::If { first, test, yes, no, constant } => {
                 self.condition(first, test, true);
                 let chosen = if constant { test.and_then(|test| self.constant(test)).map(is_true) } else { None };
-                self.arm(yes, constant && chosen != Some(true), chosen.is_none());
-                if let Some(no) = no {
+                let left = self.arm(yes, constant && chosen != Some(true), chosen.is_none());
+                let right = no.is_some_and(|no| {
                     if constant {
-                        self.arm(no, chosen != Some(false), chosen.is_none());
+                        self.arm(no, chosen != Some(false), chosen.is_none())
                     } else {
-                        self.statement_after(no, self.guarded_return(test, yes));
+                        self.statement_after(no, self.guarded_return(test, yes))
                     }
-                }
+                });
+                let selected = chosen.or_else(|| match self.program.expr_kind(test?) {
+                    ExprKind::Literal(Literal::Number(_, Some(value))) => Some(is_true(value)),
+                    _ => None,
+                });
+                return match selected {
+                    Some(true) => left,
+                    Some(false) => right,
+                    None => left && right,
+                };
             }
             StmtKind::While { first, test, body } => {
                 self.condition(first, test, false);
@@ -1442,6 +1489,7 @@ impl Typer {
             StmtKind::Opaque => self.returned.push((0, Value::UNKNOWN)),
             StmtKind::Case(None) | StmtKind::Throw(None) | StmtKind::Quiet => {}
         }
+        matches!(statement, StmtKind::Return(_) | StmtKind::Throw(_))
     }
 
     fn guarded_return(&self, test: Option<ExprId>, yes: StmtId) -> Option<u32> {
@@ -1477,6 +1525,10 @@ impl Typer {
             }
             _ => false,
         }
+    }
+
+    pub(crate) fn after_exits(&self) -> &SpanIndex {
+        self.after_exits.get_or_init(|| span_index(merge_spans(self.skipped.iter().copied())))
     }
 
     fn starts_path(&self, stmt: StmtId) -> bool {
@@ -1527,23 +1579,24 @@ impl Typer {
         }
     }
 
-    fn arm(&mut self, body: StmtId, dead: bool, unsure: bool) {
+    fn arm(&mut self, body: StmtId, dead: bool, unsure: bool) -> bool {
         if !dead {
-            return self.statement(body);
+            return self.statement_after(body, None);
         }
         if self.context.arguments.is_some() {
             self.returned.push((0, Value::UNKNOWN));
-            return;
+            return false;
         }
         let live = if self.context.live == Live::Always { Live::Discarded } else { self.context.live };
         let count = self.returned.len();
-        self.within(Context { live, ..self.context }, |typer| typer.statement(body));
+        let exits = self.within(Context { live, ..self.context }, |typer| typer.statement_after(body, None));
         if self.returned.len() > count {
             self.returned.truncate(count);
             if unsure {
                 self.returned.push((0, Value::UNKNOWN));
             }
         }
+        exits
     }
 
     fn condition(&mut self, first: Option<StmtId>, test: Option<ExprId>, is_if: bool) {
@@ -1766,6 +1819,20 @@ impl Typer {
             && parts.iter().all(|arg| matches!(self.types.kind(arg.id), TyKind::Number(_)))
     }
 
+    fn braced_results(&self, items: List, at: u32) -> bool {
+        let p = &self.program;
+        let Some(caller) = self.context.function.map(|id| p.decl(id)) else { return false };
+        let Some(&results) = caller.ty.and_then(|node| p.results.get(&node)) else { return false };
+        self.context.in_body_prefix
+            && !self.context.behind_return
+            && self.checked_caller(caller.scope, at)
+            && p.stuck.is_empty()
+            && items.len() == 2
+            && items.len() == results.len()
+            && p.list(results).all(|ty| matches!(p.node(ty), TypeNode::Named { path, .. }
+                if matches!(p.path(path), [one] if one.args.is_none() && Number::named(p.tokens.names.text(one.name)).is_some())))
+    }
+
     fn returned_value(&mut self, value: Option<ExprId>, at: u32) {
         let wanted = self.wanted_result();
         let Some(expr) = value else {
@@ -1786,6 +1853,9 @@ impl Typer {
         if let (Wanted::Known(to), None, ExprKind::Braces { items, designated: false }) =
             (&wanted, self.context.lambda, self.program.expr_kind(expr))
         {
+            if self.braced_results(items, at) {
+                self.report(at, Problem::Other { kind: &RESULT_LIST, parts: Parts::default() }, &[]);
+            }
             let (to, items) = (*to, self.program.list(items).collect::<Vec<ExprId>>());
             if matches!(items[..], [one] if self.refuses_copy_in_braces(to, one, at)) {
                 return;
@@ -1797,7 +1867,13 @@ impl Typer {
                     self.report(at, Problem::BindTemporary { to }, &[]);
                     return;
                 }
+                let before = self.reports.len();
                 let from = self.value(expr, Use { wanted: Some(to), ..Use::default() });
+                if before == self.reports.len() && self.is_open(from.ty) {
+                    if let Some(problem) = self.missing_tuple_part(expr, to, None) {
+                        self.report(at, problem, &[]);
+                    }
+                }
                 if self.comma_for_tuple(expr, from.ty, to) {
                     self.report(at, Problem::Convert { how: How::Return, from: from.ty, to }, &[from]);
                 } else if self.is_lost(expr, &from, to) {
@@ -1952,6 +2028,9 @@ impl Typer {
             return;
         }
         if owner.flags.has(Flags::SPECIALIZED) {
+            if self.context.after_exit {
+                return;
+            }
             let Some(parent) = block.parent else { return };
             let scope = self.program.scope_of(parent);
             let Some(id) = scope.owner.filter(|_| scope.kind == ScopeKind::Function) else { return };
@@ -1963,15 +2042,18 @@ impl Typer {
         } else if decl.scope != owner.scope || !owner.templates.is_empty() || owner.arguments.is_some() {
             return;
         }
-        let empty = match decl.init {
+        if self.uses_default_fields(decl) {
+            self.program.scopes[inner.0 as usize].local_object.get_or_insert(decl.at);
+        }
+    }
+
+    pub(super) fn uses_default_fields(&self, decl: &Decl) -> bool {
+        match decl.init {
             Init::None => true,
             Init::Braces(value) => {
                 matches!(self.program.expr_kind(value), ExprKind::Braces { items, .. } if items.is_empty())
             }
             _ => false,
-        };
-        if empty {
-            self.program.scopes[inner.0 as usize].local_object.get_or_insert(decl.at);
         }
     }
 
@@ -2157,7 +2239,9 @@ impl Typer {
                         self.report(self.start(expr), named(&NARROW_TEXT), &[]);
                     }
                     if before == self.reports.len() {
-                        if self.variadic_float_call(&decl, expr, to) {
+                        if let Some(problem) = self.missing_tuple_part(expr, to, None) {
+                            self.report(self.start(expr), problem, &[]);
+                        } else if self.variadic_float_call(&decl, expr, to) {
                             self.report(self.start(expr), named(&VARIADIC_FLOAT_CALL), &[]);
                         } else if let Some(problem) = self.choice_binding(to, expr, decl.flags.has(Flags::STATIC)) {
                             self.report(self.start(expr), problem, &[]);
@@ -2238,11 +2322,29 @@ impl Typer {
         let p = &self.program;
         let list = |id| matches!(p.expr_kind(id), ExprKind::Braces { designated: false, .. });
         let (to, expr) = match stmt {
+            StmtKind::Local(locals) => {
+                let local = *self.single_field_local(locals)?;
+                let Init::Value(expr) = local.init else { return None };
+                let to = match p.expr_kind(expr) {
+                    ExprKind::Construct { braces: true, .. } => self.values[expr.0 as usize]?.ty,
+                    ExprKind::Braces { .. } => {
+                        let id: DeclId = p.list(locals).next()?;
+                        let &super::Known::Yes(ty) = self.declared.get(id.0 as usize)? else { return None };
+                        ty
+                    }
+                    _ => return None,
+                };
+                return self.aggregate_initializer(&local, to, expr);
+            }
             StmtKind::Each { range, .. } if matches!(p.expr_kind(range), ExprKind::Construct { braces: true, .. }) => {
                 (self.values[range.0 as usize]?.ty, range)
             }
             StmtKind::Return(Some(expr)) if list(expr) => {
                 let Wanted::Known(to) = self.wanted_result() else { return None };
+                if self.is_script_class(to) {
+                    let function = *self.program.decl(self.context.function?);
+                    return self.aggregate_initializer(&function, to, expr);
+                }
                 if self.variant_vector(to) {
                     let function = *self.program.decl(self.context.function?);
                     return self.variant_sequence(to, &function, Init::Value(expr));
@@ -2272,8 +2374,8 @@ impl Typer {
                 }
                 ExprKind::Call { callee, args } if args.len() == 1 => {
                     let arg = p.list(args).next()?;
-                    if list(arg) && matches!(p.expr_kind(callee), ExprKind::Member { .. }) {
-                        return self.pair_argument(callee, arg);
+                    if matches!(p.expr_kind(callee), ExprKind::Member { .. }) {
+                        return self.pair_argument(callee, arg).or_else(|| self.aggregate_push(callee, arg));
                     }
                     if !list(arg) || !self.checked_call(callee) {
                         return None;
@@ -2459,8 +2561,7 @@ impl Typer {
         !target.constant && !self.is_open(target) && self.moved_value(expr, false).is_some_and(|ty| ty == target)
     }
 
-    fn moved_tuple_element(&self, init: Init) -> Option<QTy> {
-        let Init::Value(expr) = init else { return None };
+    fn literal_tuple_index(&self, expr: ExprId) -> Option<(ExprId, ExprId, List)> {
         let ExprKind::Call { callee, args } = self.program.expr_kind(expr) else { return None };
         let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
         let [space, part] = self.program.path(path) else { return None };
@@ -2472,18 +2573,23 @@ impl Typer {
         };
         let given = part.args.filter(|list| list.len() == 1 && self.library.function_name(get) == "std::get")?;
         let TypeNode::Value(index) = self.program.node(self.program.list(given).next()?) else { return None };
-        let ExprKind::Literal(Literal::Number(_, Some(Constant::Int(index)))) = self.program.expr_kind(index) else {
-            return None;
-        };
         let tuple = self.program.list(args).next()?;
         let ExprKind::Call { callee, args } = self.program.expr_kind(tuple) else { return None };
         let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
         let Found::Library(LibraryName::Function(make)) = self.program.found(callee, &self.library) else {
             return None;
         };
-        if self.library.function_name(make) != "std::make_tuple"
-            || self.program.path(path).len() != 2
-            || !self.checked_call(callee)
+        (self.library.function_name(make) == "std::make_tuple" && self.program.path(path).len() == 2)
+            .then_some((index, callee, args))
+    }
+
+    fn moved_tuple_element(&self, init: Init) -> Option<QTy> {
+        let Init::Value(expr) = init else { return None };
+        let (index, callee, args) = self.literal_tuple_index(expr)?;
+        let ExprKind::Literal(Literal::Number(_, Some(Constant::Int(index)))) = self.program.expr_kind(index) else {
+            return None;
+        };
+        if !self.checked_call(callee)
             || !self.program.list(args).all(|arg| matches!(self.program.expr_kind(arg), ExprKind::Literal(_)))
         {
             return None;
@@ -3229,6 +3335,102 @@ impl Typer {
                     && decl.ty.is_some_and(|ty| self.program.results.contains_key(&ty))
             })
             && self.context.live == Live::Always
+    }
+
+    fn vector_result_parameter(&self, locals: List, call: ExprId) -> Option<(u32, [Symbol; 2])> {
+        let p = &self.program;
+        let ExprKind::Call { callee, args } = p.expr_kind(call) else { return None };
+        let ExprKind::Name { path, scope } = p.expr_kind(callee) else { return None };
+        let [name] = p.path(path) else { return None };
+        let caller = self.context.function?;
+        let body = p.decl(caller);
+        let binding = p.decl(p.list(locals).next()?);
+        if path.global
+            || args.len() != 1
+            || locals.len() != 2
+            || p.extent != Extent::Whole
+            || !self.has_main()
+            || !p.stuck.is_empty()
+            || !p.unread.is_empty()
+            || self.context.live != Live::Always
+            || self.context.behind_return
+            || self.context.lambda.is_some()
+            || body.kind != DeclKind::Function
+            || body.flags.has(Flags::SPECIALIZED)
+            || body.scope != Program::FILE && !body.flags.has(Flags::STATIC)
+            || self.instances.querying
+            || self.instances.active_default.is_some()
+            || self.context.arguments.is_some_and(|args| !self.instances.binding_calls.contains(&(caller, args)))
+            || p.node(binding.ty?) != TypeNode::Auto
+            || !p.tokens.is(p.tokens.at_offset(binding.at).checked_sub(1)?, Op::OpenParen)
+            || scope != binding.scope
+            || self.context.after_exit
+            || p.may_find_by_argument(name.name, None)
+            || p.reaches(scope, |id| {
+                let scope = p.scope_of(id);
+                scope.unsure || !scope.opened.is_empty() || scope.named(Symbol::STD).next().is_some()
+            })
+        {
+            return None;
+        }
+        let Found::Functions(ids) = p.found(callee, &self.library) else { return None };
+        let &[id] = ids.as_slice() else { return None };
+        let function = p.decl(id);
+        let results = *p.results.get(&function.ty?)?;
+        let parameter = p.list(function.templates).next()?;
+        let param = p.decl(parameter);
+        let formal = p.decl(p.list(function.params).next()?);
+        if function.kind != DeclKind::Function
+            || function.scope != Program::FILE
+            || function.at >= name.at
+            || function.flags != Flags::default()
+            || function.constraint.is_some()
+            || function.body.is_none()
+            || function.templates.len() != 1
+            || function.params.len() != 1
+            || results.len() != locals.len()
+            || formal.init != Init::None
+            || formal.flags.has(Flags::PACK.with(Flags::OUT))
+            || param.kind != DeclKind::TypeParameter
+            || param.flags.has(Flags::PACK)
+            || param.ty.is_some()
+            || !param.templates.is_empty()
+            || !p.scope_of(Program::FILE).opened.is_empty()
+            || !p.scope_of(Program::FILE).named(function.name).eq([id])
+            || self.library.has_function_somewhere(p.tokens.names.text(function.name))
+            || self.library.is_known_somewhere(p.tokens.names.text(param.name))
+            || self.decls_named(param.name).any(|decl| decl.kind != DeclKind::TypeParameter)
+        {
+            return None;
+        }
+        let vector_element = |ty| {
+            let TypeNode::Named { path, scope } = p.node(ty) else { return None };
+            let [root, vector] = p.path(path) else { return None };
+            let Found::Library(LibraryName::Type(k)) = p.find_path(path, scope, &self.library) else { return None };
+            let args = vector.args?;
+            if root.name != Symbol::STD || self.library.type_name(k) != "std::vector" || args.len() != 1 {
+                return None;
+            }
+            p.list::<TypeNodeId>(args).next()
+        };
+        let argument = match (name.args, p.expr_kind(p.list(args).next()?)) {
+            (None, ExprKind::Construct { ty, braces: true, .. }) => vector_element(ty)?,
+            (Some(explicit), ExprKind::Braces { designated: false, .. }) if explicit.len() == 1 => {
+                p.list(explicit).next()?
+            }
+            _ => return None,
+        };
+        let TypeNode::Named { path, .. } = p.node(argument) else { return None };
+        let [number] = p.path(path) else { return None };
+        Number::named(p.tokens.names.text(number.name))?;
+        let TypeNode::Reference(inner, Binding::Lvalue) = p.node(formal.ty?) else { return None };
+        let TypeNode::Const(vector) = p.node(inner) else { return None };
+        let written = |ty| {
+            matches!(p.node(ty), TypeNode::Named { path, scope }
+            if !path.global && matches!(p.path(path), [part] if part.name == param.name && part.args.is_none())
+                && p.find_path(path, scope, &self.library) == Found::Decl(parameter))
+        };
+        (written(vector_element(vector)?) && p.list(results).any(written)).then_some((name.at, [param.name, name.name]))
     }
 
     fn demanded_binding(&self, locals: List, call: ExprId) -> Option<DeclId> {

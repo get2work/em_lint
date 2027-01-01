@@ -1,3 +1,6 @@
+#[cfg(all(feature = "names", feature = "decl"))]
+mod lookup;
+
 use super::{kinds, named, DECLARATION};
 use crate::model::index::ARGUMENT_DEPENDENT;
 use crate::model::library::LibraryName;
@@ -26,7 +29,10 @@ pub(super) fn check(typer: &mut Typer) {
     directives(typer);
     nested_functions(typer);
     #[cfg(all(feature = "names", feature = "decl"))]
-    std_names(typer);
+    {
+        std_names(typer);
+        lookup::check(typer);
+    }
     for id in typer.all_decls() {
         let decl = *typer.program.decl(id);
         let Some(TypeNode::Named { path, scope }) = decl.ty.map(|ty| typer.program.node(ty)) else { continue };

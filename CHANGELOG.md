@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.8 (2027-01-01)
+
+### New lint checks
+
+- The linter can now report malformed `#if` expressions, invalid `#line` directives and wrong argument counts in macro calls as blocking errors (exit 1) instead of incomplete checks (exit 2).
+- `undeclared` catches more missing namespace qualifiers, such as the missing `std::` on the inner `vector` in `std::vector<vector<int32>>`.
+- `call-type` checks more smart pointer arguments passed to lambdas and delegates. It also catches more template deduction failures inside `noexcept`, such as `noexcept(std::max(1, "a"))`.
+- `class` catches invalid `auto` fields in more class template specializations when the program creates an object of that type.
+
 ## 0.4.6 (2027-01-01)
 
 ### New lint checks

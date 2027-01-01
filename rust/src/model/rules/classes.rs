@@ -279,12 +279,20 @@ fn anonymous_struct(typer: &mut Typer, class: DeclId) {
     let tokens = &typer.program.tokens;
     let mut k = open + 1;
     while k < end {
-        if tokens.name(k) == Some(Symbol::STRUCT)
-            && tokens.is(k + 1, Op::OpenBrace)
+        if tokens.is(k + 1, Op::OpenBrace)
             && tokens.partner(k + 1).is_some_and(|close| tokens.is(close + 1, Op::Semicolon))
         {
-            typer.refuse(tokens.get(k).at, &ANONYMOUS_STRUCT, Parts::default());
-            return;
+            match tokens.name(k) {
+                Some(Symbol::STRUCT) if tokens.name(k - 1) != Some(Symbol::ENUM) => {
+                    typer.refuse(tokens.get(k).at, &ANONYMOUS_STRUCT, Parts::default());
+                    return;
+                }
+                Some(Symbol::UNION) if typer.program.extent == Extent::Whole => {
+                    k += 2;
+                    continue;
+                }
+                _ => {}
+            }
         }
         k = tokens.partner(k).filter(|&close| close > k).unwrap_or(k) + 1;
     }

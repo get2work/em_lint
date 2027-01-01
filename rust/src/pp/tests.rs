@@ -276,3 +276,47 @@ fn malformed_definitions_remain_input_errors_for_build_and_expansion() {
         }
     }
 }
+
+#[test]
+fn directive_errors_still_stop_build_and_expansion() {
+    for (directive, cause) in [
+        ("#if 1 = 2\n#endif", "unexpected token in #if at column 3: '='"),
+        ("#if defined(2)\n#endif", "expected a macro name after defined in #if"),
+        ("#if 1 ? 2\nint64 n;\n#endif", "missing ':' in #if"),
+        ("#if 1 / 0\n#endif", "division by zero in #if"),
+        ("#if 1.5\n#endif", "floating-point literal not allowed in #if: '1.5'"),
+        ("#ifndef A B\n#endif", "#ifndef expects one macro name"),
+        ("#undef", "#undef expects one macro name"),
+        ("#line 0", "expected #line N [\"file\"] with decimal N in 1..2147483647"),
+        ("#define F(x...) x", "expected comma or ) in macro parameter list"),
+        ("#define F(..., x) x", "... must be the last macro parameter"),
+        ("#define F(__VA_ARGS__) 1", "expected macro parameter name or ..."),
+        ("#define F(...) __VA_OPT__ 1", "expected ( after __VA_OPT__"),
+    ] {
+        let text = format!("\n{directive}\nvoid main() {{}}\n");
+        let source = Source { text: Some(&text), ..Source::default() };
+        let expected = format!("<text>:2: {cause}");
+        assert_eq!(expand(&text).unwrap_err(), expected);
+        for deep in [false, true] {
+            assert_eq!(super::build(&source, deep, &[]).err().unwrap().to_string(), expected);
+        }
+    }
+}
+
+#[test]
+fn macro_use_stays_strict_for_build_and_expansion() {
+    for (definition, use_site, cause) in [
+        ("M(x,y) 1", "int64 n = M(1);", "wrong argument count for macro 'M'"),
+        ("M(x) 1", "int64 n = M(1,2);", "too many arguments for macro 'M'"),
+        ("M(x,y) x ## y", "int64 n = M(+,1);", "## does not form a single token: '+1'"),
+        ("M 1", "#define M 2", "incompatible redefinition of macro 'M'"),
+    ] {
+        let text = format!("#define {definition}\n\n{use_site}\nvoid main() {{}}\n");
+        let source = Source { text: Some(&text), ..Source::default() };
+        let expected = format!("<text>:3: {cause}");
+        assert_eq!(expand(&text).unwrap_err(), expected);
+        for deep in [false, true] {
+            assert_eq!(super::build(&source, deep, &[]).err().unwrap().to_string(), expected);
+        }
+    }
+}

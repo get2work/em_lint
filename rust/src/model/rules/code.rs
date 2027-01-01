@@ -4,7 +4,7 @@ use super::{
     qualified, storage, templates, undecided, CLASS, DECLARATION,
 };
 use crate::model::library::{LibraryName, TypeForm};
-use crate::model::problem::Parts;
+use crate::model::problem::{Parts, Problem};
 use crate::model::program::{
     Access, Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind,
 };
@@ -63,6 +63,7 @@ pub(super) fn check(typer: &mut Typer, classes: &mut Classes) {
             _ => {}
         }
     }
+    code.typer.confirm_query_methods();
 }
 
 pub(super) fn check_instances(typer: &mut Typer, classes: &mut Classes) {
@@ -485,7 +486,14 @@ impl Code<'_> {
                     self.type_as_value(left);
                     self.type_as_value(right);
                 }
+                let before = self.typer.reports.len();
                 self.expression(left);
+                if op == Op::Comma
+                    && self.typer.reports.len() == before + 1
+                    && matches!(self.typer.reports[before].problem, Problem::Other { kind, .. } if *kind == templates::VALUE_RANGE)
+                {
+                    self.typer.mark_query_template(self.within, expr, before);
+                }
                 self.expression(right);
             }
             ExprKind::Assign { op, target, value } => {

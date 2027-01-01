@@ -31,6 +31,9 @@ pub(super) struct Instances {
     pub(super) direct: HashSet<(DeclId, ArgsId)>,
     pub(super) binding_calls: HashSet<(DeclId, ArgsId)>,
     pub(super) definition_calls: HashSet<DeclId>,
+    pub(super) query_methods: HashMap<u32, DeclId>,
+    pub(super) selected_methods: HashSet<DeclId>,
+    pub(super) specifications: HashMap<DeclId, Option<Problem>>,
     pub(super) value_calls: HashSet<(DeclId, ArgsId)>,
     waiting: Vec<(DeclId, ArgsId)>,
     known_defaults: HashMap<(DeclId, ArgsId), Option<DefaultDemand>>,
@@ -217,6 +220,7 @@ impl Typer {
         if is_only
             && decl.scope == crate::model::program::Program::FILE
             && !self.context.behind_return
+            && !self.context.after_exit
             && self.instances.active_default.is_none()
             && self.instances.element.is_none()
             && call.object.is_none()

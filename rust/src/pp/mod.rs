@@ -1,8 +1,10 @@
 mod condition;
 mod definition;
+mod directive;
 mod input;
 mod lexical;
 mod lines;
+mod macro_use;
 mod macros;
 mod paths;
 mod session;
@@ -20,18 +22,26 @@ pub use session::OpenBranches;
 use crate::base::LintInputError;
 
 pub(crate) enum PpError {
-    Value { message: String, line: Option<i64> },
+    Value { message: String, line: Option<i64>, fault: Option<directive::Fault> },
     Input(LintInputError),
     Definition(definition::Issue),
 }
 
 impl PpError {
     fn new(message: impl Into<String>) -> Self {
-        PpError::Value { message: message.into(), line: None }
+        PpError::Value { message: message.into(), line: None, fault: None }
+    }
+
+    fn directive(fault: directive::Fault, message: impl Into<String>) -> Self {
+        PpError::Value { message: message.into(), line: None, fault: Some(fault) }
+    }
+
+    fn invocation(fault: directive::Fault, message: String, line: i64) -> Self {
+        PpError::Value { message, line: Some(line), fault: Some(fault) }
     }
 
     fn at(message: impl Into<String>, line: i64) -> Self {
-        PpError::Value { message: message.into(), line: Some(line) }
+        PpError::Value { message: message.into(), line: Some(line), fault: None }
     }
 
     fn message(self) -> String {
@@ -44,7 +54,7 @@ impl PpError {
 
     fn located(self, name: &str, line: i64) -> LintInputError {
         match self {
-            PpError::Value { message, line: at } => {
+            PpError::Value { message, line: at, .. } => {
                 LintInputError::new(format!("{name}:{}", at.unwrap_or(line)), message)
             }
             PpError::Input(error) => error,

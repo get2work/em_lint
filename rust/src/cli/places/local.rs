@@ -9,6 +9,7 @@ use super::{
 use crate::base::{has_entry_point, HashSet, LocalCheck, LocalPart};
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init, Live, Program, ScopeKind};
 use crate::model::syntax::{Constant, ExprKind, Literal, StmtKind, TypeNode};
+use crate::model::typer::demand::{self, Operation, Trigger};
 use crate::model::typer::Typer;
 use crate::model::types::Number;
 use crate::model::Analysis;
@@ -18,6 +19,7 @@ pub(super) struct Checks {
     constants: HashSet<u32>,
     classes: HashMap<usize, bool>,
     invoked: HashMap<usize, usize>,
+    initializers: HashMap<u32, demand::Site>,
     specialized_fields: HashMap<usize, usize>,
     field_queries: HashSet<(usize, usize)>,
     field_results: HashSet<(usize, usize)>,
@@ -371,10 +373,12 @@ impl Checks {
             checks.properties.entry((property as usize, assigned)).or_default().push(at as usize);
         }
         let mut calls = HashSet::default();
+        let mut fields = Vec::new();
         for (index, class) in program.decls.iter().enumerate() {
             if class.kind == DeclKind::Field && class.live == Live::Always {
                 if let Some((lambda, start)) = field_call(program, class) {
                     calls.insert(start);
+                    fields.push((DeclId(index as u32), lambda));
                     let scope = program.scope_of(class.scope);
                     if let (Some(owner), Some(object)) = (scope.owner, scope.local_object) {
                         let owner = program.decl(owner);
@@ -446,6 +450,7 @@ impl Checks {
                 }
             }
         }
+        checks.initializers = demand::read(typer, &fields);
         checks.field_classes.retain(|_, start| calls.contains(start));
         if !checks.field_classes.is_empty() || !checks.invoked.is_empty() {
             checks.missing = program.decls.iter().filter_map(|decl| absent_type(typer, decl, &checks)).collect();
@@ -454,7 +459,115 @@ impl Checks {
     }
 }
 
+impl Places<'_> {
+    pub(super) fn has_initializer(&self, at: usize) -> bool {
+        let Ok(at) = u32::try_from(at) else { return false };
+        self.known.locals.get().is_some_and(|checks| checks.initializers.contains_key(&at))
+    }
+}
+
 impl Answers {
+    pub(super) fn proves_initializer(
+        &self,
+        scopes: &Places,
+        finding: &Finding,
+        mask: u64,
+        key: &str,
+        at: usize,
+    ) -> bool {
+        let local = FREE | LOCAL_MEMBER | FIELD_LAMBDA | LAMBDA;
+        let full = CLASS_BODY | FULL_USED | FIELD_LAMBDA | LAMBDA;
+        let accessor = mask == CLASS_BODY | GETTER || mask == CLASS_BODY | SETTER;
+        if !(mask == local || mask == full || mask == local | IN_DEFER || accessor)
+            || mask & self.accepted != 0
+            || self.parsed != 0
+            || finding.in_instance
+            || !self.prove(FREE)
+            || !has_entry_point(scopes.unit)
+        {
+            return false;
+        }
+        let Ok(offset) = u32::try_from(at) else { return false };
+        let Some(site) = scopes.checks().initializers.get(&offset) else { return false };
+        let tokens = scopes.tokens;
+        let token = scopes.token(at);
+        let body = scopes.token(site.body as usize);
+        let (file, line) = scopes.unit.at(scopes.unit.line_of(at));
+        if **file != finding.file
+            || line != finding.line
+            || tokens.at(token) != at
+            || tokens.at(body) != site.body as usize
+            || token <= body
+            || tokens.partner(body).is_none_or(|end| token >= end)
+        {
+            return false;
+        }
+        let active = match site.trigger {
+            Trigger::Accessor { setter } => {
+                let Some(name) = tokens.parent(body).and_then(|k| k.checked_sub(1)) else { return false };
+                accessor
+                    && setter == (mask & SETTER != 0)
+                    && scopes.is_accessor(body)
+                    && matches!(site.operation, Operation::List)
+                    && scopes.checks().properties.get(&(tokens.at(name), setter)).is_some_and(|uses| {
+                        uses.iter().any(|&at| {
+                            scopes.direct_property_use(at, setter)
+                                && scopes.property_statement(scopes.token(at), setter)
+                        })
+                    })
+            }
+            Trigger::Field { object, specialized } => {
+                let Some(class) = tokens.parent(body) else { return false };
+                let used = scopes.token(object as usize);
+                scopes.block(body) == Some(Block::Lambda)
+                    && scopes.block(class) == Some(Block::Type)
+                    && tokens.at(used) == object as usize
+                    && tokens.partner(class).is_some_and(|end| end < used)
+                    && if specialized {
+                        mask == full
+                            && scopes.direct_object(used)
+                            && matches!(site.operation, Operation::List | Operation::EnumCase | Operation::BoundList)
+                    } else {
+                        mask & !IN_DEFER == local && scopes.invoked_field(class, body).is_some()
+                    }
+            }
+        };
+        if !active {
+            return false;
+        }
+        let method = self.refused.contains(&FULL_METHOD_USED) && self.prove(FULL_METHOD_USED);
+        let field = self.refused.contains(&FIELD_LAMBDA);
+        let deferred = mask & IN_DEFER != 0;
+        match (&site.operation, finding.rule, key) {
+            (Operation::DeferredReturn, "stmt", "_ cannot leave a _ block") => {
+                deferred && self.refused.contains(&(FIELD_LAMBDA | IN_DEFER)) && tokens.is_word(token, Symbol::RETURN)
+            }
+            (Operation::DeferredCall, "call-type", "no overload of _ takes arguments of these types") => {
+                deferred && field && method
+            }
+            _ if deferred => false,
+            (Operation::Method { name, declaration }, "undeclared", "method _ is declared at _ but never defined") => {
+                let (file, line) = scopes.unit.at(scopes.unit.line_of(*declaration as usize));
+                field && finding.message == format!("method '{name}' is declared at {file}:{line} but never defined")
+            }
+            (Operation::List, "call-type", "argument # (_) of _ is a list in braces, but _ is wanted")
+            | (Operation::Function, "call-type", "argument # (_) of _ is a function, but _ is wanted")
+            | (Operation::EnumCase, "operand", "a _ for _ cannot be _") => method,
+            (Operation::BoundList, "convert", _) => {
+                method && key.starts_with("_ has no type in this list, because it comes from a function of a namespace")
+            }
+            (Operation::BoundCall, "call-type", _) => {
+                field && key.starts_with("_ finds no type for _, which comes from a function with several results")
+            }
+            (Operation::Member, "member", "no method _ on type _")
+            | (Operation::Qualified, "undeclared", "_ declares no member _")
+            | (Operation::Continue, "stmt", "_ outside of a loop")
+            | (Operation::Duplicate, "switch", "duplicate _ label")
+            | (Operation::TypeArguments, "separator", "template _ takes # to # template argument(s), got #") => field,
+            _ => false,
+        }
+    }
+
     pub(super) fn proves_selected_operation(&self, scopes: &Places, finding: &Finding, mask: u64) -> bool {
         let site = mask & (GETTER | SETTER);
         if !matches!(site, GETTER | SETTER)

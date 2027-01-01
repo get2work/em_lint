@@ -3,7 +3,8 @@ use crate::base::{HashMap, HashSet};
 use crate::model::library::LibraryName;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, Found, Init as Written, Live, Program, ScopeKind};
 use crate::model::syntax::{ExprId, ExprKind, List, Literal, StmtKind, TypeNode, TypeNodeId};
-use crate::model::types::{Binding, Number, QTy};
+use crate::model::tokens::TokenKind;
+use crate::model::types::{Binding, Number, Owner, QTy};
 use crate::model::words::Symbol;
 
 impl Typer {
@@ -51,6 +52,13 @@ impl Typer {
             let p = &self.program;
             let mut counts = HashMap::default();
             let mut sites = HashSet::default();
+            let suffixes: HashSet<_> = p.tokens.list.iter().filter_map(|token| {
+                if token.kind != TokenKind::Number {
+                    return None;
+                }
+                let text = p.tokens.source.get(token.at as usize..token.end as usize)?;
+                p.tokens.names.find(&text[text.find('_')?..])
+            }).collect();
             for f in &p.decls {
                 if f.scope != Program::FILE
                     || f.kind != DeclKind::Function
@@ -66,6 +74,7 @@ impl Typer {
                     && !matches!(f.name, Symbol::MAIN | Symbol::BEGIN | Symbol::END)
                     && p.tokens.name(p.tokens.at_offset(f.at)) == Some(f.name)
                     && self.name_count(f.name) == 1
+                    && !suffixes.contains(&f.name)
                     && matches!(f.ty.map(|ty| p.node(ty)), Some(TypeNode::Named { path, .. }) if matches!(p.path(path), [part] if part.name == Symbol::VOID));
                 for stmt in p.list(stmts) {
                     let StmtKind::Local(locals) = p.stmt_kind(stmt) else { continue };
@@ -110,11 +119,32 @@ impl Typer {
         .then_some(local)
     }
 
+    pub(in crate::model::typer) fn direct_owner_local(&self, expr: ExprId) -> Option<&Decl> {
+        let p = &self.program;
+        let local = self.sole_owner_use(expr)?;
+        let ExprKind::Name { scope, .. } = p.expr_kind(expr) else { return None };
+        let body = p.decl(self.context.function?).body?;
+        let StmtKind::Local(locals) = self.direct_statement(body, local.at)? else { return None };
+        let id = p.list(locals).next()?;
+        (locals.len() == 1
+            && p.found(expr, &self.library) == Found::Decl(id)
+            && !self.inactive_locals.contains(&id)
+            && local.kind == DeclKind::Variable
+            && local.scope == scope
+            && local.live == Live::Always
+            && self.checked_caller(scope, self.start(expr)))
+        .then_some(local)
+    }
+
     pub(super) fn fresh_shared(&self, expr: ExprId) -> Option<DeclId> {
+        self.fresh_owner(expr, "std::make_shared")
+    }
+
+    fn fresh_owner(&self, expr: ExprId, factory: &str) -> Option<DeclId> {
         let p = &self.program;
         let ExprKind::Call { callee, args } = p.expr_kind(expr) else { return None };
         let Found::Library(LibraryName::Function(k)) = p.found(callee, &self.library) else { return None };
-        if !args.is_empty() || self.library.function_name(k) != "std::make_shared" {
+        if !args.is_empty() || self.library.function_name(k) != factory {
             return None;
         }
         Some(self.factory_type(callee)?.0)
@@ -139,12 +169,82 @@ impl Typer {
         self.written_record(to)
     }
 
+    fn stored_owner(&self, ty: TypeNodeId) -> Option<(DeclId, &'static str)> {
+        ["std::shared_ptr", "std::unique_ptr"].into_iter().find_map(|kind| Some((self.owner_record(ty, kind)?, kind)))
+    }
+
+    pub(in crate::model::typer) fn written_owner(&self, node: TypeNodeId, to: QTy) -> bool {
+        self.stored_owner(node).is_some_and(|(id, kind)| {
+            self.is_of(to, kind) && self.owned_class(to).and_then(|of| self.concrete_record(of)) == Some(id)
+        })
+    }
+
+    fn released_owner(&self, expr: ExprId, f: &Decl) -> Option<DeclId> {
+        let p = &self.program;
+        let ExprKind::Call { callee, args } = p.expr_kind(expr) else { return None };
+        let ExprKind::Member { base, path, arrow: false } = p.expr_kind(callee) else { return None };
+        let [method] = p.path(path) else { return None };
+        let source = self.sole_owner_use(base)?;
+        let Written::Value(init) = source.init else { return None };
+        let StmtKind::Local(locals) = self.direct_statement(f.body?, source.at)? else { return None };
+        if !args.is_empty()
+            || method.args.is_some()
+            || p.tokens.names.text(method.name) != "release"
+            || source.kind != DeclKind::Variable
+            || locals.len() != 1
+            || p.node(source.ty?) != TypeNode::Auto
+        {
+            return None;
+        }
+        self.fresh_owner(init, "std::make_unique")
+    }
+
+    fn forwarded_owner(&self, local: &Decl, expr: ExprId) -> Option<(DeclId, DeclId, DeclId)> {
+        let p = &self.program;
+        let (class, args) = match (p.node(local.ty?), p.expr_kind(expr)) {
+            (TypeNode::Auto, ExprKind::Call { callee, args }) => {
+                let Found::Library(LibraryName::Function(k)) = p.found(callee, &self.library) else { return None };
+                if self.library.function_name(k) != "std::make_unique" {
+                    return None;
+                }
+                (self.factory_type(callee)?.0, args)
+            }
+            (TypeNode::Pointer(of), ExprKind::New { ty, args: Some(args), braces: false, size: None })
+                if self.written_record(of)? == self.written_record(ty)? =>
+            {
+                (self.written_record(ty)?, args)
+            }
+            _ => return None,
+        };
+        if args.len() != 1 {
+            return None;
+        }
+        let source = self.fresh_owner(p.list(args).next()?, "std::make_unique")?;
+        let owner = p.decl(class);
+        let mut ctors = p.scope_of(owner.inner?).named(Symbol::CONSTRUCTOR);
+        let ctor = p.decl(ctors.next()?);
+        if owner.kind != DeclKind::Class
+            || !p.bases_of(class).is_empty()
+            || owner.at >= local.at
+            || ctors.next().is_some()
+            || ctor.kind != DeclKind::Constructor
+            || ctor.params.len() != 1
+            || ctor.flags != Flags::default()
+            || ctor.live != Live::Always
+        {
+            return None;
+        }
+        let param = p.decl(p.list(ctor.params).next()?);
+        Some((source, self.owner_record(param.ty?, "std::unique_ptr")?, class))
+    }
+
     fn other_owner_use(
         &self,
         f: &Decl,
         stmt: StmtKind,
         direct: &mut Option<(TypeNodeId, Number)>,
-    ) -> Option<(DeclId, DeclId)> {
+        forwarded: &mut Option<DeclId>,
+    ) -> Option<(DeclId, DeclId, &'static str)> {
         let p = &self.program;
         if let StmtKind::Expr(expr) = stmt {
             let ExprKind::Call { callee, args } = p.expr_kind(expr) else { return None };
@@ -157,8 +257,8 @@ impl Typer {
             if local.kind != DeclKind::Variable || p.scope_of(local.scope).kind != ScopeKind::Block {
                 return None;
             }
-            let target = self.owner_record(local.ty?, "std::shared_ptr")?;
-            return Some((self.raw_owner_source(p.list(args).next()?, f)?, target));
+            let (target, kind) = self.stored_owner(local.ty?)?;
+            return Some((self.raw_owner_source(p.list(args).next()?, f)?, target, kind));
         }
         let StmtKind::Local(locals) = stmt else { return None };
         let local = p.decl(p.list(locals).next()?);
@@ -176,8 +276,14 @@ impl Typer {
         let ty = local.ty?;
         match local.init {
             Written::Paren(args) if args.len() == 1 => {
-                let target = self.owner_record(ty, "std::shared_ptr")?;
-                Some((self.raw_owner_source(p.list(args).next()?, f)?, target))
+                let (target, kind) = self.stored_owner(ty)?;
+                let arg = p.list(args).next()?;
+                let source = if kind == "std::unique_ptr" && matches!(p.expr_kind(arg), ExprKind::Call { .. }) {
+                    self.released_owner(arg, f)?
+                } else {
+                    self.raw_owner_source(arg, f)?
+                };
+                Some((source, target, kind))
             }
             Written::Paren(args) if args.len() == 2 => {
                 let mut args = p.list(args);
@@ -204,9 +310,20 @@ impl Typer {
                     }
                     p.list(parts).next()?
                 };
-                Some((self.fresh_shared(args.next()?)?, self.owner_record(item, "std::shared_ptr")?))
+                let (target, kind) = self.stored_owner(item)?;
+                let factory = if kind == "std::unique_ptr" {
+                    self.written_container(ty, "std::pair")?;
+                    "std::make_unique"
+                } else {
+                    "std::make_shared"
+                };
+                Some((self.fresh_owner(args.next()?, factory)?, target, kind))
             }
             Written::Value(expr) => {
+                if let Some((source, target, class)) = self.forwarded_owner(local, expr) {
+                    *forwarded = Some(class);
+                    return Some((source, target, "std::unique_ptr"));
+                }
                 if let Some(target) = self.owner_record(ty, "std::weak_ptr") {
                     let source = self.sole_owner_use(expr)?;
                     let Written::Value(init) = source.init else { return None };
@@ -218,9 +335,12 @@ impl Typer {
                     {
                         return None;
                     }
-                    return Some((self.fresh_shared(init)?, target));
+                    return Some((self.fresh_shared(init)?, target, "std::shared_ptr"));
                 }
                 let target = self.owner_record(ty, "std::shared_ptr")?;
+                if let Some(source) = self.fresh_owner(expr, "std::make_unique") {
+                    return Some((source, target, "std::unique_ptr"));
+                }
                 let ExprKind::Call { callee, args } = p.expr_kind(expr) else { return None };
                 let Found::Library(LibraryName::Function(k)) = p.found(callee, &self.library) else { return None };
                 if self.library.function_name(k) != "std::static_pointer_cast"
@@ -229,7 +349,7 @@ impl Typer {
                 {
                     return None;
                 }
-                Some((self.fresh_shared(p.list(args).next()?)?, target))
+                Some((self.fresh_shared(p.list(args).next()?)?, target, "std::shared_ptr"))
             }
             _ => None,
         }
@@ -259,23 +379,37 @@ impl Typer {
                 }
                 let Some(StmtKind::Block(stmts)) = f.body.map(|body| p.stmt_kind(body)) else { continue };
                 for stmt in p.list(stmts) {
-                    let mut direct = None;
-                    if let Some(key) = self.other_owner_use(f, p.stmt_kind(stmt), &mut direct) {
+                    let (mut direct, mut forwarded) = (None, None);
+                    if let Some(key) = self.other_owner_use(f, p.stmt_kind(stmt), &mut direct, &mut forwarded) {
                         if seen.insert(stmt) {
                             let other = counts.entry(key).or_insert_with(OtherOwners::default);
                             other.count += 1;
                             other.direct.extend(direct);
+                            other.forwarded.extend(forwarded);
                         }
                     }
                 }
             }
             counts
         });
-        let Some(other) = counts.get(&key) else { return false };
+        let kind = if self.is_of(to, "std::unique_ptr") { "std::unique_ptr" } else { "std::shared_ptr" };
+        let Some(other) = counts.get(&(key.0, key.1, kind)) else { return false };
         if uses != known + other.count {
             return false;
         }
-        for (ty, number) in other.direct.clone() {
+        let direct = other.direct.clone();
+        for class in other.forwarded.clone() {
+            let made = self.types.class(Owner::Script(class), &[]).plain();
+            if self.concrete_record(made) != Some(class) {
+                return false;
+            }
+            let set = self.constructors(made);
+            let Some(ctor) = self.fixed_constructor(&set, 1) else { return false };
+            if self.types.signature(ctor.signature).params[..] != [to] {
+                return false;
+            }
+        }
+        for (ty, number) in direct {
             let ty = self.resolve(ty);
             let set = self.constructors(ty);
             let args = [Value::temporary(QTy::number(number), Shape::Literal), Value::temporary(from, Shape::Call)];

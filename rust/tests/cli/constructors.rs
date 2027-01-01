@@ -1096,3 +1096,185 @@ fn variant_list_beside_sorted_comparison() {
         }
     }
 }
+
+#[test]
+fn indirect_owner_arguments() {
+    let cli = Cli::new();
+    let callback = "delegate void Callback(std::unique_ptr<Node> item); void take(std::unique_ptr<Node> item) {}";
+    let visitor = "struct Visit { void operator()(std::unique_ptr<Node> item) {} };";
+    let ordinary = "void keep(std::unique_ptr<Node> item) {}";
+    for (head, call) in [
+        ("", "auto send = [](std::unique_ptr<Node> item) {}; send"),
+        ("", "[](std::unique_ptr<Node> item) {}"),
+        (callback, "Callback send = take; send"),
+        (visitor, "Visit send; send"),
+        (visitor, "Visit()"),
+        (callback, "void (*send)(std::unique_ptr<Node>) = take; send"),
+        (callback, "auto send = take; send"),
+    ] {
+        let site = format!("{BASE}\n{head}\nvoid build() {{ {call}(\nstd::make_unique<Leaf>()); }}");
+        for other in [
+            "std::unique_ptr<Node> tree(new Leaf());",
+            "std::unique_ptr<Node> tree; tree.reset(new Leaf());",
+            "std::shared_ptr<Node> tree = std::make_unique<Leaf>();",
+        ] {
+            let source = format!("{site}\nvoid other() {{ {other} }}");
+            cli.check_pair(&source, &source.replacen("<Leaf>", "<Node>", 1), "call-type", 4);
+        }
+        for other in [
+            "auto child = std::make_unique<Leaf>(); keep(std::move(child));",
+            "std::map<int32, std::unique_ptr<Node>> entries; entries[1] = std::make_unique<Leaf>();",
+            "std::vector<std::unique_ptr<Node>> entries; entries.emplace_back(std::make_unique<Leaf>());",
+        ] {
+            let supplier = format!("{ordinary}\nvoid other() {{ {other} }}");
+            cli.accepted(&[&format!("{site}\n{supplier}"), &site.replace(BASE, &format!("{BASE}\n{supplier}"))]);
+        }
+    }
+}
+
+#[test]
+fn indirect_owner_demand() {
+    let cli = Cli::new();
+    let visitor = "struct Visit { void operator()(std::shared_ptr<Node> item) {} };";
+    let call = "Visit send; send(std::make_shared<Leaf>());";
+    let head = format!("{BASE}\n{visitor}");
+    let site = format!("{head}\nvoid build() {{ {call} }}");
+    cli.check_pair(&site, &site.replace("<Leaf>", "<Node>"), "call-type", 3);
+    let row = "auto entry = Entry{1, Start{2}};";
+    let record = format!("{EVENTS}\nstruct Entry {{ int32 id; Event data; }};");
+    for order in [format!("{row} {call}"), format!("{call} {row}")] {
+        let together = format!("{head}\n{record}\nvoid main() {{ {order} }}");
+        for mode in MODES {
+            let both = cli.diagnostics(mode, &together, 1);
+            assert_eq!(both.len(), 2, "{both:?}");
+            for rule in ["call-type", "convert"] {
+                assert!(both.iter().any(|d| d["line"] == 5 && d["rule"] == rule && d["severity"] == "error"));
+                cli.lint(&[mode, &["--rules", rule]].concat(), &together, error(rule));
+            }
+        }
+    }
+    for mode in MODES {
+        assert!(cli.diagnostics(mode, &site, 0).is_empty());
+        let only = [mode, &["--rules", "call-type"]].concat();
+        for prefix in ["{ return; }", "throw 1;", "if (true) return;"] {
+            cli.lint(&only, &site.replace(call, &format!("{prefix} {call}")), Expect::default());
+        }
+        let template = "template<class T> int32 pick(T x) { return sizeof(1 + missing(3)); }";
+        let source = format!("{head}\n{template}\nvoid main() {{ pick(1); {call} }}");
+        cli.lint(&[mode, &["--skip", "call-type"]].concat(), &source, error("undeclared"));
+        cli.lint(&[mode, &["--allow", "missing"]].concat(), &source, error("call-type"));
+        let diagnostics = cli.diagnostics(mode, &source, 1);
+        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+        assert_eq!(diagnostics[0]["rule"], "undeclared");
+        assert_eq!(diagnostics[1]["rule"], "call-type");
+    }
+    cli.accepted(&[
+        &site.replace("void build", "template<class T> void build"),
+        &site.replace("Visit send;", "static Visit send;"),
+        &format!("{site}\ntemplate<char... Cs> void operator\"\" _prime() {{ std::shared_ptr<Node> p = std::make_shared<Leaf>(); }} void main() {{ 3_prime; }}"),
+        &format!("{record}\nvoid main() {{ {row} auto [k, v] = entry; v = Start{{3}}; }}"),
+        &format!("{record}\nvoid main() {{ {{return;}} {row} }}"),
+        &format!("{record}\nusing Alias = Event; void build() {{ {row} Alias other = Start{{3}}; }}"),
+        &format!("{site}\nusing Child = Leaf; void other() {{ std::shared_ptr<Node> x = std::make_shared<Child>(); }}"),
+        &format!("{site}\ntemplate<class T> void other() {{ std::shared_ptr<Node> x = std::make_shared<Leaf>(); }} void main() {{ other<int32>(); }}"),
+    ]);
+}
+
+#[test]
+fn positional_aggregate_locals() {
+    let cli = Cli::new();
+    for (head, field, value) in [
+        (BASE, "std::shared_ptr<Node>", "std::make_shared<Leaf>()"),
+        (BASE, "std::unique_ptr<Node>", "std::make_unique<Leaf>()"),
+        (EVENTS, "Event", "Start{2}"),
+    ] {
+        let record = format!("{head}\nstruct Entry {{ int32 id; {field} data; }};");
+        let local = format!("Entry entry = {{1, {value}}};");
+        let source = format!("{record}\nvoid build() {{ {local} }}");
+        cli.check_pair(&source.replace("Entry entry = ", "auto entry = Entry"), &source, "convert", 3);
+        for mode in MODES {
+            let only = [mode, &["--rules", "convert"]].concat();
+            cli.lint(&only, &source, Expect::default());
+            for order in [format!("{local} mark.wrong();"), format!("mark.wrong(); {local}")] {
+                let mixed = format!("{record}\nvoid mark() {{}} void main() {{ {order} }}");
+                cli.lint(mode, &mixed, error("member"));
+                cli.lint(&[mode, &["--skip", "convert"]].concat(), &mixed, error("member"));
+                cli.lint(&only, &mixed, Expect::default());
+            }
+        }
+    }
+}
+
+#[test]
+fn converted_aggregate_owners() {
+    let cli = Cli::new();
+    let field = "struct Entry { int32 id; std::shared_ptr<Node> data; };";
+    for (owner, init) in [
+        ("shared", "auto entry = Entry{1,\nstd::make_shared<Leaf>()};"),
+        ("shared", "Entry entry = {.id = 1, .data =\nstd::make_shared<Leaf>()};"),
+        ("unique", "auto entry = Entry{1,\nstd::make_unique<Leaf>()};"),
+    ] {
+        let field = field.replace("shared", owner);
+        let source = format!("{BASE}\n{field}\nvoid build() {{ {init} }}");
+        cli.check_pair(&source, &source.replace("<Leaf>", "<Node>"), "convert", 4);
+        let supplier = format!("void other() {{ std::{owner}_ptr<Node> item = std::make_{owner}<Leaf>(); }}");
+        cli.accepted(&[
+            &format!("{source}\n{supplier}"),
+            &source.replace("void build", "template<class T> void build"),
+        ]);
+    }
+}
+
+#[test]
+fn converted_aggregate_alternatives() {
+    let cli = Cli::new();
+    let head = format!("{EVENTS}\nstruct Entry {{ int32 id; Event data; }};");
+    for (body, rule) in [
+        ("void build() { auto entry = Entry{1,\nStart{2}}; }", "convert"),
+        ("void build() { Entry entry = {.id = 1, .data =\nStart{2}}; }", "convert"),
+        ("void build() { std::vector<Entry> log = {{1,\nStart{2}}, {2, Start{3}}}; }", "convert"),
+        ("void build() { std::vector<Entry> log; log.push_back(Entry{1,\nStart{2}}); }", "convert"),
+        ("void build() { std::vector<Entry> log; log.push_back(\n{1, Start{2}}); }", "call-type"),
+        ("void build() { Entry entry = {1,\n{Start{2}}}; }", "call-type"),
+        ("Entry build() { return {1,\nStart{2}}; }", "convert"),
+    ] {
+        let source = format!("{head}\n{body}");
+        let supplied = format!("{source}\nvoid other() {{ Event item = Start{{4}}; }}");
+        cli.check_pair(&source, &supplied, rule, 4);
+        for mode in MODES {
+            cli.lint(&[mode, &["--skip", rule]].concat(), &source, Expect::default());
+            cli.lint(&[mode, &["--allow", "unrelated"]].concat(), &source, error(rule));
+        }
+    }
+}
+
+#[test]
+fn owner_supplier_in_suffix_call() {
+    let cli = Cli::new();
+    for kind in ["unique", "shared"] {
+        let owner = format!("std::{kind}_ptr<Node>");
+        let make = format!("std::make_{kind}<Leaf>()");
+        let supplier = format!("template<class T> void _units(T x) {{ {owner} q = {make}; }}");
+        for (site, rule) in [
+            (format!("void f() {{ auto sink = []({owner} p) {{}}; sink({make}); }}"), "call-type"),
+            (
+                format!("struct Entry {{ int32 id; {owner} data; }}; void f() {{ auto e = Entry{{2, {make}}}; }}"),
+                "convert",
+            ),
+        ] {
+            let program = |call: &str| format!("{BASE}\n{site}\n{supplier}\nvoid main() {{ {call} }}");
+            for mode in MODES {
+                let only = [mode, &["--rules", rule]].concat();
+                for call in ["_units(12);", "12_units;"] {
+                    cli.diagnostics(mode, &program(call), 0);
+                    cli.diagnostics(&only, &program(call), 0);
+                }
+                for call in ["", "int32 n = 12;"] {
+                    cli.lint(mode, &program(call), error(rule));
+                    cli.lint(&only, &program(call), error(rule));
+                    cli.diagnostics(&[mode, &["--skip", rule]].concat(), &program(call), 0);
+                }
+            }
+        }
+    }
+}

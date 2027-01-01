@@ -1,6 +1,8 @@
 use super::condition::pp_condition;
+use super::directive::{self, Fault};
 use super::input::{input_error, input_key, input_line, input_name, input_read, Resolver};
 use super::lines::{next_event, pps_quote_end, Lines, QuoteEnd};
+use super::macro_use;
 use super::macros::PpMacros;
 use super::text::{prefix, repr};
 use super::token::{count_newlines, id_end, is_id, is_id_start, ppm_scan, PPM_TOKEN_LIMIT};
@@ -26,12 +28,12 @@ fn pps_identifier<'t>(text: &'t str, directive: &str) -> Result<&'t str, PpError
     if is_id(text) {
         Ok(text)
     } else {
-        Err(PpError::new(format!("#{directive} expects one macro name")))
+        Err(PpError::directive(Fault::Identifier, format!("#{directive} expects one macro name")))
     }
 }
 
 fn pps_location(text: &str, current: &Rc<str>) -> Result<(Rc<str>, i64), PpError> {
-    let malformed = || PpError::new("expected #line N [\"file\"] with decimal N in 1..2147483647");
+    let malformed = |fault| PpError::directive(fault, "expected #line N [\"file\"] with decimal N in 1..2147483647");
     let bytes = text.as_bytes();
     let separates = |i: usize| bytes[i] == b'\'' && i > 0 && bytes.get(i + 1).is_some_and(u8::is_ascii_digit);
     let end = (0..bytes.len()).find(|&i| !bytes[i].is_ascii_digit() && !separates(i)).unwrap_or(bytes.len());
@@ -41,12 +43,12 @@ fn pps_location(text: &str, current: &Rc<str>) -> Result<(Rc<str>, i64), PpError
         None
     } else {
         let quoted = named.strip_prefix('"').and_then(|name| name.strip_suffix('"'));
-        Some(quoted.filter(|name| !name.contains(['"', '\r', '\n'])).ok_or_else(malformed)?)
+        Some(quoted.filter(|name| !name.contains(['"', '\r', '\n'])).ok_or_else(|| malformed(Fault::Location))?)
     };
     let number = number.replace('\'', "");
     let digits = number.trim_start_matches('0');
     let line = if digits.len() <= 10 { digits.parse::<i64>().ok() } else { None };
-    let line = line.filter(|&line| line <= 2_147_483_647).ok_or_else(malformed)?;
+    let line = line.filter(|&line| line <= 2_147_483_647).ok_or_else(|| malformed(Fault::Range))?;
     let name = name.map(|name| name.strip_suffix("\\\\").unwrap_or(name)).filter(|name| !name.is_empty());
     let name: Rc<str> = name.map_or_else(|| Rc::clone(current), Rc::from);
     if char_count(&name) > 4096 || name.ends_with('\\') {
@@ -129,6 +131,8 @@ fn has_entry(text: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Direct {
     pub literals: bool,
+    pub conditions: bool,
+    pub arity: bool,
     pub definitions: bool,
     pub findings: Vec<Finding>,
 }
@@ -320,7 +324,7 @@ impl<'s> Session<'s> {
         let value = pp_condition(arg, self.macros, splices, at.name, at.line, &mut read);
         let is_open = self.may_be_part && read.iter().any(|name| self.is_open_name(name));
         match value {
-            Err(PpError::Value { message, line }) if is_open => {
+            Err(PpError::Value { message, line, .. }) if is_open => {
                 self.put_off(Place { line: line.unwrap_or(at.line), ..at }, &message)?;
                 Ok((false, true))
             }
@@ -382,7 +386,7 @@ impl<'s> Session<'s> {
             return Ok(());
         }
         let located = |error| match error {
-            PpError::Value { message, line: at } => match include_line {
+            PpError::Value { message, line: at, .. } => match include_line {
                 Some(at) if message.contains("unterminated call to macro") => {
                     input_error(name, at, "#include inside macro arguments")
                 }
@@ -401,7 +405,19 @@ impl<'s> Session<'s> {
             }
         }
         self.mark_uses(text);
-        let expanded = self.macros.expand_scanned(text, name, line, false, splices, scanned).map_err(located)?;
+        let expanded = match self.macros.expand_scanned(text, name, line, false, splices, scanned) {
+            Ok(expanded) => expanded,
+            Err(error) => {
+                if file == 0 && self.conditions.is_empty() && splices.is_empty() && include_line.is_none() {
+                    let raw = &self.files[0].raw;
+                    if let Some(finding) = macro_use::invocation(&error, raw, text, name, self.macros, self.direct) {
+                        self.direct.findings.push(finding);
+                        return self.emit(text);
+                    }
+                }
+                return Err(located(error));
+            }
+        };
         if char_count(&expanded) as i64 > self.remaining {
             return Err(input_error(name, line, "preprocessor output limit exceeded"));
         }
@@ -549,6 +565,27 @@ impl<'s> Session<'s> {
         Ok(())
     }
 
+    fn reject(&mut self, frame: &mut Frame, op: &str, arg: &str, error: PpError) -> Result<i64, PpError> {
+        let found = match &error {
+            PpError::Definition(issue) => {
+                issue.diagnose(&frame.raw, &frame.name, frame.line, arg, self.macros).map(|finding| (finding, 0))
+            }
+            PpError::Value { fault: Some(Fault::Redefinition), message, .. } => {
+                macro_use::redefinition(&frame.raw, &frame.name, frame.line, self.macros, message)
+                    .map(|finding| (finding, 0))
+            }
+            _ => directive::diagnose(&error, &frame.raw, &frame.name, frame.line, op, arg, self.macros),
+        };
+        let Some((finding, extra)) = found else { return Err(error) };
+        for _ in 0..extra {
+            if frame.lines.next(&frame.raw).is_none() {
+                return Err(error);
+            }
+        }
+        self.direct.findings.push(finding);
+        Ok(extra)
+    }
+
     fn step(&mut self, frame: &mut Frame, is_entry: bool) -> Result<Option<Child>, PpError> {
         if let Some(span) = frame.after_include.take() {
             frame.line += span;
@@ -623,8 +660,15 @@ impl<'s> Session<'s> {
             }
             let skip = text.trim_end_matches(is_pps_space).len() - arg.len();
             let splices: Vec<usize> = line.splices[lead..].iter().map(|at| at.saturating_sub(skip)).collect();
+            let direct = is_entry && self.active && self.conditions.is_empty() && !held && span == 1 && issue.is_none();
             if matches!(op, "if" | "ifdef" | "ifndef" | "elif" | "else" | "endif") {
-                self.active = self.condition(frame, op, arg, &splices)?;
+                match self.condition(frame, op, arg, &splices) {
+                    Ok(active) => self.active = active,
+                    Err(error) if direct && self.direct.conditions && matches!(op, "if" | "ifdef" | "ifndef") => {
+                        span += self.reject(frame, op, arg, error)?;
+                    }
+                    Err(error) => return Err(error),
+                }
                 self.mark_branch();
             } else if self.active && !body.is_empty() {
                 if let Some((at, message)) = issue.filter(|_| !matches!(op, "warning" | "error" | "include" | "pragma"))
@@ -636,24 +680,21 @@ impl<'s> Session<'s> {
                 match op {
                     "define" => match self.macros.define(arg, frame.line, &splices) {
                         Ok(()) => self.settle(op, arg),
-                        Err(PpError::Definition(issue))
-                            if self.direct.definitions
-                                && is_entry
-                                && self.conditions.is_empty()
-                                && !held
-                                && span == 1 =>
-                        {
-                            let Some(finding) = issue.diagnose(&raw, &name, frame.line, arg, self.macros) else {
-                                return Err(PpError::Definition(issue));
-                            };
-                            self.direct.findings.push(finding);
+                        Err(error) if direct && self.direct.definitions => {
+                            span += self.reject(frame, op, arg, error)?
                         }
                         Err(error) => return Err(error),
                     },
-                    "undef" if arg.is_empty() || is_id(arg) => {
-                        self.macros.undef(pps_identifier(arg, op)?)?;
-                        self.settle(op, arg);
-                    }
+                    "undef" if arg.is_empty() || is_id(arg) => match pps_identifier(arg, op) {
+                        Ok(word) => {
+                            self.macros.undef(word)?;
+                            self.settle(op, arg);
+                        }
+                        Err(error) if direct && self.direct.definitions => {
+                            span += self.reject(frame, op, arg, error)?
+                        }
+                        Err(error) => return Err(error),
+                    },
                     "undef" => {}
                     "include" => {
                         let path = self.include(arg, frame, &splices)?;
@@ -662,9 +703,17 @@ impl<'s> Session<'s> {
                     }
                     "line" => {
                         let payload = self.macros.expand(arg, &name, frame.line, true, &splices)?;
-                        (frame.name, frame.line) = pps_location(payload.trim_matches(is_pps_space), &name)?;
-                        self.emit(&input_line(frame.line, &frame.name))?;
-                        continue;
+                        match pps_location(payload.trim_matches(is_pps_space), &name) {
+                            Ok(location) => {
+                                (frame.name, frame.line) = location;
+                                self.emit(&input_line(frame.line, &frame.name))?;
+                                continue;
+                            }
+                            Err(error) if direct && self.direct.definitions && payload == arg => {
+                                span += self.reject(frame, op, arg, error)?;
+                            }
+                            Err(error) => return Err(error),
+                        }
                     }
                     "pragma" => self.pragma(arg, frame.file, place)?,
                     "warning" => self.warn(place, &format!("#warning {arg}"))?,
