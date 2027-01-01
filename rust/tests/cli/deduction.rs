@@ -196,3 +196,157 @@ fn setter_deduction_does_not_suggest_a_typed_copy() {
         }
     }
 }
+
+#[test]
+fn sizeof_checks_deduction_without_instantiating() {
+    let cli = Cli::new();
+    let call = "std::max(1.25f, 4.5)";
+    let source = format!("void inspect() {{\n    int64 bytes = sizeof({call});\n}}");
+    cli.check_pair(&source, &source.replace("4.5", "4.5f"), "call-type", 2);
+    cli.accepted(&[
+        &source.replace("max(", "max<float64>("),
+        &source.replace(call, &format!("1 + {call}")),
+        &format!("template<class U> {source}"),
+        &format!("void inspect() {{ if constexpr (false) {{ int64 n = sizeof({call}); }} }}"),
+        "template<class T> int64 measure(T item) { return item.absent; } void inspect() { int64 n = sizeof(measure(7)); }",
+    ]);
+    for mode in MODES {
+        assert!(cli.diagnostics(mode, &source, 0).is_empty());
+        cli.write("main.em", &entry(&source));
+        let only = [mode, &["--rules", "call-type", "--bundle"]].concat();
+        let report = cli.main_file(&only, error("call-type"));
+        assert_eq!(report["findings"][0]["message"], "no overload of `std::max` takes arguments of these types");
+        cli.main_file(&[mode, &["--skip", "call-type", "--bundle"]].concat(), Expect::default());
+    }
+}
+
+#[test]
+fn text_accessor_requires_a_receiver_value() {
+    let cli = Cli::new();
+    for ty in ["text_editor_t", "text_input_t", "inline_text_input_t"] {
+        let head = format!("void update({ty} field) {{");
+        for bad in ["nullptr", "\"label\"", "&field"] {
+            for call in ["get(field)", "set(field, \"new\")"] {
+                cli.check_pair(
+                    &format!("{head}\n{}; }}", call.replace("field", bad)),
+                    &format!("{head}\n{call}; }}"),
+                    "call-type",
+                    2,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn template_arity_through_argument_lookup() {
+    let cli = Cli::new();
+    let head = "void walk(std::string label, std::vector<std::string> names) {";
+    for (bad, good) in [
+        ("size(label, 2)", "size(label)"),
+        ("begin(label, 2)", "begin(label)"),
+        ("distance(names.begin())", "distance(names.begin(), names.end())"),
+        ("copy(names.begin(), names.end())", "copy(names.begin(), names.end(), names.begin())"),
+        ("exchange(label)", "exchange(label, label)"),
+    ] {
+        cli.check_pair(&format!("{head}\n{bad}; }}"), &format!("{head}\n{good}; }}"), "api-arity", 2);
+    }
+}
+
+#[test]
+fn library_deduction_needs_an_uncontested_call() {
+    let cli = Cli::new();
+    for (call, name, rule) in [("get(nullptr)", "get", "call-type"), ("copy(items)", "copy", "api-arity")] {
+        let body = format!("void visit(std::vector<int32> items) {{\n{call}; }}");
+        for mode in MODES {
+            for opt in [["--rules", rule], ["--allow", name]] {
+                let report = cli.lint(&[mode, &opt].concat(), &body, error(rule));
+                assert_eq!(report["findings"][0]["line"], 2);
+            }
+            cli.lint(&[mode, &["--skip", rule]].concat(), &body, Expect::default());
+            assert!(!cli.diagnostics(mode, &body, 0).iter().any(|d| d["severity"] == "error"));
+        }
+        cli.accepted(&[
+            &format!("template<class Arg> void {name}(Arg arg) {{ }}\n{body}"),
+            &format!("template<class T> {body}"),
+            &body.replace(call, &format!("if constexpr (false) {call}")),
+            &body.replace(call, &format!("return; {call}")),
+            &body.replace(call, &format!("auto {name} = [](auto x) {{ }}; {call}")),
+        ]);
+    }
+}
+
+#[test]
+fn independent_algorithm_input_from_a_delegate() {
+    let cli = Cli::new();
+    let head = "delegate std::string Label(int64 id);
+        void lookup(Label describe, std::vector<std::string>& names) {";
+    let body = "auto pos = std::find(names.begin(), names.end(), describe(7)); }";
+    let broken = format!("{head}\n{body}");
+    cli.check_pair(
+        &broken,
+        &format!("{head} std::string key = describe(7);\n{}", body.replace("describe(7)", "key")),
+        "call-type",
+        3,
+    );
+    cli.accepted(&[
+        &broken.replace("void lookup", "template<class U> void lookup"),
+        &broken.replace("describe(7)", "std::string(\"key\")"),
+    ]);
+}
+
+#[test]
+fn shared_text_beside_template_demand() {
+    let cli = Cli::new();
+    let body = "template<class T> int32 take(T x) { return sizeof(1 + missing(7)); }";
+    let default = "int32 amount = 1; template<class T> void take(T x, int32 n = amount[0]) {}";
+    let label = "struct Label { Label(const std::string& s) {} };";
+    for (head, make) in [
+        ("", "std::make_shared<std::string>(\"x\")"),
+        (label, "std::make_shared<Label>(\"x\")"),
+        (&format!("{label} const char title[] = \"x\";"), "std::make_shared<Label>(title)"),
+    ] {
+        for (template, rule, message) in
+            [(body, "undeclared", "`missing` is not declared"), (default, "operand", "`int32` has no `[]`")]
+        {
+            let source = format!("{head}\n{template}\nvoid main() {{ take({make}); }}");
+            for mode in MODES {
+                for flags in [["--rules", rule], ["--skip", "call-type"]] {
+                    let report = cli.lint(&[mode, &flags].concat(), &source, error(rule));
+                    assert_eq!(report["findings"][0]["line"], 2);
+                    assert_eq!(report["findings"][0]["message"], message);
+                }
+                let report = cli.lint(&[mode, &["--rules", "call-type"]].concat(), &source, error("call-type"));
+                assert_eq!(report["findings"][0]["line"], 3);
+                let both = cli.diagnostics(mode, &source, 1);
+                assert_eq!(both.len(), 2, "{both:?}");
+                assert_eq!(both[0]["rule"], rule);
+                assert_eq!(both[1]["rule"], "call-type");
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_text_does_not_select_a_template() {
+    let cli = Cli::new();
+    let head = "int32 amount = 1;
+        template<class T> int32 take(T x, int32 n = amount[0]) { return sizeof(1 + missing(7)); }";
+    let call = "take(std::make_shared<std::string>(\"x\"))";
+    let source = format!("{head}\nvoid main() {{ {call}; }}");
+    for mode in MODES {
+        let flags = [mode, &["--rules", "undeclared,operand"]].concat();
+        for quiet in [
+            source.replace("T x", "T* x"),
+            source.replace(") { return", ") requires std::is_integral_v<T> { return"),
+            source.replace("T x", "T x, int32 required"),
+            source.replace("void main", "void take(std::shared_ptr<std::string> x) {} void main"),
+            source.replace(call, &format!("sizeof({call})")),
+            source.replace(call, &format!("if constexpr (false) {{ {call}; }}")),
+            source.replace(call, &format!("return; {call}")),
+            source.replace(call, "take(std::max(1.25f, 4.5))"),
+        ] {
+            cli.lint(&flags, &quiet, Expect::default());
+        }
+    }
+}

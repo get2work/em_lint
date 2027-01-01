@@ -2724,7 +2724,13 @@ impl Typer {
                     let is_pointer = matches!(self.types.kind(ty.id), TyKind::Pointer(_));
                     let nested = |&item: &ExprId| matches!(self.program.expr_kind(item), ExprKind::Braces { .. });
                     let direct = !braces || is_pointer && items.len() == 1 && !items.iter().any(nested);
-                    self.initialise(ty, &items, if direct { Init::Direct } else { Init::Braces }, part.at);
+                    let before = self.reports.len();
+                    let fits = self.initialise(ty, &items, if direct { Init::Direct } else { Init::Braces }, part.at);
+                    if fits && braces && before == self.reports.len() && self.shared_vector(ty) {
+                        if let Some((at, problem)) = self.late_initializer(ty, Written::Braces(expr), part.at) {
+                            self.report(at, problem, &[]);
+                        }
+                    }
                 }
                 _ => self.visit_all(args),
             }

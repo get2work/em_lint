@@ -1,5 +1,6 @@
 mod implicit;
 mod indirect;
+mod partial;
 
 use std::rc::Rc;
 
@@ -21,6 +22,18 @@ static PROPERTY_ARGUMENT: Kind = Kind {
     rule: "call-type",
     text:
         "a template finds no type for the property `{name}`; copy it to a variable first or write the type in `<...>`",
+    live: &[Live::Always],
+    silent: None,
+};
+static SHARED_TEXT: Kind = Kind {
+    rule: "call-type",
+    text: "`std::make_shared` cannot forward this text literal to construct {type}",
+    live: &[Live::Always],
+    silent: None,
+};
+static SHARED_ARRAY: Kind = Kind {
+    rule: "call-type",
+    text: "`std::make_shared` cannot forward this character array to construct {type}",
     live: &[Live::Always],
     silent: None,
 };
@@ -427,9 +440,21 @@ impl Typer {
                 return Value::UNKNOWN;
             }
         }
-        let site = (!has_expansion && !self.instances.querying && self.reports.len() == count).then_some(callee);
+        let direct = !has_expansion && !self.instances.querying;
+        let site = (direct && self.reports.len() == count).then_some(callee);
         let (mut choice, selected) =
             if unresolved_expansion { (Choice::Unknown, None) } else { self.rank_call(&set, call, site) };
+        // The control block can fail after the factory result has selected the outer function.
+        let (count, site) = if direct
+            && selected.is_some()
+            && set.complete
+            && set.list.len() == 1
+            && self.shared_text_argument(callee, call, count)
+        {
+            (self.reports.len(), Some(callee))
+        } else {
+            (count, site)
+        };
         if matches!(choice, Choice::Unknown) && !unresolved_expansion {
             if let Some(ty) = self.refused_pack(callee, &values) {
                 return self.refuse_argument(at, name, ty);
@@ -606,7 +631,8 @@ impl Typer {
             }
             if let Some(problem) = self.owner_argument(callee, &set, call) {
                 self.report(at, problem, &[called]);
-            } else if let Some((at, problem)) = site.and_then(|id| self.undeduced_in_place(expr, id, &set, call, name))
+            } else if let Some((at, problem)) =
+                site.and_then(|id| self.undeduced_in_place(expr, id, &set, call, name, &choice))
             {
                 self.report(at, problem, &[]);
             } else if let Some((at, problem)) = self.implicit_argument(callee, &set, call) {
@@ -1420,6 +1446,9 @@ impl Typer {
             set = self.library.functions(k, &mut self.types);
             if !typed {
                 self.check_format_operand(callee, &set, values, true);
+                if let Some(problem) = self.associated_count(callee, &set, values) {
+                    self.report(self.start(callee), problem, values);
+                }
             }
         }
         let call = Call { object: None, explicit: &[], args: values, how: Init::Argument };
@@ -2886,11 +2915,7 @@ impl Typer {
         {
             return None;
         }
-        let StmtKind::Block(list) = p.stmt_kind(caller.body?) else { return None };
-        let items = &p.lists[list.start as usize..list.end as usize];
-        let index = items.partition_point(|&stmt| p.stmts[stmt as usize].1.start <= at);
-        let (kind, span) = p.stmts[items[index.checked_sub(1)?] as usize];
-        (at < span.end).then_some(kind)
+        self.direct_statement(caller.body?, at)
     }
 
     fn forwarding_record(&self, ty: QTy) -> Option<ScopeId> {
@@ -2906,6 +2931,40 @@ impl Typer {
         .then_some(scope)
     }
 
+    fn shared_text_argument(&self, callee: ExprId, call: Call, count: usize) -> bool {
+        let ([arg], Some([report])) = (call.args, self.reports.get(count..)) else { return false };
+        call.object.is_none()
+            && arg.shape == Shape::Call
+            && arg.expr.is_some_and(|expr| self.start(expr) == report.at)
+            && matches!(report.problem, Problem::Other { kind, .. } if *kind == SHARED_TEXT || *kind == SHARED_ARRAY)
+            && self.checked_call(callee)
+    }
+
+    fn eager_text_use(&self, outer: ExprId, expr: ExprId) -> bool {
+        let p = &self.program;
+        if !p.stuck.is_empty() {
+            return false;
+        }
+        match p.expr_kind(outer) {
+            ExprKind::Assign { op: Op::Assign, value, .. } => value == expr,
+            ExprKind::Call { callee, args } if args.len() == 1 && p.list::<ExprId>(args).next() == Some(expr) => {
+                match p.expr_kind(callee) {
+                    ExprKind::Name { .. } => {
+                        self.checked_call(callee)
+                            && matches!(p.found(callee, &self.library), Found::Functions(ids) if ids.len() == 1)
+                    }
+                    ExprKind::Member { base, arrow: false, .. } => matches!(p.expr_kind(base), ExprKind::Name { .. }),
+                    _ => false,
+                }
+            }
+            ExprKind::Call { callee, args } if args.is_empty() => {
+                let ExprKind::Member { base, .. } = p.expr_kind(callee) else { return false };
+                matches!(p.expr_kind(base), ExprKind::Member { base, arrow: true, .. } if base == expr)
+            }
+            _ => false,
+        }
+    }
+
     fn undeduced_in_place(
         &mut self,
         expr: ExprId,
@@ -2913,6 +2972,7 @@ impl Typer {
         set: &Overloads,
         call: Call,
         name: Symbol,
+        choice: &Choice,
     ) -> Option<(u32, Problem)> {
         let p = &self.program;
         let [one] = set.list[..] else { return None };
@@ -2928,8 +2988,20 @@ impl Typer {
         let list_or_member = single.is_some_and(|(_, value)| {
             matches!(p.expr_kind(value), ExprKind::Braces { .. } | ExprKind::Member { arrow: false, .. })
         });
+        let shared_text = matches!(one.library, Some(LibraryName::Function(k)) if self.library.function_name(k) == "std::make_shared")
+            && call.args.len() <= 2
+            && call.args.iter().any(|arg| {
+                matches!(arg.shape, Shape::Literal | Shape::Name)
+                    && matches!(self.types.kind(arg.ty.id), TyKind::Array(..))
+            })
+            && matches!(choice, Choice::One { result, .. } if self.is_of(*result, "std::shared_ptr")
+                && matches!(self.types.kind(result.id), TyKind::Class(_, parts) if self.types.args(parts)[..] == [made]));
         if !list_or_member
-            && !call.args.iter().any(|arg| arg.shape == Shape::Call && self.owned_class(arg.ty).is_some())
+            && !shared_text
+            && !call
+                .args
+                .iter()
+                .any(|arg| matches!(arg.shape, Shape::Call | Shape::Name) && self.owned_class(arg.ty).is_some())
         {
             return None;
         }
@@ -2962,30 +3034,59 @@ impl Typer {
             }
             _ => return None,
         };
-        if made.constant || self.is_open(made) {
+        if made.constant && !shared_text || self.is_open(made) || !list_or_member && !self.context.in_body_prefix {
             return None;
         }
         match self.forwarding_statement(expr, scope)? {
             StmtKind::Local(locals) if factory && locals.len() == 1 => {
                 let local = p.decl(p.list(locals).next()?);
-                if local.init != Start::Value(expr)
-                    || local.live != Live::Always
-                    || local.flags.has(Flags::STATIC.with(Flags::EXTERN))
-                    || p.node(local.ty?) != TypeNode::Auto
-                {
+                let Start::Value(init) = local.init else { return None };
+                if local.live != Live::Always || local.flags.has(Flags::STATIC.with(Flags::EXTERN)) {
                     return None;
+                }
+                if init != expr {
+                    if !shared_text || !self.eager_text_use(init, expr) {
+                        return None;
+                    }
+                } else if p.node(local.ty?) != TypeNode::Auto {
+                    if !shared_text {
+                        return None;
+                    }
+                    let ty = self.resolve(local.ty?);
+                    let Choice::One { result, .. } = choice else { return None };
+                    if ty != *result {
+                        let parent = self.owned_class(ty)?;
+                        if !self.is_of(ty, "std::shared_ptr")
+                            || self.bases(made).yes()?[..] != [(parent, Access::Public, false)]
+                        {
+                            return None;
+                        }
+                    }
                 }
             }
             StmtKind::Return(Some(result))
                 if factory
+                    && result == expr
+                    && !list_or_member
+                    && matches!(choice, Choice::One { result, .. } if self.owned_class(*result) == Some(made)) => {}
+            StmtKind::Return(Some(result))
+                if factory
                     && list_or_member
                     && matches!(p.expr_kind(result), ExprKind::Unary { op: Op::Star, value, .. } if value == expr) => {}
-            StmtKind::Expr(statement) if !factory && statement == expr => {}
+            StmtKind::Expr(statement) if (!factory || shared_text) && statement == expr => {}
+            StmtKind::Expr(statement) if shared_text && self.eager_text_use(statement, expr) => {}
             _ => return None,
+        }
+        if shared_text {
+            self.shared_text_constructor(name, made, call.args)?;
+            let parts = Parts { types: [Some(made), None], ..Parts::default() };
+            let kind = if call.args.iter().any(|v| v.shape == Shape::Name) { &SHARED_ARRAY } else { &SHARED_TEXT };
+            return Some((self.start(expr), Problem::Other { kind, parts }));
         }
         if !list_or_member {
             return self.late_constructor(made, call.args).map(|problem| (self.start(expr), problem));
         }
+        let p = &self.program;
         let (arg, value) = single?;
         let (kind, name) = match p.expr_kind(value) {
             ExprKind::Braces { items, designated: false } if items.len() > 1 => {

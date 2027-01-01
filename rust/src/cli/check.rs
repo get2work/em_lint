@@ -234,7 +234,15 @@ impl Checked {
         #[cfg(feature = "model")]
         let mut findings = findings;
         #[cfg(feature = "model")]
-        findings.retain(|f| is_confirmed(f) && is_proven(unit, f));
+        findings.retain_mut(|f| {
+            // Deep offsets distinguish reports, not proof of activation.
+            let sites = DEEP_RULES.contains(&f.rule).then(|| std::mem::take(&mut f.offsets));
+            let keep = is_confirmed(f) && is_proven(unit, f);
+            if let Some(sites) = sites.filter(|_| has_entry_point(unit)) {
+                f.offsets = sites;
+            }
+            keep
+        });
         #[cfg(feature = "model")]
         let broken = add_plain_findings(unit, rules, &mut findings, || {
             let mut found = ahead.take(PLAIN, || plain_findings(unit, state)).unwrap_or_default();
@@ -272,7 +280,15 @@ impl Checked {
                 Some(crate::base::LocalCheck::DefaultArgument { at, .. }) => defaults.insert(at),
                 _ => true,
             });
-            proven.dedup_by(|a, b| (&a.file, a.line, a.rule, &a.message) == (&b.file, b.line, b.rule, &b.message));
+            let deep = checked.guessed.iter().any(|f| DEEP_RULES.contains(&f.rule) && !f.offsets.is_empty());
+            proven.dedup_by(|next, first| {
+                let same = (&next.file, next.line, next.rule, &next.message)
+                    == (&first.file, first.line, first.rule, &first.message);
+                if same && deep && !next.advisory {
+                    first.offsets.append(&mut next.offsets);
+                }
+                same
+            });
             proven.retain(|new| new.rule != "stmt" || !checked.guessed.iter().any(|old| tells_syntax(old, new)));
         }
         checked.keep_one_message(unit);
@@ -304,7 +320,7 @@ impl Checked {
             new.unknown_value.is_some()
                 || intrinsic
                     .get(&key)
-                    .is_none_or(|sites| new.offsets.iter().map(statement).any(|at| !sites.contains(&at)))
+                    .is_none_or(|sites| new.offsets.first().is_some_and(|at| !sites.contains(&statement(at))))
         });
         let mut guessed = ByLine::default();
         for old in &self.guessed {
@@ -321,10 +337,8 @@ impl Checked {
             first.min_by_key(|(k, _)| *k).map(|(_, old)| *old)
         };
         self.proven.retain(|new| {
-            let is_told = |line: &OnLine| {
-                DEEP_RULES.iter().any(|rule| line.rules.contains(rule))
-                    || COUNT_RULES.contains(&new.rule) && line.rules.contains(new.rule)
-            };
+            let is_told =
+                |line: &OnLine| line.has_deep() || COUNT_RULES.contains(&new.rule) && line.rules.contains(new.rule);
             !new.advisory
                 || !guessed.get(&(new.file.as_str(), new.line)).is_some_and(is_told) && same_name(new).is_none()
         });
@@ -336,19 +350,98 @@ impl Checked {
         }
         let mut proven: HashMap<(&str, usize), HashSet<&str>> = HashMap::default();
         for new in self.proven.iter().filter(|new| !new.advisory) {
-            let names = proven.entry((&new.file, new.line)).or_default();
+            let key = (new.file.as_str(), new.line);
+            let names = proven.entry(key).or_default();
             if new.rule == "undeclared" {
                 names.extend(asked_names(new));
             }
+            #[cfg(feature = "model")]
+            if let Some(line) = guessed.get_mut(&key).filter(|line| line.has_deep()) {
+                line.proven.record(unit, new);
+            }
         }
         let is_told = |old: &Finding| {
-            proven.get(&(old.file.as_str(), old.line)).is_some_and(|names| {
+            let key = (old.file.as_str(), old.line);
+            proven.get(&key).is_some_and(|names| {
+                #[cfg(feature = "model")]
+                if DEEP_RULES.contains(&old.rule) && guessed[&key].proven.independent(unit, old) {
+                    return false;
+                }
                 DEEP_RULES.contains(&old.rule) || unknown_names(old).any(|word| names.contains(word))
             })
         };
         let told: Vec<bool> = self.guessed.iter().map(is_told).collect();
         let mut told = told.into_iter();
         self.guessed.retain(|_| !told.next().unwrap_or(false));
+    }
+}
+
+#[cfg(feature = "model")]
+#[derive(Default)]
+struct Statements {
+    body: Option<usize>,
+    heads: HashSet<usize>,
+    uncertain: bool,
+}
+
+#[cfg(feature = "model")]
+impl Statements {
+    fn statement(unit: &Unit, at: usize) -> Option<(usize, usize)> {
+        use crate::base::tokens::{Block, TokenIndex};
+        use crate::model::words::{Op, Symbol};
+
+        let tokens = TokenIndex::of(unit);
+        let mut i = tokens.count_before(at);
+        if tokens.at(i) != at {
+            return None;
+        }
+        for _ in 0..16 {
+            let parent = tokens.parent(i)?;
+            tokens.partner(parent)?;
+            if tokens.is(parent, Op::OpenParen) || tokens.block(parent) == Some(Block::Init) {
+                i = parent;
+                continue;
+            }
+            let head = tokens.head(i);
+            if tokens.block(parent) != Some(Block::Function) || tokens.parent(head) != Some(parent) {
+                return None;
+            }
+            let before = head.checked_sub(1)?;
+            let after_block = tokens.is(before, Op::CloseBrace)
+                && tokens.partner(before).is_some_and(|open| {
+                    let start = tokens.head(open);
+                    match tokens.block(open) {
+                        Some(Block::Block) => start == open,
+                        Some(Block::Control) => {
+                            tokens.is_word(start, Symbol::FOR)
+                                || start + 1 == open && tokens.is_word(start, Symbol::DEFER)
+                        }
+                        _ => false,
+                    }
+                });
+            return (before == parent || tokens.is(before, Op::Semicolon) || after_block).then_some((parent, head));
+        }
+        None
+    }
+
+    fn record(&mut self, unit: &Unit, finding: &Finding) {
+        self.uncertain |= finding.offsets.is_empty();
+        for &at in &finding.offsets {
+            let Some((body, head)) = Self::statement(unit, at) else {
+                self.uncertain = true;
+                return;
+            };
+            self.uncertain |= *self.body.get_or_insert(body) != body;
+            self.heads.insert(head);
+        }
+    }
+
+    fn independent(&self, unit: &Unit, finding: &Finding) -> bool {
+        !self.uncertain
+            && finding.offsets.iter().any(|&at| {
+                Self::statement(unit, at)
+                    .is_some_and(|(body, head)| self.body == Some(body) && !self.heads.contains(&head))
+            })
     }
 }
 
@@ -371,9 +464,17 @@ fn words_of(_: &str) -> impl Iterator<Item = &str> {
 
 #[derive(Default)]
 struct OnLine<'f> {
+    #[cfg(feature = "model")]
+    proven: Statements,
     count: usize,
     rules: HashSet<&'static str>,
     names: HashMap<&'f str, (usize, &'f Finding)>,
+}
+
+impl OnLine<'_> {
+    fn has_deep(&self) -> bool {
+        DEEP_RULES.iter().any(|rule| self.rules.contains(rule))
+    }
 }
 
 type ByLine<'f> = HashMap<(&'f str, usize), OnLine<'f>>;

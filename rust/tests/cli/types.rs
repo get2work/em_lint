@@ -1463,6 +1463,270 @@ fn instances_beside_pack_expansions() {
 }
 
 #[test]
+fn bare_function_receiver() {
+    let cli = Cli::new();
+    let head = "struct Panel { void paint(int64 n) {} };\nPanel panel() { return Panel(); }\n";
+    let direct = format!("{head}void draw() {{\n    panel\n        .paint(1); }}");
+    let method = format!("{head}struct View {{ void draw() {{ int64 n = 2; panel.paint(n); }} }};");
+    let chain = "void panel(int64 n) {\n    panel.paint(n).finish(); }";
+    let message = "`panel` is a function here, not an object, so it has no `paint`; call it, or declare the variable without `()`";
+    cli.rejected("member", &[(&direct, 4, message), (&method, 3, message), (chain, 2, message)]);
+    cli.accepted(&[
+        &direct.replace("panel\n", "panel()\n"),
+        &method.replace("panel.paint", "panel().paint"),
+        &format!("{head}void draw(Panel panel) {{ panel.paint(1); }}"),
+        &format!("{head}void draw() {{ Panel panel; panel.paint(1); }}"),
+        &format!("{head}struct View {{ void draw() {{ panel.paint(1); }} Panel panel; }};"),
+        &format!("{head}struct Base {{ Panel panel; }}; struct View : Base {{ void draw() {{ panel.paint(1); }} }};"),
+        &format!("{head}void draw() {{ auto panel = []() {{ return Panel(); }}; panel().paint(1); }}"),
+    ]);
+    for mode in MODES {
+        assert!(cli.diagnostics(mode, &direct, 0).is_empty());
+        cli.lint(&[mode, &["--skip", "member"]].concat(), &direct, Expect::default());
+        cli.lint(&[mode, &["--allow", "panel"]].concat(), &direct, error("member"));
+    }
+}
+
+#[test]
+fn bare_function_receiver_demand() {
+    let cli = Cli::new();
+    let head = "void brush() {}";
+    for body in [
+        "void draw() { return; brush.paint(); }",
+        "void draw() { throw 1; brush.paint(); }",
+        "void draw() { defer brush.paint(); }",
+        "void draw() { if (false) brush.paint(); }",
+        "void draw() { brush.paint<int64>(); }",
+        "void draw() { (brush).paint(); }",
+        "void draw() { brush.paint(); } void brush(int64 n) {}",
+        "namespace ink { void brush() {} } void draw() { ink::brush.paint(); }",
+        "namespace ink { void brush() {} } using namespace ink; void draw() { brush.paint(); }",
+        "void draw() { if constexpr (false) { brush.paint(); } }",
+        "template<class T> void draw(T t) { brush.paint(); }",
+        "template<class T> struct View { void draw() { brush.paint(); } };",
+        "void draw() { auto later = []() { brush.paint(); }; }",
+        "void draw(int64 n = brush.paint()) {}",
+        "void draw() { ::brush.paint(); }",
+        "void draw() { brush->paint(); }",
+    ] {
+        for mode in MODES {
+            cli.lint(&[mode, &["--rules", "member"]].concat(), &format!("{head} {body}"), Expect::default());
+        }
+    }
+}
+
+#[test]
+fn bare_function_receiver_beside_another_error() {
+    let cli = Cli::new();
+    let source = "void brush() {}\nvoid main() { brush.paint(); int64 n = \"x\"; }";
+    let missing = source.replace("\"x\"", "missing");
+    for mode in MODES {
+        let both = cli.diagnostics(mode, source, 1);
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert_eq!(both[0]["rule"], "convert");
+        assert_eq!(both[1]["rule"], "member");
+        cli.lint(&[mode, &["--skip", "member"]].concat(), source, error("convert"));
+        assert!(cli.diagnostics(mode, &missing, 1).iter().any(|d| d["rule"] == "undeclared"));
+        cli.lint(&[mode, &["--allow", "missing"]].concat(), &missing, error("member"));
+    }
+}
+
+#[test]
+fn same_line_template_calls() {
+    let cli = Cli::new();
+    let template = "template<typename T> int32 number(T v) { return v; }";
+    let call = "auto n = number(\"text\");";
+    for (head, statement, rule) in [
+        ("void wand() {}", "wand.paint();", "member"),
+        (
+            "struct Base { virtual ~Base() {} }; struct Leaf : Base {}; struct Box { Box(std::shared_ptr<Base> p) {} };",
+            "auto item = std::make_shared<Leaf>(); auto box = std::make_unique<Box>(item);",
+            "call-type",
+        ),
+        (
+            "struct Label { Label(const std::string& s) {} }; \
+             void side() { std::string name = \"x\"; auto t = std::make_shared<Label>(name); }",
+            "auto text = std::make_shared<Label>(\"red\");",
+            "call-type",
+        ),
+        (
+            "struct A { int32 x; }; struct B { int32 y; }; using Item = std::variant<A,B>;",
+            "std::vector<Item> items = {A{7}};",
+            "call-type",
+        ),
+        (
+            "void take(std::shared_ptr<std::string> p) {}",
+            "take(std::make_shared<std::string>(\"x\"));",
+            "call-type",
+        ),
+        (
+            "struct A { int32 x; }; struct B { int32 y; }; using Item = std::variant<A,B>;",
+            "std::map<int32, Item> items = {{1, A{7}}};",
+            "call-type",
+        ),
+        (
+            "struct Node { virtual ~Node() {} }; struct Leaf : Node {}; \
+             void take(const std::vector<std::shared_ptr<Node>>& v) {}",
+            "take({std::make_shared<Leaf>()});",
+            "call-type",
+        ),
+        (
+            "struct Node { virtual ~Node() {} }; struct Leaf : Node {};",
+            "for (const auto& item : std::vector<std::shared_ptr<Node>>{std::make_shared<Leaf>()}) {}",
+            "call-type",
+        ),
+    ] {
+        for (first, second) in [(statement, call), (call, statement)] {
+            let source = format!("{head}\n{template}\nvoid main() {{ {first} {second} }}");
+            for mode in MODES {
+                let found = cli.diagnostics(mode, &source, 1);
+                assert_eq!(found.len(), 3, "{source} {found:?}");
+                assert!(found.iter().any(|d| d["rule"] == rule && d["line"] == 3));
+                let other = cli.diagnostics(&[mode, &["--skip", rule]].concat(), &source, 1);
+                assert_eq!(other.len(), 2);
+                assert!(other.iter().all(|d| found.contains(d)));
+                assert_eq!(other[1]["rule"], "template");
+                assert_eq!(other[1]["severity"], if mode.is_empty() { "warning" } else { "error" });
+                let rules = format!("{rule},template");
+                let only = [mode, &["--rules", &rules]].concat();
+                let both = cli.diagnostics(&only, &source, 1);
+                assert_eq!(both.len(), 2, "{source} {both:?}");
+                for name in [rule, "template"] {
+                    assert!(both.iter().any(|d| d["rule"] == name && d["line"] == 3 && d["severity"] == "error"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn same_line_inference() {
+    let cli = Cli::new();
+    for mode in MODES {
+        let selected = [mode, &["--rules", "call-type,inference"]].concat();
+        for body in ["get(nullptr); static_assert(false);", "static_assert(false); get(nullptr);"] {
+            let source = format!("void main() {{ {body} }}");
+            let both = cli.diagnostics(&selected, &source, 1);
+            assert_eq!(both.len(), 2, "{source} {both:?}");
+            for rule in ["call-type", "inference"] {
+                let alone = cli.lint(&[mode, &["--rules", rule]].concat(), &source, error(rule));
+                assert!(both.contains(&alone["diagnostics"][0]));
+            }
+            let found = cli.diagnostics(mode, &source, 1);
+            assert_eq!(found.len(), 2, "{found:?}");
+            assert!(found.iter().any(|d| d["rule"] == "constant"));
+            assert!(!found.iter().any(|d| d["rule"] == "inference"));
+        }
+        let repeated = "void main() { static_assert(false); get(nullptr); static_assert(false); }";
+        assert_eq!(cli.diagnostics(&selected, repeated, 1).len(), 2);
+        assert!(!cli.diagnostics(mode, repeated, 1).iter().any(|d| d["rule"] == "inference"));
+    }
+}
+
+#[test]
+fn same_line_after_block() {
+    let cli = Cli::new();
+    let template = "template<class T> int32 number(T v) { return v; }";
+    for block in ["{ int32 i = 0; }", "defer { int32 i = 0; }"] {
+        for mode in MODES {
+            let selected = [mode, &["--rules", "call-type,inference"]].concat();
+            for body in ["get(nullptr); static_assert(false);", "static_assert(false); get(nullptr);"] {
+                let source = format!("void main() {{ {block} {body} }}");
+                let found = cli.diagnostics(&selected, &source, 1);
+                for rule in ["call-type", "inference"] {
+                    assert!(found.iter().any(|d| d["rule"] == rule), "{source} {found:?}");
+                }
+            }
+            for body in ["get(nullptr); auto n = number(\"x\");", "auto n = number(\"x\"); get(nullptr);"] {
+                let source = format!("{template}\nvoid main() {{ {block} {body} }}");
+                let found = cli.diagnostics(mode, &source, 1);
+                assert!(found.iter().any(|d| d["rule"] == "call-type"));
+                let severity = if mode.is_empty() { "warning" } else { "error" };
+                assert!(
+                    found.iter().any(|d| d["rule"] == "template" && d["severity"] == severity),
+                    "{source} {found:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn same_line_related_calls() {
+    let cli = Cli::new();
+    for (head, body) in [
+        ("void take(int32 x, int32 y) {}", "take(number(\"x\"), \"x\");"),
+        ("void take(int32 x, int32 y) {}", "defer {} take(number(\"x\"), \"x\");"),
+        ("", "{ auto n = number(\"x\"); } get(nullptr);"),
+        (
+            "void take(std::shared_ptr<std::string> p) {}",
+            "take(std::make_shared<std::string>(\"x\")); { auto n = number(\"x\"); }",
+        ),
+    ] {
+        let source = format!("{head}\ntemplate<class T> int32 number(T v) {{ return v; }}\nvoid main() {{ {body} }}");
+        for mode in MODES {
+            cli.lint(&[mode, &["--rules", "template"]].concat(), &source, error("template"));
+            cli.lint(&[mode, &["--rules", "call-type,template"]].concat(), &source, error("call-type"));
+        }
+    }
+}
+
+#[test]
+fn same_line_receiver_sites() {
+    let cli = Cli::new();
+    let program = |body: &str| {
+        format!("void wand() {{}}\ntemplate<class T> int32 number(T v) {{ return v; }}\nvoid main() {{ {body} }}")
+    };
+    cli.accepted(&[&program("wand(); auto n = number(1);")]);
+    for mode in MODES {
+        let selected = [mode, &["--rules", "member,template"]].concat();
+        let both = program("wand.paint(); auto n = number(\"text\");");
+        let allowed = [selected.as_slice(), &["--allow", "wand"]].concat();
+        assert_eq!(cli.diagnostics(&allowed, &both, 1).len(), 2);
+        let related = program("int32 x = number(\"text\").bad;");
+        cli.lint(&[mode, &["--rules", "template"]].concat(), &related, error("template"));
+        cli.lint(&selected, &related, error("member"));
+        let mixed = program("wand.paint(); int32 x = number(\"text\").bad;");
+        let found = cli.diagnostics(&selected, &mixed, 1);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|d| d["rule"] == "member"));
+        for body in [
+            "wand.paint(number(\"text\"));",
+            "wand.paint(); if constexpr (false) { number(\"text\"); }",
+            "wand.paint(); auto n = number(\"text\"); if constexpr (false) { number(\"x\"); }",
+            "wand.paint(); auto n = number(1);",
+        ] {
+            cli.lint(&selected, &program(body), error("member"));
+        }
+    }
+}
+
+#[test]
+fn same_line_repeated_member_sites() {
+    let cli = Cli::new();
+    let program = |body: &str| format!("template<class T> int32 number(T v) {{ return v; }}\nvoid main() {{ {body} }}");
+    let first = "int32 x = number(1).bad;";
+    let second = "int32 y = number(\"x\").bad;";
+    for body in [format!("{first} {second}"), format!("{second} {first}")] {
+        let related = program(&body);
+        let independent = program(&format!("{} auto n = number(\"x\");", body.replace("\"x\"", "2")));
+        for mode in MODES {
+            let selected = [mode, &["--rules", "member,template"]].concat();
+            cli.lint(&selected, &related, error("member"));
+            cli.lint(&[mode, &["--rules", "template"]].concat(), &related, error("template"));
+            assert!(!cli.diagnostics(mode, &related, 1).iter().any(|d| d["rule"] == "template"));
+            for source in [&independent, &program(&format!("auto n = number(\"x\"); {body}"))] {
+                let both = cli.diagnostics(&selected, source, 1);
+                assert_eq!(both.len(), 2, "{both:?}");
+                for rule in ["member", "template"] {
+                    assert!(both.iter().any(|d| d["rule"] == rule && d["severity"] == "error"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn discarded_member_checks() {
     let cli = Cli::new();
     let program =

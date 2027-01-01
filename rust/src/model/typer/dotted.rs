@@ -1,10 +1,11 @@
 use super::{Typer, Value};
+use crate::base::HashSet;
 use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts, Problem};
 use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found, Live, Program, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, Path, TypeNode};
+use crate::model::syntax::{ExprId, ExprKind, Path, StmtId, StmtKind, TypeNode};
 use crate::model::types::{Number, TyKind};
-use crate::model::words::Op;
+use crate::model::words::{Op, Symbol};
 
 static TYPE_BEFORE_DOT: Kind = Kind {
     rule: "member",
@@ -66,7 +67,7 @@ impl Typer {
         self.report(own.at, Problem::Other { kind, parts }, &[])
     }
 
-    pub(super) fn field_on_function(&mut self, object: Value, path: Path) -> bool {
+    pub(super) fn member_on_function(&mut self, object: Value, path: Path, called: Option<ExprId>) -> bool {
         let TyKind::Functions(index) = self.types.kind(object.ty.id) else { return false };
         let set = self.types.set(index);
         let ([one], true) = (&set.list[..], set.complete) else { return false };
@@ -78,7 +79,8 @@ impl Typer {
         let decl = program.decl(id);
         let signature = self.types.signature(one.signature);
         let context = self.context;
-        let Some(caller) = context.function.map(|id| program.decl(id)) else { return false };
+        let Some(function) = context.function else { return false };
+        let caller = program.decl(function);
         let Some(body) = caller.body else { return false };
         let span = program.stmts[body.0 as usize].1;
         let after = program.tokens.at_offset(field.at) + 1;
@@ -94,7 +96,7 @@ impl Typer {
             || owner.global
             || name.args.is_some()
             || field.args.is_some()
-            || program.tokens.is(after, Op::OpenParen)
+            || program.tokens.is(after, Op::OpenParen) != called.is_some()
             || program.tokens.is(after, Op::Less)
             || !matches!(program.found(base, &self.library), Found::Functions(list) if list.as_slice() == [id])
             || decl.kind != DeclKind::Function
@@ -116,10 +118,79 @@ impl Typer {
             if here.unsure || !here.opened.is_empty() {
                 return false;
             }
+            if called.is_some()
+                && (here.named(Symbol::STD).next().is_some()
+                    || at != Program::FILE && here.named(name.name).next().is_some())
+            {
+                return false;
+            }
             next = here.parent;
+        }
+        if let Some(member) = called {
+            let tokens = &program.tokens;
+            let word = tokens.at_offset(name.at);
+            if path.global
+                || tokens.name(word) != Some(name.name)
+                || !tokens.is(word + 1, Op::Dot)
+                || after != word + 3
+                || tokens.name(word + 2) != Some(field.name)
+                || signature.variadic
+                || decl.live != Live::Always
+                || decl.arguments.is_some()
+                || decl.flags.has(Flags::SPECIALIZED.with(Flags::DELETED))
+                || !program.scope_of(Program::FILE).named(name.name).eq([id])
+                || self.library.is_known_somewhere(tokens.names.text(name.name))
+                || !self.receiver_caller(base, function)
+            {
+                return false;
+            }
+            let sites = self.direct_receivers.entry(function).or_insert_with(|| direct_receivers(program, body));
+            if !sites.contains(&member) {
+                return false;
+            }
         }
         let parts = Parts { names: [name.name, field.name], ..Parts::default() };
         self.report(name.at, Problem::Other { kind: &FUNCTION_BEFORE_DOT, parts }, &[object])
+    }
+
+    fn receiver_caller(&self, base: ExprId, function: DeclId) -> bool {
+        let p = &self.program;
+        let caller = p.decl(function);
+        if self.context.behind_return
+            || self.instances.querying
+            || self.asked != 0
+            || !p.stuck.is_empty()
+            || !p.unread.is_empty()
+            || caller.live != Live::Always
+            || caller.arguments.is_some()
+            || caller.constraint.is_some()
+            || !self.bodies.contains_key(&function)
+        {
+            return false;
+        }
+        let Some(class) = self.context.class else { return self.checked_call(base) };
+        let record = p.decl(class);
+        let scope = p.scope_of(caller.scope);
+        let file = p.scope_of(Program::FILE);
+        self.context.this.is_some()
+            && caller.flags == Flags::default()
+            && scope.kind == ScopeKind::Class
+            && scope.owner == Some(class)
+            && scope.named(caller.name).eq([function])
+            && record.inner == Some(caller.scope)
+            && record.kind == DeclKind::Class
+            && record.scope == Program::FILE
+            && record.live == Live::Always
+            && record.flags == Flags::default()
+            && record.templates.is_empty()
+            && record.arguments.is_none()
+            && record.constraint.is_none()
+            && p.bases_of(class).is_empty()
+            && file.named(record.name).eq([class])
+            && file.named(Symbol::MAIN).any(|id| {
+                let entry = p.decl(id);
+                entry.kind == DeclKind::Function && entry.body.is_some() && entry.templates.is_empty()
+            })
     }
 
     fn bare_functions(&self, base: ExprId, list: &[DeclId]) -> Option<&'static Kind> {
@@ -167,4 +238,25 @@ impl Typer {
         let scope = self.program.decl(function).scope;
         matches!(self.program.scope_of(scope).kind, ScopeKind::Function | ScopeKind::Block)
     }
+}
+
+fn direct_receivers(p: &Program, body: StmtId) -> HashSet<ExprId> {
+    let mut sites = HashSet::default();
+    let StmtKind::Block(list) = p.stmt_kind(body) else { return sites };
+    for stmt in p.list(list) {
+        let mut expr = match p.stmt_kind(stmt) {
+            StmtKind::Local(_) => continue,
+            StmtKind::Expr(expr) => expr,
+            _ => break,
+        };
+        while let ExprKind::Call { callee, .. } = p.expr_kind(expr) {
+            let ExprKind::Member { base, arrow: false, .. } = p.expr_kind(callee) else { break };
+            if matches!(p.expr_kind(base), ExprKind::Name { .. }) {
+                sites.insert(callee);
+                break;
+            }
+            expr = base;
+        }
+    }
+    sites
 }

@@ -1,11 +1,27 @@
+mod suppliers;
+
 use super::{Call, Choice, Init, Place, Shape, Typer, Value};
 use crate::base::HashMap;
 use crate::model::library::LibraryName;
 use crate::model::problem::{Callee, Problem};
-use crate::model::program::{Access, DeclId, DeclKind, Flags, Found, Init as Written, Live, Program};
-use crate::model::syntax::{ExprId, ExprKind, Literal, TypeNode};
-use crate::model::types::{Binding, QTy, TyKind};
-use crate::model::words::Symbol;
+use crate::model::program::{
+    Access, Decl, DeclId, DeclKind, Extent, Flags, Found, Init as Written, Live, Program, ScopeKind,
+};
+use crate::model::syntax::{ExprId, ExprKind, List, Literal, StmtKind, TypeNode, TypeNodeId};
+use crate::model::types::{Binding, Candidate, Number, Overloads, QTy, TyKind};
+use crate::model::words::{Op, Symbol};
+
+#[derive(Default)]
+pub(super) struct OtherOwners {
+    count: usize,
+    direct: Vec<(TypeNodeId, Number)>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Uses {
+    count: usize,
+    last: [u32; 2],
+}
 
 impl Typer {
     fn concrete_record(&self, ty: QTy) -> Option<DeclId> {
@@ -28,8 +44,7 @@ impl Typer {
     fn owned_temporary(&self, value: &Value) -> Option<DeclId> {
         let p = &self.program;
         let ExprKind::Call { callee, args } = p.expr_kind(value.expr?) else { return None };
-        let ExprKind::Name { scope, path } = p.expr_kind(callee) else { return None };
-        let [std, function] = p.path(path) else { return None };
+        let ExprKind::Name { scope, .. } = p.expr_kind(callee) else { return None };
         let Found::Library(LibraryName::Function(k)) = p.found(callee, &self.library) else { return None };
         let owner = match self.library.function_name(k) {
             "std::make_unique" => "std::unique_ptr",
@@ -39,25 +54,33 @@ impl Typer {
         if !args.is_empty()
             || value.place != Place::Temporary
             || !self.is_of(value.ty, owner)
-            || path.global
-            || std.name != Symbol::STD
-            || std.args.is_some()
             || !self.checked_caller(scope, self.start(callee))
         {
             return None;
         }
         let id = self.concrete_record(self.owned_class(value.ty)?)?;
-        let node = p.list(function.args.filter(|args| args.len() == 1)?).next()?;
-        let TypeNode::Named { path, scope } = p.node(node) else { return None };
-        let [part] = p.path(path) else { return None };
-        (part.name == p.decl(id).name
-            && part.args.is_none()
-            && p.find_path(path, scope, &self.library) == Found::Decl(id))
-        .then_some(id)
+        (self.factory_type(callee)?.0 == id).then_some(id)
+    }
+
+    fn standalone_owner_source(&self, source: DeclId) -> Option<()> {
+        let p = &self.program;
+        let [base] = p.bases_of(source) else { return None };
+        let TypeNode::Named { path, .. } = p.node(base.ty) else { return None };
+        let last = p.path(path).last()?;
+        let open = p.tokens.at_offset(last.at) + 1;
+        if last.args.is_some() || !p.tokens.is(open, Op::OpenBrace) {
+            return None;
+        }
+        p.tokens.is(p.tokens.partner(open)? + 1, Op::Semicolon).then_some(())
     }
 
     // A normal conversion anywhere in the program can supply the instance needed by a later phase.
-    fn missing_owner_instance(&mut self, args: &[Value], params: impl Iterator<Item = QTy>) -> Option<()> {
+    fn missing_owner_instance(
+        &mut self,
+        args: &[Value],
+        params: impl Iterator<Item = QTy>,
+        shared_list: bool,
+    ) -> Option<()> {
         let mut producers = HashMap::default();
         let mut previous = None;
         for (arg, param) in args.iter().zip(params) {
@@ -71,7 +94,11 @@ impl Typer {
             {
                 continue;
             }
-            let source = self.owned_temporary(arg)?;
+            let source = if shared_list && self.context.class.is_some() {
+                self.member_owner_source(arg)?
+            } else {
+                self.owner_source(arg)?
+            };
             let (param, binding) = self.types.referred(param);
             if binding.is_some() && !(binding == Some(Binding::Lvalue) && param.constant) {
                 return None;
@@ -84,7 +111,6 @@ impl Typer {
             let parent = self.concrete_record(base)?;
             let of = self.owned_class(arg.ty)?;
             let decl = self.program.decl(source);
-            let name = decl.name;
             let at = self.start(arg.expr?);
             if previous.is_some_and(|last| last >= at)
                 || decl.at >= at
@@ -96,32 +122,221 @@ impl Typer {
             {
                 return None;
             }
+            self.standalone_owner_source(source)?;
             previous = Some(at);
-            *producers.entry(name).or_insert(0usize) += 1;
+            producers.entry((source, parent)).or_insert((0usize, arg.ty, target)).0 += 1;
         }
         if producers.is_empty() {
             return None;
         }
+        producers
+            .into_iter()
+            .all(|((source, parent), (count, from, to))| {
+                let name = self.program.decl(source).name;
+                let uses = self.name_count(name);
+                uses == count + 1
+                    || uses == count + 1 + self.isolated_count(name)
+                    || shared_list && self.other_owner_uses((source, parent), from, to, uses, count + 1)
+            })
+            .then_some(())
+    }
+
+    fn name_count(&self, name: Symbol) -> usize {
+        self.name_uses(name).count
+    }
+
+    fn name_uses(&self, name: Symbol) -> Uses {
         let uses = self.name_counts.get_or_init(|| {
             let mut counts = HashMap::default();
             let tokens = &self.program.tokens;
-            for name in (0..tokens.len()).filter_map(|k| tokens.name(k)) {
-                *counts.entry(name).or_default() += 1;
+            for k in 0..tokens.len() {
+                if let Some(name) = tokens.name(k) {
+                    let entry = counts.entry(name).or_insert_with(Uses::default);
+                    entry.count += 1;
+                    entry.last = [entry.last[1], tokens.get(k).at];
+                }
             }
             counts
         });
-        producers.into_iter().all(|(name, count)| uses.get(&name) == Some(&(count + 1))).then_some(())
+        uses.get(&name).copied().unwrap_or_default()
+    }
+
+    fn constructor_root(&mut self, made: QTy, allow_base_constructors: bool) -> Option<QTy> {
+        match self.bases(made).yes()?[..] {
+            [(base, Access::Public, false)] if self.is_script_class(base) => {
+                self.concrete_record(base)?;
+                let constructors = self.constructors(base);
+                (constructors.complete && (allow_base_constructors || constructors.list.is_empty())).then_some(base)
+            }
+            _ => Some(made),
+        }
+    }
+
+    fn named_text(&self, expr: ExprId) -> Option<()> {
+        let p = &self.program;
+        let ExprKind::Name { scope, path } = p.expr_kind(expr) else { return None };
+        let Found::Decl(id) = p.found(expr, &self.library) else { return None };
+        let decl = p.decl(id);
+        let Written::Value(init) = decl.init else { return None };
+        let TypeNode::Array(_, None) = p.node(decl.ty?) else { return None };
+        (matches!(p.path(path), [part] if part.name == decl.name && part.args.is_none())
+            && decl.kind == DeclKind::Variable
+            && decl.live == Live::Always
+            && (decl.scope == scope || decl.scope == Program::FILE)
+            && decl.at < self.start(expr)
+            && !self.inactive_locals.contains(&id)
+            && matches!(p.expr_kind(init), ExprKind::Literal(Literal::Text { wide: false, .. })))
+        .then_some(())
+    }
+
+    fn library_text_constructor(&mut self, made: QTy, args: &[Value]) -> Option<()> {
+        let set = self.constructors(made);
+        if !set.complete {
+            return None;
+        }
+        let Choice::One { candidate, .. } = self.choose(&set, Call::constructor(args, Init::Direct)) else {
+            return None;
+        };
+        let sig = self.types.signature(candidate.signature).clone();
+        if candidate.templates != 0 || sig.variadic || sig.params.len() != args.len() {
+            return None;
+        }
+        let mut text = false;
+        for (arg, &param) in args.iter().zip(&sig.params) {
+            if arg.shape != Shape::Literal || !self.argument_sequence(arg, param, Init::Argument).yes()?.is_certain() {
+                return None;
+            }
+            let (to, binding) = self.types.referred(param);
+            if arg.ty == QTy::INT32 && matches!(to.without_const(), QTy::INT32 | QTy::INT64) {
+                continue;
+            }
+            let TyKind::Array(of, Some(_)) = self.types.kind(arg.ty.id) else { return None };
+            if text
+                || of != QTy::number(Number::Char).with_const(true)
+                || !(self.types.kind(to.id) == TyKind::Pointer(of)
+                    || to.constant && binding == Some(Binding::Lvalue) && self.is_of(to, "std::string"))
+            {
+                return None;
+            }
+            text = true;
+        }
+        text.then_some(())
+    }
+
+    pub(super) fn shared_text_constructor(&mut self, name: Symbol, made: QTy, args: &[Value]) -> Option<()> {
+        if self.instances.querying || self.asked != 0 || self.program.tokens.names.find("__sp_cb_obj").is_some() {
+            return None;
+        }
+        let alone = self.name_count(name) == 1 && self.program.stuck.is_empty();
+        if made.constant && (!alone || !self.is_script_class(made)) {
+            return None;
+        }
+        let made = made.without_const();
+        if alone && (self.is_of(made, "std::string") || self.is_of(made, "std::pair")) {
+            return self.library_text_constructor(made, args);
+        }
+        let class = self.concrete_record(made)?;
+        let root = self.constructor_root(made, alone)?;
+        match self.bases(root).yes()?[..] {
+            [] => {}
+            [(base, Access::Public, false)] if self.is_of(base, "std::enable_shared_from_this") => {
+                let TyKind::Class(_, parts) = self.types.kind(base.id) else { return None };
+                if self.types.args(parts)[..] != [root] {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        let set = self.constructors(made);
+        let (Choice::One { candidate, .. }, Some(id)) =
+            self.rank_call(&set, Call::constructor(args, Init::Direct), None)
+        else {
+            return None;
+        };
+        let decl = self.program.decl(id);
+        if !set.complete
+            || decl.kind != DeclKind::Constructor
+            || decl.access != Access::Public
+            || decl.body.is_none()
+            || decl.flags.has(Flags::DELETED)
+            || self.program.decl(class).inner != Some(decl.scope)
+            || set.list.iter().any(|one| {
+                one.templates != 0 || self.is_constrained(one) || self.types.signature(one.signature).variadic
+            })
+        {
+            return None;
+        }
+        let sig = self.types.signature(candidate.signature).clone();
+        if !alone && (set.list.len() != 1 || sig.params.len() != usize::from(sig.required)) {
+            return None;
+        }
+        let mut text = None;
+        for (arg, &param) in args.iter().zip(&sig.params) {
+            if !self.argument_sequence(arg, param, Init::Argument).yes()?.is_certain() {
+                return None;
+            }
+            if arg.shape == Shape::Literal && arg.ty == QTy::INT32 && matches!(param, QTy::INT32 | QTy::INT64) {
+                continue;
+            }
+            let wide = match self.program.expr_kind(arg.expr?) {
+                ExprKind::Literal(Literal::Text { wide, .. }) if arg.shape == Shape::Literal => wide,
+                ExprKind::Name { .. } if alone && args.len() == 1 && arg.shape == Shape::Name => {
+                    self.named_text(arg.expr?)?;
+                    false
+                }
+                _ => return None,
+            };
+            let TyKind::Array(letter, Some(_)) = self.types.kind(arg.ty.id) else { return None };
+            let (to, binding) = self.types.referred(param);
+            if text.is_some() || arg.place != Place::Object || !letter.constant {
+                return None;
+            }
+            let target = match binding {
+                Some(Binding::Lvalue) if to.constant => {
+                    self.is_of(to, if wide { "std::wstring" } else { "std::string" })
+                }
+                Some(Binding::Rvalue) if args.len() == 1 && !wide && !to.constant => self.is_of(to, "std::string"),
+                None if !wide => {
+                    args.len() == 1 && to == QTy::BOOL
+                        || self.is_of(to, "std::string")
+                        || self.is_of(to, "std::string_view")
+                        || self.types.kind(to.id) == TyKind::Pointer(letter)
+                }
+                _ => false,
+            };
+            if !target || self.number_of(letter) != Some(if wide { Number::Wchar } else { Number::Char }) {
+                return None;
+            }
+            text = arg.expr;
+        }
+        self.first_shared_text(name, class, text?, &sig.params)
     }
 
     pub(super) fn late_constructor(&mut self, made: QTy, args: &[Value]) -> Option<Problem> {
         if !args.iter().any(|v| self.owned_class(v.ty).is_some()) {
             return None;
         }
-        let id = self.concrete_record(made)?;
-        if !self.program.bases_of(id).is_empty() {
+        let class = self.concrete_record(made)?;
+        let root = self.constructor_root(made, false)?;
+        if !self.bases(root).yes()?.is_empty() {
             return None;
         }
         let set = self.constructors(made);
+        let candidate = self.fixed_constructor(&set, args.len())?;
+        if root != made && self.program.decl(class).inner != Some(self.program.decl(candidate.decl?).scope) {
+            return None;
+        }
+        let sig = self.types.signature(candidate.signature).clone();
+        self.missing_owner_instance(args, sig.params.iter().copied(), false)?;
+        let (_, chosen) = self.rank_call(&set, Call::constructor(args, Init::Direct), None);
+        (chosen == candidate.decl).then_some(Problem::NoOverload {
+            callee: Callee::Type(made),
+            member: Symbol::NONE,
+            given: args.len() as u16,
+        })
+    }
+
+    fn fixed_constructor(&self, set: &Overloads, arity: usize) -> Option<Candidate> {
         if !set.complete {
             return None;
         }
@@ -135,7 +350,7 @@ impl Typer {
             {
                 return None;
             }
-            if sig.params.len() != args.len() {
+            if sig.params.len() != arity {
                 continue;
             }
             let decl = self.program.decl(candidate.decl?);
@@ -143,20 +358,401 @@ impl Typer {
                 || decl.access != Access::Public
                 || decl.body.is_none()
                 || decl.flags.has(Flags::DELETED)
-                || selected.replace(candidate).is_some()
+                || selected.replace(*candidate).is_some()
             {
                 return None;
             }
         }
-        let candidate = selected?;
-        let sig = self.types.signature(candidate.signature).clone();
-        self.missing_owner_instance(args, sig.params.iter().copied())?;
-        let (_, chosen) = self.rank_call(&set, Call::constructor(args, Init::Direct), None);
-        (chosen == candidate.decl).then_some(Problem::NoOverload {
-            callee: Callee::Type(made),
-            member: Symbol::NONE,
-            given: args.len() as u16,
-        })
+        selected
+    }
+
+    fn written_container(&self, node: TypeNodeId, container: &str) -> Option<List> {
+        let p = &self.program;
+        let TypeNode::Named { path, scope } = p.node(node) else { return None };
+        let [std, part] = p.path(path) else { return None };
+        let Found::Library(LibraryName::Type(k)) = p.find_path(path, scope, &self.library) else { return None };
+        if path.global || std.name != Symbol::STD || std.args.is_some() || self.library.type_name(k) != container {
+            return None;
+        }
+        part.args
+    }
+
+    fn written_record(&self, node: TypeNodeId) -> Option<DeclId> {
+        let p = &self.program;
+        let TypeNode::Named { path, scope } = p.node(node) else { return None };
+        let [part] = p.path(path) else { return None };
+        let Found::Decl(id) = p.find_path(path, scope, &self.library) else { return None };
+        let decl = p.decl(id);
+        (!path.global && part.args.is_none() && part.name == decl.name && decl.at < part.at).then_some(id)
+    }
+
+    fn record_alternative(&mut self, ty: QTy) -> Option<(DeclId, Number)> {
+        let id = self.concrete_record(ty)?;
+        let [field] = self.aggregate(ty).yes()?[..] else { return None };
+        if !self.has_no_bases_or_conversions(ty) || field.constant {
+            return None;
+        }
+        let p = &self.program;
+        let mut members = p.scope_of(p.decl(id).inner?).decls();
+        let one = p.decl(members.next()?);
+        if members.next().is_some() || one.kind != DeclKind::Field || one.init != Written::None {
+            return None;
+        }
+        Some((id, self.number_of(field)?))
+    }
+
+    fn alternative_value(&self, expr: ExprId) -> Option<(DeclId, Number)> {
+        let p = &self.program;
+        let ExprKind::Construct { ty, args, braces: true } = p.expr_kind(expr) else { return None };
+        let arg = p.list(args).next()?;
+        let ExprKind::Literal(Literal::Number(number, Some(_))) = p.expr_kind(arg) else { return None };
+        (args.len() == 1).then_some((self.written_record(ty)?, number))
+    }
+
+    fn single_variant_alias(&self, decl: &Decl) -> Option<List> {
+        if decl.kind != DeclKind::Alias {
+            return None;
+        }
+        let tokens = &self.program.tokens;
+        let k = tokens.at_offset(decl.at);
+        if k == 0 || tokens.name(k) != Some(decl.name) {
+            return None;
+        }
+        let using = tokens.name(k - 1) == Some(Symbol::USING) && tokens.is(k + 1, Op::Assign);
+        let typedef = tokens.is(k - 1, Op::Greater) && tokens.is(k + 1, Op::Semicolon);
+        if !using && !typedef {
+            return None;
+        }
+        self.written_container(decl.ty?, "std::variant")
+    }
+
+    // A conversion anywhere, including through a deduced type, can supply the missing specialization.
+    fn isolated_variant(
+        &self,
+        alias: Option<DeclId>,
+        supplied: Option<(DeclId, Number)>,
+        unused: Option<(DeclId, Number)>,
+    ) -> bool {
+        let p = &self.program;
+        let Some(name) = p.tokens.names.find("variant") else { return false };
+        let count = self.name_count(name);
+        let Some(id) = alias else {
+            return count == 1
+                || count == 2
+                    && p.decls
+                        .iter()
+                        .any(|decl| self.single_variant_alias(decl).is_some() && self.name_count(decl.name) == 1);
+        };
+        if count != 1 {
+            return false;
+        }
+        let uses = self.name_count(p.decl(id).name);
+        if let Some(other) = supplied {
+            return uses == 3 && Some(other) == unused;
+        }
+        uses == 2
+            || uses == 3
+                && p.stmts.iter().any(|&(stmt, _)| {
+                    let StmtKind::Local(locals) = stmt else { return false };
+                    let Some(one) = p.list(locals).next() else { return false };
+                    let decl = p.decl(one);
+                    let Written::Value(expr) = decl.init else { return false };
+                    locals.len() == 1
+                        && decl.kind == DeclKind::Variable
+                        && p.scope_of(decl.scope).kind == ScopeKind::Block
+                        && self.name_count(decl.name) == 1
+                        && decl.ty.and_then(|ty| self.written_record(ty)) == Some(id)
+                        && self.alternative_value(expr).is_some_and(|other| Some(other) == unused)
+                })
+    }
+
+    fn variant_arguments(&self, item: TypeNodeId) -> Option<(Option<DeclId>, List)> {
+        let p = &self.program;
+        let alias = self.written_record(item);
+        let variant = if let Some(id) = alias {
+            let decl = p.decl(id);
+            if decl.scope != Program::FILE
+                || !decl.templates.is_empty()
+                || !p.scope_of(Program::FILE).named(decl.name).eq([id])
+            {
+                return None;
+            }
+            self.single_variant_alias(decl)?
+        } else {
+            self.written_container(item, "std::variant")?
+        };
+        (variant.len() == 2).then_some((alias, variant))
+    }
+
+    pub(super) fn listed_variant(&mut self, to: QTy, local: &Decl) -> Option<(u32, Problem)> {
+        let TyKind::Class(_, args) = self.types.kind(to.id) else { return None };
+        let [element] = self.types.args(args)[..] else { return None };
+        if !self.is_of(element, "std::variant")
+            || element.constant
+            || self.is_open(to)
+            || !self.program.stuck.is_empty()
+            || !self.checked_caller(local.scope, local.at)
+            || self.name_count(local.name) != 1
+        {
+            return None;
+        }
+        let p = &self.program;
+        let (ty, items, at) = match local.init {
+            Written::Paren(items) if self.is_of(to, "std::vector") => (local.ty?, items, local.at),
+            Written::Value(expr) | Written::Braces(expr) => match p.expr_kind(expr) {
+                ExprKind::Braces { items, designated: false } => (local.ty?, items, self.start(expr)),
+                ExprKind::Construct { ty, args, braces: true } if p.node(local.ty?) == TypeNode::Auto => {
+                    (ty, args, self.start(expr))
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if !(1..=2).contains(&items.len()) {
+            return None;
+        }
+        let ty = match p.node(ty) {
+            TypeNode::Const(inner) => inner,
+            _ => ty,
+        };
+        let kind = ["std::vector", "std::list", "std::deque"].into_iter().find(|name| self.is_of(to, name))?;
+        let written = self.written_container(ty, kind)?;
+        let item = p.list(written).next()?;
+        let args: Vec<Value> = p.list::<ExprId>(items).map(|id| self.values[id.0 as usize]).collect::<Option<_>>()?;
+        let set = self.constructors(to);
+        if written.len() != 1 || !set.complete {
+            return None;
+        }
+        if matches!(local.init, Written::Paren(_)) {
+            let [count, value] = args.as_slice() else { return None };
+            if count.shape != Shape::Literal || count.ty != QTy::INT32 || value.ty == element {
+                return None;
+            }
+            self.missing_alternative(element, item, local, &args[1..])?;
+            let Choice::One { candidate, .. } = self.choose(&set, Call::constructor(&args, Init::Direct)) else {
+                return None;
+            };
+            let sig = self.types.signature(candidate.signature);
+            let [size, fill] = sig.params[..] else { return None };
+            if candidate.templates != 0
+                || sig.variadic
+                || size != QTy::INT64
+                || self.types.referred(fill) != (element.with_const(true), Some(Binding::Lvalue))
+            {
+                return None;
+            }
+        } else {
+            if args[0].ty == element || self.list_element(to) != Some((element, false)) {
+                return None;
+            }
+            self.missing_alternative(element, item, local, &args)?;
+            if !matches!(self.choose(&set, Call::constructor(&args, Init::Braces)), Choice::Nothing) {
+                return None;
+            }
+        }
+        Some((at, Problem::NoOverload { callee: Callee::Type(to), member: Symbol::NONE, given: args.len() as u16 }))
+    }
+
+    fn missing_alternative(&mut self, element: QTy, item: TypeNodeId, local: &Decl, args: &[Value]) -> Option<()> {
+        let (alias, variant) = self.variant_arguments(item)?;
+        let TyKind::Class(_, parts) = self.types.kind(element.id) else { return None };
+        let [left, right] = self.types.args(parts)[..] else { return None };
+        if left == right {
+            return None;
+        }
+        let records = [self.record_alternative(left)?, self.record_alternative(right)?];
+        let p = &self.program;
+        for (node, (id, _)) in p.list(variant).zip(records) {
+            if self.written_record(node)? != id {
+                return None;
+            }
+        }
+        let mut unused = records.map(Some);
+        let mut supplied = None;
+        for value in args {
+            let expr = value.expr?;
+            if value.ty == element {
+                let ExprKind::Construct { ty, args, braces: false } = p.expr_kind(expr) else { return None };
+                if args.len() != 1 || self.written_record(ty)? != alias? {
+                    return None;
+                }
+                supplied = Some(self.alternative_value(p.list(args).next()?)?);
+                continue;
+            }
+            let k = [left, right].iter().position(|&ty| ty == value.ty)?;
+            match (value.shape, value.place) {
+                (Shape::Computed, Place::Temporary) if self.alternative_value(expr)? == records[k] => {}
+                (Shape::Name, Place::Object) => {
+                    let Found::Decl(var) = p.found(expr, &self.library) else { return None };
+                    let decl = p.decl(var);
+                    if decl.scope != local.scope
+                        || decl.kind != DeclKind::Variable
+                        || decl.init != Written::None
+                        || decl.flags.has(Flags::EXTERN.with(Flags::STATIC))
+                        || decl.at >= local.at
+                    {
+                        return None;
+                    }
+                    if self.written_record(decl.ty?)? != records[k].0 {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+            unused[k] = None;
+        }
+        self.isolated_variant(alias, supplied, unused[0].or(unused[1])).then_some(())
+    }
+
+    fn pair_parameters(&mut self, set: &Overloads, parts: &[QTy], args: &[Value], how: Init) -> Option<()> {
+        let Choice::One { candidate, .. } = self.choose(set, Call::constructor(args, how)) else { return None };
+        let sig = self.types.signature(candidate.signature);
+        (candidate.templates == 0
+            && !sig.variadic
+            && sig.params.len() == parts.len()
+            && sig
+                .params
+                .iter()
+                .zip(parts)
+                .all(|(&param, &part)| self.types.referred(param) == (part.with_const(true), Some(Binding::Lvalue))))
+        .then_some(())
+    }
+
+    pub(super) fn paired_initializer(&mut self, to: QTy, local: &Decl) -> Option<(u32, Problem)> {
+        let direct = self.is_of(to, "std::pair");
+        if !(direct || self.is_of(to, "std::map") || self.is_of(to, "std::vector")) || to.constant || self.is_open(to) {
+            return None;
+        }
+        let (at, items, how) = match local.init {
+            Written::Paren(args) if direct => (local.at, args, Init::Direct),
+            Written::Value(expr) => {
+                let ExprKind::Braces { items, designated: false } = self.program.expr_kind(expr) else { return None };
+                (self.start(expr), items, Init::Braces)
+            }
+            _ => return None,
+        };
+        if !(1..=2).contains(&items.len()) {
+            return None;
+        }
+        let node = local.ty?;
+        let (pair, written) = if direct {
+            (to, self.written_container(node, "std::pair")?)
+        } else {
+            let first = self.program.list(items).next()?;
+            if !matches!(self.program.expr_kind(first), ExprKind::Braces { .. }) {
+                return None;
+            }
+            let (pair, false) = self.list_element(to)? else { return None };
+            if !self.is_of(pair, "std::pair") || !self.constructors(to).complete {
+                return None;
+            }
+            let written = if self.is_of(to, "std::map") {
+                self.written_container(node, "std::map")?
+            } else {
+                let args = self.written_container(node, "std::vector")?;
+                self.written_container(self.program.list(args).next()?, "std::pair")?
+            };
+            (pair, written)
+        };
+        let TyKind::Class(_, parts) = self.types.kind(pair.id) else { return None };
+        let [key, value] = self.types.args(parts)[..] else { return None };
+        let variant = self.is_of(value, "std::variant");
+        if written.len() != 2
+            || value.constant
+            || self.number_of(key).is_none()
+            || !(variant || !direct && self.is_of(value, "std::shared_ptr"))
+            || !self.program.stuck.is_empty()
+            || !self.checked_caller(local.scope, local.at)
+            || self.name_count(local.name) != 1
+        {
+            return None;
+        }
+        let set = self.constructors(pair);
+        if !set.complete {
+            return None;
+        }
+        let mut rows = Vec::new();
+        if direct {
+            rows.push((at, items));
+        } else {
+            for expr in self.program.list(items) {
+                let ExprKind::Braces { items, designated: false } = self.program.expr_kind(expr) else { return None };
+                rows.push((self.start(expr), items));
+            }
+        }
+        let mut values = Vec::new();
+        for &(_, args) in &rows {
+            if args.len() != 2 {
+                return None;
+            }
+            let first = self.values[self.program.list::<ExprId>(args).next()?.0 as usize]?;
+            let second = self.values[self.program.list::<ExprId>(args).nth(1)?.0 as usize]?;
+            if first.ty != key || first.shape != Shape::Literal || second.ty == value {
+                return None;
+            }
+            self.pair_parameters(&set, &[key, value], &[first, second], how)?;
+            values.push(second);
+        }
+        if variant {
+            let item = self.program.list(written).nth(1)?;
+            self.missing_alternative(value, item, local, &values)?;
+        } else {
+            if values.iter().any(|arg| !self.is_of(arg.ty, "std::shared_ptr")) {
+                return None;
+            }
+            self.missing_owner_instance(&values, std::iter::repeat(value), false)?;
+        }
+        Some((rows.first()?.0, Problem::NoOverload { callee: Callee::Type(pair), member: Symbol::NONE, given: 2 }))
+    }
+
+    fn member_owner_source(&self, arg: &Value) -> Option<DeclId> {
+        let p = &self.program;
+        let class = self.context.class?;
+        let id = self.context.function?;
+        let f = p.decl(id);
+        let ExprKind::Call { callee, .. } = p.expr_kind(arg.expr?) else { return None };
+        let ExprKind::Name { scope, .. } = p.expr_kind(callee) else { return None };
+        if p.extent != Extent::Whole
+            || !p.unread.is_empty()
+            || self.instances.querying
+            || self.asked != 0
+            || self.context.live != Live::Always
+            || self.context.arguments.is_some()
+            || self.context.lambda.is_some()
+            || self.context.behind_return
+            || f.live != Live::Always
+            || f.body.is_none()
+            || !self.bodies.contains_key(&id)
+            || !matches!(f.kind, DeclKind::Function | DeclKind::Constructor)
+            || !f.templates.is_empty()
+            || f.flags != Flags::default()
+            || f.constraint.is_some()
+            || f.arguments.is_some()
+            || self.concrete_record(self.context.this?)? != class
+            || p.decl(class).inner != Some(f.scope)
+            || !p.bases_of(class).is_empty()
+            || p.decl(class).constraint.is_some()
+            || !p.scope_of(Program::FILE).named(Symbol::MAIN).any(|id| {
+                let entry = p.decl(id);
+                entry.kind == DeclKind::Function && entry.body.is_some() && entry.templates.is_empty()
+            })
+            || p.reaches(scope, |id| {
+                let scope = p.scope_of(id);
+                scope.unsure || !scope.opened.is_empty() || scope.named(Symbol::STD).next().is_some()
+            })
+            || arg.place != Place::Temporary
+            || !self.is_of(arg.ty, "std::shared_ptr")
+        {
+            return None;
+        }
+        let source = self.concrete_record(self.owned_class(arg.ty)?)?;
+        (self.fresh_shared(arg.expr?)? == source).then_some(source)
+    }
+
+    pub(super) fn shared_vector(&self, ty: QTy) -> bool {
+        let TyKind::Class(_, args) = self.types.kind(ty.id) else { return false };
+        self.is_of(ty, "std::vector")
+            && matches!(self.types.args(args)[..], [item] if self.is_of(item, "std::shared_ptr"))
     }
 
     pub(super) fn late_initializer(&mut self, to: QTy, init: Written, at: u32) -> Option<(u32, Problem)> {
@@ -164,12 +760,38 @@ impl Typer {
             return None;
         }
         let (at, items) = match init {
+            Written::Paren(args) if args.len() == 1 && self.is_of(to, "std::unique_ptr") => {
+                let expr: ExprId = self.program.list(args).next()?;
+                let ExprKind::New { .. } = self.program.expr_kind(expr) else { return None };
+                let pointer = self.values[expr.0 as usize]?;
+                let TyKind::Pointer(made) = self.types.kind(pointer.ty.id) else { return None };
+                let set = self.constructors(to);
+                if self.owned_class(to)? != made
+                    || !set.complete
+                    || !matches!(self.choose(&set, Call::constructor(&[pointer], Init::Direct)), Choice::One { .. })
+                {
+                    return None;
+                }
+                return self.late_initializer(pointer.ty, Written::Value(expr), at);
+            }
             Written::Paren(args) if self.is_of(to, "std::pair") => (at, args),
             Written::Value(expr) | Written::Braces(expr) => match self.program.expr_kind(expr) {
                 ExprKind::New { args: Some(items), braces: false, size: None, .. }
                     if self.values[expr.0 as usize]?.ty == to =>
                 {
                     (self.start(expr), items)
+                }
+                ExprKind::MemberInit { args, braces: true, path }
+                    if self.shared_vector(to) && matches!(self.program.path(path), [part] if part.args.is_none()) =>
+                {
+                    (at, args)
+                }
+                ExprKind::Construct { args, braces: true, .. }
+                    if self.shared_vector(to)
+                        && self.program.stuck.is_empty()
+                        && self.values[expr.0 as usize]?.ty == to =>
+                {
+                    (self.start(expr), args)
                 }
                 ExprKind::Braces { items, designated: false }
                     if !matches!(self.types.kind(to.id), TyKind::Pointer(_)) =>
@@ -181,7 +803,8 @@ impl Typer {
             _ => return None,
         };
         let supplied = |id: ExprId| {
-            self.values[id.0 as usize].is_some_and(|v| v.shape == Shape::Call && self.owned_class(v.ty).is_some())
+            self.values[id.0 as usize]
+                .is_some_and(|v| matches!(v.shape, Shape::Call | Shape::Name) && self.owned_class(v.ty).is_some())
         };
         if !self.program.list(items).any(supplied) {
             return None;
@@ -199,33 +822,24 @@ impl Typer {
         }
         match parts.as_ref() {
             &[element]
-                if self.is_of(to, "std::vector")
+                if (self.is_of(to, "std::vector")
+                    || self.is_of(element, "std::shared_ptr")
+                        && (self.is_of(to, "std::list") || self.is_of(to, "std::deque")))
                     && self.owned_class(element).is_some()
                     && self.list_element(to) == Some((element, false)) =>
             {
-                if !args.iter().all(|value| value.shape == Shape::Call) {
+                if !args.iter().all(|value| matches!(value.shape, Shape::Call | Shape::Name)) {
                     return None;
                 }
-                self.missing_owner_instance(&args, std::iter::repeat(element))?;
+                let shared = self.shared_vector(to) && self.program.stuck.is_empty();
+                self.missing_owner_instance(&args, std::iter::repeat(element), shared)?;
             }
             [_, _]
                 if self.is_of(to, "std::pair") && args.len() == parts.len() && !matches!(init, Written::Braces(_)) =>
             {
                 let how = if matches!(init, Written::Paren(_)) { Init::Direct } else { Init::Braces };
-                let Choice::One { candidate, .. } = self.choose(&set, Call::constructor(&args, how)) else {
-                    return None;
-                };
-                let sig = self.types.signature(candidate.signature);
-                if candidate.templates != 0
-                    || sig.variadic
-                    || sig.params.len() != parts.len()
-                    || !sig.params.iter().zip(parts.iter()).all(|(&param, &part)| {
-                        self.types.referred(param) == (part.with_const(true), Some(Binding::Lvalue))
-                    })
-                {
-                    return None;
-                }
-                self.missing_owner_instance(&args, parts.iter().copied())?;
+                self.pair_parameters(&set, &parts, &args, how)?;
+                self.missing_owner_instance(&args, parts.iter().copied(), false)?;
             }
             _ => return None,
         }

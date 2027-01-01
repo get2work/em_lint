@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use crate::base::{chars_back, trim_space, word_end, HashSet, Shared, Unit};
 use crate::flow::is_left_of_an_assigned_index;
@@ -20,7 +20,7 @@ pub struct DeepReport {
 
 pub(super) struct Log<'u> {
     pub unit: &'u Unit,
-    pub findings: BTreeSet<(Shared<str>, usize, &'static str, String)>,
+    pub findings: BTreeMap<(Shared<str>, usize, &'static str, String), Vec<usize>>,
     skipped: HashSet<usize>,
     pub report: DeepReport,
     pub discarded: usize,
@@ -31,7 +31,7 @@ impl<'u> Log<'u> {
     pub fn new(unit: &'u Unit) -> Log<'u> {
         Log {
             unit,
-            findings: BTreeSet::new(),
+            findings: BTreeMap::new(),
             skipped: HashSet::default(),
             report: DeepReport::default(),
             discarded: 0,
@@ -71,7 +71,7 @@ impl<'u> Log<'u> {
         }
         let rule = if self.in_template && rule == "inference" { "template" } else { rule };
         let (file, line) = self.unit.at(self.unit.line_of(pos));
-        self.findings.insert((Shared::clone(file), line, rule, message));
+        self.findings.entry((Shared::clone(file), line, rule, message)).or_default().push(pos);
     }
 }
 

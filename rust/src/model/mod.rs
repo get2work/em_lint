@@ -259,7 +259,12 @@ impl TypeCheck {
     }
 
     pub fn finish(self, unit: &Unit, state: &State) -> Result<Vec<Finding>, String> {
-        self.finish_with(unit, state, |_| true)
+        let mut findings = self.finish_with(unit, state, |_| true)?;
+        let default = |f: &Finding| matches!(f.local, Some(LocalCheck::DefaultArgument { .. }));
+        findings.dedup_by(|a, b| {
+            !default(a) && !default(b) && (&a.file, a.line, a.rule, &a.message) == (&b.file, b.line, b.rule, &b.message)
+        });
+        Ok(findings)
     }
 
     pub(crate) fn finish_with(
@@ -296,10 +301,6 @@ impl TypeCheck {
             })
             .collect();
         findings.sort_by(|a, b| (&a.file, a.line, a.rule, &a.message).cmp(&(&b.file, b.line, b.rule, &b.message)));
-        let default = |f: &Finding| matches!(f.local, Some(LocalCheck::DefaultArgument { .. }));
-        findings.dedup_by(|a, b| {
-            !default(a) && !default(b) && (&a.file, a.line, a.rule, &a.message) == (&b.file, b.line, b.rule, &b.message)
-        });
         Ok(findings)
     }
 }

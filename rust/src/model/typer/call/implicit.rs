@@ -32,7 +32,18 @@ impl Typer {
             None => None,
             _ => return None,
         };
+        if call.object.is_none() && call.explicit.is_empty() && !set.complete {
+            if let Some(problem) = self.missing_receiver(callee, set, call.args) {
+                return Some((self.start(callee), problem));
+            }
+        }
         if call.object.is_none() && call.explicit.is_empty() && set.complete {
+            if let ([one], [begin, end, input]) = (&set.list[..], call.args) {
+                if let Some(name) = self.independent_input(callee, one, begin, end, input) {
+                    let parts = Parts { names: [name; 2], numbers: [3, 0], ..Parts::default() };
+                    return Some((self.start(callee), Problem::Other { kind: &UNDEDUCED, parts }));
+                }
+            }
             let refusal = match (function, call.args) {
                 (Some("std::max"), [a, b]) if set.list.iter().all(|one| one.library == first.library) => {
                     self.paired_arguments(callee, first, a, b)
@@ -1216,6 +1227,58 @@ impl Typer {
             && !sig.variadic
             && self.types.referred(sig.result).0.id == self.values[expr.0 as usize]?.ty.id)
             .then_some((id, sig.result))
+    }
+
+    fn independent_input(
+        &mut self,
+        callee: ExprId,
+        one: &Candidate,
+        begin: &Value,
+        end: &Value,
+        input: &Value,
+    ) -> Option<Symbol> {
+        let target = one.library?;
+        let sig = self.types.signature(one.signature);
+        let [first, last, key] = sig.params[..] else { return None };
+        let (ty, Some(Binding::Lvalue)) = self.types.referred(key) else { return None };
+        if one.templates != 2
+            || sig.variadic
+            || sig.required != 3
+            || first != last
+            || sig.result != first
+            || self.types.kind(first.id) != TyKind::Parameter(0)
+            || !ty.constant
+            || self.types.kind(ty.id) != TyKind::Parameter(1)
+            || begin.ty != end.ty
+            || self.element_of(begin)?.ty != input.ty
+            || !self.is_of(input.ty, "std::string")
+            || self.asked != 0
+            || self.instances.querying
+            || !self.context.in_body_prefix
+            || !self.program.stuck.is_empty()
+            || !self.checked_call(callee)
+            || self.program.found(callee, &self.library) != Found::Library(target)
+        {
+            return None;
+        }
+        let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return None };
+        let &[_, part] = self.program.path(path) else { return None };
+        let start = self.vector_endpoint(begin, Symbol::BEGIN)?;
+        let stop = self.vector_endpoint(end, Symbol::END)?;
+        let Found::Decl(id) = self.program.found(start.expr?, &self.library) else { return None };
+        if self.program.found(stop.expr?, &self.library) != Found::Decl(id) {
+            return None;
+        }
+        let StmtKind::Local(locals) = self.forwarding_statement(callee, scope)? else { return None };
+        let local = self.program.decl(self.program.list(locals).next()?);
+        let Start::Value(init) = local.init else { return None };
+        (locals.len() == 1
+            && local.live == Live::Always
+            && local.flags == Flags::default()
+            && self.program.node(local.ty?) == TypeNode::Auto
+            && matches!(self.program.expr_kind(init), ExprKind::Call { callee: name, .. } if name == callee)
+            && self.delegate_text(input.expr?))
+        .then_some(part.name)
     }
 
     fn delegate_text(&mut self, expr: ExprId) -> bool {

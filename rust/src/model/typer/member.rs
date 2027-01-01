@@ -446,7 +446,7 @@ impl Typer {
             return Value::UNKNOWN;
         }
         let object = self.value(base, Use::default());
-        if !arrow && !usage.called && !usage.address && self.field_on_function(object, path) {
+        if !arrow && !usage.address && self.member_on_function(object, path, usage.called.then_some(expr)) {
             return Value::UNKNOWN;
         }
         if self.refuse_arms(base) || !arrow && self.refuse_unnamed_arms(base) {

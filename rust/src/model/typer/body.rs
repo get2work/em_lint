@@ -1342,6 +1342,9 @@ impl Typer {
                 // The compiler never reads a `defer` behind the `return` of its block.
                 let mut returned = false;
                 let outside = self.context.behind_return;
+                let prefix = self.context.in_body_prefix;
+                self.context.in_body_prefix =
+                    self.context.function.and_then(|id| self.program.decl(id).body) == Some(stmt);
                 let mut guard = guard;
                 for k in list.start..list.end {
                     let inner = StmtId(self.program.lists[k as usize]);
@@ -1352,7 +1355,14 @@ impl Typer {
                     if returned && self.starts_path(inner) {
                         self.context.behind_return = outside;
                     }
+                    let before = self.reports.len();
                     self.statement_after(inner, guard);
+                    if self.context.in_body_prefix && self.reports.len() == before {
+                        if let Some((at, problem)) = self.shared_vector_statement(kind) {
+                            self.report(at, problem, &[]);
+                        }
+                    }
+                    self.context.in_body_prefix = self.context.in_body_prefix && self.straight_line(inner);
                     guard = match kind {
                         StmtKind::If { test, yes, no: None, constant: false, .. } => self.guarded_return(test, yes),
                         StmtKind::Local(_) | StmtKind::Expr(_) => guard,
@@ -1364,6 +1374,7 @@ impl Typer {
                     }
                 }
                 self.context.behind_return = outside;
+                self.context.in_body_prefix = prefix;
             }
             StmtKind::If { first, test, yes, no, constant } => {
                 self.condition(first, test, true);
@@ -1454,6 +1465,24 @@ impl Typer {
         self.number_of(self.values[test.0 as usize]?.ty)?;
         let Found::Decl(id) = self.program.found(test, &self.library) else { return None };
         (self.program.decl(id).kind == DeclKind::Parameter).then_some(self.program.stmts[last.0 as usize].1.start)
+    }
+
+    fn straight_line(&self, stmt: StmtId) -> bool {
+        match self.program.stmt_kind(stmt) {
+            StmtKind::Local(_) | StmtKind::Bindings { .. } | StmtKind::Expr(_) | StmtKind::Assert(_) => true,
+            StmtKind::Block(list) => self.program.list(list).all(|inner| self.straight_line(inner)),
+            StmtKind::Defer(inner) => self.straight_line(inner),
+            StmtKind::Quiet => {
+                let tokens = &self.program.tokens;
+                let span = self.program.stmts[stmt.0 as usize].1;
+                let k = tokens.at_offset(span.start);
+                let Some(word) = tokens.name(k) else { return tokens.is(k, Op::Semicolon) };
+                !matches!(word, Symbol::BREAK | Symbol::CONTINUE | Symbol::GOTO)
+                    && !tokens.is(k + 1, Op::Colon)
+                    && tokens.is(tokens.at_offset(span.end).saturating_sub(1), Op::Semicolon)
+            }
+            _ => false,
+        }
     }
 
     fn starts_path(&self, stmt: StmtId) -> bool {
@@ -2035,6 +2064,16 @@ impl Typer {
                 }
             }
             if let (true, Init::Value(expr)) = (is_auto, decl.init) {
+                if let Some((value, _)) = found {
+                    if plain
+                        && before == self.reports.len()
+                        && self.is_of(value.ty, "std::vector")
+                        && (decl.flags == Flags::default() || !self.shared_vector(value.ty))
+                        && matches!(self.program.expr_kind(expr), ExprKind::Construct { braces: true, .. })
+                    {
+                        self.check_owner_initializer(value.ty, &decl);
+                    }
+                }
                 if decl.kind == DeclKind::Variable && self.program.scope_of(decl.scope).kind == ScopeKind::Block {
                     self.refuses_several(expr);
                 }
@@ -2200,12 +2239,85 @@ impl Typer {
         }
     }
 
-    fn check_owner_initializer(&mut self, to: QTy, local: &Decl) {
-        if self.context.behind_return
-            || self.instances.querying
+    fn shared_vector_statement(&mut self, stmt: StmtKind) -> Option<(u32, Problem)> {
+        if self.instances.querying
+            || self.asked != 0
+            || self.context.behind_return
+            || !self.program.stuck.is_empty()
             || !self.in_plain_function()
+        {
+            return None;
+        }
+        let p = &self.program;
+        let list = |id| matches!(p.expr_kind(id), ExprKind::Braces { designated: false, .. });
+        let (to, expr) = match stmt {
+            StmtKind::Each { range, .. } if matches!(p.expr_kind(range), ExprKind::Construct { braces: true, .. }) => {
+                (self.values[range.0 as usize]?.ty, range)
+            }
+            StmtKind::Return(Some(expr)) if list(expr) => {
+                let Wanted::Known(to) = self.wanted_result() else { return None };
+                (to, expr)
+            }
+            StmtKind::Expr(expr) => match p.expr_kind(expr) {
+                ExprKind::Assign { op: Op::Assign, target, value } if list(value) => {
+                    let Found::Decl(id) = p.found(target, &self.library) else { return None };
+                    let local = p.decl(id);
+                    if local.kind != DeclKind::Variable
+                        || local.init != Init::None
+                        || local.flags != Flags::default()
+                        || p.scope_of(local.scope).kind != ScopeKind::Block
+                        || local.at >= self.start(target)
+                    {
+                        return None;
+                    }
+                    (self.values[target.0 as usize]?.ty, value)
+                }
+                ExprKind::Call { callee, args } if args.len() == 1 => {
+                    let arg = p.list(args).next()?;
+                    if !list(arg) || !self.checked_call(callee) {
+                        return None;
+                    }
+                    let id = self.plain_result_call(expr)?;
+                    let f = p.decl(id);
+                    if f.at >= self.start(callee)
+                        || f.params.len() != 1
+                        || f.flags != Flags::default()
+                        || f.arguments.is_some()
+                        || f.live != Live::Always
+                        || p.may_find_by_argument(f.name, None)
+                        || !p.scope_of(Program::FILE).named(f.name).eq([id])
+                    {
+                        return None;
+                    }
+                    let sig = self.signature(id).yes()?;
+                    let [param] = self.types.signature(sig).params[..] else { return None };
+                    let (to, Some(Binding::Lvalue)) = self.types.referred(param) else { return None };
+                    if !to.constant {
+                        return None;
+                    }
+                    (to.without_const(), arg)
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if !self.shared_vector(to) {
+            return None;
+        }
+        self.late_initializer(to, Init::Value(expr), self.start(expr))
+    }
+
+    fn check_owner_initializer(&mut self, to: QTy, local: &Decl) {
+        if !self.context.in_body_prefix
+            || self.instances.querying
+            || self.asked != 0
+            || !(self.in_plain_function() || self.context.class.is_some() && self.shared_vector(to))
             || !(matches!(self.types.kind(to.id), TyKind::Pointer(_))
                 || self.is_of(to, "std::vector")
+                || self.is_of(to, "std::list")
+                || self.is_of(to, "std::deque")
+                || self.is_of(to, "std::map")
+                || self.is_of(to, "std::unique_ptr")
                 || self.is_of(to, "std::pair"))
         {
             return;
@@ -2213,7 +2325,11 @@ impl Typer {
         let Some(body) = self.context.function.and_then(|id| self.program.decl(id).body) else { return };
         let Some(StmtKind::Local(locals)) = self.direct_statement(body, local.at) else { return };
         if self.single_field_local(locals).is_some_and(|one| one.at == local.at) {
-            if let Some((at, problem)) = self.late_initializer(to, local.init, local.at) {
+            let issue = self
+                .late_initializer(to, local.init, local.at)
+                .or_else(|| self.paired_initializer(to, local))
+                .or_else(|| self.listed_variant(to.without_const(), local));
+            if let Some((at, problem)) = issue {
                 self.report(at, problem, &[]);
             }
         }

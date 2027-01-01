@@ -2,7 +2,7 @@ use super::constant::{is_true, Typed};
 use super::{Call, Choice, Context, Place, Shape, Typer, Use, Value};
 use crate::model::library::LibraryName;
 use crate::model::parse::Parser;
-use crate::model::problem::{Kind, Parts, Problem};
+use crate::model::problem::{Callee, Kind, Parts, Problem};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{
     Constant, ExprId, ExprKind, List, Literal, Part, Path, StmtId, StmtKind, TypeNode, TypeNodeId,
@@ -1637,6 +1637,15 @@ impl Typer {
                 return;
             }
         }
+        let check_pair = !simple
+            && word == Symbol::SIZEOF
+            && !self.instances.querying
+            && self.asked == 0
+            && self.program.stuck.is_empty()
+            && decl.body.is_some_and(|body| {
+                let Some(StmtKind::Local(locals)) = self.direct_statement(body, at) else { return false };
+                locals.len() == 1 && self.program.list(locals).any(|id| self.program.decl(id).init == Init::Value(expr))
+            });
         let count = self.reports.len();
         let wrong = self.without_instances(|typer| {
             typer.read_more(
@@ -1644,17 +1653,71 @@ impl Typer {
                 close,
                 scope,
                 |parser| Some(parser.expression()),
-                |typer, value| typer.query_inputs(value, word, simple),
+                |typer, value| {
+                    let names = typer.query_inputs(value, word, simple);
+                    let conflict = if check_pair { typer.query_deduction(value) } else { None };
+                    (names, conflict)
+                },
             )
         });
         self.reports.truncate(count);
-        if let Some(mut names) = wrong {
+        if let Some((mut names, conflict)) = wrong {
+            if let Some((site, problem)) = conflict {
+                self.report(site, problem, &[]);
+            }
             names.sort_unstable();
             names.dedup();
             for name in names {
                 self.report_query(at, word, name);
             }
         }
+    }
+
+    fn query_deduction(&mut self, expr: ExprId) -> Option<(u32, Problem)> {
+        let ExprKind::Call { callee, args } = self.program.expr_kind(expr) else { return None };
+        let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return None };
+        let [space, name] = self.program.path(path) else { return None };
+        if space.name != Symbol::STD || args.len() != 2 || !self.checked_call(callee) {
+            return None;
+        }
+        let Found::Library(target @ LibraryName::Function(k)) = self.program.found(callee, &self.library) else {
+            return None;
+        };
+        let mut values = [Value::UNKNOWN; 2];
+        for (value, arg) in values.iter_mut().zip(self.program.list(args)) {
+            let ExprKind::Literal(Literal::Number(number, Some(_))) = self.program.expr_kind(arg) else {
+                return None;
+            };
+            if !number.is_float() {
+                return None;
+            }
+            *value = Value::temporary(QTy::number(number), Shape::Literal);
+        }
+        let set = self.library.functions(k, &mut self.types);
+        if !set.complete || values[0].ty == values[1].ty {
+            return None;
+        }
+        let mut binary = set.list.iter().filter(|one| {
+            let sig = self.types.signature(one.signature);
+            sig.required <= 2 && (sig.variadic || sig.params.len() >= 2)
+        });
+        let one = binary.next()?;
+        if binary.next().is_some() || one.templates != 1 {
+            return None;
+        }
+        let sig = self.types.signature(one.signature);
+        let (ty, Some(Binding::Lvalue)) = self.types.referred(sig.result) else { return None };
+        if sig.variadic
+            || sig.required != 2
+            || sig.params[..] != [sig.result, sig.result]
+            || !ty.constant
+            || self.types.kind(ty.id) != TyKind::Parameter(0)
+        {
+            return None;
+        }
+        let at = name.at;
+        let problem = Problem::NoOverload { callee: Callee::Library(target), member: Symbol::NONE, given: 2 };
+        self.deduce(one, &[], &values).is_no().then_some((at, problem))
     }
 
     fn report_query(&mut self, at: u32, word: Symbol, missing: Symbol) {

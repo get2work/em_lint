@@ -1,6 +1,8 @@
 # em_lint
 
-A Rust command-line linter for EnmaScript (`.em`). Catch syntax errors, unknown names, wrong argument counts and type mismatches without running your script or installing the Enma compiler.
+`em_lint` is a command-line linter for EnmaScript (`.em`) projects that use Perception. Run it offline from your editor or in CI to catch syntax errors, unknown names, wrong argument counts and type mismatches without running your script or installing the Enma compiler.
+
+The linter checks only part of the language and API. A clean result doesn't guarantee that your script will compile.
 
 ## Quick start
 
@@ -28,7 +30,7 @@ On success, follow [Manual install](#manual-install) starting at step 1 **before
 
 Open the [latest stable release](https://github.com/get2work/em_lint/releases/latest). Download `SHA256SUMS.txt` and **one** file from the same release:
 
-| Platform | Standalone binary (0.4.2+) | Archive | Installed name |
+| Platform | Standalone binary | Archive | Installed name |
 | --- | --- | --- | --- |
 | Windows x64 | `em_lint-windows-x64.exe` | `em_lint-windows-x64.zip` | `em_lint.exe` |
 | Linux x64 | `em_lint-linux-x64` | `em_lint-linux-x64.tar.gz` | `em_lint` |
@@ -39,15 +41,31 @@ Open the [latest stable release](https://github.com/get2work/em_lint/releases/la
 
 ### Check the installation
 
-From your script's project directory, check the installation and lint your entry file:
-
 ```console
 em_lint --version
 em_lint --self-test
+```
+
+### Use it yourself
+
+From your project root, lint the file that defines `main`:
+
+```console
 em_lint main.em
 ```
 
-Use the file that defines `main`. The linter follows `#include` for you. Checking an included file alone can miss errors because names and macros may come from the rest of the program.
+If your entry file is in `src`, run `em_lint --root . src/main.em` to also search the project root for includes. The linter follows `#include` for you. Fix the reported errors, then run the same command again.
+
+### Prompt for your AI
+
+```text
+After editing .em files, run this from the project root:
+em_lint --json --root . main.em
+Replace main.em with the actual entry file, not an individual include.
+Exit 0: report no blocking errors. Exit 1: fix the errors and rerun.
+Exit 2 or command missing: report the check as incomplete and explain why.
+Report warnings separately. Don't compile or run the script unless I ask.
+```
 
 ## Reading a finding
 
@@ -72,6 +90,16 @@ main.em:4: separator: expected `,` before `{` - this sibling braced initializer 
 
 Line 4 is where the next entry starts. Add a comma **after the closing brace on line 3**, then rerun `em_lint --quiet main.em`. It should exit with 0 and print nothing.
 
+## Did `em_lint` miss an error?
+
+If Perception rejects a script that `em_lint` didn't flag, [open a GitHub issue](https://github.com/get2work/em_lint/issues/new) so we can reproduce and fix the missed check. Include:
+
+- The exact Perception compiler error, its file, line and column, and your Perception version if known.
+- The output of `em_lint --version`, the command you ran and its output. If it printed nothing, say so.
+- If safe to share, the smallest runnable `.em` example that reproduces the error, with any required includes or definitions.
+
+Issues are public. Redact private code, paths and credentials from both the example and the output before posting.
+
 ## Common commands
 
 | Command | When to use it |
@@ -94,15 +122,9 @@ Check the exit code or `status`, not `complete` alone. With `--json` (schema `1`
 
 A malformed exponent such as `28e` or a duplicate macro parameter can stop linting with a blocking error (exit 1) before type checks run. `"complete": true` doesn't mean every rule ran. Fix the error and rerun the linter. Unresolved includes still yield `incomplete` (exit 2).
 
-**For a coding agent**, adapt the entry path in this instruction:
-
-> After editing `.em` files, run `em_lint --json --root . main.em` from the project root. Fix errors and rerun on exit 1. If the command is missing or exits 2, report the check as incomplete. Report warnings separately.
-
 ## Updates
 
-**Upgrading from 0.4.1?** Run `em_lint --version` to check locally. To switch to binary updates, [install 0.4.2 or later manually](#manual-install) once it is available, replacing the executable on `PATH`. Alternatively, with Cargo installed, use 0.4.1's `em_lint --update` to build a newer version from `main`. The installer is for new installations only.
-
-Starting with 0.4.2, checks use GitHub's **latest stable release** (`vX.Y.Z`), not `main`.
+Run `em_lint --update` to update in place. There's no need to reinstall. The updater uses GitHub's **latest stable release** (`vX.Y.Z`), not `main`.
 
 | Command | What it does |
 | --- | --- |
@@ -117,6 +139,15 @@ A successful check exits 0 whether or not an update exists. A failed check exits
 **Offline use:** Linting works offline and never installs updates automatically. Interactive disk linting can check once every 24 hours and print a notice on stderr. Automatic checks fail silently and never change the lint result. Stdin, redirected streams, `--quiet`, `--json` linting, `--expand` and recognized CI environments skip them.
 
 Set `EM_LINT_NO_UPDATE=1` to disable automatic checks (`$env:EM_LINT_NO_UPDATE='1'` in PowerShell or `export EM_LINT_NO_UPDATE=1` on Linux). Explicit update commands still work. CLI update checks use system `curl` (`C:\Windows\System32\curl.exe` or `/usr/bin/curl`) over HTTPS to request release metadata without sending scripts or paths.
+
+## Testing v0.4.5
+
+We linted **139,987 stored programs** offline with the default rules and compared the results with recorded compiler verdicts.
+
+- **89,585 rejected by the compiler:** `em_lint` reported blocking errors for **86,408 (96.45%)**. It reported no blocking errors for 2,705. The remaining 472 checks were incomplete and don't count as detections.
+- **50,402 accepted by the compiler:** We observed no false blocking errors. Of these programs, 89 needed a second check with `--root` to resolve includes.
+
+These results describe this benchmark, not accuracy on every script. Separately, 783 Rust tests passed and 2 were ignored. The stress test harness recorded no faults in 6,716 runs.
 
 ## Reference
 
@@ -250,6 +281,4 @@ For a build from a specific commit, sign in to GitHub and open a successful [tes
 
 ## Support
 
-[Report a problem](https://github.com/get2work/em_lint/issues) with `em_lint --version`, the command you ran, a minimal example and the expected and actual results. Remove private code and paths first.
-
-[Changelog](CHANGELOG.md) · [MIT license](LICENSE)
+[GitHub issues](https://github.com/get2work/em_lint/issues) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

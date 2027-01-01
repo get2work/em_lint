@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.5 (2027-01-01)
+
+### New lint checks
+
+- `call-type` catches more invalid constructor conversions involving smart pointers and variants, including in initializer lists for containers of pairs.
+- `call-type` reports more calls where template arguments can't be deduced. `api-arity` catches more library calls with the wrong number of arguments.
+- `member` flags calls such as `panel.paint()` when `panel` is a function and you meant `panel().paint()`.
+
+### Fixed
+
+- The linter preserves more independent template and type inference diagnostics on the same line.
+
 ## 0.4.4 (2026-12-30)
 
 ### New lint checks

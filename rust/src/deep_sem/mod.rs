@@ -32,9 +32,9 @@ pub fn deep_analyze(unit: &Unit, input: &DeepInput) -> (Vec<Finding>, DeepReport
     let mut analysis = Semantics::new(&model, log);
     analysis.run();
     let Log { findings, report, .. } = analysis.log;
-    let found = findings.into_iter().map(|(file, line, rule, message)| {
+    let found = findings.into_iter().map(|((file, line, rule, message), offsets)| {
         let open = message.starts_with("undeclared identifier `") && !is_whole_program(unit);
-        Finding::new(rule, &*file, line, message).with_advisory(open)
+        Finding::new(rule, &*file, line, message).with_advisory(open).with_offsets(offsets)
     });
     let mut found = found.collect();
     drop_repeated(&mut found, input.existing);
