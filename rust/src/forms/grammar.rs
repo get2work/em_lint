@@ -1,6 +1,6 @@
 mod operands;
 
-use super::Forms;
+use super::{is_file_scope, Forms};
 use crate::base::tokens::{Block, WordClass};
 use crate::base::{Finding, State, Unit};
 use crate::model::words::{Op, Symbol};
@@ -539,12 +539,7 @@ fn starts(forms: &Forms, i: usize) -> bool {
     let labelled = i > 1
         && forms.tokens.is(i - 1, Op::Colon)
         && forms.tokens.is_any_word(i - 2, &[Symbol::PUBLIC, Symbol::PRIVATE, Symbol::PROTECTED]);
-    let open = i.checked_sub(1).and_then(|last| forms.tokens.partner(last));
-    let behind_type = open.is_some_and(|open| {
-        forms.tokens.is(open, Op::OpenBrace)
-            && matches!(forms.tokens.block(open), Some(Block::Type | Block::Enum | Block::Init | Block::Lambda))
-    });
-    labelled || forms.starts_statement(i) && !behind_type
+    labelled || super::starts(forms, i)
 }
 
 fn is_binary(forms: &Forms, i: usize) -> bool {
@@ -1099,10 +1094,6 @@ fn at_colon(forms: &Forms, i: usize) -> Found {
         && is_type_word(forms, i + 1)
         && matches!(tokens.op(i + 2), Some(Op::Assign | Op::Semicolon));
     typed.then(|| unexpected(forms, i + 1)).flatten()
-}
-
-fn is_file_scope(forms: &Forms, i: usize) -> bool {
-    forms.tokens.parent(i).is_none_or(|up| forms.tokens.block(up) == Some(Block::Namespace))
 }
 
 fn type_declaration(forms: &Forms, i: usize, word: Symbol) -> Found {

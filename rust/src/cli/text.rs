@@ -6,16 +6,8 @@ use std::os::fd::AsFd;
 #[cfg(windows)]
 use std::os::windows::io::AsHandle;
 
-use crate::base::is_printable;
-
-fn push_escape(out: &mut String, c: char) {
-    let code = u32::from(c);
-    out.push_str(&match code {
-        0..=0xff => format!("\\x{code:02x}"),
-        0x100..=0xffff => format!("\\u{code:04x}"),
-        _ => format!("\\U{code:08x}"),
-    });
-}
+pub(super) use crate::base::repr;
+use crate::base::{is_printable, push_escape};
 
 pub fn safe_text(value: &str) -> Cow<'_, str> {
     if value.chars().all(is_printable) {
@@ -34,28 +26,6 @@ pub fn safe_text(value: &str) -> Cow<'_, str> {
         }
     }
     Cow::Owned(out)
-}
-
-pub fn repr(value: &str) -> String {
-    let quote = if value.contains('\'') && !value.contains('"') { '"' } else { '\'' };
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push(quote);
-    for c in value.chars() {
-        match c {
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\\' => out.push_str("\\\\"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if is_printable(c) => out.push(c),
-            c => push_escape(&mut out, c),
-        }
-    }
-    out.push(quote);
-    out
 }
 
 pub struct Console<'a> {

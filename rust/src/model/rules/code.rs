@@ -8,8 +8,8 @@ use crate::model::problem::Parts;
 use crate::model::program::{
     Access, Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind,
 };
-use crate::model::syntax::{Constant, ExprId, ExprKind, List, Path, StmtId, StmtKind, TypeNode, TypeNodeId};
-use crate::model::typer::Typer;
+use crate::model::syntax::{ExprId, ExprKind, List, Path, StmtId, StmtKind, TypeNode, TypeNodeId};
+use crate::model::typer::{is_true, Typer};
 use crate::model::types::{QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -789,12 +789,5 @@ impl Code<'_> {
         let named = self.typer.members_named(class, part.name);
         let &[method] = &named[..] else { return None };
         (plain && self.typer.program.decl(method).kind == DeclKind::Function).then_some(method)
-    }
-}
-
-pub(super) fn is_true(value: Constant) -> bool {
-    match value {
-        Constant::Int(value) => value != 0,
-        Constant::Float(value) => value != 0.0,
     }
 }

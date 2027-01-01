@@ -57,19 +57,6 @@ impl Program {
         }
         false
     }
-
-    fn has_auto(&self, mut ty: TypeNodeId) -> bool {
-        loop {
-            ty = match self.node(ty) {
-                TypeNode::Auto => return true,
-                TypeNode::Const(inner)
-                | TypeNode::Pointer(inner)
-                | TypeNode::Reference(inner, _)
-                | TypeNode::Array(inner, _) => inner,
-                _ => return false,
-            };
-        }
-    }
 }
 
 fn number_named(name: Symbol) -> Option<Number> {
@@ -210,15 +197,7 @@ impl Typer {
     }
 
     fn parameter_type_of(&mut self, ty: QTy) -> QTy {
-        self.array_to_pointer(ty).without_const()
-    }
-
-    fn array_to_pointer(&mut self, ty: QTy) -> QTy {
-        match self.types.kind(ty.id) {
-            TyKind::Array(element, _) => self.types.pointer(element.with_const(ty.constant)),
-            TyKind::Function(_) => self.types.pointer(ty),
-            _ => ty,
-        }
+        self.decayed_type(ty).without_const()
     }
 
     pub(super) fn template_parameter_type(&mut self, param: DeclId, from: ScopeId) -> QTy {
@@ -472,7 +451,7 @@ impl Typer {
                 if decl.flags.has(Flags::BIT_FIELD) {
                     return QTy::UNKNOWN;
                 }
-                let ty = if self.program.has_auto(node) {
+                let ty = if self.has_auto(node) {
                     self.type_from_initializer(id, node)
                 } else {
                     let ty = self.written(node, 0);
@@ -490,7 +469,7 @@ impl Typer {
 
     fn adjusted_declared(&mut self, ty: QTy, kind: DeclKind, flags: Flags) -> QTy {
         if kind == DeclKind::Parameter {
-            let ty = self.array_to_pointer(ty);
+            let ty = self.decayed_type(ty);
             let by_value = self.types.referred(ty).1.is_none();
             return if flags.has(Flags::OUT) && by_value { self.types.reference(ty, Binding::Lvalue) } else { ty };
         }
@@ -567,7 +546,7 @@ impl Typer {
             let inner = self.auto_from(inner, from.ty);
             return if inner.is_unknown() { inner } else { self.types.reference(inner, binding) };
         }
-        let from = self.array_to_pointer(from.ty).without_const();
+        let from = self.decayed_type(from.ty).without_const();
         self.auto_from(ty, from)
     }
 
@@ -640,7 +619,7 @@ impl Typer {
         let result = match (decl.kind, decl.ty) {
             (DeclKind::Constructor, _) => QTy::VOID,
             (_, None) => QTy::UNKNOWN,
-            (_, Some(node)) if self.program.has_auto(node) => {
+            (_, Some(node)) if self.has_auto(node) => {
                 if decl.live == Live::WhenInstantiated {
                     QTy::UNKNOWN
                 } else {

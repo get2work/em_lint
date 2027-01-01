@@ -1,6 +1,4 @@
-#![allow(dead_code)]
-
-use super::table::{Arity, Form, Function, HostType, Method, Namespace, Overload, Param, Source, TypeUse, Value};
+use super::table::{Arity, Function, HostType, Method, Namespace, Overload, Source, Value};
 
 type Names = &'static [&'static str];
 
@@ -23,28 +21,6 @@ pub const fn m(
     overloads: &'static [Overload],
 ) -> Method {
     Method { owner, name, ranges, result, source, overloads }
-}
-
-pub const fn t(name: &'static str, constant: bool, form: Form) -> TypeUse {
-    TypeUse { name, constant, form }
-}
-
-pub const fn p(name: &'static str, kind: TypeUse, default: bool) -> Param {
-    Param { name, kind, default }
-}
-
-pub const fn v(name: &'static str, kind: TypeUse) -> Value {
-    Value { name, kind }
-}
-
-pub const fn o(
-    templates: Names,
-    params: &'static [Param],
-    variadic: bool,
-    constant: bool,
-    result: TypeUse,
-) -> Overload {
-    Overload { templates, params, variadic, constant, result }
 }
 
 pub const fn h(

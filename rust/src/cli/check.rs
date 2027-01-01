@@ -424,10 +424,20 @@ impl Statements {
         None
     }
 
+    fn sort_site(unit: &Unit, at: usize) -> Option<usize> {
+        struct Sites(HashMap<u32, u32>);
+        let Sites(sites) = unit.cached(|| {
+            let model = crate::model::Analysis::wait(unit).ok().flatten();
+            Sites(model.and_then(|m| m.ask(|typer| typer.sort_sites.clone())).unwrap_or_default())
+        });
+        Some(*sites.get(&u32::try_from(at).ok()?)? as usize)
+    }
+
     fn record(&mut self, unit: &Unit, finding: &Finding) {
         self.uncertain |= finding.offsets.is_empty();
         for &at in &finding.offsets {
-            let Some((body, head)) = Self::statement(unit, at) else {
+            let site = if finding.rule == "call-type" { Self::sort_site(unit, at).unwrap_or(at) } else { at };
+            let Some((body, head)) = Self::statement(unit, site) else {
                 self.uncertain = true;
                 return;
             };

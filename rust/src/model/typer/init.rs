@@ -1185,8 +1185,7 @@ impl Typer {
     }
 
     fn is_unique(&self, ty: QTy) -> bool {
-        matches!(self.types.kind(ty.id), TyKind::Class(Owner::Library(k), _)
-            if self.library.type_name(k) == "std::unique_ptr")
+        self.is_of(ty, "std::unique_ptr")
     }
 
     pub(super) fn lacks_arguments(&self, ty: QTy) -> bool {
@@ -2726,8 +2725,21 @@ impl Typer {
                     let direct = !braces || is_pointer && items.len() == 1 && !items.iter().any(nested);
                     let before = self.reports.len();
                     let fits = self.initialise(ty, &items, if direct { Init::Direct } else { Init::Braces }, part.at);
-                    if fits && braces && before == self.reports.len() && self.shared_vector(ty) {
-                        if let Some((at, problem)) = self.late_initializer(ty, Written::Braces(expr), part.at) {
+                    if fits && braces && before == self.reports.len() {
+                        let issue = if self.shared_vector(ty) {
+                            self.late_initializer(ty, Written::Braces(expr), part.at)
+                        } else if self.variant_vector(ty) {
+                            let scope = self.program.scope_of(decl.scope);
+                            let Some(id) = scope.named(part.name).next() else { continue };
+                            if !scope.named(part.name).eq([id]) {
+                                continue;
+                            }
+                            let field = *self.program.decl(id);
+                            self.variant_sequence(ty, &field, Written::Braces(expr))
+                        } else {
+                            None
+                        };
+                        if let Some((at, problem)) = issue {
                             self.report(at, problem, &[]);
                         }
                     }

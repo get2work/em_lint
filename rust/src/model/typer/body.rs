@@ -1297,14 +1297,7 @@ impl Typer {
     }
 
     pub(super) fn has_auto(&self, node: TypeNodeId) -> bool {
-        match self.program.node(node) {
-            TypeNode::Auto => true,
-            TypeNode::Const(inner)
-            | TypeNode::Pointer(inner)
-            | TypeNode::Reference(inner, _)
-            | TypeNode::Array(inner, _) => self.has_auto(inner),
-            _ => false,
-        }
+        self.program.auto_leaf(node).is_some()
     }
 
     pub fn statement(&mut self, stmt: StmtId) {
@@ -1378,7 +1371,7 @@ impl Typer {
             }
             StmtKind::If { first, test, yes, no, constant } => {
                 self.condition(first, test, true);
-                let chosen = if constant { test.and_then(|test| self.known_truth(test)) } else { None };
+                let chosen = if constant { test.and_then(|test| self.constant(test)).map(is_true) } else { None };
                 self.arm(yes, constant && chosen != Some(true), chosen.is_none());
                 if let Some(no) = no {
                     if constant {
@@ -1410,7 +1403,8 @@ impl Typer {
             }
             StmtKind::Each { locals, bindings, range, body } => {
                 self.each_of(locals, bindings, range);
-                self.statement(body);
+                let prefix_range = self.context.in_body_prefix.then_some(range);
+                self.within(Context { prefix_range, ..self.context }, |typer| typer.statement(body));
             }
             StmtKind::Switch { first, test, body } => self.switch(first, test, body),
             StmtKind::Case(Some(value)) => {
@@ -1531,13 +1525,6 @@ impl Typer {
                 _ => self.statement(stmt),
             }
         }
-    }
-
-    fn known_truth(&mut self, test: ExprId) -> Option<bool> {
-        Some(match self.constant(test)? {
-            Constant::Int(value) => value != 0,
-            Constant::Float(value) => value != 0.0,
-        })
     }
 
     fn arm(&mut self, body: StmtId, dead: bool, unsure: bool) {
@@ -2256,6 +2243,10 @@ impl Typer {
             }
             StmtKind::Return(Some(expr)) if list(expr) => {
                 let Wanted::Known(to) = self.wanted_result() else { return None };
+                if self.variant_vector(to) {
+                    let function = *self.program.decl(self.context.function?);
+                    return self.variant_sequence(to, &function, Init::Value(expr));
+                }
                 (to, expr)
             }
             StmtKind::Expr(expr) => match p.expr_kind(expr) {
@@ -2270,10 +2261,20 @@ impl Typer {
                     {
                         return None;
                     }
-                    (self.values[target.0 as usize]?.ty, value)
+                    let to = self.values[target.0 as usize]?.ty;
+                    if self.variant_vector(to) {
+                        let body = p.decl(self.context.function?).body?;
+                        let StmtKind::Local(locals) = self.direct_statement(body, local.at)? else { return None };
+                        let local = *self.single_field_local(locals)?;
+                        return self.variant_sequence(to, &local, Init::Value(value));
+                    }
+                    (to, value)
                 }
                 ExprKind::Call { callee, args } if args.len() == 1 => {
                     let arg = p.list(args).next()?;
+                    if list(arg) && matches!(p.expr_kind(callee), ExprKind::Member { .. }) {
+                        return self.pair_argument(callee, arg);
+                    }
                     if !list(arg) || !self.checked_call(callee) {
                         return None;
                     }
@@ -2289,11 +2290,15 @@ impl Typer {
                     {
                         return None;
                     }
+                    let parameter = *p.decl(p.list(f.params).next()?);
                     let sig = self.signature(id).yes()?;
                     let [param] = self.types.signature(sig).params[..] else { return None };
                     let (to, Some(Binding::Lvalue)) = self.types.referred(param) else { return None };
                     if !to.constant {
                         return None;
+                    }
+                    if self.variant_vector(to) {
+                        return self.variant_sequence(to.without_const(), &parameter, Init::Value(arg));
                     }
                     (to.without_const(), arg)
                 }
@@ -2311,7 +2316,8 @@ impl Typer {
         if !self.context.in_body_prefix
             || self.instances.querying
             || self.asked != 0
-            || !(self.in_plain_function() || self.context.class.is_some() && self.shared_vector(to))
+            || !(self.in_plain_function()
+                || self.context.class.is_some() && (self.shared_vector(to) || self.variant_vector(to)))
             || !(matches!(self.types.kind(to.id), TyKind::Pointer(_))
                 || self.is_of(to, "std::vector")
                 || self.is_of(to, "std::list")
@@ -2324,14 +2330,29 @@ impl Typer {
         }
         let Some(body) = self.context.function.and_then(|id| self.program.decl(id).body) else { return };
         let Some(StmtKind::Local(locals)) = self.direct_statement(body, local.at) else { return };
-        if self.single_field_local(locals).is_some_and(|one| one.at == local.at) {
-            let issue = self
-                .late_initializer(to, local.init, local.at)
+        let issue = if self.single_field_local(locals).is_some_and(|one| one.at == local.at) {
+            self.late_initializer(to, local.init, local.at)
                 .or_else(|| self.paired_initializer(to, local))
-                .or_else(|| self.listed_variant(to.without_const(), local));
-            if let Some((at, problem)) = issue {
-                self.report(at, problem, &[]);
-            }
+                .or_else(|| self.converted_list(to, local))
+                .or_else(|| self.listed_variant(to.without_const(), local))
+        } else if local.flags == Flags::STATIC
+            && local.live == Live::Always
+            && self.in_plain_function()
+            && locals.len() == 1
+            && self.variant_vector(to)
+            && matches!(local.init, Init::Value(expr) if matches!(self.program.expr_kind(expr), ExprKind::Braces { .. }))
+            && self
+                .program
+                .list(locals)
+                .next()
+                .is_some_and(|id| self.program.decl(id).at == local.at && !self.inactive_locals.contains(&id))
+        {
+            self.listed_variant(to, local)
+        } else {
+            None
+        };
+        if let Some((at, problem)) = issue {
+            self.report(at, problem, &[]);
         }
     }
 

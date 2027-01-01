@@ -1,6 +1,6 @@
 mod attributes;
 
-use super::Forms;
+use super::{is_file_scope as is_outside, starts, Forms};
 use crate::base::tokens::{Block, WordClass};
 use crate::base::{Finding, State, Unit};
 use crate::model::words::{Op, Symbol};
@@ -231,19 +231,6 @@ fn template_in_code(forms: &Forms, i: usize) -> Found {
         }
     }
     (!forms.is_in_dead_arm(i)).then(|| (i, "a template cannot stand inside a function".to_string()))
-}
-
-fn is_outside(forms: &Forms, i: usize) -> bool {
-    forms.tokens.parent(i).is_none_or(|up| forms.tokens.block(up) == Some(Block::Namespace))
-}
-
-fn starts(forms: &Forms, i: usize) -> bool {
-    let open = i.checked_sub(1).and_then(|last| forms.tokens.partner(last));
-    let behind_type = open.is_some_and(|open| {
-        forms.tokens.is(open, Op::OpenBrace)
-            && matches!(forms.tokens.block(open), Some(Block::Type | Block::Enum | Block::Init | Block::Lambda))
-    });
-    forms.starts_statement(i) && !behind_type
 }
 
 fn operator_in_code(forms: &Forms, i: usize, op: Op) -> Found {

@@ -183,6 +183,15 @@ impl Typer {
                 return None;
             }
         }
+        if function == Some("std::format")
+            && call.args[0].expr.is_some_and(|e| {
+                matches!(self.program.expr_kind(e), ExprKind::Literal(Literal::Text { wide: false, .. }))
+            })
+            && self.formatted_binding(callee, &call.args[skip..]).is_some()
+        {
+            let parts = Parts { names: [part.name; 2], numbers: [2, 0], ..Parts::default() };
+            return Some((part.at, Problem::Other { kind: &UNDEDUCED, parts }));
+        }
         let mut lost = None;
         for (index, arg) in call.args.iter().enumerate().skip(skip) {
             if lost.is_some() && !self.is_open(arg.ty) {
@@ -1263,12 +1272,7 @@ impl Typer {
         }
         let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return None };
         let &[_, part] = self.program.path(path) else { return None };
-        let start = self.vector_endpoint(begin, Symbol::BEGIN)?;
-        let stop = self.vector_endpoint(end, Symbol::END)?;
-        let Found::Decl(id) = self.program.found(start.expr?, &self.library) else { return None };
-        if self.program.found(stop.expr?, &self.library) != Found::Decl(id) {
-            return None;
-        }
+        self.vector_range(begin, end)?;
         let StmtKind::Local(locals) = self.forwarding_statement(callee, scope)? else { return None };
         let local = self.program.decl(self.program.list(locals).next()?);
         let Start::Value(init) = local.init else { return None };
@@ -1403,6 +1407,122 @@ impl Typer {
             node = inner;
         }
         self.program.node(node) == TypeNode::Auto
+    }
+
+    fn formatted_binding(&mut self, callee: ExprId, args: &[Value]) -> Option<()> {
+        let p = &self.program;
+        let arg = args.first()?;
+        let expr = arg.expr?;
+        if self.asked != 0 || self.instances.querying || self.instances.element.is_some() || !p.stuck.is_empty() {
+            return None;
+        }
+        let ExprKind::Name { scope, .. } = p.expr_kind(callee) else { return None };
+        match p.expr_kind(expr) {
+            ExprKind::Member { base, path, arrow: false } if args.len() == 1 && !self.typeless.is_empty() => {
+                let [field] = p.path(path) else { return None };
+                let object = self.values[base.0 as usize]?;
+                let (_, ty) = self.typeless_name(&object, |kind| kind == Several::InNamespace)?;
+                let StmtKind::Expr(call) = self.forwarding_statement(callee, scope)? else { return None };
+                let Found::Decl(binding) = p.found(base, &self.library) else { return None };
+                let body = p.decl(self.context.function?).body?;
+                let StmtKind::Bindings { value, .. } = self.direct_statement(body, p.decl(binding).at)? else {
+                    return None;
+                };
+                let ExprKind::Call { callee: source, args } = p.expr_kind(value) else { return None };
+                let Found::Functions(ids) = p.found(source, &self.library) else { return None };
+                let [id] = ids[..] else { return None };
+                let function = p.decl(id);
+                if !args.is_empty()
+                    || !function.params.is_empty()
+                    || !function.templates.is_empty()
+                    || function.body.is_none()
+                    || function.constraint.is_some()
+                    || function.flags.has(Flags::SPECIALIZED)
+                    || !p.scope_of(function.scope).named(function.name).eq([id])
+                    || field.args.is_some()
+                    || !self.context.in_body_prefix
+                    || self.forwarding_record(ty).is_none()
+                    || !matches!(p.expr_kind(call), ExprKind::Call { callee: target, .. } if target == callee)
+                {
+                    return None;
+                }
+                let object = Value::object(ty, Shape::Name);
+                let field = self.public_field(&object, field.name, false)?;
+                let ty = self.resolve(field.ty?);
+                self.number_of(ty).map(|_| ())
+            }
+            ExprKind::Name { .. } if self.is_of(arg.ty, "std::string") && !self.loop_parts.is_empty() => {
+                let StmtKind::Each { locals, bindings: true, range, body } =
+                    self.forwarding_statement(callee, scope)?
+                else {
+                    return None;
+                };
+                if self.context.prefix_range != Some(range) {
+                    return None;
+                }
+                self.map_format_site(callee, p.stmt_kind(body))?;
+                let key = p.list(locals).next()?;
+                let Found::Decl(id) = p.found(range, &self.library) else { return None };
+                let decl = p.decl(id);
+                let const_ref = |node| {
+                    let TypeNode::Reference(inner, Binding::Lvalue) = p.node(node) else { return None };
+                    let TypeNode::Const(ty) = p.node(inner) else { return None };
+                    Some(p.node(ty))
+                };
+                let TypeNode::Named { path, scope } = const_ref(decl.ty?)? else { return None };
+                let Found::Decl(alias) = p.find_path(path, scope, &self.library) else { return None };
+                let alias = p.decl(alias);
+                let map = self.values[range.0 as usize]?.ty;
+                let TyKind::Class(_, items) = self.types.kind(map.id) else { return None };
+                let bound = |a: &Value| {
+                    a.expr.is_some_and(|e| {
+                        let Found::Decl(id) = p.found(e, &self.library) else { return false };
+                        !self.is_open(a.ty) && p.list::<DeclId>(locals).any(|v| v == id)
+                    })
+                };
+                (locals.len() == 2
+                    && self.loop_parts.contains(&key)
+                    && p.found(expr, &self.library) == Found::Decl(key)
+                    && const_ref(p.decl(key).ty?) == Some(TypeNode::Auto)
+                    && decl.kind == DeclKind::Parameter
+                    && p.scope_of(decl.scope).owner == self.context.function
+                    && alias.kind == DeclKind::Alias
+                    && alias.templates.is_empty()
+                    && alias.scope == Program::FILE
+                    && self.is_of(map, "std::map")
+                    && !self.is_open(map)
+                    && matches!(self.types.args(items)[..], [k, _] if k.id == arg.ty.id)
+                    && args.iter().all(bound))
+                .then_some(())
+            }
+            _ => None,
+        }
+    }
+
+    fn map_format_site(&self, callee: ExprId, mut stmt: StmtKind) -> Option<()> {
+        let p = &self.program;
+        if let StmtKind::Block(list) = stmt {
+            stmt = p.stmt_kind(p.list(list).next()?);
+        }
+        if let StmtKind::If { yes, constant: false, .. } = stmt {
+            stmt = p.stmt_kind(yes);
+        }
+        let StmtKind::Expr(outer) = stmt else { return None };
+        let call = match p.expr_kind(outer) {
+            ExprKind::Assign { op: Op::PlusAssign, value, target }
+                if self.is_of(self.values[target.0 as usize]?.ty, "std::string") =>
+            {
+                value
+            }
+            ExprKind::Call { callee: sink, args }
+                if args.len() == 1
+                    && matches!(p.found(sink, &self.library), Found::Library(LibraryName::Function(_))) =>
+            {
+                p.list(args).next()?
+            }
+            _ => outer,
+        };
+        matches!(p.expr_kind(call), ExprKind::Call { callee: target, .. } if target == callee).then_some(())
     }
 
     fn lost_member(&mut self, expr: ExprId) -> Option<()> {

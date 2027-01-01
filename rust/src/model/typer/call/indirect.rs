@@ -61,7 +61,7 @@ impl Typer {
         None
     }
 
-    fn needs_specialization(&mut self, target: QTy, arg: &Value) -> bool {
+    pub(in crate::model::typer) fn needs_specialization(&mut self, target: QTy, arg: &Value) -> bool {
         let TyKind::Class(Owner::Library(k), args) = self.types.kind(target.id) else { return false };
         let source = self.types.kind(arg.ty.id);
         match self.library.type_name(k) {

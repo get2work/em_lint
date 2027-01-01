@@ -1,10 +1,10 @@
-use super::{range, SIZE_RANGE, SIZE_WHOLE};
+use super::{SIZE_RANGE, SIZE_WHOLE};
 use crate::base::{HashSet, LocalCheck};
 use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{Constant, ExprId, ExprKind, Literal, StmtKind, TypeNode};
-use crate::model::typer::Typer;
+use crate::model::typer::{whole_range, Typer};
 use crate::model::types::{Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -163,7 +163,7 @@ fn bound(typer: &mut Typer, class: &Decl, ty: QTy, expr: ExprId) -> Option<i64> 
     let target = typer.resolve(decl.ty?);
     let TyKind::Number(number) = typer.types.kind(target.id) else { return None };
     let Constant::Int(n) = typer.constant_for(ty, expr)? else { return None };
-    let (low, _) = range(number)?;
+    let (low, _) = whole_range(number)?;
     (low..=0).contains(&n).then_some(n as i64)
 }
 

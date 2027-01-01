@@ -1,6 +1,6 @@
 use super::{
-    Binding, Callee, DeclKind, ExprId, ExprKind, Found, Init, LibraryName, Literal, Number, Op, Overloads, Owner,
-    Problem, QTy, StmtKind, Symbol, TyKind, Typer, Value,
+    Binding, Callee, DeclId, DeclKind, ExprId, ExprKind, Found, Init, LibraryName, Literal, Member, Number, Op,
+    Overloads, Owner, Problem, QTy, StmtKind, Symbol, TyKind, Typer, Value,
 };
 
 impl Typer {
@@ -40,6 +40,63 @@ impl Typer {
         .then_some(vector)
     }
 
+    pub(super) fn vector_range(&self, first: &Value, last: &Value) -> Option<DeclId> {
+        let start = self.vector_endpoint(first, Symbol::BEGIN)?;
+        let stop = self.vector_endpoint(last, Symbol::END)?;
+        let Found::Decl(id) = self.program.found(start.expr?, &self.library) else { return None };
+        (self.program.found(stop.expr?, &self.library) == Found::Decl(id)).then_some(id)
+    }
+
+    fn sequence_parameter(&self, arg: &Value) -> Option<DeclId> {
+        let Found::Decl(id) = self.program.found(arg.expr?, &self.library) else { return None };
+        let decl = self.program.decl(id);
+        if decl.kind != DeclKind::Parameter || self.program.scope_of(decl.scope).owner != self.context.function {
+            return None;
+        }
+        let TyKind::Class(_, list) = self.types.kind(arg.ty.id) else { return None };
+        let standard = |ty| self.is_of(ty, "std::string") || self.number_of(ty).is_some();
+        (self.is_of(arg.ty, "std::string")
+            || self.is_vector(arg.ty) && matches!(self.types.args(list)[..], [item] if standard(item)))
+        .then_some(id)
+    }
+
+    pub(super) fn associated_offset(&mut self, callee: ExprId, set: &Overloads, args: &[Value]) -> Option<Problem> {
+        let [begin, offset] = args else { return None };
+        let [short, long] = set.list[..] else { return None };
+        let lib @ LibraryName::Function(k) = short.library? else { return None };
+        let name = self.library.function_name(k);
+        let a = self.types.signature(short.signature);
+        let b = self.types.signature(long.signature);
+        let [it, distance] = b.params[..] else { return None };
+        if set.complete
+            || long.library != Some(lib)
+            || short.templates != 1
+            || long.templates != 1
+            || a.variadic
+            || b.variadic
+            || a.required != 1
+            || b.required != 2
+            || a.params[..] != [it]
+            || a.result != it
+            || b.result != it
+            || self.types.kind(it.id) != TyKind::Parameter(0)
+            || distance != QTy::number(Number::Int64)
+            || crate::api::function(name)?.ranges != [(1, Some(2))]
+            || self.program.tokens.names.text(self.unopposed_statement(callee)?) != name.strip_prefix("std::")?
+            || !matches!(self.program.expr_kind(offset.expr?), ExprKind::Literal(Literal::Text { wide: false, .. }))
+            || self.is_open(offset.ty)
+            || self.is_open(begin.ty)
+        {
+            return None;
+        }
+        self.sequence_parameter(&self.vector_endpoint(begin, Symbol::BEGIN)?)?;
+        self.convert(offset, distance, Init::Argument).is_no().then_some(Problem::NoOverload {
+            callee: Callee::Library(lib),
+            member: Symbol::NONE,
+            given: 2,
+        })
+    }
+
     pub(super) fn associated_count(&self, callee: ExprId, set: &Overloads, args: &[Value]) -> Option<Problem> {
         let [one] = set.list[..] else { return None };
         let lib @ LibraryName::Function(k) = one.library? else { return None };
@@ -58,25 +115,13 @@ impl Typer {
         {
             return None;
         }
-        let standard = |ty| self.is_of(ty, "std::string") || self.number_of(ty).is_some();
-        let sequence = |arg: &Value| {
-            let Found::Decl(id) = self.program.found(arg.expr?, &self.library) else { return None };
-            let decl = self.program.decl(id);
-            if decl.kind != DeclKind::Parameter || self.program.scope_of(decl.scope).owner != self.context.function {
-                return None;
-            }
-            let TyKind::Class(_, list) = self.types.kind(arg.ty.id) else { return None };
-            (self.is_of(arg.ty, "std::string")
-                || self.is_vector(arg.ty) && matches!(self.types.args(list)[..], [item] if standard(item)))
-            .then_some(id)
-        };
-        let iterator = |arg: &Value, method| sequence(&self.vector_endpoint(arg, method)?);
+        let iterator = |arg: &Value, method| self.sequence_parameter(&self.vector_endpoint(arg, method)?);
         match (args, &sig.params[..]) {
             ([source, extra], [_]) if first.1 == Some(Binding::Lvalue) && self.integer_literal(extra.expr?) => {
-                sequence(source)?;
+                self.sequence_parameter(source)?;
             }
             ([source], [a, b, ..]) if a == b || first.1 == Some(Binding::Lvalue) => {
-                sequence(source).or_else(|| iterator(source, Symbol::BEGIN))?;
+                self.sequence_parameter(source).or_else(|| iterator(source, Symbol::BEGIN))?;
             }
             ([a, b], [x, y, _])
                 if x == y && a.ty == b.ty && iterator(a, Symbol::BEGIN)? == iterator(b, Symbol::END)? => {}
@@ -96,7 +141,15 @@ impl Typer {
         if set.complete || set.list.len() < 2 || args.iter().any(|arg| self.is_open(arg.ty)) {
             return None;
         }
+        let api = crate::api::function(self.library.function_name(k))?;
+        if !api.source.is_perception() || api.ranges != [(args.len(), Some(args.len()))] {
+            return None;
+        }
+        let name = self.unopposed_statement(callee)?;
         let p = &self.program;
+        if p.tokens.names.text(name) != api.name || p.found(callee, &self.library) != Found::Library(lib) {
+            return None;
+        }
         let receiver = match args {
             [receiver] => receiver,
             [receiver, text]
@@ -109,6 +162,28 @@ impl Typer {
         let address = match (p.expr_kind(receiver.expr?), self.types.kind(receiver.ty.id)) {
             (ExprKind::Literal(Literal::Null), TyKind::Null)
             | (ExprKind::Literal(Literal::Text { wide: false, .. }), TyKind::Array(..)) => None,
+            (ExprKind::Name { .. }, TyKind::Class(Owner::Library(owner), _)) if args.len() == 1 => {
+                let Found::Decl(id) = p.found(receiver.expr?, &self.library) else { return None };
+                let decl = p.decl(id);
+                if decl.kind != DeclKind::Parameter
+                    || p.scope_of(decl.scope).owner != self.context.function
+                    || !self.library.is_answered(owner, "convert")
+                {
+                    return None;
+                }
+                if self.sequence_parameter(receiver).is_none() {
+                    if !self.is_value_of_host(receiver.ty) {
+                        return None;
+                    }
+                    let Member::Methods(methods) = self.member(receiver, name, false).yes()? else { return None };
+                    let [getter] = methods.list[..] else { return None };
+                    let sig = self.types.signature(getter.signature);
+                    if !methods.complete || !sig.params.is_empty() || sig.variadic || sig.result != QTy::BOOL {
+                        return None;
+                    }
+                }
+                None
+            }
             (ExprKind::Unary { op: Op::Amp, value, .. }, TyKind::Pointer(to)) => {
                 let Found::Decl(id) = p.found(value, &self.library) else { return None };
                 let decl = p.decl(id);
@@ -123,14 +198,6 @@ impl Typer {
             }
             _ => return None,
         };
-        let api = crate::api::function(self.library.function_name(k))?;
-        if !api.source.is_perception()
-            || api.ranges != [(args.len(), Some(args.len()))]
-            || self.program.tokens.names.text(self.unopposed_statement(callee)?) != api.name
-            || self.program.found(callee, &self.library) != Found::Library(lib)
-        {
-            return None;
-        }
         let mut covers_address = address.is_none();
         for one in set.list.iter() {
             let sig = self.types.signature(one.signature);

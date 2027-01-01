@@ -1,4 +1,6 @@
-use super::brackets::{is_bracket, pairs_with, BracketPairs};
+#[cfg(feature = "flow")]
+use super::brackets::BracketPairs;
+use super::brackets::{is_bracket, pairs_with};
 use super::pattern::Match;
 use super::patterns::{DELEGATE_DECL, NEXT_DECL, NOT_A_TYPE, NUMERIC, STMT_DECL, TYPE_DECL, USING_DECL};
 use super::text::{byte_at, char_at, trim_space, Text, TextIndex};
@@ -337,6 +339,7 @@ pub fn further_names(text: &str, start: usize) -> Vec<&str> {
     out
 }
 
+#[cfg(feature = "flow")]
 pub(super) fn further_names_in(text: &Text, start: usize, end: usize) -> Vec<&str> {
     let part = &text[..end];
     let mut out = Vec::new();

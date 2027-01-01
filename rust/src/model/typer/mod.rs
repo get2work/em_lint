@@ -33,6 +33,7 @@ pub(super) use call::COMPARISON;
 pub use call::DELETED_OVERLOAD;
 pub(super) use cast::ONLY_VALUE;
 pub(super) use condition::NO_OPERAND_TYPE;
+pub(super) use constant::{is_true, whole_range};
 pub(super) use init::{ARRAYS, CONSTANT, DELETE, EXPLICIT, FUNCTION_TARGET, NESTED};
 pub use init::{DELETED, DELETE_NOTHING, MAP_OF_POINTERS, NO_COPY};
 pub use interpret::Fault;
@@ -143,6 +144,7 @@ pub struct Context {
     pub live: Live,
     pub behind_return: bool,
     pub in_body_prefix: bool,
+    pub prefix_range: Option<ExprId>,
     pub function: Option<DeclId>,
     pub class: Option<DeclId>,
     pub this: Option<QTy>,
@@ -211,6 +213,7 @@ pub struct Typer {
     pub(super) inactive_locals: HashSet<DeclId>,
     pub(crate) required_calls: HashSet<u32>,
     pub(crate) selected_prototypes: HashMap<u32, u32>,
+    pub(crate) sort_sites: HashMap<u32, u32>,
     pub(super) local_guards: HashMap<DeclId, u32>,
     pub(super) case_bodies: HashMap<ExprId, u32>,
     loop_parts: HashSet<DeclId>,
@@ -311,6 +314,7 @@ impl Typer {
             inactive_locals: HashSet::default(),
             required_calls: HashSet::default(),
             selected_prototypes: HashMap::default(),
+            sort_sites: HashMap::default(),
             local_guards: HashMap::default(),
             case_bodies: HashMap::default(),
             loop_parts: HashSet::default(),

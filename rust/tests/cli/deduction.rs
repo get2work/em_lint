@@ -350,3 +350,176 @@ fn shared_text_does_not_select_a_template() {
         }
     }
 }
+
+#[test]
+fn getter_does_not_accept_unrelated_values() {
+    let cli = Cli::new();
+    for ty in ["std::string", "std::vector<std::string>", "checkbox_t"] {
+        let body = format!("void inspect({ty} item, text_input_t field) {{\nget(item); }}");
+        cli.check_pair(&body, &body.replace("get(item)", "get(field)"), "call-type", 2);
+        cli.accepted(&[
+            &format!("void get({ty} x) {{ }}\n{body}"),
+            &format!("template<class T> void get(T x) {{ }}\n{body}"),
+            &body.replace("get(item)", "if constexpr (false) get(item)"),
+        ]);
+    }
+}
+
+#[test]
+fn iterator_offset_through_argument_lookup() {
+    let cli = Cli::new();
+    let source = "void walk(std::vector<std::string> labels) {\nnext(labels.begin(), \"one\"); }";
+    cli.check_pair(source, &source.replace("\"one\"", "1"), "call-type", 2);
+    cli.accepted(&[
+        &format!("template<class It> void next(It it, const char* s) {{ }}\n{source}"),
+        &source.replace("next(", "return; next("),
+        &source.replace("next(", "auto next = [](auto it, const char* s) { }; next("),
+        &source.replace(", \"one\"", ""),
+    ]);
+}
+
+#[test]
+fn format_key_from_a_map_reference() {
+    let cli = Cli::new();
+    for item in ["uint64", "std::map<int64, std::vector<float64>>"] {
+        let map = format!("std::map<std::string, {item}>");
+        let body = format!("using Entries = {map};\nvoid show(const Entries& items) {{ for (const auto& [key, row] : items) {{\nprintln(std::format(\"{{}}\", key)); }} }}");
+        cli.check_pair(&body, &body.replace("const Entries&", &format!("const {map}&")), "call-type", 3);
+        cli.accepted(&[
+            &body.replace("println", "std::string copy = key; println").replace(", key)", ", copy)"),
+            &body.replace("void show", "template<class T> void show"),
+            &body.replace("println", "if constexpr (false) println"),
+        ]);
+    }
+}
+
+#[test]
+fn formatted_key_needs_a_reached_loop() {
+    let cli = Cli::new();
+    let head = "using Entries = std::map<std::string, uint64>;\nvoid show(const Entries& items, bool flag) {";
+    let body = "for (const auto& [key, row] : items) { std::format(\"{}\", key); } }";
+    let source = format!("{head} {body}");
+    cli.check_pair(&source, &format!("{head} {{ return; }} {body}"), "call-type", 2);
+    for stop in ["return;", "throw 1;", "if constexpr (true) return;", "if (flag) { return; } else { return; }"] {
+        cli.accepted(&[&format!("{head} {stop} {body}")]);
+    }
+    let peer = format!("{head} static_assert(false); {body}\nvoid main() {{}}");
+    for mode in MODES {
+        let both = cli.diagnostics(mode, &peer, 1);
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert!(both.iter().any(|d| d["rule"] == "call-type"));
+        cli.lint(&[mode, &["--skip", "call-type"]].concat(), &peer, error("constant"));
+    }
+}
+
+#[test]
+fn format_field_of_a_qualified_result() {
+    let cli = Cli::new();
+    let body = "struct Point { float64 x = 0.0; }; namespace geo { (Point, Point) ends() { Point a; Point b; return (a, b); } }
+        void draw() { auto (left, right) = geo::ends();
+        std::format(\"{}\", left.x); }";
+    cli.check_pair(
+        body,
+        &body.replace("std::format", "float64 n = left.x; std::format").replace(", left.x)", ", n)"),
+        "call-type",
+        3,
+    );
+    cli.accepted(&[&body.replace("void draw", "template<class T> void draw")]);
+}
+
+#[test]
+fn sorted_parameters_through_calls_and_copies() {
+    let cli = Cli::new();
+    for (ty, params, body, repair) in [
+        (
+            "int32",
+            "auto a, auto b",
+            "return std::max(std::abs(a), std::abs(b)) == 1;",
+            "return std::max(std::abs(a), 1) == 1;",
+        ),
+        (
+            "std::string",
+            "const auto& a, const auto& b",
+            "return std::find(a.begin(), a.end(), 'x') == a.end();",
+            "return a < b;",
+        ),
+        (
+            "std::string",
+            "auto a, auto b",
+            "auto x = a; auto y = std::move(x); return y < b;",
+            "std::string x = a; auto y = std::move(x); return y < b;",
+        ),
+    ] {
+        let source = format!("void order(std::vector<{ty}>& items) {{ std::sort(items.begin(), items.end(), []({params}) {{\n{body} }}); }}");
+        cli.check_pair(&source, &source.replace(body, repair), "call-type", 2);
+        cli.accepted(&[
+            &source.replace(params, &params.replace("auto", ty)),
+            &source.replace("std::sort", "if constexpr (false) std::sort"),
+            &format!("template<class T> {source}"),
+        ]);
+        let sort = format!("std::sort(items.begin(), items.end(), []({params}) {{ {body} }});");
+        let head =
+            format!("template<typename T> int32 number(T v) {{ return v; }}\nvoid order(std::vector<{ty}>& items) {{");
+        for (peer, rule) in [("auto n = number(\"text\");", "template"), ("static_assert(false);", "inference")] {
+            let rules = format!("call-type,{rule}");
+            for (first, second) in [(sort.as_str(), peer), (peer, sort.as_str())] {
+                let source = format!("{head} {first} {second} }}\nvoid main() {{}}");
+                for mode in MODES {
+                    let both = cli.diagnostics(&[mode, &["--rules", &rules]].concat(), &source, 1);
+                    assert_eq!(both.len(), 2, "{source} {both:?}");
+                    for name in ["call-type", rule] {
+                        assert!(both.iter().any(|d| d["rule"] == name && d["line"] == 2 && d["severity"] == "error"));
+                    }
+                    let fixed = source.replace(body, repair);
+                    cli.lint(&[mode, &["--rules", &rules]].concat(), &fixed, error(rule));
+                    if rule == "template" {
+                        let all = cli.diagnostics(mode, &source, 1);
+                        let other = cli.diagnostics(&[mode, &["--skip", "call-type"]].concat(), &source, 1);
+                        assert_eq!(other.len(), 2, "{other:?}");
+                        assert!(other.iter().all(|d| all.contains(d)));
+                        assert_eq!(other[1]["rule"], rule);
+                        assert_eq!(other[1]["severity"], if mode.is_empty() { "warning" } else { "error" });
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sorted_local_comparison_needs_its_own_instance() {
+    let cli = Cli::new();
+    let head =
+        "void order(std::vector<int32>& items) { auto compare = [](auto a, auto b) {\nreturn std::max(a, b) == a; };";
+    let sort = "std::sort(items.begin(), items.end(), compare);";
+    let direct = "bool ok = compare(1, 2);";
+    let body = format!("{head}\n{sort} }}");
+    cli.check_pair(&body, &format!("{head}\n{sort} {direct} }}"), "call-type", 3);
+    cli.check_pair(
+        &format!("{head}\nbool ok = compare(1.5, 2.5); {sort} }}"),
+        &format!("{head}\n{direct} {sort} }}"),
+        "call-type",
+        3,
+    );
+    cli.accepted(&[
+        &body.replace("max(", "max<int32>("),
+        &body.replace("max(a, b)", "max(a, 1)"),
+        &body.replace(sort, ""),
+        &body.replace(sort, &format!("return; {sort}")),
+    ]);
+}
+
+#[test]
+fn formatted_key_beside_a_template_call() {
+    let cli = Cli::new();
+    let source = "using Labels = std::map<std::string, uint64>;
+        template<class T> int32 store(T value) { return sizeof(1 + missing(7)); }
+        void visit(const Labels& labels) { for (const auto& [key, value] : labels) {
+        store(std::format(\"{}\", key)); } }";
+    for mode in MODES {
+        for flags in [["--rules", "undeclared"], ["--skip", "call-type"]] {
+            let report = cli.lint(&[mode, &flags].concat(), source, error("undeclared"));
+            assert_eq!(report["findings"][0]["line"], 2);
+        }
+    }
+}

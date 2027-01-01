@@ -40,17 +40,7 @@ pub(super) fn own_name(typer: &mut Typer, variable: DeclId) {
     let Some(body) = lambda.body.filter(|_| all && deduced && lambda.templates.is_empty()) else { return };
     let mut returns = Vec::new();
     lifetime::collect(typer, body, &mut returns);
-    let calls = typer.calls.get_or_init(|| {
-        let mut calls: HashMap<Symbol, Vec<ExprId>> = HashMap::default();
-        for (k, &(kind, _)) in typer.program.exprs.iter().enumerate() {
-            let ExprKind::Call { callee, .. } = kind else { continue };
-            let ExprKind::Name { path, .. } = typer.program.expr_kind(callee) else { continue };
-            if let &[part] = typer.program.path(path) {
-                calls.entry(part.name).or_default().push(ExprId(k as u32));
-            }
-        }
-        calls
-    });
+    let calls = named_calls(typer);
     for call in calls.get(&decl.name).cloned().unwrap_or_default() {
         let (ExprKind::Call { callee, .. }, span) = typer.program.exprs[call.0 as usize] else { continue };
         let returned = returns.iter().any(|&value| {
@@ -64,6 +54,20 @@ pub(super) fn own_name(typer: &mut Typer, variable: DeclId) {
             return;
         }
     }
+}
+
+fn named_calls(typer: &Typer) -> &HashMap<Symbol, Vec<ExprId>> {
+    typer.calls.get_or_init(|| {
+        let mut calls: HashMap<Symbol, Vec<ExprId>> = HashMap::default();
+        for (k, &(kind, _)) in typer.program.exprs.iter().enumerate() {
+            let ExprKind::Call { callee, .. } = kind else { continue };
+            let ExprKind::Name { path, .. } = typer.program.expr_kind(callee) else { continue };
+            if let &[part] = typer.program.path(path) {
+                calls.entry(part.name).or_default().push(ExprId(k as u32));
+            }
+        }
+        calls
+    })
 }
 
 pub(super) fn handed_over(typer: &mut Typer, callee: ExprId, args: List) {
@@ -213,7 +217,7 @@ fn is_written_tuple(typer: &Typer, ty: TypeNodeId) -> bool {
 }
 
 impl Typer {
-    pub(in crate::model) fn algorithm_operand(&mut self, id: DeclId, name: &str) -> Option<ExprId> {
+    fn algorithm_body(&self, id: DeclId, name: &str) -> Option<(List, Vec<DeclId>, ExprId)> {
         let p = &self.program;
         let lambda = p.decl(id);
         let arity = if name == "std::count_if" { 1 } else { 2 };
@@ -251,6 +255,12 @@ impl Typer {
             return None;
         }
         let StmtKind::Return(Some(result)) = p.stmt_kind(p.list(body).last()?) else { return None };
+        Some((body, params, result))
+    }
+
+    pub(in crate::model) fn algorithm_operand(&mut self, id: DeclId, name: &str) -> Option<ExprId> {
+        let (body, params, result) = self.algorithm_body(id, name)?;
+        let p = &self.program;
         let parameter = |expr| matches!(p.found(expr, &self.library), Found::Decl(id) if params.contains(&id));
         let value = match (name, body.len(), p.expr_kind(result)) {
             ("std::sort", 1, ExprKind::Binary { op: Op::Less, left, right }) if parameter(right) => left,
@@ -276,6 +286,144 @@ impl Typer {
             && self.decls_named(part.name).next().is_none()
             && !self.library.is_known_somewhere(p.tokens.names.text(part.name)))
         .then_some(value)
+    }
+
+    fn isolated_comparison(&self, id: DeclId, arg: ExprId) -> Option<()> {
+        let p = &self.program;
+        let Found::Decl(var) = p.found(arg, &self.library) else { return None };
+        let decl = p.decl(var);
+        let Init::Value(init) = decl.init else { return None };
+        if !refers_to(self, arg, var)
+            || decl.kind != DeclKind::Variable
+            || decl.scope != p.decl(id).scope
+            || decl.flags != Flags::default()
+            || decl.live != Live::Always
+            || p.node(decl.ty?) != TypeNode::Auto
+            || p.expr_kind(init) != ExprKind::Lambda(id)
+        {
+            return None;
+        }
+        match self.name_count(decl.name) {
+            2 => Some(()),
+            3 => {
+                let [call] = named_calls(self).get(&decl.name)?[..] else { return None };
+                let ExprKind::Call { callee, args } = p.expr_kind(call) else { return None };
+                (refers_to(self, callee, var)
+                    && args.len() == 2
+                    && p.list(args)
+                        .all(|arg| matches!(p.expr_kind(arg), ExprKind::Literal(Literal::Number(Number::Float64, _)))))
+                .then_some(())
+            }
+            _ => None,
+        }
+    }
+
+    pub(in crate::model) fn sorted_input(&mut self, id: DeclId, arg: ExprId, integer: bool) -> Option<u32> {
+        let p = &self.program;
+        let (body, params, result) = self.algorithm_body(id, "std::sort")?;
+        let inline = p.expr_kind(arg) == ExprKind::Lambda(id);
+        for &param in &params {
+            let mut node = p.decl(param).ty?;
+            if let TypeNode::Reference(inner, Binding::Lvalue) = p.node(node) {
+                let TypeNode::Const(ty) = p.node(inner) else { return None };
+                node = ty;
+                if integer {
+                    return None;
+                }
+            } else if !integer && body.len() == 1 {
+                return None;
+            }
+            if p.constrained.contains_key(&node) {
+                return None;
+            }
+        }
+        let parameter = |e| {
+            let Found::Decl(id) = p.found(e, &self.library) else { return None };
+            (params.contains(&id) && refers_to(self, e, id)).then_some(id)
+        };
+        let standard = |e, target: &str| {
+            let ExprKind::Call { callee, args } = p.expr_kind(e) else { return None };
+            let ExprKind::Name { path, scope } = p.expr_kind(callee) else { return None };
+            let [space, part] = p.path(path) else { return None };
+            let Found::Library(LibraryName::Function(k)) = p.found(callee, &self.library) else { return None };
+            (!path.global
+                && space.name == Symbol::STD
+                && space.args.is_none()
+                && part.args.is_none()
+                && !scopes_around(self, scope).any(|scope| p.scope_of(scope).named(Symbol::STD).next().is_some())
+                && self.library.function_name(k) == target)
+                .then_some((part.name, args))
+        };
+        let (site, source, called) = match (inline, integer, body.len(), p.expr_kind(result)) {
+            (_, true, 1, ExprKind::Binary { op: Op::Equal, left, right }) => {
+                let (name, args) = standard(left, "std::max")?;
+                if args.len() != 2 {
+                    return None;
+                }
+                let mut inputs = p.list(args);
+                let a = inputs.next()?;
+                let b = inputs.next()?;
+                let source = if inline {
+                    let projected = |e| {
+                        let (_, args) = standard(e, "abs")?;
+                        if args.len() != 1 {
+                            return None;
+                        }
+                        parameter(p.list(args).next()?)
+                    };
+                    if !matches!(p.expr_kind(right), ExprKind::Literal(Literal::Number(Number::Int32, _))) {
+                        return None;
+                    }
+                    projected(b)?;
+                    projected(a)?
+                } else {
+                    self.isolated_comparison(id, arg)?;
+                    parameter(right)?;
+                    parameter(b)?;
+                    parameter(a)?
+                };
+                (if inline { left } else { arg }, source, name)
+            }
+            (true, false, 1, ExprKind::Binary { op: Op::Equal, left, right }) => {
+                let (name, args) = standard(left, "std::find")?;
+                let endpoint = |e, expected| {
+                    let ExprKind::Call { callee, args } = p.expr_kind(e) else { return None };
+                    let ExprKind::Member { base, path, arrow: false } = p.expr_kind(callee) else { return None };
+                    let [part] = p.path(path) else { return None };
+                    (part.name == expected && part.args.is_none() && args.is_empty()).then_some(parameter(base)?)
+                };
+                let mut inputs = p.list(args);
+                let source = endpoint(inputs.next()?, Symbol::BEGIN)?;
+                if args.len() != 3
+                    || endpoint(inputs.next()?, Symbol::END)? != source
+                    || endpoint(right, Symbol::END)? != source
+                    || !matches!(p.expr_kind(inputs.next()?), ExprKind::Literal(Literal::Number(Number::Char, _)))
+                {
+                    return None;
+                }
+                (left, source, name)
+            }
+            (true, false, 3, ExprKind::Binary { op: Op::Less, left, right }) => {
+                let mut statements = p.list(body);
+                let mut local = || {
+                    let StmtKind::Local(locals) = p.stmt_kind(statements.next()?) else { return None };
+                    auto_copy(self, locals)
+                };
+                let (copy, original) = local()?;
+                let (moved, call) = local()?;
+                let (name, args) = standard(call, "std::move")?;
+                if args.len() != 1 || !refers_to(self, p.list(args).next()?, copy) || !refers_to(self, left, moved) {
+                    return None;
+                }
+                parameter(right)?;
+                (call, parameter(original)?, name)
+            }
+            _ => return None,
+        };
+        let parts = Parts { names: [p.decl(source).name, called], ..Parts::default() };
+        let at = self.start(site);
+        self.refuse(at, &TYPELESS, parts);
+        Some(at)
     }
 
     fn copied_max(&mut self, body: List, params: &[DeclId], left: ExprId, right: ExprId) -> Option<[Symbol; 2]> {

@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use super::code::is_true;
 use super::{kinds, typed, CONSTANT, DECLARATION};
 use crate::api::{is_global_name, is_host_enumerator, is_key_name};
 use crate::base::HashMap;
@@ -8,7 +7,7 @@ use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{Constant, ExprId, ExprKind, List, Literal, Part, Path, TypeNode, TypeNodeId};
-use crate::model::typer::{Fault, Typer};
+use crate::model::typer::{is_true, whole_range, Fault, Typer};
 use crate::model::types::{Binding, Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -1560,7 +1559,7 @@ fn invalid_pack_constant(typer: &mut Typer, mut expr: ExprId) -> bool {
             _ => (value, 1.0),
         };
         if let ExprKind::Literal(Literal::Number(_, Some(Constant::Float(f)))) = typer.program.expr_kind(literal) {
-            let Some((low, high)) = range(number) else { return false };
+            let Some((low, high)) = whole_range(number) else { return false };
             return !matches!(number, Number::Char | Number::Wchar)
                 && !(low..=high).contains(&((sign * f).trunc() as i128));
         }
@@ -1678,7 +1677,7 @@ fn value_range(typer: &mut Typer, param: Decl, value: ExprId) {
 
 fn check_range(typer: &mut Typer, param: Decl, value: ExprId, ty: QTy) {
     let TyKind::Number(number) = typer.types.kind(ty.id) else { return };
-    let values = if number == Number::Bool { Some((0, 1)) } else { range(number) };
+    let values = if number == Number::Bool { Some((0, 1)) } else { whole_range(number) };
     let Some((low, high)) = values else { return };
     let given = match typer.constant(value) {
         Some(Constant::Int(given)) => given,
@@ -1690,13 +1689,4 @@ fn check_range(typer: &mut Typer, param: Decl, value: ExprId, ty: QTy) {
         let parts = Parts { numbers: [shown, 0], ..typed(ty, param.name) };
         typer.refuse(typer.start(value), &VALUE_RANGE, parts);
     }
-}
-
-pub(super) fn range(number: Number) -> Option<(i128, i128)> {
-    if number.is_float() || number == Number::Bool {
-        return None;
-    }
-    let bits = number.bits();
-    let signed = number.is_signed() || number == Number::Char;
-    Some(if signed { (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) } else { (0, (1 << bits) - 1) })
 }

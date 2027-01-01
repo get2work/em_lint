@@ -140,14 +140,14 @@ A successful check exits 0 whether or not an update exists. A failed check exits
 
 Set `EM_LINT_NO_UPDATE=1` to disable automatic checks (`$env:EM_LINT_NO_UPDATE='1'` in PowerShell or `export EM_LINT_NO_UPDATE=1` on Linux). Explicit update commands still work. CLI update checks use system `curl` (`C:\Windows\System32\curl.exe` or `/usr/bin/curl`) over HTTPS to request release metadata without sending scripts or paths.
 
-## Testing v0.4.5
+## Testing v0.4.6
 
 We linted **139,987 stored programs** offline with the default rules and compared the results with recorded compiler verdicts.
 
-- **89,585 rejected by the compiler:** `em_lint` reported blocking errors for **86,408 (96.45%)**. It reported no blocking errors for 2,705. The remaining 472 checks were incomplete and don't count as detections.
+- **89,585 rejected by the compiler:** `em_lint` reported blocking errors for **86,461 (96.51%)**. It reported no blocking errors for 2,652. The remaining 472 checks were incomplete and don't count as detections.
 - **50,402 accepted by the compiler:** We observed no false blocking errors. Of these programs, 89 needed a second check with `--root` to resolve includes.
 
-These results describe this benchmark, not accuracy on every script. Separately, 783 Rust tests passed and 2 were ignored. The stress test harness recorded no faults in 6,716 runs.
+These results describe this benchmark, not accuracy on every script. Separately, 805 Rust tests passed and 2 were ignored. The stress test harness recorded no faults in 6,716 runs.
 
 ## Reference
 

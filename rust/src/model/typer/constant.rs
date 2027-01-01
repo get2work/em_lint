@@ -217,7 +217,7 @@ impl Typer {
     }
 }
 
-pub(super) fn is_true(value: Constant) -> bool {
+pub(in crate::model) fn is_true(value: Constant) -> bool {
     match value {
         Constant::Int(value) => value != 0,
         Constant::Float(value) => value != 0.0,
@@ -281,7 +281,7 @@ fn checked(value: i128, number: Number) -> Result<Constant, Stop> {
     is_kept.then_some(Constant::Int(fitting)).ok_or(Stop::Fault(Fault::Overflow(number)))
 }
 
-pub(super) fn whole_range(number: Number) -> Option<(i128, i128)> {
+pub(in crate::model) fn whole_range(number: Number) -> Option<(i128, i128)> {
     if number.is_float() || number == Number::Bool {
         return None;
     }

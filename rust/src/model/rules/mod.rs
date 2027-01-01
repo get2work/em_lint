@@ -611,7 +611,7 @@ impl Typer {
         inside.filter(move |id| own(id).end <= span.end)
     }
 
-    fn decls_named(&self, name: Symbol) -> impl Iterator<Item = &Decl> {
+    pub(super) fn decls_named(&self, name: Symbol) -> impl Iterator<Item = &Decl> {
         let all = self.decls_by_name.get_or_init(|| {
             let mut all: HashMap<Symbol, Vec<DeclId>> = HashMap::default();
             for (k, decl) in self.program.decls.iter().enumerate() {

@@ -62,7 +62,7 @@ impl Program {
         }
     }
 
-    fn auto_leaf(&self, mut ty: TypeNodeId) -> Option<TypeNodeId> {
+    pub(in crate::model) fn auto_leaf(&self, mut ty: TypeNodeId) -> Option<TypeNodeId> {
         loop {
             ty = match self.node(ty) {
                 TypeNode::Auto => return Some(ty),

@@ -819,3 +819,280 @@ fn owner_supplied_through_another_alias() {
         }
     }
 }
+
+#[test]
+fn repeated_and_wrapped_alternatives() {
+    let cli = Cli::new();
+    for args in ["Start{2}, Start{3}", "Stop{2}, Stop{3}"] {
+        let site = format!("void collect() {{ std::vector<Event> entries = {{{args}}}; }}");
+        let source = format!("{EVENTS}\n{site}");
+        let (first, second) = args.split_once(", ").unwrap();
+        cli.check_pair(&source, &format!("{source}\nvoid other() {{ Event e = {first}; }}"), "call-type", 2);
+        cli.accepted(&[
+            &format!("{EVENTS}\ntemplate<class T> {site}"),
+            &source.replace(first, &format!("Event({first})")),
+            &source.replace(second, &format!("Event({second})")),
+        ]);
+    }
+}
+
+#[test]
+fn listed_alternatives_in_statements() {
+    let cli = Cli::new();
+    for site in [
+        "std::vector<Event> build() { return {Start{2}, Stop{3}}; }",
+        "void take(const std::vector<Event>& events) {} void build() { take({Start{2}, Stop{3}}); }",
+        "void build() { std::vector<Event> events; events = {Start{2}, Stop{3}}; }",
+        "void build() { Start a; std::vector<Event> events; events = {a, a}; }",
+    ] {
+        let source = format!("{EVENTS}\n{site}");
+        let warm = "void other() { Event a1 = Start{2}, a2 = Stop{3}; }";
+        cli.check_pair(&source, &format!("{source}\n{warm}"), "call-type", 2);
+        cli.accepted(&[&format!("{EVENTS}\n{warm}\n{site}"), &source.replace("build() {", "build() { throw 1;")]);
+        for mode in MODES {
+            assert!(cli.diagnostics(mode, &source, 0).is_empty());
+            cli.lint(&[mode, &["--skip", "call-type"]].concat(), &source, Expect::default());
+        }
+    }
+    cli.accepted(&[
+        &format!("{EVENTS}\nvoid build() {{ std::vector<Event> events; events = {{Start{{2}}}}; events.push_back(Start{{1}}); }}"),
+        &format!("{EVENTS}\nstd::vector<Event> build() {{ return {{Start{{2}}}}; }} void use() {{ auto v = build(); v.push_back(Start{{2}}); }}"),
+        &format!("{EVENTS}\nvoid take(const std::vector<Event>& e) {{ auto v = e; v.push_back(Start{{2}}); }} void build() {{ take({{Start{{2}}}}); }}"),
+    ]);
+}
+
+#[test]
+fn listed_alternatives_beside_emplace() {
+    let cli = Cli::new();
+    let list = "void build() { std::vector<Event> entries = {Start{2}, Stop{3}}; }";
+    let other = "void other() { Event e; e.emplace<Start>(Start{4}); e.emplace<Stop>(Stop{5}); }";
+    for (source, line) in [(format!("{EVENTS}\n{other}\n{list}"), 3), (format!("{EVENTS}\n{list}\n{other}"), 2)] {
+        cli.check_pair(&source, &source.replace("Event e;", "Event e = Start{2};"), "call-type", line);
+        cli.accepted(&[
+            &source.replace("Event e;", "Event e, warm = Start{2};"),
+            &source.replace("e.emplace<Stop>(Stop{5});", "e = Stop{5};"),
+        ]);
+    }
+}
+
+#[test]
+fn listed_alternatives_in_members() {
+    let cli = Cli::new();
+    for member in [
+        "void build() { std::vector<Event> entries = {Start{2}, Stop{3}}; }",
+        "std::vector<Event> entries; Store() : entries{Start{2}, Stop{3}} {}",
+    ] {
+        let source = format!("{EVENTS}\nstruct Store {{ {member} }};");
+        cli.check_pair(
+            &source,
+            &format!("{source}\nvoid other() {{ Event a = Start{{2}}, b = Stop{{3}}; }}"),
+            "call-type",
+            2,
+        );
+        cli.accepted(&[&source.replace("struct Store", "template<class T> struct Store")]);
+    }
+}
+
+#[test]
+fn isolated_variant_field() {
+    let cli = Cli::new();
+    let store = "struct Store { std::vector<Event> entries; Store() : entries{Start{2}} {} };";
+    let source = format!("{EVENTS}\n{store}");
+    cli.check_pair(
+        &format!("{source}\nvoid main() {{ Store s; }}"),
+        &format!("{source}\nvoid main() {{ Store s; auto [q] = s; q.push_back(Start{{3}}); }}"),
+        "call-type",
+        2,
+    );
+    for fields in ["entries, spare", "spare, entries", "entries; std::vector<Event> spare"] {
+        let member = store.replace("entries;", &format!("{fields};"));
+        let body = member.replace("{}", "{ spare.push_back(Start{4}); }");
+        cli.accepted(&[&format!("{EVENTS}\n{body}")]);
+    }
+    cli.accepted(&[
+        &source.replace("{}", "{ auto [q] = *this; q.push_back(Start{3}); }"),
+        &format!("{source}\nvoid warm(Store& s) {{ auto [q] = s; q.push_back(Start{{3}}); }}"),
+        &format!("{source}\nvoid warm() {{ Store s; auto& [q] = s; q.push_back(Start{{3}}); }}"),
+        &source.replace("{} };", "{} } s; void warm() { auto [q] = s; q.push_back(Start{3}); }"),
+        &format!("{source}\nstruct Box {{ Store s; }}; void warm(Box b) {{ auto [t] = b; auto [q] = t; q.push_back(Start{{3}}); }}"),
+    ]);
+}
+
+#[test]
+fn numeric_alternatives_in_lists() {
+    let cli = Cli::new();
+    for (kind, values) in [
+        ("float64", "2, 3.5"),
+        ("std::string", "2, 3"),
+        ("std::string", "2, \"end\""),
+        ("std::string", "2, std::string(\"end\")"),
+    ] {
+        let item = format!("std::variant<int32, {kind}>");
+        let site = format!("void build() {{ std::vector<{item}> entries = {{{values}}}; }}");
+        cli.check_pair(&site, &format!("{site}\nvoid other() {{ {item} a = 2; }}"), "call-type", 1);
+        cli.accepted(&[&format!("template<class T> {site}"), &site.replace("entries =", "entries; return; entries =")]);
+    }
+}
+
+#[test]
+fn erased_and_optional_list_elements() {
+    let cli = Cli::new();
+    for (item, value, warm) in
+        [("std::any", "2", "2"), ("std::optional<std::string>", "\"item\"", "std::string(\"item\")")]
+    {
+        for init in [
+            format!("std::pair<int32, {item}> entry = {{7, {value}}};"),
+            format!("std::map<int32, {item}> entries = {{{{7, {value}}}}};"),
+            if item == "std::any" {
+                "std::vector<std::any> entries = {2, 3.5};".into()
+            } else {
+                format!("std::vector<{item}> entries = {{{value}}};")
+            },
+        ] {
+            let site = format!("void build() {{ {init} }}");
+            cli.check_pair(&site, &format!("{site}\nvoid other() {{ {item} a = {warm}; }}"), "call-type", 1);
+            cli.accepted(&[&format!("template<class T> {site}"), &site.replace("build() {", "build() { return;")]);
+        }
+    }
+}
+
+#[test]
+fn converted_pairs_in_lists() {
+    let cli = Cli::new();
+    for init in [
+        "std::map<int32, int64> pairs = {std::make_pair(3, 5)};",
+        "std::vector<std::pair<int32, float64>> pairs = {std::make_pair(3, 5)};",
+        "std::vector<std::pair<int64, int64>> pairs = {std::make_pair(3, 5), std::make_pair(4, 6)};",
+        "std::pair<int32, int32> p; std::vector<std::pair<int64, int64>> pairs = {p, p};",
+        "std::vector<std::pair<std::string, int32>> pairs = {std::make_pair(\"key\", 3)};",
+    ] {
+        let site = format!("void build() {{ {init} }}");
+        cli.check_pair(
+            &site,
+            &format!("{site}\nvoid other() {{ std::pair<int64, int64> p = std::make_pair(1, 2); }}"),
+            "call-type",
+            1,
+        );
+    }
+    cli.accepted(&[
+        "void build() { std::vector<std::pair<int32, int32>> pairs = {std::make_pair(3, 5)}; }",
+        "void build() { std::map<int32, int32> pairs = {std::make_pair(3, 5)}; }",
+    ]);
+}
+
+#[test]
+fn shared_text_in_member() {
+    let cli = Cli::new();
+    let source = format!("{LABEL}\nstruct Store {{ {SHARE_LABEL} }};");
+    cli.check_pair(&source, &source.replace("make_shared", "make_unique"), "call-type", 2);
+    cli.accepted(&[
+        &source.replace("struct Store", "template<class T> struct Store"),
+        &source.replace("auto p", "return; auto p"),
+        &format!("{source}\nvoid other(const std::string& s) {{ auto q = std::make_shared<Label>(s); }}"),
+    ]);
+}
+
+#[test]
+fn shared_text_concrete_destinations() {
+    let cli = Cli::new();
+    for (head, item) in [
+        ("struct Label { std::string text; };", "Label"),
+        ("struct Name { Name(const char* text) {} }; struct Label { Label(const Name& name) {} };", "Label"),
+        (
+            "template<class T> struct Label { std::string text; Label(const std::string& s) : text(s) {} };",
+            "Label<int32>",
+        ),
+    ] {
+        let source = format!("{head}\n{}", SHARE_LABEL.replace("<Label>", &format!("<{item}>")));
+        cli.check_pair(&source, &source.replace("make_shared", "make_unique"), "call-type", 2);
+        cli.accepted(&[
+            &source.replace("void build", "template<class U> void build"),
+            &format!("{source}\nvoid other(const std::string& s) {{ auto p = std::make_shared<{item}>(s); }}"),
+        ]);
+    }
+}
+
+#[test]
+fn pair_rows_in_calls() {
+    let cli = Cli::new();
+    for (container, method) in
+        [("std::vector<std::pair<int32, Event>>", "push_back"), ("std::map<int32, Event>", "insert")]
+    {
+        let site = format!("void build() {{ {container} entries; entries.{method}(\n{{3, Start{{2}}}}); }}");
+        let source = format!("{EVENTS}\n{site}");
+        cli.check_pair(&source, &source.replace("Start{2}", "Event(Start{2})"), "call-type", 3);
+        cli.accepted(&[
+            &format!("{source}\nvoid other() {{ Event warm = Start{{3}}; }}"),
+            &format!("{EVENTS}\ntemplate<class T> {site}"),
+            &source.replace(" entries;", " entries; return;"),
+        ]);
+    }
+    let source = format!("{BASE}\nvoid build() {{ std::map<int32, std::shared_ptr<Node>> items; items.insert({{1, std::make_shared<Leaf>()}}); }}");
+    cli.check_pair(&source, &source.replace("<Leaf>", "<Node>"), "call-type", 2);
+    let source = "void build() { std::map<std::string, std::any> items; items.insert({\"key\", 3}); }";
+    cli.check_pair(source, &source.replace(", 3}", ", std::any(3)}"), "call-type", 1);
+}
+
+#[test]
+fn stored_variant_list() {
+    let cli = Cli::new();
+    let source = format!("{EVENTS}\nvoid build() {{ static std::vector<Event> entries = {{Start{{3}}, Stop{{4}}}}; }}");
+    cli.check_pair(
+        &source,
+        &format!("{source}\nvoid other() {{ Event a = Start{{2}}, b = Stop{{3}}; }}"),
+        "call-type",
+        2,
+    );
+    cli.accepted(&[
+        &source.replace("void build", "template<class T> void build"),
+        &source.replace("static", "return; static"),
+    ]);
+}
+
+#[test]
+fn shared_text_member_initializer() {
+    let cli = Cli::new();
+    let source = format!("{LABEL}\nstruct Store {{ std::shared_ptr<Label> item; Store() : item(std::make_shared<Label>(\"one\")) {{}} }};");
+    cli.check_pair(&source, &source.replace("\"one\"", "std::string(\"one\")"), "call-type", 2);
+    cli.accepted(&[
+        &source.replace("struct Store", "template<class T> struct Store"),
+        &source.replace("item(std::", "item(false ? std::").replace(")) {}", ") : nullptr) {}"),
+    ]);
+}
+
+#[test]
+fn variant_list_beside_sorted_comparison() {
+    let cli = Cli::new();
+    let source = format!(
+        "{EVENTS}\nvoid collect(std::vector<int32>& ticks) {{\n\
+         std::vector<int32> counts = {{1, 2}};\n\
+         std::vector<Event> entries = {{Start{{2}}, Start{{3}}}};\n\
+         auto compare = [](auto a, auto b) {{ return std::max(a, b) == a; }};\n\
+         std::sort(ticks.begin(), ticks.end(), compare);\n\
+         next(ticks.begin(), \"one\");\nmissing();\n}}\nvoid main() {{}}"
+    );
+    let supplied = format!("{source}\nvoid other() {{ Event item = Start{{1}}; }}");
+    let typed = supplied.replace("auto a, auto b", "int32 a, int32 b");
+    let repaired = typed.replace("\"one\"", "1").replace("missing();", "");
+    cli.accepted(&[&repaired]);
+    for mode in MODES {
+        let only = [mode, &["--rules", "call-type"]].concat();
+        for (input, first) in [(&source, 0), (&supplied, 1), (&typed, 2)] {
+            let expected = [(4, "std::vector"), (6, "std::sort"), (7, "std::next")];
+            let calls = cli.diagnostics(&only, input, 1);
+            assert_eq!(calls.len(), expected.len() - first, "{calls:?}");
+            for (d, &(line, name)) in calls.iter().zip(&expected[first..]) {
+                assert_eq!(d["severity"], "error");
+                assert_eq!(d["rule"], "call-type");
+                assert_eq!(d["line"], line);
+                assert!(d["message"].as_str().unwrap().contains(name), "{d}");
+            }
+            let names = cli.diagnostics(&[mode, &["--skip", "call-type"]].concat(), input, 1);
+            assert_eq!(names.len(), 1, "{names:?}");
+            assert_eq!(names[0]["rule"], "undeclared");
+            assert_eq!(names[0]["line"], 8);
+            assert_eq!(names[0]["severity"], "error");
+            assert_eq!(cli.diagnostics(mode, input, 1), [calls, names].concat());
+        }
+    }
+}

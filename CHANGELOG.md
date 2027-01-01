@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.6 (2027-01-01)
+
+### New lint checks
+
+- `call-type` catches more invalid constructor calls in initializer lists, including pairs and variants in vectors and maps.
+- `call-type` checks more smart pointer conversions and catches more cases where `std::make_shared` forwards an argument the constructor can't accept.
+- `call-type` reports more cases where the compiler can't deduce template arguments, including calls inside `std::sort` callbacks and `std::format` calls that use map keys.
+
+### Fixed
+
+- Library builds with individual Cargo features now pull in the other features they need.
+
 ## 0.4.5 (2027-01-01)
 
 ### New lint checks

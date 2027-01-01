@@ -62,6 +62,19 @@ fn first_word(tokens: &TokenIndex, i: usize) -> usize {
     first
 }
 
+fn is_file_scope(forms: &Forms, i: usize) -> bool {
+    forms.tokens.parent(i).is_none_or(|up| forms.tokens.block(up) == Some(Block::Namespace))
+}
+
+fn starts(forms: &Forms, i: usize) -> bool {
+    let open = i.checked_sub(1).and_then(|last| forms.tokens.partner(last));
+    let behind_type = open.is_some_and(|open| {
+        forms.tokens.is(open, Op::OpenBrace)
+            && matches!(forms.tokens.block(open), Some(Block::Type | Block::Enum | Block::Init | Block::Lambda))
+    });
+    forms.starts_statement(i) && !behind_type
+}
+
 struct Forms<'u> {
     unit: &'u Unit,
     state: &'u State,

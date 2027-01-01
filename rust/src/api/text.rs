@@ -271,11 +271,7 @@ pub fn range_intersects(got: Arity, want: Arity) -> bool {
 }
 
 pub fn render_range((lo, hi): Arity) -> String {
-    match hi {
-        None => format!("at least {lo}"),
-        Some(hi) if hi == lo => lo.to_string(),
-        Some(hi) => format!("{lo} to {hi}"),
-    }
+    crate::flow::arity_text(lo, hi)
 }
 
 pub(super) fn message(name: &str, ranges: &[Arity], got: Arity) -> String {

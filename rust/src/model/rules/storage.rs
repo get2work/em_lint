@@ -191,13 +191,13 @@ fn problem(typer: &mut Typer, function: &Decl, value: ExprId) -> Option<(&'stati
                 let vector = is_vector_of_objects(typer, inner);
                 if is_shown
                     && vector
-                    && is_library(typer, outer, "std::map")
+                    && typer.is_of(outer, "std::map")
                     && map_value(typer, outer) == Some(inner)
                     && returns_element(typer, function, inner)
                 {
                     return Some((&NESTED_VECTOR, Symbol::NONE));
                 }
-                let of_vector = vector && is_library(typer, outer, "std::vector");
+                let of_vector = vector && typer.is_of(outer, "std::vector");
                 return (is_shown && (of_array || of_vector)).then_some((&INNER_ELEMENT, Symbol::NONE));
             }
             let (decl, ty) = variable(typer, base)?;
@@ -211,16 +211,15 @@ fn problem(typer: &mut Typer, function: &Decl, value: ExprId) -> Option<(&'stati
                 let outer = object(typer, table);
                 if matches!(typer.program.expr_kind(table), ExprKind::Name { .. })
                     && is_vector_of_objects(typer, row)
-                    && is_library(typer, outer, "std::vector")
+                    && typer.is_of(outer, "std::vector")
                     && returns_element(typer, function, row)
                 {
                     return Some((&NESTED_VECTOR, Symbol::NONE));
                 }
             }
-            let of_map =
-                is_library(typer, ty, "std::map") && map_value(typer, ty).is_some_and(|of| is_object(typer, of));
+            let of_map = typer.is_of(ty, "std::map") && map_value(typer, ty).is_some_and(|of| is_object(typer, of));
             let text = matches!(typer.types.kind(ty.id), TyKind::Array(of, Some(_))
-                if is_library(typer, of, "std::string") && returns_element(typer, function, ty));
+                if typer.is_of(of, "std::string") && returns_element(typer, function, ty));
             let known = of_map || text || is_array_of_objects(typer, ty) || is_vector_of_objects(typer, ty);
             (is_static_local(typer, &decl) && known).then_some((&PART_OF_STATIC, decl.name))
         }
@@ -231,10 +230,9 @@ fn problem(typer: &mut Typer, function: &Decl, value: ExprId) -> Option<(&'stati
             }
             let result = typer.resolve(function.ty?);
             let object_type = typer.types.referred(result).0;
-            let by_value = is_library(typer, ty, "std::vector_iterator")
-                || declarations::container_alias(typer, decl.ty?).is_some_and(|(_, ty)| {
-                    is_library(typer, ty, "std::vector_iterator") && is_object(typer, object_type)
-                });
+            let by_value = typer.is_of(ty, "std::vector_iterator")
+                || declarations::container_alias(typer, decl.ty?)
+                    .is_some_and(|(_, ty)| typer.is_of(ty, "std::vector_iterator") && is_object(typer, object_type));
             by_value.then_some((&PART_OF_ITERATOR, decl.name))
         }
         ExprKind::Call { callee, args } => passed_text(typer, function, callee, args),
@@ -308,7 +306,7 @@ fn passed_text(typer: &mut Typer, function: &Decl, callee: ExprId, args: List) -
     let param = typer.program.list::<DeclId>(called.params).next()?;
     let param = typer.declared(param);
     let (of, binding) = typer.types.referred(param);
-    if binding != Some(Binding::Lvalue) || !of.constant || !is_library(typer, of, "std::string") {
+    if binding != Some(Binding::Lvalue) || !of.constant || !typer.is_of(of, "std::string") {
         return None;
     }
     let arg = typer.program.list::<ExprId>(args).next()?;
@@ -320,7 +318,7 @@ fn passed_text(typer: &mut Typer, function: &Decl, callee: ExprId, args: List) -
         ExprKind::Name { .. } => variable(typer, arg).is_some_and(|(decl, ty)| {
             let is_block = typer.program.scope_of(decl.scope).kind == ScopeKind::Block;
             let kept = decl.flags.has(Flags::STATIC) || decl.flags.has(Flags::EXTERN) || typer.is_thread_local(&decl);
-            decl.kind == DeclKind::Variable && is_block && !kept && is_library(typer, ty, "std::string")
+            decl.kind == DeclKind::Variable && is_block && !kept && typer.is_of(ty, "std::string")
         }),
         _ => false,
     };
@@ -437,14 +435,10 @@ fn is_array_of_objects(typer: &Typer, ty: QTy) -> bool {
 
 fn is_vector_of_objects(typer: &Typer, ty: QTy) -> bool {
     let TyKind::Class(_, args) = typer.types.kind(ty.id) else { return false };
-    is_library(typer, ty, "std::vector") && typer.types.args(args).first().is_some_and(|&of| is_object(typer, of))
+    typer.is_of(ty, "std::vector") && typer.types.args(args).first().is_some_and(|&of| is_object(typer, of))
 }
 
 fn map_value(typer: &Typer, ty: QTy) -> Option<QTy> {
     let TyKind::Class(_, args) = typer.types.kind(ty.id) else { return None };
     typer.types.args(args).get(1).copied()
-}
-
-fn is_library(typer: &Typer, ty: QTy, name: &str) -> bool {
-    matches!(typer.types.kind(ty.id), TyKind::Class(Owner::Library(k), _) if typer.library.type_name(k) == name)
 }

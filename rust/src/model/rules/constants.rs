@@ -1,14 +1,12 @@
 mod formation;
 
-use super::code::is_true;
-use super::templates::range;
 use super::{format, kinds, named, typed, CONSTANT};
 use crate::base::{HashMap, HashSet, LocalCheck};
 use crate::model::library::LibraryName;
 use crate::model::problem::{Kind, Parts};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{Arm, Constant, ExprId, ExprKind, List, Literal, StmtId, StmtKind, TypeNode, TypeNodeId};
-use crate::model::typer::{Fault, Member, Typer};
+use crate::model::typer::{is_true, whole_range, Fault, Member, Typer};
 use crate::model::types::{Number, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -1132,12 +1130,12 @@ fn out_of_enum(typer: &mut Typer, id: DeclId, value: i128) {
 fn enum_range(typer: &mut Typer, id: DeclId) -> Option<(i128, i128)> {
     let decl = *typer.program.decl(id);
     let Some(base) = decl.ty else {
-        return decl.flags.has(Flags::SCOPED).then(|| range(Number::Int32)).flatten();
+        return decl.flags.has(Flags::SCOPED).then(|| whole_range(Number::Int32)).flatten();
     };
     let base = typer.resolve(base);
     match typer.types.kind(base.id) {
         TyKind::Number(Number::Bool) => Some((0, 1)),
-        TyKind::Number(number) => range(number),
+        TyKind::Number(number) => whole_range(number),
         _ => None,
     }
 }
@@ -1993,7 +1991,7 @@ fn constexpr_value(typer: &mut Typer, id: DeclId, value: ExprId) {
                 return typer.refuse(typer.start(value), &CONSTEXPR_FRACTION, typed(ty, name));
             }
             let ExprKind::Literal(Literal::Number(..)) = typer.program.expr_kind(value) else { return };
-            let (Some(Constant::Float(given)), Some((low, high))) = (typer.constant(value), range(number)) else {
+            let (Some(Constant::Float(given)), Some((low, high))) = (typer.constant(value), whole_range(number)) else {
                 return;
             };
             let at = typer.start(value);

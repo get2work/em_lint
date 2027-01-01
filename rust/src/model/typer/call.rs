@@ -1446,7 +1446,9 @@ impl Typer {
             set = self.library.functions(k, &mut self.types);
             if !typed {
                 self.check_format_operand(callee, &set, values, true);
-                if let Some(problem) = self.associated_count(callee, &set, values) {
+                if let Some(problem) =
+                    self.associated_count(callee, &set, values).or_else(|| self.associated_offset(callee, &set, values))
+                {
                     self.report(self.start(callee), problem, values);
                 }
             }
@@ -2479,8 +2481,6 @@ impl Typer {
             || signature.required as usize != args.len()
             || !signature.params.iter().copied().eq(args.iter().map(|arg| arg.ty))
             || first.ty != last.ty
-            || !self.element_of(first).is_some_and(|value| value.ty == QTy::INT32)
-            || self.program.expr_kind(arg) != ExprKind::Lambda(id)
             || self.program.decl(id).scope != scope
             || self.asked != 0
             || self.instances.element.is_some()
@@ -2501,6 +2501,20 @@ impl Typer {
                 }
             }
             _ => return,
+        }
+        let Some(item) = self.element_of(first) else { return };
+        if name == "std::sort"
+            && self.context.in_body_prefix
+            && !self.instances.querying
+            && (item.ty == QTy::INT32 || self.is_of(item.ty, "std::string"))
+            && self.vector_range(first, last).is_some()
+        {
+            if let Some(at) = self.sorted_input(id, arg, item.ty == QTy::INT32) {
+                self.sort_sites.insert(at, self.start(expr));
+            }
+        }
+        if item.ty != QTy::INT32 || self.program.expr_kind(arg) != ExprKind::Lambda(id) {
+            return;
         }
         if let Some(value) = self.algorithm_operand(id, name) {
             if self.checked_call(value) && self.is_undeclared(value) {
@@ -3034,10 +3048,51 @@ impl Typer {
             }
             _ => return None,
         };
-        if made.constant && !shared_text || self.is_open(made) || !list_or_member && !self.context.in_body_prefix {
+        if made.constant && !shared_text || self.is_open(made) {
             return None;
         }
-        match self.forwarding_statement(expr, scope)? {
+        if !list_or_member && !self.context.in_body_prefix {
+            if !shared_text || !p.stuck.is_empty() {
+                return None;
+            }
+            let ctor = p.decl(self.construction_member(scope)?);
+            if ctor.kind != DeclKind::Constructor || ctor.inits.len() != 1 || !ctor.params.is_empty() {
+                return None;
+            }
+            let ExprKind::MemberInit { path, args, braces: false } = p.expr_kind(p.list(ctor.inits).next()?) else {
+                return None;
+            };
+            let [part] = p.path(path) else { return None };
+            let class = p.scope_of(ctor.scope);
+            let id = class.named(part.name).next()?;
+            let field = p.decl(id);
+            if args.len() != 1
+                || p.list::<ExprId>(args).next()? != expr
+                || !class.named(part.name).eq([id])
+                || part.args.is_some()
+                || field.kind != DeclKind::Field
+                || field.flags != Flags::default()
+                || field.init != Start::None
+                || !matches!(choice, Choice::One { result, .. } if self.declared(id) == *result)
+            {
+                return None;
+            }
+            return self.text_forwarding_problem(expr, name, made, call.args);
+        }
+        let statement = if shared_text && self.context.class.is_some() {
+            let member = self.construction_member(scope)?;
+            let StmtKind::Local(locals) = self.direct_statement(p.decl(member).body?, self.start(expr))? else {
+                return None;
+            };
+            let local = p.decl(p.list(locals).next()?);
+            if local.init != Start::Value(expr) || p.node(local.ty?) != TypeNode::Auto || !p.stuck.is_empty() {
+                return None;
+            }
+            StmtKind::Local(locals)
+        } else {
+            self.forwarding_statement(expr, scope)?
+        };
+        match statement {
             StmtKind::Local(locals) if factory && locals.len() == 1 => {
                 let local = p.decl(p.list(locals).next()?);
                 let Start::Value(init) = local.init else { return None };
@@ -3078,10 +3133,7 @@ impl Typer {
             _ => return None,
         }
         if shared_text {
-            self.shared_text_constructor(name, made, call.args)?;
-            let parts = Parts { types: [Some(made), None], ..Parts::default() };
-            let kind = if call.args.iter().any(|v| v.shape == Shape::Name) { &SHARED_ARRAY } else { &SHARED_TEXT };
-            return Some((self.start(expr), Problem::Other { kind, parts }));
+            return self.text_forwarding_problem(expr, name, made, call.args);
         }
         if !list_or_member {
             return self.late_constructor(made, call.args).map(|problem| (self.start(expr), problem));
@@ -3124,6 +3176,19 @@ impl Typer {
         };
         let parts = Parts { names: [name; 2], ..Parts::default() };
         Some((self.start(value), Problem::Other { kind, parts }))
+    }
+
+    fn text_forwarding_problem(
+        &mut self,
+        expr: ExprId,
+        name: Symbol,
+        made: QTy,
+        args: &[Value],
+    ) -> Option<(u32, Problem)> {
+        self.shared_text_constructor(name, made, args)?;
+        let parts = Parts { types: [Some(made), None], ..Parts::default() };
+        let kind = if args.iter().any(|v| v.shape == Shape::Name) { &SHARED_ARRAY } else { &SHARED_TEXT };
+        Some((self.start(expr), Problem::Other { kind, parts }))
     }
 
     fn made_in_place(&self, set: &Overloads, called: Call, name: Symbol) -> Option<QTy> {
