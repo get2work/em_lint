@@ -975,7 +975,7 @@ impl Typer {
         }
     }
 
-    fn template_values(&mut self, node: TypeNodeId, depth: u32) {
+    pub(super) fn template_values(&mut self, node: TypeNodeId, depth: u32) {
         if depth > DEPTH {
             return;
         }

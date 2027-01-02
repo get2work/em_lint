@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use super::roles::{bracket_opener, enclosing, name_role, Role};
 use super::text::last_word;
 use super::undeclared::{class_around, listed_method, unevaluated_spans};
-use crate::base::opinion::calls_using_default;
+use crate::base::opinion::{calls_using_default, may_mean};
 use crate::base::{
     byte_at, chars_back, in_span, is_word, merge_spans, span_index, top_level_assign, word_before, word_end,
     word_sites, HashMap, SpanIndex, State, Unit, CLASS_HEAD, KEYWORDS,
@@ -149,7 +149,7 @@ impl<'u> Function<'u> {
                 arities.iter().filter(|(_, (low, high))| *low <= count && high.is_none_or(|high| count <= high));
             fitting.next().is_some_and(|(site, _)| *site == self.head) && fitting.next().is_none()
         };
-        let is_checked = |site: usize| checked_site(unit, state, site);
+        let is_checked = |site: usize| checked_site(unit, state, site) && may_mean(unit, site, self.head);
         let mut out = Calls::default();
         for (site, count) in calls.into_iter().filter(|&(site, count)| takes_only_this(count) && is_checked(site)) {
             if !in_default_argument(unit, site) {

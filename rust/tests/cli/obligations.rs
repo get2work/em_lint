@@ -207,10 +207,14 @@ fn defer_layout_needs_the_right_method() {
         &program("Bag<int32*> first; bool ok = noexcept(first.total());"),
         &program("Bag<int32*> first; if constexpr (false) { first.total(); }"),
         &program("Bag<int32*> first; { return; } first.total();"),
-        &program("Bag<int32*> first; std::vector<int32> xs; xs.total();").replace("total", "size"),
     ]);
-    let bad = program("Bag<int32*> first; first.total();");
-    required(&bad, &bad.replace("[[packed]]", ""), "declaration", "statement");
+    for bad in [
+        program("Bag<int32*> first; first.total();"),
+        program("Bag<int32*> first;"),
+        program("Bag<int32*> first; std::vector<int32> xs; xs.total();").replace("total", "size"),
+    ] {
+        required(&bad, &bad.replace("[[packed]]", ""), "declaration", "statement");
+    }
 }
 
 #[test]

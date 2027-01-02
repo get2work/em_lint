@@ -13,7 +13,10 @@ pub(super) struct Names {
     list: [Symbol; PATH_MAX],
     count: usize,
     global: bool,
+    member: bool,
 }
+
+pub(super) const NO_NAMES: Names = Names { list: [Symbol::NONE; PATH_MAX], count: 0, global: false, member: false };
 
 impl Names {
     fn slice(&self) -> &[Symbol] {
@@ -106,8 +109,7 @@ pub(super) fn is_free_name(kind: TokenKind) -> bool {
 
 impl Parser<'_> {
     pub(super) fn skim_type(&self, from: u32) -> Option<Skimmed> {
-        let names = Names { list: [Symbol::NONE; PATH_MAX], count: 0, global: false };
-        let mut out = Skimmed { end: from, certain: false, list: false, auto: false, names };
+        let mut out = Skimmed { end: from, certain: false, list: false, auto: false, names: NO_NAMES };
         loop {
             match self.kind(out.end) {
                 TokenKind::Name(Symbol::ALIGNAS) => {
@@ -363,14 +365,20 @@ impl Parser<'_> {
                     | DeclKind::Field
                     | DeclKind::Parameter
                     | DeclKind::Binding
+                    | DeclKind::Enumerator
+                        if global || parts.len() > 1 =>
+                    {
+                        self.is_type_name(parts, global, true) == Some(true)
+                    }
+                    DeclKind::Variable
+                    | DeclKind::Field
+                    | DeclKind::Parameter
+                    | DeclKind::Binding
                     | DeclKind::Enumerator => {
-                        !global
-                            && parts.len() == 1
-                            && matches!(next, TokenKind::Op(Op::OpenParen | Op::OpenBrace))
+                        matches!(next, TokenKind::Op(Op::OpenParen | Op::OpenBrace))
                             && self.is_type_name(parts, false, true) == Some(true)
                             && self.lists_a_type(self.at, end - 1)
-                            && (self.kind(self.at.wrapping_sub(2)) == TokenKind::Op(Op::Scope)
-                                || !self.crosses_empty_capture(decl))
+                            && !self.crosses_empty_capture(decl)
                     }
                     DeclKind::ValueParameter => false,
                     DeclKind::Unsure => self.looks_like_types(end - 1),
@@ -378,8 +386,51 @@ impl Parser<'_> {
                 }
             }
             Found::Functions(_) => true,
+            Found::Library(LibraryName::Type(k)) if self.library.parameter_count(k).1 != Some(0) => true,
             Found::Library(_) | Found::Nothing | Found::Unknown => self.looks_like_types(end - 1),
         })
+    }
+
+    /// Adds this token to the path that leads to it; the lists of template arguments in between are skipped.
+    pub(super) fn follow_path(&self, path: &mut Names) {
+        match self.token().kind {
+            // `[]() -> std::map<A, B> { ... }`: the arrow in front of a longer path names no member.
+            TokenKind::Op(Op::Scope) => (path.global, path.member) = (path.global || path.count == 0, false),
+            TokenKind::Name(Symbol::TEMPLATE) => {}
+            TokenKind::Name(name) => {
+                let mut before = self.at.wrapping_sub(1);
+                if self.kind(before) == TokenKind::Name(Symbol::TEMPLATE) {
+                    before = before.wrapping_sub(1);
+                }
+                let member = match self.kind(before) {
+                    TokenKind::Op(Op::Dot) => true,
+                    TokenKind::Op(Op::Arrow) => !self.gives_result(before),
+                    _ => false,
+                };
+                if self.kind(before) != TokenKind::Op(Op::Scope) {
+                    *path = Names { member, ..NO_NAMES };
+                }
+                path.push(name);
+            }
+            _ => *path = NO_NAMES,
+        }
+    }
+
+    /// `[](int64 a) -> map<A, B> { ... }`
+    fn gives_result(&self, arrow: u32) -> bool {
+        let before = arrow.wrapping_sub(1);
+        match self.kind(before) {
+            TokenKind::Name(word) => word != Symbol::THIS && word.is_reserved(),
+            TokenKind::Op(Op::CloseParen) => self.program.tokens.partner(before).is_some_and(|open| {
+                let head = self.kind(open.wrapping_sub(1));
+                matches!(head, TokenKind::Op(Op::CloseBracket) | TokenKind::Name(Symbol::NOEXCEPT))
+            }),
+            _ => false,
+        }
+    }
+
+    pub(super) fn path_opens_arguments(&self, path: &Names) -> bool {
+        path.count > 0 && self.opens_arguments(path.slice(), path.global, path.member) != Some(false)
     }
 
     fn crosses_empty_capture(&self, decl: &Decl) -> bool {

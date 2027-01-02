@@ -571,6 +571,7 @@ impl Code<'_> {
             }
             ExprKind::Construct { ty, args, braces } => {
                 templates::made(self.typer, ty);
+                templates::array_count(self.typer, ty);
                 if args.is_empty() && !braces {
                     let made = self.typer.resolve(ty);
                     self.classes.created(self.typer, made, self.typer.start(expr));

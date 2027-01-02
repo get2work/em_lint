@@ -248,6 +248,10 @@ impl Typer {
             }
             _ => return None,
         };
+        self.absent_name(path, scope)
+    }
+
+    fn absent_name(&mut self, path: Path, scope: ScopeId) -> Option<Part> {
         let &[part] = self.program.path(path) else { return None };
         let text = self.program.tokens.names.text(part.name);
         (!path.global
@@ -1305,6 +1309,35 @@ pub(super) fn given(typer: &mut Typer, callee: ExprId) {
     let Some(args) = typer.program.path(path).last().and_then(|part| part.args) else { return };
     for node in typer.program.list::<TypeNodeId>(args).collect::<Vec<_>>() {
         made(typer, node);
+    }
+}
+
+pub(super) fn array_count(typer: &mut Typer, node: TypeNodeId) {
+    let TypeNode::Named { path, scope } = typer.program.node(node) else { return };
+    let Some(args) = typer.program.path(path).last().and_then(|part| part.args).filter(|args| args.len() == 2) else {
+        return;
+    };
+    let found = typer.program.find_path(path, scope, &typer.library);
+    let is_array = matches!(found, Found::Library(LibraryName::Type(k)) if typer.library.type_name(k) == "std::array");
+    if !is_array || is_open_place(typer, scope) {
+        return;
+    }
+    typer.template_values(node, 0);
+    let Some(TypeNode::Value(value)) = typer.program.list(args).nth(1).map(|count| typer.program.node(count)) else {
+        return;
+    };
+    let mut left = vec![value];
+    while let Some(expr) = left.pop() {
+        match typer.program.expr_kind(expr) {
+            ExprKind::Binary { left: one, right, .. } => left.extend([right, one]),
+            ExprKind::Name { path, scope } => {
+                let Some(part) = typer.absent_name(path, scope) else { continue };
+                if !typer.reported_in(part.at, part.at) {
+                    typer.refuse_name(part.at, &MISSING_EXTENT, part.name);
+                }
+            }
+            _ => {}
+        }
     }
 }
 

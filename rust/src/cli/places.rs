@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use super::rules::ADVISORY_RULES;
 use crate::api::is_global_name;
-use crate::base::opinion::{is_demanded, other_default_calls};
+use crate::base::opinion::{is_demanded, may_mean, other_default_calls};
 use crate::base::tokens::{Block, TokenIndex};
 use crate::base::{constexpr_arms, Finding, HashMap, Unit};
 use crate::model::words::{Op, Symbol};
@@ -1221,7 +1221,11 @@ impl<'u> Places<'u> {
     fn calls(&self, name: usize) -> impl Iterator<Item = usize> + '_ {
         let tokens = self.tokens;
         let word = tokens.word(name);
-        self.sites(word).filter(move |&n| n != name && tokens.is_certain_call(n + 1))
+        self.sites(word).filter(move |&n| n != name && tokens.is_certain_call(n + 1) && self.may_mean(n, name))
+    }
+
+    fn may_mean(&self, site: usize, declared: usize) -> bool {
+        may_mean(self.unit, self.tokens.at(site), self.tokens.at(declared))
     }
 
     fn is_declared(&self, function: usize) -> bool {
@@ -1374,7 +1378,8 @@ impl<'u> Places<'u> {
                 || self.tokens.is(n + 1, Op::Less)
                     && !self.tokens.is_word(self.first_word(self.outermost(n)), Symbol::TEMPLATE)
         };
-        self.sites(word).any(|n| !(own.0..=own.1).contains(&n) && is_use(n) && self.is_live(n, depth))
+        let is_outside = |n: &usize| !(own.0..=own.1).contains(n);
+        self.sites(word).filter(is_outside).any(|n| is_use(n) && self.may_mean(n, name) && self.is_live(n, depth))
     }
 
     fn outermost(&self, mut k: usize) -> usize {
@@ -1454,6 +1459,7 @@ impl<'u> Places<'u> {
                 && !declares()
                 && !within()
                 && !(head.is_full && self.names_owner(n))
+                && self.may_mean(n, name)
                 && self.is_live(n, depth)
         })
     }
@@ -1513,7 +1519,9 @@ impl<'u> Places<'u> {
         for n in self.sites(word).filter(|&n| n != name) {
             let before = n.wrapping_sub(1);
             let reached = matches!(tokens.op(before), Some(Op::Dot | Op::Arrow | Op::Scope));
-            called |= reached && (is_accessor || tokens.is(n + 1, Op::OpenParen) || tokens.is(n + 1, Op::Less));
+            called |= reached
+                && (is_accessor || tokens.is(n + 1, Op::OpenParen) || tokens.is(n + 1, Op::Less))
+                && self.may_mean(n, name);
             declared += usize::from(!reached && tokens.is(n + 1, Op::OpenParen) && !tokens.is_certain_call(n + 1));
         }
         called && declared == 0

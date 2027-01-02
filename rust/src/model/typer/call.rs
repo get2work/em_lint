@@ -427,7 +427,8 @@ impl Typer {
             part.and_then(|part| part.args).map(|list| self.program.list(list).collect()).unwrap_or_default();
         let explicit: Vec<QTy> = explicit.into_iter().map(|node| self.resolve(node)).collect();
         let end = self.start(callee);
-        let mut set = self.with_other_functions(set, callee, name, &values, end);
+        let is_function = matches!(self.types.kind(called.ty.id), TyKind::Functions(_));
+        let mut set = if is_function { self.with_other_functions(set, callee, name, &values, end) } else { set };
         if let ([one], [arg]) = (&set.list[..], &mut values[..]) {
             if set.complete && !has_expansion && explicit.is_empty() && self.reports.len() == count {
                 if let Some(value) = self.moved_reference_argument(callee, one, arg) {
@@ -438,7 +439,6 @@ impl Typer {
         if set.complete && !has_expansion && explicit.is_empty() && values.len() == 2 && self.reports.len() == count {
             self.deduce_constants(callee, &set, &mut values);
         }
-        let is_function = matches!(self.types.kind(called.ty.id), TyKind::Functions(_));
         let object = if is_function { self.objects.get(&callee).copied() } else { Some(called) };
         let call = Call { object: object.as_ref(), explicit: &explicit, args: &values, how: Init::Argument };
         if !unresolved_expansion {
@@ -491,14 +491,14 @@ impl Typer {
             matches!(choice, Choice::Count { .. } | Choice::Argument { .. } | Choice::Const | Choice::Nothing);
         let fixed_count =
             matches!(choice, Choice::Count { .. }) && site.is_some() && self.count_stays_in_scope(callee, &set, call);
-        if is_wrong && !is_settled && !fixed_count {
+        if is_wrong && is_function && !is_settled && !fixed_count {
             let wider = self.with_other_functions(set.clone(), callee, name, &values, u32::MAX);
             if wider.list.len() > set.list.len() {
                 choice = self.choose(&wider, call);
                 set = wider;
             }
         }
-        if matches!(choice, Choice::Count { .. }) && !fixed_count {
+        if matches!(choice, Choice::Count { .. }) && is_function && !fixed_count {
             let wider = self.with_functions_behind(&set, callee);
             if wider.list.len() > set.list.len() {
                 let (later, picked) = self.rank_call(&wider, call, None);

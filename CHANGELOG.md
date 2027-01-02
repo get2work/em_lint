@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.10 (2027-01-02)
+
+### Fixed
+
+The linter no longer reports these false errors:
+
+- Errors in a class, template or function that nothing uses, when unrelated code only shares its name. That can be a method, field, variable, enumerator or a member of another namespace. For example, calling a method named `box` no longer counts as a use of an unused class template `box`.
+- `stmt`: a qualified template such as `std::pair<A, B>` in an initializer or default argument beside a variable named `pair`. The same goes for `::two<A, B>()` beside a variable named `two` and for a lambda result type such as `-> map<A, B> {`.
+- `call-type`: calls of a delegate field, parameter or variable that has the same name as a function.
+- `undeclared`: functions and other names that your code adds to `namespace std` after `using namespace std;`.
+- `stmt`: a calculated size in an expression, such as `std::array<T, N + 1>{}`.
+
 ## 0.4.9 (2027-01-02)
 
 ### Fixed

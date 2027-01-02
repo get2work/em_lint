@@ -3235,6 +3235,165 @@ fn global_template_in_lambda_default() {
 }
 
 #[test]
+fn qualified_template_beside_a_value_of_its_name() {
+    let cli = Cli::new();
+    let head = "namespace N { template<class A, class B> struct two { static const int64 k = 1; A first = 0; };\n\
+        template<class A, class B> int64 both() { return 1; } const int64 low = 1; }";
+    for (name, value) in [
+        ("pair", "std::pair<int64, int64>(2, 3).first"),
+        ("pair", "std::pair<int64, int64>{2, 3}.first"),
+        ("pair", "::std::pair<int64, int64>(2, 3).first"),
+        ("make_pair", "std::make_pair<int64, int64>(2, 3).first"),
+        ("map", "std::map<int64, int64>().size()"),
+        ("array", "std::array<int64, 2>{}.size()"),
+        ("get", "std::get<0, int64>(std::make_tuple(1))"),
+        ("two", "N::two<int64, int64>().first"),
+        ("two", "N::two<int64, int64>::k"),
+        ("both", "N::both<int64, int64>()"),
+    ] {
+        for body in [
+            "int32 NAME = 0; void q(int64 n = VALUE, int64 m = 2) { } void g() { q(); }",
+            "void g() { int32 NAME = 0; auto f = [](int64 n = VALUE) { return n; }; f(7); }",
+            "int32 NAME = 0; struct S { int64 a = VALUE; int64 b; };",
+        ] {
+            let good = format!("{head}\n{}", body.replace("NAME", name).replace("VALUE", value));
+            cli.accepted(&[&good]);
+        }
+    }
+    let source = |value: &str| {
+        format!("{head}\nint32 two = 0; void q(int64 n = {value}, int64 m = 4) {{ }} void g() {{ q(); }}")
+    };
+    cli.accepted(&[&source("two < 3"), &source("N::low < 3"), &source("N::low < 3 ? 1 : 2")]);
+    cli.rejected(
+        "stmt",
+        &[
+            (&source("N::low <"), 3, "expected a value before `,`"),
+            (&source("N::two<int64, int64>().first +"), 3, "expected a value before `,`"),
+        ],
+    );
+    cli.check_pair(&source("N::two<int64, int64>().first").replace("q();", "q(1, 2, 3);"), &source("1"), "arity", 3);
+    let same = "template<class A, class B> struct two { static const int64 k = 1; };\n\
+        int32 two = 0;\nvoid g() { int64 n = two<int64, int64>::k; }";
+    cli.rejected("stmt", &[(same, 3, "expected a value before `,`")]);
+    cli.accepted(&["auto f = []() -> std::map<int64, int64> { std::map<int64, int64> a; return a; };"]);
+}
+
+#[test]
+fn calculated_argument_of_a_known_template() {
+    let cli = Cli::new();
+    let head = "constexpr int64 K = 2; enum E { A = 2 }; struct S { static const int64 C = 2; }; using namespace std;";
+    let source = |count: &str| {
+        format!("{head}\nvoid g() {{ const int64 N = 2; int64 x = std::array<int64, {count}>{{}}.size(); }}")
+    };
+    for count in [
+        "N + 1",
+        "N - 1",
+        "N * 2",
+        "N * N",
+        "(N + 1)",
+        "N / 2",
+        "N % 2 + 1",
+        "N << 1",
+        "N + sizeof(int64)",
+        "sizeof(int64) + 1",
+        "N == 2 ? 3 : 4",
+        "static_cast<int64>(N) + 1",
+        "-1 + N",
+        "K + 1",
+        "A + 1",
+        "S::C + 1",
+    ] {
+        cli.accepted(&[&source(count), &source(count).replace("std::array", "array")]);
+    }
+    let value = "std::array<int64, K + 1>{}.size()";
+    for body in [
+        "int64 h() { return VALUE; }",
+        "void t(int64 a, int64 b) { } void g() { t(VALUE, 2); }",
+        "void t(int64 a = VALUE, int64 b = 2) { } void g() { t(); }",
+        "struct R { int64 a = VALUE; int64 b = 1; };",
+        "void g() { auto f = [](int64 a = VALUE) { return VALUE + a; }; f(); }",
+        "template<int64 M> int64 h() { return std::array<int64, M + 1>{}.size(); } void g() { h<2>(); }",
+        "template<class T> int64 h() { return std::array<T, sizeof(T) + 1>{}.size(); } void g() { h<int64>(); }",
+        "void g() { int64 x = std::array<std::array<int64, K + 1>, K + 1>{}.size(); }",
+        "void t(bool a, bool b) { } void g(int64 a, int64 b, int64 c, int64 d) { t(a < b + 1, c + 1 > (d)); }",
+    ] {
+        cli.accepted(&[&format!("{head}\n{}", body.replace("VALUE", value))]);
+    }
+    cli.rejected("stmt", &[(&source("N +"), 2, "expected a value before `>`")]);
+    let run = source("N + 1").replace("const int64 N", "int64 N");
+    let late = "a template argument must be a constant, but `N` is known only at run time";
+    cli.rejected("constant", &[(&run, 2, late), (&run.replace("N + 1", "N * 2"), 2, late)]);
+    let absent = source("N + nope");
+    cli.rejected("undeclared", &[(&absent, 2, "`nope` is not declared")]);
+    for bad in [&run, &absent] {
+        cli.accepted(&[
+            &bad.replace("int64 x", "if constexpr (false) int64 x"),
+            &bad.replace("void g()", "template<class T> void g()"),
+        ]);
+    }
+}
+
+#[test]
+fn rooted_template_beside_a_value_in_its_scope() {
+    let cli = Cli::new();
+    let head = "template<class A, class B> struct two { static const int64 k = 1; A first = 0; };\nint32 two = 0;";
+    for value in ["::two<int64, int64>().first", "::two<int64, int64>{}.first", "::two<int64, int64>::k"] {
+        let source =
+            format!("{head}\nvoid q(int64 n = {value}, int64 m = 2) {{ }} void g() {{ q(); int64 n = {value}; }}");
+        cli.accepted(&[&source]);
+        cli.rejected(
+            "stmt",
+            &[(&format!("{head}\nvoid g() {{ int64 n = two<int64, int64>::k; }}"), 3, "expected a value before `,`")],
+        );
+    }
+    let space = format!("namespace M {{ {head} }}\nvoid g() {{ int64 n = M::two<int64, int64>().first; M::two = 2; }}");
+    cli.accepted(&[&space]);
+}
+
+#[test]
+fn qualified_value_hides_a_template_from_elsewhere() {
+    let cli = Cli::new();
+    let head = "void t(bool a, bool b) { }";
+    let two = "template<class A, class B> struct two { static const int64 k = 1; int64 a = 0; };";
+    let compare = |path: &str| format!("void g(int64 a, int64 b) {{ t({path} < a, b > (a)); }}");
+    let made = |path: &str| format!("void g() {{ auto x = {path}<int64, int64>(); }}");
+    for (scope, path) in [
+        ("using namespace std; int64 pair = 1;".to_string(), "::pair"),
+        ("namespace M { using namespace std; const int64 pair = 1; }".to_string(), "M::pair"),
+        (format!("namespace N {{ {two} }} using namespace N; int64 two = 1;"), "::two"),
+        (format!("namespace N {{ {two} }} namespace M {{ using namespace N; const int64 two = 1; }}"), "M::two"),
+        (format!("struct B {{ {two} }}; struct S : B {{ static const int64 two = 1; }};"), "S::two"),
+        (format!("struct B {{ {two} }}; struct S : B {{ enum kind {{ two = 1 }}; }};"), "S::two"),
+    ] {
+        cli.accepted(&[&format!("{head}\n{scope}\n{}", compare(path))]);
+        cli.rejected("stmt", &[(&format!("{head}\n{scope}\n{}", made(path)), 3, "expected a value before `,`")]);
+    }
+    for (scope, path) in [
+        (format!("{two} int64 two = 1;"), "::two"),
+        (format!("namespace M {{ {two} const int64 two = 1; }}"), "M::two"),
+        (format!("namespace M {{ {two} void two() {{ }} }}"), "M::two"),
+        (format!("namespace M {{ {two} enum kind {{ two = 1 }}; }}"), "M::two"),
+        (format!("namespace N {{ {two} }} namespace M {{ using namespace N; enum kind {{ two = 1 }}; }}"), "M::two"),
+        ("namespace M { using namespace std; enum kind { pair = 1 }; }".to_string(), "M::pair"),
+    ] {
+        cli.accepted(&[&format!("{head}\n{scope}\n{}", made(path))]);
+    }
+}
+
+#[test]
+fn template_as_the_result_of_a_lambda_initializer() {
+    let cli = Cli::new();
+    let head = "using namespace std; struct S { int64 v; }; S s; S* p = &s; const int64 b = 1, c = 2, d = 3;";
+    let result = "-> map<int64, int64> { std::map<int64, int64> a; return a; }";
+    cli.accepted(&[
+        &format!("{head}\nauto f = []() {result}, h = f;"),
+        &format!("{head}\nauto f = [](int64 k) {result}; void g() {{ f(1); }}"),
+        &format!("{head}\nint64 t(int64 n = []() {result}().size(), int64 m = 1) {{ return n; }} void g() {{ t(); }}"),
+        &format!("{head}\nvoid t(bool x = p->v < b, bool y = c > (d)) {{ }} void g() {{ t(); }}"),
+    ]);
+}
+
+#[test]
 fn template_lists_beside_comparisons() {
     let cli = Cli::new();
     let head = "template<class T> struct List { List(int64 n) {} }; void take(bool a, bool b) {}";

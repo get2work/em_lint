@@ -148,11 +148,11 @@ A successful check exits 0 whether or not an update exists. A failed check exits
 
 Set `EM_LINT_NO_UPDATE=1` to disable automatic checks (`$env:EM_LINT_NO_UPDATE='1'` in PowerShell or `export EM_LINT_NO_UPDATE=1` on Linux). Explicit update commands still work. CLI update checks use system `curl` (`C:\Windows\System32\curl.exe` or `/usr/bin/curl`) over HTTPS to request release metadata without sending scripts or paths.
 
-## Testing v0.4.9
+## Testing v0.4.10
 
-The [offline Rust tests](rust/README.md#build-and-test) check both sides of the name lookup fixes. For example, `List<int64> all;` should work when a method named `List` hides a visible class template, but `all.nope()` should still report a missing method. See the [accepted](rust/tests/accepted.txt) and [rejected](rust/tests/rejected.txt) examples.
+The [offline Rust tests](rust/README.md#build-and-test) check both sides of these fixes. For example, an unused class template `box` with an error in it should stay silent when the program only calls a method named `box`, but `box<int32> b;` should still report the error.
 
-The CLI tests also check that an unmatched `#endif` can produce a blocking error (exit 1) in both lint modes while `--expand` still stops with exit 2.
+The CLI tests also check that `std::array<int64, N + 1>{}` is accepted when `N` is a constant and still reported when `N` is known only at run time.
 
 ## Reference
 

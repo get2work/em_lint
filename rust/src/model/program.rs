@@ -286,6 +286,8 @@ pub struct Program {
     pub(super) holders: HashMap<Symbol, Vec<ScopeId>>,
     /// Some namespace is not known completely or belongs to the library as well.
     pub(super) has_open_space: bool,
+    /// What `using namespace std;` opened before the script declares a namespace of that name.
+    pub(super) library_spaces: Vec<DeclId>,
     pub(super) type_names: HashSet<Symbol>,
 }
 
@@ -336,6 +338,7 @@ impl Program {
             search_steps: Cell::default(),
             holders: HashMap::default(),
             has_open_space: false,
+            library_spaces: Vec::new(),
             type_names: HashSet::default(),
         };
         program.scope(ScopeKind::File, None, None);

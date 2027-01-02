@@ -1,4 +1,4 @@
-use super::skim::{is_builtin, is_free_name, is_specifier};
+use super::skim::{is_builtin, is_free_name, is_specifier, NO_NAMES};
 use super::Parser;
 use crate::model::program::{Decl, DeclId, DeclKind, Flags, ScopeId, ScopeKind, Stuck};
 use crate::model::syntax::{ExprId, ExprKind, List, Part, Path, Span, TypeNode, TypeNodeId};
@@ -523,28 +523,21 @@ impl Parser<'_> {
     }
 
     pub fn skip_initializer(&mut self) -> (u32, u32) {
-        let from = self.at;
+        let (from, mut path) = (self.at, NO_NAMES);
         while self.at < self.end {
             match self.token().kind {
                 TokenKind::Op(Op::Comma | Op::Semicolon | Op::CloseParen | Op::CloseBracket | Op::CloseBrace) => break,
                 TokenKind::Op(Op::OpenParen | Op::OpenBracket | Op::OpenBrace) => {
-                    self.at = self.closing().unwrap_or(self.at);
+                    (self.at, path) = (self.closing().unwrap_or(self.at), NO_NAMES);
                 }
-                TokenKind::Op(Op::Less) if self.at > from && self.opens_arguments_behind(self.at) => {
+                TokenKind::Op(Op::Less) if self.path_opens_arguments(&path) => {
                     self.at = self.skip_angles(self.at, false).map_or(self.at, |end| end - 1);
                 }
-                _ => {}
+                _ => self.follow_path(&mut path),
             }
             self.at += 1;
         }
         (from, self.at)
-    }
-
-    fn opens_arguments_behind(&self, at: u32) -> bool {
-        self.program.tokens.name(at - 1).is_some_and(|name| {
-            let member = matches!(self.kind(at.wrapping_sub(2)), TokenKind::Op(Op::Dot | Op::Arrow | Op::Scope));
-            self.opens_arguments(&[name], false, member && self.kind(at - 2) != TokenKind::Op(Op::Scope)) != Some(false)
-        })
     }
 
     pub fn template_parameters(&mut self) -> Option<List> {

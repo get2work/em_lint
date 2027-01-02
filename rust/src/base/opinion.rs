@@ -26,6 +26,11 @@ pub struct Opinion {
     declared: HashSet<usize>,
     types: HashSet<usize>,
     objects: HashSet<usize>,
+    #[cfg(feature = "model")]
+    entities: HashMap<usize, Entity>,
+    /// A name the model has no answer for is left out.
+    #[cfg(feature = "model")]
+    targets: HashMap<usize, Target>,
     unsure: HashSet<usize>,
     later: HashSet<usize>,
     later_references: HashMap<usize, usize>,
@@ -52,6 +57,26 @@ struct Receiver {
     has_member: bool,
 }
 
+/// All declarations of one name in one scope. A class and a function there are two.
+#[cfg(feature = "model")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Entity {
+    scope: u32,
+    name: crate::model::words::Symbol,
+    is_type: bool,
+    in_class: bool,
+    is_virtual: bool,
+}
+
+#[cfg(feature = "model")]
+enum Target {
+    Entities(Vec<Entity>),
+    /// Argument-dependent lookup can add functions of other namespaces.
+    Call(Vec<Entity>),
+    /// A member of an object whose class is not known.
+    Member,
+}
+
 impl Opinion {
     /// Waits for the type check, so only a rule with something to report may ask.
     pub fn of(unit: &Unit) -> Option<&Opinion> {
@@ -60,6 +85,23 @@ impl Opinion {
 
     pub fn at(&self, at: usize) -> &Meaning {
         self.names.get(&at).filter(|_| self.is_compiled(at)).unwrap_or(&Meaning::Other)
+    }
+
+    #[cfg(feature = "model")]
+    fn may_mean(&self, site: usize, declared: usize) -> bool {
+        let Some(wanted) = self.entities.get(&declared) else { return true };
+        if let Some(other) = self.entities.get(&site) {
+            return wanted == other;
+        }
+        let is_wanted = |one: &Entity| {
+            one == wanted || wanted.is_virtual && one.in_class && one.name == wanted.name && !one.is_type
+        };
+        match self.targets.get(&site) {
+            None => true,
+            Some(Target::Member) => wanted.in_class && !wanted.is_type,
+            Some(Target::Call(all)) => !wanted.is_type && !wanted.in_class || all.iter().any(is_wanted),
+            Some(Target::Entities(all)) => all.iter().any(is_wanted),
+        }
     }
 
     fn is_undeclared(&self, at: usize) -> bool {
@@ -203,6 +245,17 @@ pub(crate) fn calls_using_default(unit: &Unit, at: usize) -> &[u32] {
 
 pub(crate) fn other_default_calls(unit: &Unit, call: u32, at: u32) -> &[u32] {
     demand(unit).other_calls.get(&(call, at)).map_or(&[], |calls| calls)
+}
+
+/// Whether the name at `site` can mean what the name at `declared` declares.
+#[cfg(feature = "model")]
+pub(crate) fn may_mean(unit: &Unit, site: usize, declared: usize) -> bool {
+    Opinion::of(unit).is_none_or(|known| known.may_mean(site, declared))
+}
+
+#[cfg(not(feature = "model"))]
+pub(crate) fn may_mean(_: &Unit, _: usize, _: usize) -> bool {
+    true
 }
 
 pub fn are_in_one_block(unit: &Unit, first: usize, second: usize) -> bool {

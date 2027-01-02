@@ -331,15 +331,14 @@ impl<'r, 'p> Reader<'r, 'p> {
 
     fn space(&mut self, around: ScopeId, name: Symbol, at: u32, inline: bool) -> ScopeId {
         let program = &mut *self.parser.program;
-        let known = program.scope_of(around).named(name).find_map(|id| {
-            let decl = program.decl(id);
-            decl.inner.filter(|_| decl.kind == DeclKind::Namespace)
-        });
-        if let Some(scope) = known {
+        let known = program.known_space(around, name);
+        let is_declared = |id| program.decl(id).kind == DeclKind::Namespace;
+        if let Some(scope) = known.filter(|_| program.scope_of(around).named(name).any(is_declared)) {
             return scope;
         }
         let decl = program.declare(Decl::new(DeclKind::Namespace, name, at, around));
-        let scope = program.scope(ScopeKind::Namespace, Some(around), Some(decl));
+        let scope = known.unwrap_or_else(|| program.scope(ScopeKind::Namespace, Some(around), Some(decl)));
+        program.scopes[scope.0 as usize].owner = Some(decl);
         program.decls[decl.0 as usize].inner = Some(scope);
         if inline {
             program.decls[decl.0 as usize].flags = Flags::INLINE;

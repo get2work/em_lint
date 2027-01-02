@@ -2209,3 +2209,157 @@ fn lookup_instance_reach() {
         }
     }
 }
+
+#[test]
+fn called_value_hides_free_functions() {
+    let cli = Cli::new();
+    let head = "void f(int32 a = 1) { }\ndelegate void Done();";
+    for body in [
+        "struct U { Done f; void b() { f(); } };",
+        "struct U { void b() { f(); } Done f; };",
+        "struct B { Done f; }; struct U : B { void b() { f(); } };",
+        "struct U { Done f; void b() { auto g = [this]() { f(); }; g(); } };",
+        "void g(Done f) { f(); }",
+        "namespace M { Done f; void g() { f(); } }",
+    ] {
+        let good = format!("{head}\n{body}");
+        cli.check_pair(&good.replace(" f(); }", " f(1); }"), &good, "arity", 3);
+    }
+    let space = "namespace M { struct A { int32 v; }; void f(A a, int32 b = 1) { } }";
+    let pointer = format!("{space}\nstruct U {{ void (*f)(M::A); void b(M::A a) {{ f(a); }} }};");
+    cli.check_pair(&pointer.replace("f(a);", "f(a, 2);"), &pointer, "arity", 2);
+    let twice = "void f(int32 a, int32 b = 1) { } void f(int32 a, float32 b = 1.0f) { }\nvoid g() { f(1); }";
+    cli.check_pair(twice, &twice.replace("f(1);", "f(1, 2);"), "call-type", 2);
+}
+
+#[test]
+fn names_added_to_an_opened_library_namespace() {
+    let cli = Cli::new();
+    let source = |members: &str, body: &str| {
+        format!("using namespace std;\nnamespace std {{ {members} }}\nvoid g() {{ {body} }}")
+    };
+    let function = "int64 zork(int64 a) { return a; }";
+    cli.accepted(&[
+        &source(function, "zork(1); std::zork(1);"),
+        &source(&format!("namespace part {{ {function} }}"), "part::zork(1);"),
+        &source("const int64 zork = 3;", "int64 a = zork;"),
+        &source("template<class T> T zork(T a) { return a; }", "zork(1);"),
+        &source("enum zork { za, zb };", "zork z = za;"),
+        &source("struct zork { int64 v; }; int64 max(zork a, zork b) { return 1; }", "zork z; max(z, z); max(1, 2);"),
+        &format!("using namespace std;\n{}", source(function, "zork(1);")),
+        &format!("using namespace std;\nvoid g() {{ zork(1); }}\nnamespace std {{ {function} }}"),
+    ]);
+    cli.check_pair(&source(function, "zork();"), &source(function, "zork(1);"), "arity", 3);
+    cli.check_pair(&source(function, "zerk(1);"), &source(function, "zork(1);"), "undeclared", 3);
+    let class = source("struct zork { int64 a; };", "zork z; z.b = 1;");
+    cli.check_pair(&class, &class.replace("z.b", "z.a"), "member", 3);
+    let local = format!("void h() {{ using namespace std; }}\nnamespace std {{ {function} }}\nvoid g() {{ zork(1); }}");
+    cli.check_pair(&local, &local.replace("{ zork", "{ std::zork"), "undeclared", 3);
+}
+
+const UNUSED_CONSTRUCTOR: &str = "struct box { box(int32 a = nope()) { } };\n";
+const UNUSED_CLASS: &str = "template<typename T> struct box { int64 v = []() -> int64 { return next_slot(2); }(); };\n";
+const UNUSED_FUNCTION: &str = "template<typename T> int64 box(const T& x) { struct mark_t { int64 first = next_slot(2); }; mark_t m; return 1; }\n";
+const UNUSED_ATTRIBUTE: &str = "template<typename T> void box() { [[packd]] struct S {}; }\n";
+const UNUSED_USING: &str = "namespace real_n { } template<typename T> void box(T x) { using real_n::thing; }\n";
+
+#[test]
+fn a_namesake_does_not_use_dead_code() {
+    let cli = Cli::new();
+    for dead in [UNUSED_CONSTRUCTOR, UNUSED_CLASS, UNUSED_FUNCTION, UNUSED_ATTRIBUTE, UNUSED_USING] {
+        for near in [
+            "",
+            "struct U { void box() { } };\n",
+            "struct U { void box() { } };\nvoid g(U u) { u.box(); }\n",
+            "struct U { void box() { } void bump() { box(); } };\n",
+            "struct U { static void box() { } };\nvoid g() { U::box(); }\n",
+            "struct U { void box() { } };\nstruct V : U { void bump() { box(); } };\n",
+            "namespace N { void box() { } void h() { box(); } }\n",
+            "namespace N { void box() { } }\nvoid g() { N::box(); }\n",
+            "namespace N { void box() { } }\nvoid g() { using N::box; box(); }\n",
+            "namespace N { using box = int32; void h() { box a = box(1); } }\n",
+            "void g(int32 (*box)()) { box(); }\n",
+            "void g() { for (int32 box = 0; box < 3; box++) { } }\n",
+            "bool g(int32 box) { return box < 3; }\n",
+            "void g() { auto box = [](int32 q) { return q; }; box(1); }\n",
+            "void g(int32 box) { auto f = [box]() { return box < 3; }; f(); }\n",
+            "struct U { int32 box; U() : box(1) { } };\nvoid g() { U u; }\n",
+            "struct U { struct box { int32 k = 0; }; box f; void bump() { box b; box(); } };\n",
+            "void g() { struct box { int32 k = 0; }; box b; box(); }\n",
+        ] {
+            cli.accepted(&[&format!("{dead}{near}")]);
+        }
+    }
+}
+
+#[test]
+fn a_library_method_is_no_use_of_a_namesake() {
+    let cli = Cli::new();
+    let row = "template<typename T> struct Row { T x; void clear() { struct mark_t { int64 first = next_slot(2); }; mark_t m; } };\n";
+    let message = "undefined function 'next_slot'";
+    cli.accepted(&[&format!("{row}void g() {{ Row<int32> r; std::vector<int32> v; v.clear(); }}\n")]);
+    for use_ in ["r.clear();", "std::vector<int32> v; v.clear(); r.clear();", "auto p = &r; p->clear();"] {
+        cli.rejected("undeclared", &[(&format!("{row}void g() {{ Row<int32> r; {use_} }}\n"), 1, message)]);
+    }
+}
+
+#[test]
+fn a_use_beside_a_namesake_still_counts() {
+    let cli = Cli::new();
+    let near = "struct U { void box() { } void bump() { box(); } };\nbool g(int32 box) { return box < 3; }\n";
+    let (nope, slot) = ("undefined function 'nope'", "undefined function 'next_slot'");
+    let using = "`thing` is not declared there, so `using` has nothing to bring in";
+    for (rule, dead, message, uses) in [
+        (
+            "undeclared",
+            UNUSED_CONSTRUCTOR,
+            nope,
+            &[
+                "void h() { box b; }",
+                "void h() { box b{}; }",
+                "void h() { box(); }",
+                "void h() { ::box(); }",
+                "void h() { auto b = new box(); }",
+                "struct W { using box = ::box; };\nvoid h() { W::box(); }",
+                "struct D : box { D() : box() { } };\nvoid h() { D d; }",
+            ][..],
+        ),
+        (
+            "undeclared",
+            UNUSED_CLASS,
+            slot,
+            &[
+                "void h() { box<int32> b; }",
+                "void h() { auto b = new box<int32>(); }",
+                "template<typename T> using A = box<T>;\nvoid h() { A<int32> a; }",
+                "struct D : box<int32> { };\nvoid h() { D d; }",
+            ],
+        ),
+        (
+            "undeclared",
+            UNUSED_FUNCTION,
+            slot,
+            &[
+                "void h() { box(1); }",
+                "void h() { box<int32>(1); }",
+                "void h() { ::box(1); }",
+                "template<typename T> void each(T x) { box(x); }\nvoid h() { each(1); }",
+            ],
+        ),
+        ("undeclared", UNUSED_USING, using, &["void h() { box(1); }", "void h() { ::box(1); }"]),
+    ] {
+        for use_ in uses {
+            cli.rejected(rule, &[(&format!("{dead}{near}{use_}\n"), 1, message)]);
+        }
+    }
+    for (dead, call, message) in [(UNUSED_CONSTRUCTOR, "box()", nope), (UNUSED_FUNCTION, "box(1)", slot)] {
+        let dead = format!("namespace K {{ {} }}\n{near}", dead.trim_end());
+        for use_ in [
+            format!("void h() {{ K::{call}; }}\n"),
+            format!("void h() {{ using K::box; {call}; }}\n"),
+            format!("using namespace K;\nvoid h() {{ {call}; }}\n"),
+        ] {
+            cli.rejected("undeclared", &[(&format!("{dead}{use_}"), 1, message)]);
+        }
+    }
+}

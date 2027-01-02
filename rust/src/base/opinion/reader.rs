@@ -1,7 +1,7 @@
 use std::cell::OnceCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use super::{Arity, Meaning, Opinion, Receiver};
+use super::{Arity, Entity, Meaning, Opinion, Receiver, Target};
 use crate::api::function;
 use crate::base::{in_span, merge_spans, span_index, HashMap, HashSet, SpanIndex, Unit};
 use crate::model::library::LibraryName;
@@ -33,10 +33,12 @@ struct Reader<'t> {
     has_thread_local: bool,
     several: OnceCell<HashSet<Symbol>>,
     counted: HashMap<(DeclId, usize), (Vec<DeclId>, Vec<Arity>)>,
+    unclear: HashSet<u32>,
     out: Opinion,
 }
 
 const MANY: usize = 16;
+const ALIASES: usize = 8;
 
 const NO_TYPES: [DeclKind; 9] = [
     DeclKind::Variable,
@@ -64,11 +66,13 @@ impl<'t> Reader<'t> {
             template_values: OnceCell::new(),
             several: OnceCell::new(),
             counted: HashMap::default(),
+            unclear: HashSet::default(),
             out: Opinion::default(),
         }
     }
 
     fn read(mut self) -> Opinion {
+        self.entities();
         let mut unread = self.unread_defaults();
         self.unread_indexes(&mut unread);
         self.out.unread = span_index(merge_spans(unread));
@@ -108,6 +112,117 @@ impl<'t> Reader<'t> {
         self.find_repeated();
         self.missing_names();
         self.out
+    }
+
+    fn entities(&mut self) {
+        let program = &self.typer.program;
+        let is_virtual =
+            |decl: &&Decl| [Flags::VIRTUAL, Flags::OVERRIDE, Flags::PURE].into_iter().any(|flag| decl.flags.has(flag));
+        let inherited: HashSet<Symbol> = program.decls.iter().filter(is_virtual).map(|decl| decl.name).collect();
+        for decl in &program.decls {
+            if let Some(entity) = self.entity(decl) {
+                let is_virtual = entity.in_class && !entity.is_type && inherited.contains(&entity.name);
+                self.out.entities.entry(decl.at as usize).or_insert(Entity { is_virtual, ..entity });
+            }
+        }
+    }
+
+    fn entity(&self, decl: &Decl) -> Option<Entity> {
+        let program = &self.typer.program;
+        let decl = match decl.kind {
+            DeclKind::Constructor => program.decl(program.scope_of(decl.scope).owner?),
+            DeclKind::Using | DeclKind::Unsure | DeclKind::Import => return None,
+            _ => decl,
+        };
+        let kind = program.scope_of(decl.scope).kind;
+        let is_local = matches!(kind, ScopeKind::Block | ScopeKind::Function);
+        // Such a declaration in a block repeats one of the namespace around it.
+        let repeats = is_local && (decl.kind == DeclKind::Function || decl.flags.has(Flags::EXTERN));
+        (decl.name != Symbol::NONE && !repeats && !decl.flags.has(Flags::FRIEND)).then(|| Entity {
+            scope: decl.scope.0,
+            name: decl.name,
+            is_type: decl.is_type(),
+            in_class: kind == ScopeKind::Class,
+            is_virtual: false,
+        })
+    }
+
+    fn meant(&self, found: &Found) -> Option<Vec<Entity>> {
+        let program = &self.typer.program;
+        let mut out: Vec<Entity> = Vec::new();
+        let mut add = |decl: &Decl| {
+            let entity = self.out.entities.get(&(decl.at as usize)).copied().filter(|one| one.name == decl.name)?;
+            if !out.contains(&entity) {
+                out.push(entity);
+            }
+            Some(())
+        };
+        match found {
+            Found::Library(_) => {}
+            Found::Nothing | Found::Unknown => return None,
+            Found::Functions(list) => list.iter().try_for_each(|&id| add(program.decl(id)))?,
+            &Found::Decl(mut id) => {
+                for _ in 0..ALIASES {
+                    let decl = program.decl(id);
+                    add(decl)?;
+                    let (DeclKind::Alias, Some(ty)) = (decl.kind, decl.ty) else { return Some(out) };
+                    let TypeNode::Named { path, scope } = program.node(ty) else { return Some(out) };
+                    if program.path(path).last().is_some_and(|part| part.name.is_reserved()) {
+                        return Some(out);
+                    }
+                    match program.find_type_path(path, scope, &self.typer.library) {
+                        Found::Decl(next) => id = next,
+                        Found::Library(_) => return Some(out),
+                        _ => return None,
+                    }
+                }
+                return None;
+            }
+        }
+        Some(out)
+    }
+
+    fn targets(&mut self, path: Path, scope: ScopeId, found: &Found) {
+        let program = &self.typer.program;
+        let parts = program.path(path).to_vec();
+        let Some((last, front)) = parts.split_last() else { return };
+        let by_argument = front.is_empty() && !path.global && program.may_find_by_argument(last.name, None);
+        let target = self.meant(found).map(if by_argument { Target::Call } else { Target::Entities });
+        self.target(last.at, target);
+        if parts[0].name == Symbol::STD {
+            return;
+        }
+        for (k, part) in (1..).zip(front) {
+            let path = Path { end: path.start + k, ..path };
+            let found = self.typer.program.find_type_path(path, scope, &self.typer.library);
+            let opens = |id: DeclId| {
+                let decl = self.typer.program.decl(id);
+                decl.is_type() || SPACES.contains(&decl.kind)
+            };
+            let target = match found {
+                Found::Decl(id) if !opens(id) => None,
+                found => self.meant(&found).map(Target::Entities),
+            };
+            self.target(part.at, target);
+        }
+    }
+
+    fn target(&mut self, at: u32, target: Option<Target>) {
+        let Some(target) = target else {
+            self.out.targets.remove(&(at as usize));
+            self.unclear.insert(at);
+            return;
+        };
+        if self.unclear.contains(&at) {
+            return;
+        }
+        match (self.out.targets.get_mut(&(at as usize)), target) {
+            (Some(Target::Entities(old) | Target::Call(old)), Target::Entities(new) | Target::Call(new)) => {
+                old.extend(new);
+            }
+            (Some(_), _) => {}
+            (None, target) => drop(self.out.targets.insert(at as usize, target)),
+        }
     }
 
     fn missing_names(&mut self) {
@@ -196,6 +311,7 @@ impl<'t> Reader<'t> {
     fn type_name(&mut self, path: Path, scope: ScopeId) {
         let found = self.typer.program.find_type_path(path, scope, &self.typer.library);
         self.record(path, &found);
+        self.targets(path, scope, &found);
         let places = self.places(path);
         match found {
             Found::Decl(decl) if self.typer.program.decl(decl).is_type() => self.out.types.extend(&places),
@@ -209,6 +325,7 @@ impl<'t> Reader<'t> {
     fn value_name(&mut self, path: Path, scope: ScopeId) {
         let found = self.typer.program.find_path(path, scope, &self.typer.library);
         self.record(path, &found);
+        self.targets(path, scope, &found);
         let places = self.places(path);
         let Some(&at) = places.last() else { return };
         self.is_later(path, scope, &found, at);
@@ -265,8 +382,15 @@ impl<'t> Reader<'t> {
         let is_of_the_host = matches!(self.typer.types.kind(target.id), TyKind::Class(Owner::Library(_), _));
         let meaning = if is_of_the_host { Meaning::Library } else { Meaning::Other };
         self.out.names.insert(part.at as usize, meaning);
+        let mut target = Target::Member;
         if self.is_known_type(object.ty) {
             let found = self.typer.member(&object, part.name, arrow);
+            let decls: Option<Vec<DeclId>> = match &found {
+                Answer::Yes(Member::Field { decl, .. }) => Some(decl.iter().copied().collect()),
+                Answer::Yes(Member::Methods(set)) => Some(set.list.iter().filter_map(|one| one.decl).collect()),
+                _ => None,
+            };
+            target = decls.and_then(|all| self.meant(&Found::Functions(all))).map_or(target, Target::Entities);
             let has_member = matches!(found, Answer::Yes(_));
             match found {
                 Answer::Yes(Member::Field { .. }) => drop(self.out.objects.insert(part.at as usize)),
@@ -278,6 +402,7 @@ impl<'t> Reader<'t> {
             let class = self.typer.spell(object.ty);
             self.out.receivers.insert(part.at as usize, Receiver { class, has_member });
         }
+        self.target(part.at, Some(target));
     }
 
     fn functions(&mut self, at: usize, all: impl Iterator<Item = DeclId>) {
@@ -561,6 +686,12 @@ impl<'t> Reader<'t> {
             return;
         }
         self.signature_references(&decl);
+        for init in self.typer.program.list::<ExprId>(decl.inits).collect::<Vec<_>>() {
+            if let ExprKind::MemberInit { path, .. } = self.typer.program.expr_kind(init) {
+                let found = self.typer.program.find_path(path, decl.scope, &self.typer.library);
+                self.targets(path, decl.scope, &found);
+            }
+        }
         if let Some(body) = decl.body {
             self.returns(body, decl.at as usize);
         }

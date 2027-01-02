@@ -48,13 +48,29 @@ impl Program {
         let mut around = Program::FILE;
         self.has_open_space = true;
         for part in path {
+            if let Some(scope) = self.known_space(around, part.name) {
+                around = scope;
+                continue;
+            }
             let decl = Decl::new(DeclKind::Namespace, part.name, part.at, around);
             self.decls.push(decl);
             let id = crate::model::program::DeclId(self.decls.len() as u32 - 1);
             around = self.scope(ScopeKind::Namespace, Some(around), Some(id));
             self.decls[id.0 as usize].inner = Some(around);
+            self.library_spaces.push(id);
         }
         around
+    }
+
+    pub(super) fn known_space(&self, around: ScopeId, name: Symbol) -> Option<ScopeId> {
+        let opened = self.library_spaces.iter().copied().filter(|&id| {
+            let decl = self.decl(id);
+            decl.scope == around && decl.name == name
+        });
+        self.scope_of(around).named(name).chain(opened).find_map(|id| {
+            let decl = self.decl(id);
+            decl.inner.filter(|_| decl.kind == DeclKind::Namespace)
+        })
     }
 
     pub fn open_enum(&mut self, scope: ScopeId, path: Path, at: u32, library: &Library) {

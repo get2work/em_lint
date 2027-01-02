@@ -6,7 +6,7 @@ use crate::model::library::{Library, LibraryName, TypeForm};
 use crate::model::program::{
     Decl, DeclId, DeclKind, Extent, Flags, Found, Overloads, Program, Scope, ScopeId, ScopeKind,
 };
-use crate::model::syntax::{ExprId, ExprKind, Part, Path, TypeNode, TypeNodeId};
+use crate::model::syntax::{ExprId, ExprKind, Path, TypeNode, TypeNodeId};
 use crate::model::types::{Number, TyKind, Types};
 use crate::model::words::{Op, Symbol};
 
@@ -794,23 +794,47 @@ impl Program {
     }
 
     /// `List<int64> all;` takes the class template `List`, even if a method or a variable of that name is nearer.
-    fn hidden_template(&self, found: &Found, name: Symbol, from: ScopeId, at: u32, library: &Library) -> Option<Found> {
+    fn hidden_template(
+        &self,
+        found: &Found,
+        path: &[Symbol],
+        global: bool,
+        from: ScopeId,
+        at: u32,
+        library: &Library,
+    ) -> Option<Found> {
         const HIDE: [DeclKind; 5] =
             [DeclKind::Variable, DeclKind::Field, DeclKind::Parameter, DeclKind::Binding, DeclKind::Enumerator];
-        match found {
-            Found::Decl(id) if HIDE.contains(&self.decl(*id).kind) && self.decl(*id).templates.is_empty() => {}
-            Found::Functions(list) if list.iter().all(|&id| !self.is_free_template(id)) => {}
+        let hiding = match found {
+            Found::Decl(id) if HIDE.contains(&self.decl(*id).kind) && self.decl(*id).templates.is_empty() => *id,
+            Found::Functions(list) if list.iter().all(|&id| !self.is_free_template(id)) => *list.first()?,
             _ => return None,
-        }
+        };
         self.search_steps.set(0);
         let search =
             Search { program: self, library, at, all: false, scopes_only: true, templates_only: true, depth: 0 };
-        let template = search.plain(name, from);
+        let template = search.lookup(path, global, from);
+        if (global || path.len() > 1) && !self.stands_beside(hiding, &template, path.len() > 1, search) {
+            return None;
+        }
         match template {
             Found::Decl(id) if self.decl(id).is_type() && !self.decl(id).templates.is_empty() => Some(template),
             Found::Library(LibraryName::Type(k)) if library.parameter_count(k).1 != Some(0) => Some(template),
             _ => None,
         }
+    }
+
+    /// Behind `M::` a value hides what `using namespace` or a base class brings in; an enumerator of a namespace does not.
+    fn stands_beside(&self, value: DeclId, template: &Found, named: bool, search: Search) -> bool {
+        let decl = self.decl(value);
+        let is_enumerator = decl.kind == DeclKind::Enumerator;
+        let scope = if is_enumerator { self.scope_of(decl.scope).parent.unwrap_or(decl.scope) } else { decl.scope };
+        let same = match template {
+            Found::Decl(id) => self.decl(*id).scope == scope,
+            Found::Library(_) => search.library_prefix(scope).is_some(),
+            _ => false,
+        };
+        same || named && is_enumerator && self.scope_of(scope).kind == ScopeKind::Namespace
     }
 
     fn is_free_template(&self, id: DeclId) -> bool {
@@ -850,18 +874,12 @@ impl Program {
     fn lookup_path(&self, path: Path, from: ScopeId, library: &Library, as_type: bool) -> Found {
         let parts = self.path(path);
         let at = parts.first().map_or(0, |part| part.at);
-        match parts {
-            [Part { name, args, .. }] => {
-                let found = self.find(&[*name], path.global, from, at, library);
-                let may_hide = args.is_some() && !path.global && (as_type || !self.has_template(&found));
-                let template = may_hide.then(|| self.hidden_template(&found, *name, from, at, library)).flatten();
-                template.unwrap_or(found)
-            }
-            _ => {
-                let names: Vec<Symbol> = parts.iter().map(|part| part.name).collect();
-                self.find(&names, path.global, from, at, library)
-            }
-        }
+        let names: Vec<Symbol> = parts.iter().map(|part| part.name).collect();
+        let found = self.find(&names, path.global, from, at, library);
+        let listed = parts.last().is_some_and(|part| part.args.is_some());
+        let may_hide = listed && (as_type || !self.has_template(&found));
+        let template = may_hide.then(|| self.hidden_template(&found, &names, path.global, from, at, library)).flatten();
+        template.unwrap_or(found)
     }
 
     /// `list`: template arguments follow the name.
@@ -880,10 +898,8 @@ impl Program {
             }
         }
         let found = self.find(path, global, from, u32::MAX, library);
-        if let (true, false, &[name]) = (list, global, path) {
-            if self.hidden_template(&found, name, from, u32::MAX, library).is_some() {
-                return (!self.has_template(&found)).then_some(true);
-            }
+        if list && self.hidden_template(&found, path, global, from, u32::MAX, library).is_some() {
+            return (!self.has_template(&found)).then_some(true);
         }
         match found {
             Found::Decl(id) => {
