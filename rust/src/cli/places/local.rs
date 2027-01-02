@@ -477,8 +477,20 @@ impl Answers {
     ) -> bool {
         let local = FREE | LOCAL_MEMBER | FIELD_LAMBDA | LAMBDA;
         let full = CLASS_BODY | FULL_USED | FIELD_LAMBDA | LAMBDA;
+        let immediate = CLASS_BODY | FIELD_LAMBDA | LAMBDA;
         let accessor = mask == CLASS_BODY | GETTER || mask == CLASS_BODY | SETTER;
-        if !(mask == local || mask == full || mask == local | IN_DEFER || accessor)
+        let instantiated = mask == FULL_METHOD_UNUSED | METHOD_UNUSED && finding.rule == "return";
+        let called = mask == FULL_METHOD_USED | METHOD && matches!(finding.rule, "return" | "operand");
+        let nested =
+            mask == CLASS_BODY | super::FULL_UNUSED && matches!(finding.local, Some(LocalCheck::NestedDefault { .. }));
+        if !(mask == local
+            || mask == full
+            || mask == immediate
+            || mask == local | IN_DEFER
+            || accessor
+            || instantiated
+            || called
+            || nested)
             || mask & self.accepted != 0
             || self.parsed != 0
             || finding.in_instance
@@ -488,21 +500,83 @@ impl Answers {
             return false;
         }
         let Ok(offset) = u32::try_from(at) else { return false };
-        let Some(site) = scopes.checks().initializers.get(&offset) else { return false };
         let tokens = scopes.tokens;
         let token = scopes.token(at);
-        let body = scopes.token(site.body as usize);
         let (file, line) = scopes.unit.at(scopes.unit.line_of(at));
-        if **file != finding.file
-            || line != finding.line
-            || tokens.at(token) != at
-            || tokens.at(body) != site.body as usize
-            || token <= body
-            || tokens.partner(body).is_none_or(|end| token >= end)
+        if **file != finding.file || line != finding.line || tokens.at(token) != at {
+            return false;
+        }
+        if let Some(LocalCheck::NestedDefault { class, object, at: call }) = finding.local {
+            let Some(open) = tokens.parent(token) else { return false };
+            let used = scopes.token(object as usize);
+            let name = scopes.token(class as usize);
+            return nested
+                && finding.rule == "arity"
+                && finding.offsets.as_slice() == [call as usize]
+                && key == "call to _ passes # argument(s), but it takes #"
+                && self.prove(FULL_USED)
+                && name < open
+                && tokens.at(name) == class as usize
+                && tokens.parent(open).is_none()
+                && scopes.block(open) == Some(Block::Type)
+                && tokens.is(token + 1, Op::OpenParen)
+                && tokens.at(used) == object as usize
+                && tokens.partner(open).is_some_and(|end| end < used)
+                && matches!(scopes.of(used, DEPTH), super::FILE | FREE);
+        }
+        let Some(site) = scopes.checks().initializers.get(&offset) else { return false };
+        let body = scopes.token(site.body as usize);
+        if tokens.at(body) != site.body as usize || token <= body || tokens.partner(body).is_none_or(|end| token >= end)
         {
             return false;
         }
+        let before_use = |used| {
+            tokens.parent(body).is_some_and(|up| {
+                scopes.block(up) == Some(Block::Type)
+                    && tokens.parent(up).is_none()
+                    && tokens.partner(up).is_some_and(|end| end < used)
+            })
+        };
         let active = match site.trigger {
+            Trigger::Immediate => {
+                mask == immediate
+                    && scopes.block(body) == Some(Block::Lambda)
+                    && tokens
+                        .parent(body)
+                        .is_some_and(|class| scopes.block(class) == Some(Block::Type) && tokens.parent(class).is_none())
+                    && (matches!(site.operation, Operation::List | Operation::ArrayBound)
+                        || matches!(site.operation, Operation::Assertion) && tokens.is_name(token))
+            }
+            Trigger::Instantiation { at: request } => {
+                let used = scopes.token(request as usize);
+                instantiated
+                    && tokens.at(used) == request as usize
+                    && tokens.parent(used).is_none()
+                    && tokens.is_word(used, Symbol::TEMPLATE)
+                    && tokens.parent(token) == Some(body)
+                    && scopes.block(body) == Some(Block::Function)
+                    && before_use(used)
+            }
+            Trigger::Called { at: call } => {
+                let used = scopes.token(call as usize);
+                called
+                    && tokens.at(used) == call as usize
+                    && scopes.direct_object(used)
+                    && tokens.is(used.wrapping_sub(1), Op::Dot)
+                    && tokens.is(used + 1, Op::OpenParen)
+                    && tokens.parent(token) == Some(body)
+                    && scopes.block(body) == Some(Block::Function)
+                    && before_use(used)
+            }
+            Trigger::Object { object } => {
+                let used = scopes.token(object as usize);
+                mask == immediate
+                    && tokens.at(used) == object as usize
+                    && scopes.direct_object(used)
+                    && scopes.block(body) == Some(Block::Lambda)
+                    && before_use(used)
+                    && matches!(site.operation, Operation::Choice | Operation::Assertion)
+            }
             Trigger::Accessor { setter } => {
                 let Some(name) = tokens.parent(body).and_then(|k| k.checked_sub(1)) else { return false };
                 accessor
@@ -526,7 +600,14 @@ impl Answers {
                     && if specialized {
                         mask == full
                             && scopes.direct_object(used)
-                            && matches!(site.operation, Operation::List | Operation::EnumCase | Operation::BoundList)
+                            && matches!(
+                                site.operation,
+                                Operation::List
+                                    | Operation::EnumCase
+                                    | Operation::BoundList
+                                    | Operation::Move
+                                    | Operation::Capture
+                            )
                     } else {
                         mask & !IN_DEFER == local && scopes.invoked_field(class, body).is_some()
                     }
@@ -546,9 +627,62 @@ impl Answers {
                 deferred && field && method
             }
             _ if deferred => false,
+            (Operation::TextReturn, "return", "returns a string literal, but the result is _") => method,
+            (Operation::Capture, "scope", "_ is captured twice") => {
+                mask == full && method && field && tokens.parent(token).is_some_and(|up| tokens.is(up, Op::OpenBracket))
+            }
+            (
+                Operation::NestedReturn { block },
+                "return",
+                "returns a list in braces, but the result is _"
+                | "this returns _, but an earlier _ gives _"
+                | "this lambda keeps a reference to _, which ends with this function",
+            ) => {
+                let inner = scopes.token(*block as usize);
+                mask == local
+                    && method
+                    && tokens.at(inner) == *block as usize
+                    && tokens.parent(inner) == Some(body)
+                    && (scopes.block(inner) == Some(Block::Lambda)
+                        || scopes.block(inner) == Some(Block::Control)
+                            && tokens.is(inner.wrapping_sub(1), Op::FatArrow))
+                    && inner < token
+                    && tokens.partner(inner).is_some_and(|end| token < end)
+            }
+            (Operation::Closure, "return", "returns a lambda, but the result is _") => {
+                mask == local && method && tokens.is(token, Op::OpenBracket)
+            }
+            (
+                Operation::Assertion,
+                "constant",
+                "this _ is false" | "_ needs a constant, but _ is known only at run time",
+            ) => {
+                mask == immediate
+                    && method
+                    && tokens
+                        .parent(token)
+                        .is_some_and(|open| tokens.is_word(open.wrapping_sub(1), Symbol::STATIC_ASSERT))
+            }
+            (Operation::Choice, "operand", "the results _ and _ of _ have no common type") => {
+                (mask == immediate || called)
+                    && finding.local == Some(LocalCheck::Expression)
+                    && tokens.parent(token) == Some(body)
+                    && tokens.is(token.wrapping_sub(1), Op::Question)
+            }
+            (Operation::LocalAddress, "return", "_ ends with this function, so its address cannot be returned") => {
+                called && tokens.is_word(token.wrapping_sub(1), Symbol::RETURN) && tokens.is(token, Op::Amp)
+            }
             (Operation::Method { name, declaration }, "undeclared", "method _ is declared at _ but never defined") => {
                 let (file, line) = scopes.unit.at(scopes.unit.line_of(*declaration as usize));
                 field && finding.message == format!("method '{name}' is declared at {file}:{line} but never defined")
+            }
+            (
+                Operation::Move,
+                "class",
+                "_ can be neither copied nor moved: its copy constructor is deleted and it has no other one",
+            ) => mask == full && method && field,
+            (Operation::ArrayBound, "constant", "the size of an array must be a whole number") => {
+                mask == immediate && tokens.is_number(token)
             }
             (Operation::List, "call-type", "argument # (_) of _ is a list in braces, but _ is wanted")
             | (Operation::Function, "call-type", "argument # (_) of _ is a function, but _ is wanted")
@@ -648,6 +782,41 @@ impl Answers {
     }
 
     pub(super) fn proves_formation(&self, scopes: &Places, finding: &Finding, mask: u64, key: &str) -> bool {
+        if let Some(LocalCheck::TemplateField { class, at }) = finding.local {
+            let tokens = scopes.tokens;
+            let name = scopes.token(class as usize);
+            let token = scopes.token(at as usize);
+            let Some(open) = tokens.parent(token) else { return false };
+            let (file, line) = scopes.unit.at(scopes.unit.line_of(at as usize));
+            let template = mask & !CLASS_BODY;
+            return !finding.in_instance
+                && mask & self.accepted == 0
+                && self.prove(FREE)
+                && matches!(finding.rule, "class" | "undeclared")
+                && has_entry_point(scopes.unit)
+                && mask & CLASS_BODY != 0
+                && matches!(
+                    template,
+                    super::CLASS_UNUSED
+                        | CLASS_USED
+                        | super::PARTIAL_UNUSED
+                        | super::PARTIAL_USED
+                        | super::FULL_UNUSED
+                        | FULL_USED
+                )
+                && finding.offsets.as_slice() == [at as usize]
+                && **file == finding.file
+                && line == finding.line
+                && name > 0
+                && name < open
+                && tokens.at(name) == class as usize
+                && tokens.at(token) == at as usize
+                && matches!(tokens.word(name - 1), Some(Symbol::CLASS | Symbol::STRUCT))
+                && scopes.block(open) == Some(Block::Type)
+                && tokens.parent(open).is_none()
+                && tokens.is_name(token)
+                && tokens.partner(open).is_some_and(|end| token < end);
+        }
         let Some(LocalCheck::Declaration { part, made }) = finding.local else { return false };
         let &[at] = finding.offsets.as_slice() else { return false };
         if finding.in_instance
@@ -1012,11 +1181,16 @@ impl Places<'_> {
         self.invoked_field(tokens.parent(parent)?, parent)
     }
 
-    fn invoked_field(&self, class: usize, body: usize) -> Option<u64> {
+    pub(super) fn field_object(&self, class: usize, body: usize) -> Option<usize> {
         let tokens = self.tokens;
-        let object = self.token(*self.checks().invoked.get(&tokens.at(body))?);
+        let at = *self.checks().invoked.get(&tokens.at(body))?;
+        let object = self.token(at);
         (object > tokens.partner(class)? && tokens.parent(object) == tokens.parent(class) && self.direct_object(object))
-            .then_some(FIELD_LAMBDA)
+            .then_some(at)
+    }
+
+    fn invoked_field(&self, class: usize, body: usize) -> Option<u64> {
+        self.field_object(class, body).map(|_| FIELD_LAMBDA)
     }
 
     fn follows_return(&self, class: usize) -> bool {

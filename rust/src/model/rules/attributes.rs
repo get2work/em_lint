@@ -1,7 +1,7 @@
-use super::{decimal, kinds, DECLARATION};
-use crate::base::{HashMap, LocalCheck, LocalPart};
+use super::{decimal, formation, kinds, DECLARATION};
+use crate::base::{HashMap, HashSet, LocalCheck, LocalPart};
 use crate::model::problem::Parts;
-use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Program, ScopeKind};
+use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Init, Live, Program, ScopeKind};
 use crate::model::tokens::TokenKind;
 use crate::model::typer::Typer;
 use crate::model::types::{Owner, QTy, TyKind};
@@ -13,6 +13,7 @@ kinds! {
     FUNCTION_NO_OPERAND DECLARATION, "`[[{name}]]` takes no value in parentheses";
     OPERAND DECLARATION, "`[[{name}]]` needs a value in parentheses";
     ALIGNMENT DECLARATION, "an alignment must be a power of two and at most 4096, not {number}";
+    LAYOUT_PARAMETER DECLARATION, "cannot lay out `{name}`: `[[{name2}]]` needs a plain number, not a template parameter";
     OVERLAPS DECLARATION, "`{name}` at offset {number} overlaps the field `{name2}`";
     OVERLAPS_BASE DECLARATION, "`{name}` at offset {number} overlaps the base class `{name2}`";
     OVERLAPS_TABLE DECLARATION, "`{name}` at offset {number} overlaps the first 8 bytes, which hold the pointer for the virtual functions";
@@ -50,6 +51,37 @@ struct Attribute {
     at: u32,
     name: String,
     operand: Option<String>,
+}
+
+impl Typer {
+    pub(in crate::model) fn noreturn_functions(&self) -> HashSet<DeclId> {
+        let p = &self.program;
+        let tokens = &p.tokens;
+        let mut functions = HashSet::default();
+        if !tokens.source.contains("noreturn") {
+            return functions;
+        }
+        for id in self.all_decls() {
+            let d = p.decl(id);
+            if d.kind != DeclKind::Function
+                || d.live != Live::Always
+                || !d.templates.is_empty()
+                || d.arguments.is_some()
+                || d.constraint.is_some()
+                || d.flags.has(Flags::SPECIALIZED)
+                || !matches!(p.scope_of(d.scope).kind, ScopeKind::File | ScopeKind::Namespace)
+            {
+                continue;
+            }
+            let head = self.head_of(d);
+            let start = head.checked_sub(1).map_or(0, |k| tokens.get(k).end);
+            let Some(gap) = tokens.source.get(start as usize..tokens.get(head).at as usize) else { continue };
+            if gap.contains("[[") && read(gap, start).iter().any(|a| a.name == "noreturn" && a.operand.is_none()) {
+                functions.insert(id);
+            }
+        }
+        functions
+    }
 }
 
 pub(super) fn check(typer: &mut Typer) {
@@ -110,6 +142,69 @@ pub(super) fn check(typer: &mut Typer) {
     classes.dedup();
     for class in classes {
         overlaps(typer, class, &offsets);
+    }
+}
+
+pub(super) fn formed_layout(typer: &mut Typer, class: DeclId, object: DeclId) {
+    let Some(inner) = typer.program.decl(class).inner else { return };
+    let Some(param) = typer.program.list(typer.program.decl(class).templates).next() else { return };
+    let at = typer.program.decl(object).at;
+    let mut placed = std::collections::BTreeMap::new();
+    for id in typer.members_of(class) {
+        let p = &typer.program;
+        let field = *p.decl(id);
+        let k = typer.token_of(&field);
+        if field.kind != DeclKind::Field
+            || field.scope != inner
+            || field.flags != Flags::default()
+            || k < 2
+            || field.init != Init::None
+            || !p.tokens.is(k + 1, Op::Semicolon)
+            || !(p.tokens.is(k - 2, Op::OpenBrace) || p.tokens.is(k - 2, Op::Semicolon))
+        {
+            return;
+        }
+        let Some(n) = p.tokens.name(k - 1).and_then(|name| formation::scalar(p, name)) else {
+            return;
+        };
+        let start = p.tokens.get(k - 2).end;
+        let Some(gap) = p.tokens.source.get(start as usize..p.tokens.get(k - 1).at as usize) else { return };
+        if !gap.trim_start().starts_with("[[") || !gap.trim_end().ends_with("]]") || gap.contains('/') {
+            return;
+        }
+        let attributes = read(gap, start);
+        let [one] = attributes.as_slice() else { return };
+        if !matches!(one.name.as_str(), "offset" | "align") {
+            return;
+        }
+        let Some(operand) = one.operand.as_deref().map(str::trim) else { return };
+        let parameter = p.decl(param);
+        if parameter.kind == DeclKind::ValueParameter
+            && p.tokens.names.text(parameter.name) == operand
+            && p.scope_of(inner).named(parameter.name).next().is_none()
+        {
+            let name = typer.program.tokens.names.add(&one.name);
+            formation::use_site(typer, at, &LAYOUT_PARAMETER, Parts { names: [field.name, name], ..Parts::default() });
+            return;
+        }
+        if one.name != "offset" {
+            return;
+        }
+        let Some(offset) = whole_number(operand).filter(|&v| v >= 0) else { return };
+        let Some((size, _)) = layout(typer, QTy::number(n), 0) else { return };
+        let Some(end) = offset.checked_add(size) else { return };
+        if let Some((_, &(until, other))) = placed.range(..end).next_back() {
+            if offset < until {
+                formation::use_site(
+                    typer,
+                    at,
+                    &OVERLAPS,
+                    Parts { names: [field.name, other], numbers: [offset, 0], ..Parts::default() },
+                );
+                return;
+            }
+        }
+        placed.insert(offset, (end, field.name));
     }
 }
 

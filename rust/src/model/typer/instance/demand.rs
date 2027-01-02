@@ -272,6 +272,15 @@ impl Typer {
         self.instances.known.contains(&instance).then_some(instance)
     }
 
+    pub(in crate::model) fn selected_size_call(&self, id: DeclId, callee: ExprId, args: ArgsId) -> bool {
+        let Some(value) = self.values[callee.0 as usize] else { return false };
+        let TyKind::Functions(set) = self.types.kind(value.ty.id) else { return false };
+        let set = self.types.set(set);
+        set.complete
+            && matches!(&*set.list, [one] if one.decl == Some(id) && one.templates == 1 && !one.on_object)
+            && self.instances.known.contains(&(id, args))
+    }
+
     fn direct_size_call(&mut self, expr: ExprId) -> Option<(DeclId, ArgsId)> {
         let ExprKind::Call { callee, args } = self.program.expr_kind(expr) else { return None };
         if !args.is_empty() || self.is_open(self.values[expr.0 as usize]?.ty) {

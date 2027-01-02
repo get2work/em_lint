@@ -3,9 +3,19 @@ use super::token::{is_id, is_number, number, ppm_validate, NumberError, PpmToken
 use crate::base::{has_entry_point, Finding, Unit};
 
 pub(super) fn plain(text: &str) -> bool {
+    simple_text(text) && !text.contains('"')
+}
+
+pub(super) fn quoted_word(text: &str) -> bool {
+    text.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+}
+
+pub(super) fn simple_text(text: &str) -> bool {
     text.len() <= 16_384
         && text.is_ascii()
-        && !text.contains(['\\', '"', '\''])
+        && !text.contains(['\\', '\''])
         && !["//", "/*", "*/", "__", "[["].iter().any(|part| text.contains(part))
 }
 
@@ -63,7 +73,7 @@ pub(super) fn program(text: &str, file: &str, tokens: &[PpmToken], macros: &PpMa
     closed(tokens, macros, part) && Unit::new(text, file).is_ok_and(|unit| has_entry_point(&unit))
 }
 
-fn number_message(word: &str, issue: NumberError) -> Option<String> {
+pub(super) fn number_message(word: &str, issue: NumberError) -> Option<String> {
     use NumberError::*;
     Some(match issue {
         BinaryDigits => format!("expected binary digits in `{word}`"),

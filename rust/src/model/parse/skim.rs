@@ -1,6 +1,7 @@
 use super::Parser;
-use crate::model::program::{DeclKind, Extent, Found, ScopeKind};
-use crate::model::syntax::TypeNode;
+use crate::model::library::LibraryName;
+use crate::model::program::{Decl, DeclKind, Extent, Flags, Found, ScopeKind};
+use crate::model::syntax::{List, Part, TypeNode};
 use crate::model::tokens::TokenKind;
 use crate::model::words::{Op, Symbol};
 
@@ -224,29 +225,40 @@ impl Parser<'_> {
     }
 
     pub(super) fn skip_angles(&self, from: u32, defaults: bool) -> Option<u32> {
-        self.skip_angles_from(from, 0, defaults)
-    }
-
-    fn skip_angles_from(&self, from: u32, mut open: u32, defaults: bool) -> Option<u32> {
-        let mut k = from;
+        if self.kind(from) != TokenKind::Op(Op::Less) {
+            return None;
+        }
+        let mut k = from + 1;
+        let (mut open, mut uncertain) = (1, 0);
+        let mut fallback = None;
         while k < self.end && k - from < ANGLES_MAX {
             match self.kind(k) {
-                TokenKind::Op(Op::Less) if k > from && self.compares(k) => {}
-                TokenKind::Op(Op::Less) => open += 1,
-                TokenKind::Op(Op::Greater) if open == 0 => return None,
+                TokenKind::Op(Op::Less) => match self.compares(k) {
+                    Some(true) => {}
+                    Some(false) => open += 1,
+                    None => uncertain += 1,
+                },
+                TokenKind::Op(Op::Greater) if open > 1 => open -= 1,
                 TokenKind::Op(Op::Greater) => {
-                    // `V<N >= 1> a;`
-                    let compares =
-                        open == 1 && self.program.tokens.operator(k).is_some_and(|(op, _)| op == Op::GreaterEqual);
-                    if let Some(end) = compares.then(|| self.skip_angles_from(k + 2, open, defaults)).flatten() {
-                        return Some(end);
-                    }
-                    open -= 1;
-                    if open == 0 {
+                    let next = self.kind(k + 1);
+                    if self.program.tokens.operator(k).is_some_and(|(op, _)| op == Op::GreaterEqual) {
+                        fallback = Some(k + 1);
+                        k += 1;
+                    } else if uncertain == 0
+                        || is_free_name(next)
+                        || matches!(next, TokenKind::Op(Op::OpenParen | Op::OpenBrace))
+                    {
                         return Some(k + 1);
+                    } else {
+                        // `Outer<List<3>>` needs another close; `Flag<List < 3>` does not.
+                        fallback = Some(k + 1);
+                        uncertain -= 1;
                     }
                 }
-                TokenKind::Op(Op::OpenParen | Op::OpenBracket | Op::OpenBrace) => k = self.partner(k)?,
+                TokenKind::Op(Op::OpenParen | Op::OpenBracket | Op::OpenBrace) => {
+                    let Some(close) = self.partner(k) else { break };
+                    k = close;
+                }
                 TokenKind::Op(Op::Assign) if defaults => {}
                 TokenKind::Op(Op::And | Op::Or) if defaults || self.follows_a_type(from) => {}
                 TokenKind::Op(Op::And)
@@ -255,16 +267,16 @@ impl Parser<'_> {
                         TokenKind::Op(Op::Comma | Op::Greater | Op::Ellipsis | Op::CloseParen)
                     ) =>
                 {
-                    return None
+                    break
                 }
                 TokenKind::Op(
                     Op::Semicolon | Op::CloseParen | Op::CloseBracket | Op::CloseBrace | Op::Assign | Op::Or,
-                ) => return None,
+                ) => break,
                 _ => {}
             }
             k += 1;
         }
-        None
+        fallback
     }
 
     fn follows_a_type(&self, k: u32) -> bool {
@@ -274,26 +286,30 @@ impl Parser<'_> {
             && self.is_type_name(&[name], false, false) == Some(true)
     }
 
-    fn compares(&self, less: u32) -> bool {
-        match self.kind(less - 1) {
-            TokenKind::Number | TokenKind::Char | TokenKind::Op(Op::CloseParen) => true,
+    fn compares(&self, less: u32) -> Option<bool> {
+        let name = match self.kind(less - 1) {
+            TokenKind::Number | TokenKind::Char | TokenKind::Op(Op::CloseParen) => return Some(true),
             TokenKind::Name(name)
                 if !name.is_reserved() && self.kind(less.wrapping_sub(2)) != TokenKind::Op(Op::Scope) =>
             {
-                let at = self.program.tokens.get(less).at;
-                match self.program.find(&[name], false, self.scope, at, self.library) {
-                    Found::Decl(decl) => {
-                        let decl = self.program.decl(decl);
-                        !decl.is_type()
-                            && !matches!(decl.kind, DeclKind::Concept | DeclKind::Unsure)
-                            && decl.templates.is_empty()
-                            && self.is_type_name(&[name], false, true) != Some(true)
-                    }
-                    _ => false,
-                }
+                name
             }
-            _ => false,
+            _ => return Some(false),
+        };
+        let at = self.program.tokens.get(less).at;
+        let Found::Decl(id) = self.program.find(&[name], false, self.scope, at, self.library) else {
+            return Some(false);
+        };
+        let decl = self.program.decl(id);
+        if decl.is_type() || matches!(decl.kind, DeclKind::Concept | DeclKind::Unsure) || !decl.templates.is_empty() {
+            return Some(false);
         }
+        if self.is_type_name(&[name], false, true) != Some(true) {
+            return Some(true);
+        }
+        let TokenKind::Name(arg) = self.kind(less + 1) else { return None };
+        let ends = matches!(self.kind(less + 2), TokenKind::Op(Op::Greater | Op::Comma));
+        (ends && self.is_type_name(&[arg], false, false) == Some(true)).then_some(false)
     }
 
     pub(super) fn names_a_type(&self, skimmed: &Skimmed) -> Option<bool> {
@@ -328,7 +344,7 @@ impl Parser<'_> {
             let is_known = self.program.type_names.contains(&name)
                 || self.library.type_named(&format!("std::{}", self.program.tokens.names.text(name))).is_some();
             let is_plain = !is_known && self.program.extent == Extent::Whole;
-            return match self.lists_a_type(end - 1) {
+            return match self.lists_a_type(self.at, end - 1) {
                 true => is_known.then_some(true),
                 false if is_known && self.calls_direct_base(name, end) => Some(true),
                 false => is_plain.then_some(false),
@@ -342,8 +358,21 @@ impl Parser<'_> {
             Found::Decl(decl) => {
                 let decl = self.program.decl(decl);
                 match decl.kind {
-                    DeclKind::Variable | DeclKind::Field => !decl.templates.is_empty(),
-                    DeclKind::Parameter | DeclKind::Binding | DeclKind::Enumerator | DeclKind::ValueParameter => false,
+                    DeclKind::Variable | DeclKind::Field if !decl.templates.is_empty() => true,
+                    DeclKind::Variable
+                    | DeclKind::Field
+                    | DeclKind::Parameter
+                    | DeclKind::Binding
+                    | DeclKind::Enumerator => {
+                        !global
+                            && parts.len() == 1
+                            && matches!(next, TokenKind::Op(Op::OpenParen | Op::OpenBrace))
+                            && self.is_type_name(parts, false, true) == Some(true)
+                            && self.lists_a_type(self.at, end - 1)
+                            && (self.kind(self.at.wrapping_sub(2)) == TokenKind::Op(Op::Scope)
+                                || !self.crosses_empty_capture(decl))
+                    }
+                    DeclKind::ValueParameter => false,
                     DeclKind::Unsure => self.looks_like_types(end - 1),
                     _ => true,
                 }
@@ -351,6 +380,34 @@ impl Parser<'_> {
             Found::Functions(_) => true,
             Found::Library(_) | Found::Nothing | Found::Unknown => self.looks_like_types(end - 1),
         })
+    }
+
+    fn crosses_empty_capture(&self, decl: &Decl) -> bool {
+        if decl.flags.has(Flags::STATIC.with(Flags::EXTERN)) {
+            return false;
+        }
+        let mut next = Some(self.scope);
+        let mut closed = false;
+        while let Some(id) = next {
+            let scope = self.program.scope_of(id);
+            if !matches!(scope.kind, ScopeKind::Block | ScopeKind::Function) {
+                return false;
+            }
+            if id == decl.scope {
+                return closed;
+            }
+            if let Some(owner) = scope.owner {
+                let lambda = self.program.decl(owner);
+                if lambda.kind != DeclKind::Lambda {
+                    return false;
+                }
+                let tokens = &self.program.tokens;
+                let open = tokens.at_offset(lambda.at);
+                closed |= tokens.is(open, Op::OpenBracket) && tokens.is(open + 1, Op::CloseBracket);
+            }
+            next = scope.parent;
+        }
+        false
     }
 
     fn calls_direct_base(&self, name: Symbol, end: u32) -> bool {
@@ -377,8 +434,8 @@ impl Parser<'_> {
             && self.program.path(path).last().is_some_and(|part| part.name == name && part.args.is_some())
     }
 
-    fn lists_a_type(&self, close: u32) -> bool {
-        let mut k = self.at + 1;
+    fn lists_a_type(&self, open: u32, close: u32) -> bool {
+        let mut k = open + 1;
         while k < close {
             if let Some(skimmed) = self.skim_type(k) {
                 let (after, pointers, _) = self.skim_pointers(skimmed.end);
@@ -447,7 +504,6 @@ impl Parser<'_> {
                 let decl = self.program.decl(decl);
                 match decl.kind {
                     DeclKind::Variable | DeclKind::Field => decl.ty.is_some_and(|ty| {
-                        use crate::model::program::Flags;
                         use crate::model::syntax::TypeNode;
                         decl.flags.has(Flags::CONSTEXPR) || matches!(self.program.node(ty), TypeNode::Const(_))
                     }),
@@ -457,6 +513,86 @@ impl Parser<'_> {
             }
             _ => true,
         }
+    }
+
+    fn takes_a_type_first(&mut self, name: Symbol) -> bool {
+        let part = Part { name, at: self.offset(), args: Some(List::default()) };
+        let path = self.program.add_path([part], false);
+        let found = self.program.find_type_path(path, self.scope, self.library);
+        self.program.parts.pop();
+        match found {
+            Found::Decl(id) => {
+                let mut params = self.program.list(self.program.decl(id).templates);
+                params.next().is_some_and(|id| self.program.decl(id).kind == DeclKind::TypeParameter)
+            }
+            Found::Library(LibraryName::Type(_)) => true,
+            _ => false,
+        }
+    }
+
+    fn local_value(&self, name: Symbol) -> bool {
+        let Some(id) = self.program.scope_of(self.scope).named(name).next() else { return false };
+        let decl = self.program.decl(id);
+        if !matches!(decl.kind, DeclKind::Variable | DeclKind::Binding | DeclKind::Parameter)
+            || decl.at >= self.offset()
+        {
+            return false;
+        }
+        let Some(mut ty) = decl.ty else { return true };
+        for _ in 0..super::DEPTH_MAX {
+            match self.program.node(ty) {
+                TypeNode::Const(inner)
+                | TypeNode::Pointer(inner)
+                | TypeNode::Reference(inner, _)
+                | TypeNode::Array(inner, _) => ty = inner,
+                TypeNode::Named { path, .. } => return self.program.path(path).iter().all(|part| part.args.is_none()),
+                _ => return true,
+            }
+        }
+        false
+    }
+
+    fn compares_local(&mut self, skimmed: &Skimmed, after: u32) -> bool {
+        let &[head] = skimmed.names.slice() else { return false };
+        if skimmed.names.global
+            || skimmed.end <= self.at + 3
+            || self.compares(self.at + 1).is_some()
+            || self.lists_a_type(self.at + 1, skimmed.end - 1)
+        {
+            return false;
+        }
+        let TokenKind::Name(name) = self.kind(after) else { return false };
+        let local = match self.kind(after + 1) {
+            TokenKind::Op(Op::Assign | Op::OpenBrace) => return false,
+            TokenKind::Op(Op::Comma) => {
+                let next = self.kind(after + 2);
+                let declarator = is_free_name(next)
+                    || matches!(next, TokenKind::Op(Op::Star | Op::Amp | Op::And | Op::OpenParen | Op::Scope));
+                if !declarator {
+                    return true;
+                }
+                self.local_value(name)
+            }
+            TokenKind::Op(Op::Semicolon | Op::OpenBracket) => self.local_value(name),
+            TokenKind::Op(Op::OpenParen) => false,
+            _ => return true,
+        };
+        if let Some(arg) = self.skim_type(self.at + 2) {
+            let possible_type = match self.kind(arg.end) {
+                TokenKind::Op(Op::OpenParen) => {
+                    self.opens_declarator(arg.end)
+                        || (!local || self.partner(arg.end) != Some(arg.end + 1))
+                            && self.holds_parameters(arg.end) != Some(false)
+                }
+                TokenKind::Op(Op::OpenBracket | Op::Ellipsis) => true,
+                TokenKind::Op(Op::Greater | Op::Comma) => !local,
+                _ => false,
+            };
+            if possible_type && self.names_a_type(&arg) != Some(false) {
+                return false;
+            }
+        }
+        local || self.takes_a_type_first(head)
     }
 
     pub fn is_declaration(&mut self) -> Option<bool> {
@@ -483,6 +619,9 @@ impl Parser<'_> {
         }
         if named {
             if skimmed.list && !double {
+                if self.compares_local(&skimmed, after) {
+                    return Some(false);
+                }
                 return Some(self.names_a_type(&skimmed) != Some(false));
             }
             if pointers == 0 {

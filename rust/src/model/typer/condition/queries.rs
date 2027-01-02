@@ -1,13 +1,14 @@
 use super::{
-    Callee, Candidate, Constant, Decl, DeclId, DeclKind, ExprId, ExprKind, Extent, Flags, Found, Init, Kind,
-    LibraryName, Literal, Live, Number, Op, Owner, Part, Parts, Problem, Program, ScopeKind, StmtKind, Symbol,
+    Call, Callee, Candidate, Choice, Constant, Decl, DeclId, DeclKind, ExprId, ExprKind, Extent, Flags, Found, Init,
+    Kind, LibraryName, Literal, Live, Number, Op, Owner, Part, Parts, Problem, Program, ScopeKind, StmtKind, Symbol,
     TokenKind, TyKind, TypeNode, Typer, NO_OPERAND_TYPE,
 };
 use crate::base::LocalCheck;
 use crate::model::index::ARGUMENT_DEPENDENT;
 use crate::model::syntax::{CastKind, TypeNodeId};
 use crate::model::typer::call::UNKNOWN_FUNCTION;
-use crate::model::types::QTy;
+use crate::model::typer::Init as Conversion;
+use crate::model::types::{Overloads, QTy};
 
 static NOEXCEPT_CONSTANT: Kind = Kind {
     rule: "constant",
@@ -38,7 +39,7 @@ impl Typer {
         .then_some(id)
     }
 
-    fn query_local(&self, function: DeclId, expr: ExprId, operand: ExprId) -> bool {
+    fn query_initializer(&self, function: DeclId, expr: ExprId) -> bool {
         let p = &self.program;
         let caller = p.decl(function);
         let at = self.start(expr);
@@ -57,14 +58,19 @@ impl Typer {
         };
         let Some(id) = p.list(list).next() else { return false };
         let local = p.decl(id);
-        let tokens = &p.tokens;
-        let k = tokens.at_offset(at);
         list.len() == 1
             && local.kind == DeclKind::Variable
             && local.live == Live::Always
             && !self.inactive_locals.contains(&id)
             && !local.flags.has(Flags::STATIC.with(Flags::EXTERN))
             && local.init == Init::Value(expr)
+    }
+
+    fn query_local(&self, function: DeclId, expr: ExprId, operand: ExprId) -> bool {
+        let p = &self.program;
+        let tokens = &p.tokens;
+        let k = tokens.at_offset(self.start(expr));
+        self.query_initializer(function, expr)
             && tokens.name(k) == Some(Symbol::NOEXCEPT)
             && tokens.is(k + 1, Op::OpenParen)
             && tokens.get(k + 2).at == self.start(operand)
@@ -125,6 +131,23 @@ impl Typer {
             ExprKind::Cast { kind: CastKind::Static, value, ty } if self.numeric_cast_target(ty) => value,
             _ => operand,
         };
+        if !self.context.after_exit && self.program.decl(function).scope == Program::FILE {
+            let formed = match self.program.expr_kind(call) {
+                ExprKind::Construct { braces: false, .. }
+                    if !matches!(self.program.expr_kind(operand), ExprKind::Cast { .. }) =>
+                {
+                    self.query_owner(call, before)
+                }
+                ExprKind::Call { args, .. } if call == operand && args.len() == 1 => self.nested_query(call, before),
+                _ => None,
+            };
+            if formed.is_some() {
+                let demand = self.start(expr);
+                self.mark_formed_query(function, demand, before);
+                self.mark_statement(before, demand);
+                return;
+            }
+        }
         let ExprKind::Call { callee, args } = self.program.expr_kind(call) else { return };
         let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return };
         let Some(&part) = self.program.path(path).last() else { return };
@@ -205,6 +228,288 @@ impl Typer {
         }
     }
 
+    pub(super) fn refused_size_operand(&mut self, expr: ExprId, first: u32) -> Option<Symbol> {
+        let p = &self.program;
+        let operand = self.size_operand(expr, first)?;
+        if !self.context.in_body_prefix
+            || self.context.after_exit
+            || self.instances.querying
+            || self.asked != 0
+            || !self.query_initializer(self.context.function?, expr)
+        {
+            return None;
+        }
+        let (head, args) = match p.expr_kind(operand) {
+            ExprKind::Call { callee, args } if self.checked_call(callee) => (callee, args),
+            ExprKind::Name { path, scope } => {
+                let [owner, member] = p.path(path) else { return None };
+                let Found::Decl(id) = p.find(&[owner.name], false, scope, owner.at, &self.library) else { return None };
+                let decl = p.decl(id);
+                return (!path.global
+                    && owner.args.is_none()
+                    && p.found(operand, &self.library) == Found::Nothing
+                    && decl.kind == DeclKind::Enum
+                    && decl.flags.has(Flags::SCOPED)
+                    && decl.scope == Program::FILE
+                    && decl.at < owner.at
+                    && p.scope_of(Program::FILE).named(owner.name).eq([id])
+                    && !p.scope_of(decl.inner?).unsure
+                    && self.absent_query_input(*member))
+                .then_some(member.name);
+            }
+            _ => return None,
+        };
+        let ExprKind::Name { path, .. } = p.expr_kind(head) else { return None };
+        let part = *p.path(path).last()?;
+        if self.start(head) != self.start(operand) || p.may_find_by_argument(part.name, None) {
+            return None;
+        }
+        match p.found(head, &self.library) {
+            Found::Library(LibraryName::Function(k))
+                if args.is_empty()
+                    && p.path(path).len() == 2
+                    && self.library.function_name(k) == "std::to_string"
+                    && p.scope_of(Program::FILE).named(part.name).next().is_none() =>
+            {
+                let set = self.library.functions(k, &mut self.types);
+                (set.complete
+                    && !set.list.is_empty()
+                    && set.list.iter().all(|one| {
+                        let sig = self.types.signature(one.signature);
+                        one.templates == 0 && !sig.variadic && sig.required == 1 && sig.params.len() == 1
+                    }))
+                .then_some(Symbol::NONE)
+            }
+            Found::Functions(ids) if args.len() == 1 && p.path(path).len() == 1 && ids.len() > 1 => {
+                let arg = p.list(args).next()?;
+                self.size_text_call(&ids, part, arg)
+            }
+            _ => None,
+        }
+    }
+
+    fn size_text_call(&mut self, ids: &[DeclId], part: Part, arg: ExprId) -> Option<Symbol> {
+        let p = &self.program;
+        let ExprKind::Literal(literal @ Literal::Text { wide: false, .. }) = p.expr_kind(arg) else { return None };
+        if ids.len() > super::super::overload::LINEAR
+            || self.library.has_function(p.tokens.names.text(part.name))
+            || p.scope_of(Program::FILE).named(part.name).count() != ids.len()
+        {
+            return None;
+        }
+        for &id in ids {
+            let decl = p.decl(id);
+            let input = p.decl(p.list(decl.params).next()?).ty?;
+            if !ordinary(decl)
+                || decl.scope != Program::FILE
+                || decl.name != part.name
+                || decl.at >= part.at
+                || decl.params.len() != 1
+                || !self.numeric_cast_target(decl.ty?)
+                || self.returns_several(id)
+            {
+                return None;
+            }
+            if self.numeric_cast_target(input) {
+                continue;
+            }
+            let TypeNode::Named { path, scope } = p.node(input) else { return None };
+            let [name] = p.path(path) else { return None };
+            let Found::Decl(class) = p.find_path(path, scope, &self.library) else { return None };
+            let owner = p.decl(class);
+            let inner = p.scope_of(owner.inner?);
+            if path.global
+                || name.args.is_some()
+                || owner.kind != DeclKind::Class
+                || owner.live != Live::Always
+                || owner.scope != Program::FILE
+                || owner.at >= name.at
+                || !p.scope_of(Program::FILE).named(name.name).eq([class])
+                || !owner.templates.is_empty()
+                || owner.arguments.is_some()
+                || owner.constraint.is_some()
+                || !p.bases_of(class).is_empty()
+                || inner.unsure
+                || inner.named(Symbol::CONSTRUCTOR).next().is_some()
+            {
+                return None;
+            }
+        }
+        let set = self.functions(ids);
+        if !set.complete || set.list.len() != ids.len() {
+            return None;
+        }
+        for one in set.list.iter() {
+            let sig = self.types.signature(one.signature);
+            let [ty] = sig.params[..] else { return None };
+            if sig.required != 1 || sig.variadic || self.is_open(ty) || self.number_of(sig.result).is_none() {
+                return None;
+            }
+            match self.types.kind(ty.id) {
+                TyKind::Number(n) if n != Number::Bool => {}
+                TyKind::Class(Owner::Script(_), _) => {
+                    let ctors = self.constructors(ty);
+                    if !ctors.complete || !ctors.list.is_empty() {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        let value = self.literal_value(literal);
+        let call = Call { args: &[value], explicit: &[], object: None, how: Conversion::Argument };
+        matches!(self.query_rank(&set, call).0, Choice::Nothing).then_some(Symbol::NONE)
+    }
+
+    fn query_rank(&mut self, set: &Overloads, call: Call) -> (Choice, Option<DeclId>) {
+        let previous = self.unsatisfied;
+        let result = self.without_instances(|typer| typer.rank_call(set, call, None));
+        self.unsatisfied = previous;
+        result
+    }
+
+    fn query_owner(&mut self, expr: ExprId, before: usize) -> Option<()> {
+        let p = &self.program;
+        let [report] = &self.reports[before..] else { return None };
+        let Problem::NoOverload { callee: Callee::Type(to), given: 1, .. } = report.problem else { return None };
+        let ExprKind::Construct { ty, args, braces: false } = p.expr_kind(expr) else { return None };
+        let TypeNode::Named { path, scope } = p.node(ty) else { return None };
+        let [space, name] = p.path(path) else { return None };
+        let TyKind::Class(Owner::Library(k), types) = self.types.kind(to.id) else { return None };
+        let element = *self.types.args(types).first()?;
+        let written = name.args.filter(|args| args.len() == 1)?;
+        let arg = p.list::<ExprId>(args).next()?;
+        let value = self.values[arg.0 as usize]?;
+        if report.at != self.start(expr)
+            || report.at != space.at
+            || path.global
+            || space.name != Symbol::STD
+            || space.args.is_some()
+            || args.len() != 1
+            || !self.closed_query_scope(scope)
+            || p.find_path(path, scope, &self.library) != Found::Library(LibraryName::Type(k))
+            || self.library.type_name(k) != "std::unique_ptr"
+            || !self.numeric_cast_target(p.list(written).next()?)
+            || self.number_of(element).is_none()
+            || self.is_open(to)
+            || !matches!(p.expr_kind(arg), ExprKind::Name { .. })
+            || !self.query_class_input(arg, value.ty)
+        {
+            return None;
+        }
+        let set = self.constructors(to);
+        if !set.complete || set.list.is_empty() {
+            return None;
+        }
+        let inputs = [value];
+        let call = Call::constructor(&inputs, Conversion::Direct);
+        matches!(self.query_rank(&set, call).0, Choice::Nothing).then_some(())
+    }
+
+    fn query_head(&self, callee: ExprId) -> Option<(Part, DeclId, Candidate)> {
+        let p = &self.program;
+        let ExprKind::Name { path, scope } = p.expr_kind(callee) else { return None };
+        let &[part] = p.path(path) else { return None };
+        let TyKind::Functions(key) = self.types.kind(self.values[callee.0 as usize]?.ty.id) else { return None };
+        let set = self.types.set(key);
+        let [one] = set.list[..] else { return None };
+        let id = one.decl?;
+        let decl = p.decl(id);
+        (set.complete
+            && !one.on_object
+            && !path.global
+            && self.closed_query_scope(scope)
+            && self.query_declaration(id, part)
+            && matches!(p.found(callee, &self.library), Found::Functions(ids) if ids == [id])
+            && decl.kind == DeclKind::Function
+            && decl.arguments.is_none()
+            && decl.constraint.is_none()
+            && decl.params.len() == 1
+            && !decl.flags.has(Flags::SPECIALIZED.with(Flags::VARIADIC).with(Flags::FRIEND))
+            && !self.returns_several(id)
+            && !self.has_auto(decl.ty?))
+        .then_some((part, id, one))
+    }
+
+    fn numeric_query(&self, one: Candidate) -> Option<(QTy, QTy)> {
+        let sig = self.types.signature(one.signature);
+        let [param] = sig.params[..] else { return None };
+        self.number_of(param)?;
+        self.number_of(sig.result)?;
+        (one.templates == 0 && !sig.variadic && sig.required == 1).then_some((param, sig.result))
+    }
+
+    fn nested_query(&mut self, call: ExprId, before: usize) -> Option<()> {
+        let p = &self.program;
+        let ExprKind::Call { callee, args } = p.expr_kind(call) else { return None };
+        let inner = p.list(args).next()?;
+        let ExprKind::Call { callee: head, args: inputs } = p.expr_kind(inner) else { return None };
+        let (part, outer, target) = self.query_head(callee)?;
+        let (param, result) = self.numeric_query(target)?;
+        if part.args.is_some()
+            || self.start(call) != part.at
+            || !ordinary(p.decl(outer))
+            || self.values[call.0 as usize]?.ty != result
+            || self.start(inner) != self.start(head)
+        {
+            return None;
+        }
+        if let Found::Library(LibraryName::Function(k)) = p.found(head, &self.library) {
+            let ExprKind::Name { path, .. } = p.expr_kind(head) else { return None };
+            let name = p.path(path).last()?.name;
+            if !matches!(self.library.function_name(k), "std::min" | "std::max")
+                || p.scope_of(Program::FILE).named(name).next().is_some()
+                || p.may_find_by_argument(name, None)
+            {
+                return None;
+            }
+            let (at, problem) = self.query_deduction(inner, Symbol::NOEXCEPT)?;
+            return matches!(&self.reports[before..], [r] if r.at == at && r.problem == problem).then_some(());
+        }
+        let (part, id, one) = self.query_head(head)?;
+        let decl = p.decl(id);
+        let arg = p.list::<ExprId>(inputs).next()?;
+        let ExprKind::Literal(Literal::Number(_, Some(Constant::Int(_)))) = p.expr_kind(arg) else { return None };
+        if inputs.len() != 1 || self.start(head) != part.at {
+            return None;
+        }
+        if let Some(written) = part.args {
+            let [report] = &self.reports[before..] else { return None };
+            if decl.body.is_none()
+                || decl.templates.is_empty()
+                || decl.templates.len() >= written.len()
+                || decl.templates.len() != one.templates as usize
+                || report.at != part.at
+                || !matches!(report.problem, Problem::NoOverload { callee: Callee::Script(only), given: 1, .. } if only == id)
+                || !p
+                    .list(decl.templates)
+                    .all(|id| p.decl(id).kind == DeclKind::TypeParameter && !p.decl(id).flags.has(Flags::PACK))
+                || !p.list(written).all(|ty| self.numeric_cast_target(ty))
+            {
+                return None;
+            }
+            return self.is_head_certain(id).then_some(());
+        }
+        let (input, output) = self.numeric_query(one)?;
+        let value = self.values[arg.0 as usize]?;
+        if !decl.flags.has(Flags::DELETED)
+            || !decl.templates.is_empty()
+            || decl.live != Live::Always
+            || value.ty != input
+            || output != param
+            || self.reports.len() != before
+        {
+            return None;
+        }
+        let set = self.functions(&[id]);
+        let call = Call { args: &[value], explicit: &[], object: None, how: Conversion::Argument };
+        if !set.complete || self.query_rank(&set, call).1 != Some(id) {
+            return None;
+        }
+        self.refuse_deleted_call(part.at, part.name);
+        (self.reports.len() == before + 1).then_some(())
+    }
+
     fn numeric_cast_target(&self, ty: TypeNodeId) -> bool {
         let TypeNode::Named { path, .. } = self.program.node(ty) else { return false };
         matches!(self.program.path(path), [part] if part.args.is_none()
@@ -212,9 +517,12 @@ impl Typer {
     }
 
     fn query_function(&self, id: DeclId, part: Part) -> bool {
+        ordinary(self.program.decl(id)) && self.query_declaration(id, part)
+    }
+
+    fn query_declaration(&self, id: DeclId, part: Part) -> bool {
         let decl = self.program.decl(id);
-        ordinary(decl)
-            && decl.name == part.name
+        decl.name == part.name
             && decl.scope == Program::FILE
             && decl.at < part.at
             && self.program.scope_of(Program::FILE).named(part.name).eq([id])
@@ -434,18 +742,21 @@ impl Typer {
     }
 
     fn absent_query_input(&self, part: Part) -> bool {
-        let name = self.program.tokens.names.text(part.name);
-        part.args.is_none()
-            && !part.name.is_reserved()
+        part.args.is_none() && self.absent_identifier(part.name)
+    }
+
+    pub(in crate::model) fn absent_identifier(&self, symbol: Symbol) -> bool {
+        let name = self.program.tokens.names.text(symbol);
+        !symbol.is_reserved()
             && !name.starts_with('_')
             && !self.library.is_known_somewhere(name)
-            && !self.is_unlisted_call(part.name)
+            && !self.is_unlisted_call(symbol)
             && !crate::api::is_global_name(name)
             && !crate::api::is_host_enumerator(name)
             && !crate::api::is_key_name(name)
             && Number::named(name).is_none()
-            && !self.program.may_find_by_argument(part.name, None)
-            && self.decls_named(part.name).next().is_none()
+            && !self.program.may_find_by_argument(symbol, None)
+            && self.decls_named(symbol).next().is_none()
     }
 
     fn absent_query_call(&self, expr: ExprId, qualified: bool) -> Option<Part> {

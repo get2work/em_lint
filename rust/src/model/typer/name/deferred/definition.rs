@@ -219,7 +219,7 @@ impl Typer {
     }
 
     pub(in crate::model) fn checks_definition(&self, id: DeclId) -> bool {
-        self.instances.definition_calls.contains(&id)
+        self.instances.definition_calls.contains_key(&id)
     }
 
     pub(in crate::model) fn only_in_std(&self, text: &str) -> bool {

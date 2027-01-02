@@ -1363,6 +1363,17 @@ impl Typer {
         }
     }
 
+    pub(super) fn selected_conversion(&mut self, value: &Value, result: QTy, sequence: Sequence) {
+        let Sequence { sure: true, user: Some((signature, Rank::Exact)), .. } = sequence else { return };
+        if !self.is_script_class(value.ty) || self.types.signature(signature).result != result {
+            return;
+        }
+        let set = self.conversions(value.ty);
+        if matches!(set.list[..], [one] if one.signature == signature) {
+            self.implicit_method(value, &set, result);
+        }
+    }
+
     pub fn truth(&mut self, value: &Value) -> Answer<()> {
         if self.is_open(value.ty) {
             return Answer::Unknown;
@@ -1379,7 +1390,10 @@ impl Typer {
                 None => Answer::Unknown,
             },
             TyKind::Class(..) => match self.by_user(value, QTy::BOOL, Init::Direct) {
-                Answer::Yes(_) => Answer::Yes(()),
+                Answer::Yes(sequence) => {
+                    self.selected_conversion(value, QTy::BOOL, sequence);
+                    Answer::Yes(())
+                }
                 Answer::No => Answer::No,
                 Answer::Unknown => Answer::Unknown,
             },

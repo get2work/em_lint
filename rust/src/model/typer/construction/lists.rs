@@ -64,7 +64,7 @@ impl Typer {
         self.program.tokens.names.find(word).map_or(0, |name| self.name_count(name))
     }
 
-    fn written_library_type(&self, ty: TypeNodeId, name: &str) -> bool {
+    pub(super) fn written_library_type(&self, ty: TypeNodeId, name: &str) -> bool {
         let p = &self.program;
         let TypeNode::Named { path, scope } = p.node(ty) else { return false };
         !path.global
@@ -153,21 +153,35 @@ impl Typer {
             }
             return Some(());
         }
-        let [arg] = args else { return None };
         let written = self.written_container(item, "std::optional")?;
         let TyKind::Class(_, parts) = self.types.kind(target.id) else { return None };
         let [of] = self.types.args(parts)[..] else { return None };
-        (self.is_of(target, "std::optional")
-            && self.is_of(of, "std::string")
-            && !of.constant
-            && written.len() == 1
-            && self.written_library_type(self.program.list(written).next()?, "std::string")
-            && self.spellings("optional") == 1
-            && self.spellings("make_optional") == 0
-            && self.narrow_text(arg.expr?)
-            && self.constructors(target).complete
-            && self.converts_by_template(arg, target))
-        .then_some(())
+        let uses = self.spellings("optional");
+        if !self.is_of(target, "std::optional")
+            || !self.is_of(of, "std::string")
+            || of.constant
+            || written.len() != 1
+            || !self.written_library_type(self.program.list(written).next()?, "std::string")
+            || self.spellings("make_optional") != 0
+            || !self.constructors(target).complete
+            || args.is_empty()
+            || (uses != 1 || args.len() != 1) && !self.supply_visit()
+        {
+            return None;
+        }
+        if uses != 1 {
+            let boxes = &self.shared_sources().text_boxes;
+            if uses != boxes.len() + usize::from(!boxes.contains(&item)) {
+                return None;
+            }
+        }
+        for arg in args {
+            self.text_input(arg, target)?;
+            if !self.converts_by_template(arg, target) {
+                return None;
+            }
+        }
+        Some(())
     }
 
     fn converted_pairs(&mut self, element: QTy, map: bool, local: &Decl, args: &[Value]) -> Option<()> {

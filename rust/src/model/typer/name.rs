@@ -200,34 +200,45 @@ impl Typer {
 
     #[cfg(all(feature = "names", feature = "decl"))]
     fn check_limit_member(&mut self, path: Path, usage: Use) {
+        if self.context.arguments.is_none()
+            && !self.context.function.is_some_and(|id| self.program.decl(id).kind == DeclKind::Constructor)
+        {
+            return;
+        }
+        if let Some((at, problem)) = self.limit_problem(path, usage.called) {
+            self.report(at, problem, &[]);
+        }
+    }
+
+    #[cfg(all(feature = "names", feature = "decl"))]
+    pub(super) fn limit_problem(&mut self, path: Path, called: bool) -> Option<(u32, Problem)> {
         static MISSING: Kind = Kind {
             rule: "undeclared",
             text: "`std::numeric_limits` has no member `{name}` for {type}",
             live: &[Live::Always],
             silent: None,
         };
-        let &[space, owner, member] = self.program.path(path) else { return };
+        let &[space, owner, member] = self.program.path(path) else { return None };
         if space.name != Symbol::STD
             || self.program.tokens.names.text(owner.name) != "numeric_limits"
             || self.program.extent != Extent::Whole
             || self.context.live != Live::Always
-            || self.context.arguments.is_none()
-                && !self.context.function.is_some_and(|id| self.program.decl(id).kind == DeclKind::Constructor)
             || self.program.scope_of(Program::FILE).named(Symbol::STD).next().is_some()
             || member.args.is_some()
         {
-            return;
+            return None;
         }
-        let Some(args) = owner.args.filter(|args| args.len() == 1) else { return };
-        let Some(node) = self.program.list(args).next() else { return };
+        let args = owner.args.filter(|args| args.len() == 1)?;
+        let node = self.program.list(args).next()?;
         let ty = self.resolve(node);
-        let TyKind::Number(number) = self.types.kind(ty.id) else { return };
+        let TyKind::Number(number) = self.types.kind(ty.id) else { return None };
         let name = self.program.tokens.names.text(member.name);
-        let called = usage.called.then(|| format!("{name}()"));
+        let called = called.then(|| format!("{name}()"));
         if !ty.constant && crate::names::is_absent("numeric_limits", called.as_deref().unwrap_or(name), number.text()) {
             let parts = Parts { names: [member.name; 2], types: [Some(ty), None], ..Parts::default() };
-            self.report(member.at, Problem::Other { kind: &MISSING, parts }, &[]);
+            return Some((member.at, Problem::Other { kind: &MISSING, parts }));
         }
+        None
     }
 
     fn report_unknown_value(&mut self, part: Part, kind: &'static Kind) {

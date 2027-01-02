@@ -428,6 +428,57 @@ fn reopened_namespace() {
 }
 
 #[test]
+fn repeated_library_namespace() {
+    let cli = Cli::new();
+    for open in
+        ["using namespace render;", "namespace render {} using namespace render;", "using render::get_text_size;"]
+    {
+        let call = |args: &str| format!("{open}\nnamespace render {{ vec2 f() {{ return get_text_size({args}); }} }}");
+        let good = call("0, \"a\"");
+        cli.check_pair(&call("0"), &good, "api-arity", 2);
+        cli.check_pair(&call("\"a\", 0"), &good, "call-type", 2);
+    }
+}
+
+#[test]
+fn repeated_library_type_and_enumerator() {
+    let cli = Cli::new();
+    let vector =
+        |method: &str| format!("using namespace std;\nnamespace std {{ void f() {{ vector<int64> a; a.{method}; }} }}");
+    cli.check_pair(&vector("nope()"), &vector("size()"), "member", 2);
+    cli.check_pair(&vector("push_back(\"a\")"), &vector("push_back(1)"), "call-type", 2);
+    let key = |expr: &str| format!("using namespace vk;\nnamespace vk {{ int64 f() {{ return {expr}; }} }}");
+    cli.check_pair(&key("lbutton()"), &key("lbutton"), "operand", 2);
+    cli.check_pair(&key("lbutton.nope()"), &key("lbutton"), "member", 2);
+}
+
+#[test]
+fn outer_function_beside_library_value() {
+    let cli = Cli::new();
+    for name in ["lbutton", "left"] {
+        let source = |expr: &str| {
+            let outer = format!("int64 {name}(int64 x) {{ return x; }}");
+            format!("{outer}\nnamespace vk {{ int64 f() {{ return {expr}; }} }}\nint64 main() {{ return vk::f(); }}")
+        };
+        let good = source(&format!("{name}(1)"));
+        for (args, rule) in [("", "arity"), ("1, 2", "arity"), ("\"bad\"", "call-type")] {
+            cli.check_pair(&source(&format!("{name}({args})")), &good, rule, 2);
+            cli.check_pair(&source(&format!("::{name}({args})")), &source(&format!("::{name}(1)")), rule, 2);
+        }
+        cli.accepted(&[&source(name), &source(&format!("{name}({name})"))]);
+    }
+    let pi = |args: &str| {
+        format!("int64 pi(int64 x) {{ return x; }}\nnamespace std::numbers {{ int64 f() {{ return pi({args}); }} }}")
+    };
+    cli.check_pair(&pi(""), &pi("1"), "arity", 2);
+    cli.accepted(&[
+        "int64 left(int64 x) { return x; } int64 left() { return 1; } namespace vk { int64 f() { return left(); } }",
+        "int64 get_text_size(int64 x) { return x; } namespace render { vec2 f() { return get_text_size(0, \"a\"); } }",
+        "int64 vector(int64 x) { return x; } namespace std { void f() { vector<int64> v; v.push_back(1); } }",
+    ]);
+}
+
+#[test]
 fn unchecked_code_counts_and_types() {
     let cli = Cli::new();
     cli.accepted(&[
@@ -1877,6 +1928,284 @@ fn lookup_allow_same_spelling_in_another_role() {
             let report = cli.lint(&flags, &source, error("undeclared"));
             assert_eq!(report["findings"][0]["message"], "`std::max` does not name a scope for `integral`");
             cli.lint(&[&flags[..], &["--allow", "max"]].concat(), &source, Expect::default());
+        }
+    }
+}
+
+#[test]
+fn visibility_global_call_excludes_argument_lookup() {
+    let cli = Cli::new();
+    let head = "namespace ink { struct Pen { }; void mark(Pen p) { } }\n";
+    let call = "void draw() { ink::Pen p; ::mark(p); }";
+    let bad = format!("{head}{call}");
+    cli.check_pair(&bad, &bad.replace("::mark", "ink::mark"), "undeclared", 2);
+    cli.accepted(&[
+        &bad.replace("::mark", "mark"),
+        &format!("{bad} void mark(ink::Pen p) {{ }}"),
+        &format!("{head}using ink::mark; {call}"),
+        &format!("{head}using namespace ink; {call}"),
+        &format!("{head}namespace library = ink; void draw() {{ ink::Pen p; library::mark(p); }}"),
+        &bad.replace("::mark(p);", "return; ::mark(p);"),
+    ]);
+    for mode in MODES {
+        cli.diagnostics(mode, &bad, 0);
+        cli.lint(&[mode, &["--allow", "ink"]].concat(), &bad, error("undeclared"));
+        cli.lint(&[mode, &["--allow", "mark"]].concat(), &bad, Expect::default());
+    }
+}
+
+#[test]
+fn visibility_hidden_friend() {
+    let cli = Cli::new();
+    let head = "struct Note { friend int32 read_level(int32 n) { return n; } };\n";
+    let call = "void read() { read_level(3); }";
+    cli.check_pair(
+        &format!("{head}{call}"),
+        &format!("int32 read_level(int32 n) {{ return n; }}\n{call}"),
+        "undeclared",
+        2,
+    );
+    cli.accepted(&[
+        "struct Note { friend void read_level(Note n) { } }; void run() { Note n; read_level(n); }",
+        &format!("{head}void read_level(float64 x) {{ }} {call}"),
+        &format!("{head}template<class T> void run(T n) {{ read_level(n); }}"),
+    ]);
+}
+
+#[test]
+fn visibility_library_call_roles() {
+    let cli = Cli::new();
+    for (name, repaired) in [
+        ("integral", "bool ok = std::integral<int64>;"),
+        ("is_const", "bool ok = std::is_const<int64>::value;"),
+        ("numeric_limits", "int32 k = std::numeric_limits<int32>::max();"),
+        ("nullopt", "std::optional<int32> n = std::nullopt;"),
+    ] {
+        let bad = format!("void run() {{\nstd::{name}(3); }}");
+        cli.check_pair(&bad, &format!("void run() {{\n{repaired} }}"), "undeclared", 2);
+        for mode in MODES {
+            cli.lint(&[mode, &["--allow", "std"]].concat(), &bad, error("undeclared"));
+            cli.lint(&[mode, &["--allow", name]].concat(), &bad, Expect::default());
+            cli.lint(&[mode, &["--skip", "undeclared"]].concat(), &bad, Expect::default());
+            cli.diagnostics(mode, &bad, 0);
+        }
+    }
+    cli.accepted(&[
+        "void run() { std::abs(3); std::string(\"name\"); }",
+        "void run() { if constexpr (false) { std::is_const(3); } }",
+        "[[noreturn]] void stop() { throw 1; } void main() { stop(); std::integral(1); }",
+        "void run() { { return; } std::numeric_limits(1); }",
+        "template<class T> void run(T n) { std::integral(3); }",
+    ]);
+}
+
+#[test]
+fn visibility_nested_library_call() {
+    let cli = Cli::new();
+    let bad = "template<class T> int64 probe(T n) { return 0; }\nvoid run() { std::vector<int64> xs;\nint64 n = probe(*std::min_element(xs.begin(), xs.end())); }";
+    cli.check_pair(bad, &bad.replace("std::min_element(xs.begin(), xs.end())", "xs.begin()"), "undeclared", 3);
+    cli.accepted(&[
+        &bad.replace("int64 n = probe", "return; int64 n = probe"),
+        &bad.replace("void run()", "template<class U> void run()"),
+    ]);
+}
+
+#[test]
+fn visibility_demanded_capture_names() {
+    let cli = Cli::new();
+    let run = "void run() { make_reader<int32>(); }";
+    for (capture, repair) in [
+        ("[id, id]()", "[id]()"),
+        ("[id, &]()", "[&, id]()"),
+        ("[&, &id]()", "[&]()"),
+        ("[=, id]()", "[=]()"),
+        ("[&id](int32 id)", "[&id](int32 other)"),
+        ("[&id = 7]()", "[id = 7]()"),
+        ("[&counter]()", "[]()"),
+    ] {
+        let decl = format!("int32 counter = 0; template<class T> void make_reader() {{ int32 id = 1;\nauto read = {capture} {{ return 1; }}; }}");
+        let bad = format!("{decl}\n{run}");
+        cli.check_pair(&bad, &bad.replace(capture, repair), "scope", 2);
+        cli.accepted(&[
+            &decl,
+            &bad.replace("make_reader<int32>();", "return; make_reader<int32>();"),
+            &bad.replace("make_reader<int32>();", "if constexpr (false) { make_reader<int32>(); }"),
+            &bad.replace("make_reader<int32>();", "bool unused = noexcept(make_reader<int32>());"),
+            &bad.replace("auto read", "return; auto read"),
+        ]);
+    }
+    cli.accepted(&["template<class T> void fill(T n) { int32 x = 1; auto read = [x, x]() { }; } void fill(int32 n) { } void run() { fill(1); }"]);
+}
+
+#[test]
+fn visibility_global_capture() {
+    let cli = Cli::new();
+    cli.check_pair("auto f = [this]() { };", "auto f = []() { };", "scope", 1);
+    cli.accepted(&["struct View { void draw() { auto f = [this]() { }; } };"]);
+}
+
+#[test]
+fn visibility_selected_default_limit() {
+    let cli = Cli::new();
+    let header = "void adjust(\nfloat64 bound = std::numeric_limits<float64>::max()) { }";
+    let bad = format!("{header}\nvoid run() {{ adjust(); }}");
+    cli.check_pair(&bad, &bad.replace("limits<float64>", "limits<int64>"), "undeclared", 2);
+    cli.accepted(&[
+        header,
+        &bad.replace("adjust();", "adjust(1.0);"),
+        &bad.replace("adjust();", "{ return; } adjust();"),
+        &bad.replace("adjust();", "if constexpr (false) { adjust(); }"),
+        &bad.replace("adjust();", "bool ok = noexcept(adjust());"),
+        &bad.replace("void run()", "template<class T> void run()"),
+        &bad.replace("void run() { adjust(); }", "void adjust(int32 n) { } void run() { adjust(3); }"),
+    ]);
+    for mode in MODES {
+        cli.lint(&[mode, &["--allow", "numeric_limits"]].concat(), &bad, error("undeclared"));
+        cli.lint(&[mode, &["--allow", "max"]].concat(), &bad, Expect::default());
+    }
+}
+
+#[test]
+fn visibility_receiver_in_default() {
+    let cli = Cli::new();
+    let header = "void save(int32 x) { } int64 height(int64 n = (x.size(), 2)) { return n; }";
+    let bad = format!("{header}\nint64 run() {{ return height(); }}");
+    cli.check_pair(&bad, &bad.replace("x.size()", "std::string().size()"), "undeclared", 1);
+    cli.accepted(&[
+        header,
+        &bad.replace("height();", "height(3);"),
+        &format!("std::string x; {bad}"),
+        &format!("{bad} std::string x;"),
+        &format!("namespace rows {{ std::string x; }} using namespace rows; {bad}"),
+        &bad.replace("return height();", "return 1; return height();"),
+    ]);
+    for mode in MODES {
+        let plain = bad.replace("void save(int32 x) { } ", "");
+        cli.lint(mode, &plain, error("undeclared"));
+        cli.lint(&[mode, &["--allow", "x"]].concat(), &bad, Expect::default());
+        cli.lint(&[mode, &["--allow", "size"]].concat(), &bad, error("undeclared"));
+    }
+}
+
+#[test]
+fn visibility_called_template_namespace() {
+    let cli = Cli::new();
+    let decl = "template<class T> void record(T value) {\nlog::info(\"saved\"); }";
+    let bad = format!("{decl}\nvoid run() {{ record(1); }}");
+    cli.check_pair(&bad, &bad.replace("log::info", "println"), "undeclared", 2);
+    cli.accepted(&[
+        decl,
+        &format!("struct log {{ static void info(std::string text) {{ }} }}; {bad}"),
+        &bad.replace("record(1);", "if constexpr (false) { record(1); }"),
+        &bad.replace("record(1);", "return; record(1);"),
+        &bad.replace("record(1);", "bool skip = noexcept(record(1));"),
+        &bad.replace("log::info", "return; log::info"),
+    ]);
+}
+
+#[test]
+fn visibility_same_line_and_mapping() {
+    let cli = Cli::new();
+    let first = "std::is_const(1);";
+    let second = "std::integral(2);";
+    for mode in MODES {
+        let capture = concat!(
+            "template<class T> void make_reader() { int32 x = 3; auto f = [x, x]() { }; } ",
+            "void main() { make_reader<int32>(); static_assert(false); }",
+        );
+        let selected = [mode, &["--rules", "inference,scope"]].concat();
+        let reports = cli.diagnostics(&selected, capture, 1);
+        assert_eq!(reports.iter().filter(|d| d["rule"] == "scope").count(), 1);
+        assert_eq!(reports.iter().filter(|d| d["rule"] == "inference").count(), 1);
+        let flags = [mode, &["--rules", "undeclared"]].concat();
+        for (a, b) in [(first, second), (second, first)] {
+            let body = format!("void run() {{ {a} {b} }}");
+            let findings = cli.diagnostics(&flags, &entry(&body), 1);
+            assert_eq!(findings.len(), 2);
+            let mixed = format!("void main() {{ {a} static_assert(false); {b} }}");
+            let selected = [mode, &["--rules", "inference,undeclared"]].concat();
+            let reports = cli.diagnostics(&selected, &mixed, 1);
+            assert_eq!(reports.iter().filter(|d| d["rule"] == "undeclared").count(), 2);
+            assert_eq!(reports.iter().filter(|d| d["rule"] == "inference").count(), 1);
+            cli.write("roles.em", &format!("\n{body}\n"));
+            cli.write("main.em", &format!("#include \"roles.em\"\n{MAIN}"));
+            let allow = [&flags[..], &["--allow", "is_const"]].concat();
+            let report = cli.main_file(&allow, error("undeclared"));
+            let found = &report["findings"][0];
+            assert_eq!(found["line"], 2);
+            assert!(found["file"].as_str().unwrap().ends_with("roles.em"));
+            assert!(found["message"].as_str().unwrap().contains("integral"));
+        }
+    }
+}
+
+#[test]
+fn visibility_directive_alias_call() {
+    let cli = Cli::new();
+    let source = "namespace tools { namespace jobs { void start() { } } }\n";
+    let alias = "namespace tasks { namespace worklist = tools::jobs; }\n";
+    let head = format!("{source}{alias}");
+    let body = "void run() { using namespace tasks; worklist::start(); }";
+    let bad = format!("{head}{body}");
+    cli.check_pair(&bad, &bad.replace("worklist::start", "tools::jobs::start"), "undeclared", 3);
+    cli.accepted(&[
+        &format!("{source}namespace worklist = tools::jobs; void run() {{ worklist::start(); }}"),
+        &format!("{head}namespace tasks {{ void run() {{ worklist::start(); }} }}"),
+        &format!("{head}void run() {{ using namespace tools::jobs; start(); }}"),
+        &format!("{head}void run() {{ using namespace tasks; }}"),
+        &bad.replace("void run()", "template<class T> void run()"),
+        &bad.replace("using namespace tasks;", "return; using namespace tasks;"),
+        &bad.replace("namespace worklist = tools::jobs;", "namespace worklist { void start() { } }"),
+        &bad.replace("worklist", "queue"),
+    ]);
+    for mode in MODES {
+        cli.lint(&[mode, &["--allow", "start"]].concat(), &bad, error("undeclared"));
+        cli.lint(&[mode, &["--allow", "worklist"]].concat(), &bad, Expect::default());
+    }
+}
+
+#[test]
+fn visibility_returned_library_overload() {
+    let cli = Cli::new();
+    let bad = "void adjust() {\nreturn std::abs; }";
+    cli.check_pair(bad, "void adjust() { std::abs(1); return; }", "undeclared", 2);
+    cli.accepted(&[
+        "int32 adjust() { return std::abs(1); }",
+        "template<class T> void adjust() { return std::abs; }",
+        "void adjust() { if constexpr (false) { return std::abs; } }",
+    ]);
+    for mode in MODES {
+        cli.lint(&[mode, &["--allow", "std"]].concat(), bad, error("undeclared"));
+        cli.lint(&[mode, &["--allow", "abs"]].concat(), bad, Expect::default());
+    }
+}
+
+#[test]
+fn lookup_instance_reach() {
+    let cli = Cli::new();
+    let first = "[[noreturn]] void halt() { throw 1; }";
+    let body = "template<class T> void run(T t) { halt(); log::info(\"saved\"); }";
+    let quiet = format!("{first}\n{body}\nvoid main() {{ run(1); }}");
+    cli.accepted(&[&quiet, &quiet.replace("halt();", "{ halt(); }"), &quiet.replace("halt();", "return;")]);
+    cli.check_pair(&quiet.replace("[[noreturn]]", ""), &quiet, "undeclared", 2);
+    let first = "[[noreturn]] void halt(int32 n) { throw n; } void halt(bool b) {}";
+    let body = body.replace("halt();", "halt(t);");
+    let source = |calls: &str| format!("{first}\n{body}\nvoid main() {{ {calls} }}");
+    cli.accepted(&[
+        &source("run(1);"),
+        &source("run(1); return; run(true);"),
+        &source("bool b = noexcept(run(true)); run(1);"),
+        &source("run(1); if constexpr (false) { run(true); }"),
+    ]);
+    for live in [
+        source("run(true);"),
+        source("run(1); run(true);"),
+        source("run(true); run(1);"),
+        source("run(1);").replace("halt(t); log::info(\"saved\");", "log::info(\"saved\"); halt(t);"),
+    ] {
+        cli.rejected("undeclared", &[(&live, 2, "`log` is a function, not a namespace")]);
+        for mode in MODES {
+            cli.lint(&[mode, &["--skip", "undeclared"]].concat(), &live, Expect::default());
         }
     }
 }

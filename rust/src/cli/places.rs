@@ -1,4 +1,6 @@
+mod arms;
 mod local;
+mod obligations;
 
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -90,7 +92,10 @@ impl Answers {
             && self.parsed == 0
             && !self.refused.is_empty()
             && !finding.in_instance
-            && !matches!(finding.local, Some(crate::base::LocalCheck::Formation { .. }))
+            && !matches!(
+                finding.local,
+                Some(crate::base::LocalCheck::Formation { .. } | crate::base::LocalCheck::Syntax { .. })
+            )
             && scopes.checked_place(finding, places, arms).is_some_and(|site| self.refused.contains(&site))
     }
 
@@ -122,7 +127,7 @@ impl Answers {
                 && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
                 && tokens.head(word) + 1 == word
                 && tokens.is_word(word.wrapping_sub(1), Symbol::RETURN)
-                && tokens.is_word(word, Symbol::NOEXCEPT)
+                && tokens.is_any_word(word, &[Symbol::NOEXCEPT, Symbol::SIZEOF])
                 && tokens.is(word + 1, Op::OpenParen)
                 && tokens.partner(word + 1) == Some(site + 1)
                 && tokens.is(site + 2, Op::Semicolon)
@@ -322,6 +327,62 @@ impl Answers {
             })
     }
 
+    fn proves_return(&self, scopes: &Places, finding: &Finding, places: u64) -> bool {
+        let Some(crate::base::LocalCheck::SpecializedReturn { head, body, bare, call }) = finding.local else {
+            return false;
+        };
+        let &[at] = finding.offsets.as_slice() else { return false };
+        let tokens = scopes.tokens;
+        let open = scopes.token(body);
+        let name = scopes.token(head);
+        let token = scopes.token(at);
+        let empty = !bare && tokens.partner(open) == Some(open + 1);
+        let (file, line) = scopes.unit.at(scopes.unit.line_of(if bare { at } else { head }));
+        if finding.rule != "return"
+            || finding.in_instance
+            || self.parsed != 0
+            || places & self.accepted != 0
+            || self.refused.is_empty()
+            || !self.prove(FREE)
+            || !crate::base::has_entry_point(scopes.unit)
+            || **file != finding.file
+            || line != finding.line
+            || tokens.at(open) != body
+            || tokens.at(name) != head
+            || head >= body
+            || tokens.parent(open) != tokens.parent(name)
+            || tokens.head(open) != tokens.head(name)
+            || scopes.block(open) != Some(Block::Function)
+            || if bare {
+                tokens.at(token) != at
+                    || tokens.parent(token) != Some(open)
+                    || !tokens.is_word(token, Symbol::RETURN)
+                    || !tokens.is(token + 1, Op::Semicolon)
+            } else {
+                at != body + 1
+            }
+        {
+            return false;
+        }
+        let Some(site) = call else {
+            return tokens.parent(open).is_none()
+                && (places == FREE | FULL_FUNCTION
+                    || empty && places == FILE && scopes.of(open, DEPTH) == FULL_FUNCTION);
+        };
+        let callee = scopes.token(site);
+        let method = places & !(PARTIAL_METHOD_UNUSED | PARTIAL_METHOD_USED);
+        (matches!(method, STATIC_METHOD | METHOD | METHOD_UNUSED)
+            && matches!(places ^ method, PARTIAL_METHOD_UNUSED | PARTIAL_METHOD_USED)
+            || empty && places == CLASS_BODY | PARTIAL_USED)
+            && tokens.parent(open).is_some_and(|class| scopes.block(class) == Some(Block::Type))
+            && tokens.at(callee) == site
+            && tokens.word(callee) == tokens.word(name)
+            && matches!(tokens.op(callee.wrapping_sub(1)), Some(Op::Scope | Op::Dot))
+            && tokens.is(callee + 1, Op::OpenParen)
+            && tokens.partner(callee + 1) == Some(callee + 2)
+            && scopes.of(callee, DEPTH) == FREE
+    }
+
     fn proves_link(&self, scopes: &Places, finding: &Finding, places: u64) -> bool {
         let Some(crate::base::LocalCheck::LinkDemand { body, at }) = finding.local else { return false };
         if finding.rule != "undeclared"
@@ -507,6 +568,9 @@ fn proof(unit: &Unit, finding: &Finding, activation: bool) -> bool {
                 .any(|&(rule, text, silent)| rule == finding.rule && key.starts_with(text) && places & silent != 0)
     };
     let mut proofs = places.iter().enumerate().map(|(i, &places)| {
+        if matches!(finding.local, Some(crate::base::LocalCheck::SpecializedReturn { .. })) {
+            return activation && is_asked(places) && answers.proves_return(&scopes, finding, places);
+        }
         if matches!(finding.local, Some(crate::base::LocalCheck::DefinitionLookup { .. })) {
             return answers.proves_definition(&scopes, finding, places, &key);
         }
@@ -517,13 +581,30 @@ fn proof(unit: &Unit, finding: &Finding, activation: bool) -> bool {
         {
             return true;
         }
+        if let Some(crate::base::LocalCheck::Syntax { part, at, .. }) = finding.local {
+            if finding.offsets.as_slice() != [at as usize] {
+                return false;
+            }
+            use crate::base::Obligation;
+            if part == Obligation::TemplateHead {
+                return is_asked(places) && answers.proves_syntax(&scopes, finding, places);
+            }
+            if matches!(
+                part,
+                Obligation::Guide | Obligation::SetterCapture | Obligation::LocalCapture | Obligation::DefaultUse
+            ) {
+                return activation && is_asked(places) && answers.proves_syntax(&scopes, finding, places);
+            }
+        }
         is_asked(places)
             && (answers.prove(places)
+                || activation && answers.proves_syntax(&scopes, finding, places)
                 || answers.proves_default(&scopes, finding, places)
                 || answers.proves_constraint(&scopes, finding, places)
                 || answers.proves_query_formation(&scopes, finding, places, &arms)
                 || answers.proves_forward_method(&scopes, finding, places)
                 || answers.proves_selected_declaration(&scopes, finding, places, &arms)
+                || activation && answers.proves_branch(&scopes, finding, places, &arms, &key)
                 || answers.proves_link(&scopes, finding, places)
                 || answers.proves_selected_operation(&scopes, finding, places)
                 || answers.proves_local_member(places, finding, &key)
@@ -556,7 +637,16 @@ fn proof(unit: &Unit, finding: &Finding, activation: bool) -> bool {
 
 pub(super) fn activation_only(unit: &Unit, finding: &Finding) -> bool {
     let scopes = Places::new(unit);
-    (finding.rule == "literal" || finding.offsets.iter().any(|&at| scopes.has_initializer(at)))
+    (finding.rule == "literal"
+        || matches!(finding.local, Some(crate::base::LocalCheck::SpecializedReturn { .. }))
+        || matches!(
+            finding.local,
+            Some(crate::base::LocalCheck::CommonResult { .. } | crate::base::LocalCheck::Syntax { .. })
+        )
+        || finding.offsets.iter().any(|&at| scopes.has_initializer(at))
+        || !scopes.tokens.is_empty()
+            && matches!(finding.offsets.as_slice(), &[at]
+            if scopes.of(scopes.token(at), DEPTH) & (OPEN_ARM | DEAD_ARM | MATCH_ARM) != 0))
         && !proof(unit, finding, false)
 }
 

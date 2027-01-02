@@ -1,6 +1,7 @@
 mod implicit;
 mod indirect;
 mod partial;
+mod singleton;
 
 use std::rc::Rc;
 
@@ -22,6 +23,12 @@ static PROPERTY_ARGUMENT: Kind = Kind {
     rule: "call-type",
     text:
         "a template finds no type for the property `{name}`; copy it to a variable first or write the type in `<...>`",
+    live: &[Live::Always],
+    silent: None,
+};
+static CONST_FORMAT_INPUT: Kind = Kind {
+    rule: "call-type",
+    text: "`std::format` cannot forward this const object of type {type}; copy it to a variable first",
     live: &[Live::Always],
     silent: None,
 };
@@ -325,7 +332,7 @@ impl Typer {
                 let values = self.arguments(args, true);
                 self.drop_nested_reports(count, callee, args);
                 if self.is_open_name(callee) && self.program.found(callee, &self.library) == Found::Nothing {
-                    if let Some(value) = self.found_by_argument(callee, name, &values) {
+                    if let Some(value) = self.found_by_argument(callee, name, &values, count) {
                         return value;
                     }
                 }
@@ -441,6 +448,18 @@ impl Typer {
             }
         }
         let direct = !has_expansion && !self.instances.querying;
+        let count = match (call.args, self.reports.get(count..)) {
+            ([arg], Some([report]))
+                if direct
+                    && self.is_of(arg.ty, "std::string")
+                    && arg.shape == Shape::Call
+                    && arg.expr.is_some_and(|e| self.start(e) == report.at)
+                    && matches!(report.problem, Problem::Other { kind, .. } if *kind == CONST_FORMAT_INPUT) =>
+            {
+                self.reports.len()
+            }
+            _ => count,
+        };
         let site = (direct && self.reports.len() == count).then_some(callee);
         let (mut choice, selected) =
             if unresolved_expansion { (Choice::Unknown, None) } else { self.rank_call(&set, call, site) };
@@ -530,6 +549,13 @@ impl Typer {
         if let Some(&value) = nothing.filter(|_| self.is_library_template(&set, values.len())) {
             self.report(value.expr.map_or(at, |expr| self.start(expr)), Problem::VoidValue, &[value]);
             return Value::UNKNOWN;
+        }
+        if site.is_some() && !set.complete && matches!(choice, Choice::Unknown) {
+            if let Some(problem) = self.partial_argument(callee, &set, call) {
+                let before = self.reports.len();
+                self.report(at, problem, &values);
+                self.mark_statement(before, self.start(expr));
+            }
         }
         if let Some(problem) = site.filter(|_| !set.complete).and_then(|id| self.predicate_range(id, &set, &values)) {
             self.report(at, problem, &values);
@@ -713,6 +739,11 @@ impl Typer {
         if matches!(choice, Choice::Nothing) && values.iter().any(|value| self.is_loosely_typed(value, of_template)) {
             return Value::UNKNOWN;
         }
+        if site.is_some() && self.reports.len() == count && self.context.in_body_prefix {
+            if let Some((at, problem)) = self.consumer_problem(expr, callee, &set, call, &choice, selected) {
+                self.report(at, problem, &[]);
+            }
+        }
         if let Choice::One { candidate, .. } = &choice {
             if self.mixes_numbers(&set, candidate, &values) {
                 return Value::UNKNOWN;
@@ -724,12 +755,23 @@ impl Typer {
                 self.algorithm_callback(expr, callee, candidate, &values);
             }
             if let Some(id) = selected.filter(|_| site.is_some() && self.reports.len() == count) {
+                if set.complete
+                    && self.noreturn.contains(&id)
+                    && call.object.is_none()
+                    && matches!(self.program.expr_kind(callee), ExprKind::Name { .. })
+                {
+                    self.noreturn_calls.insert(expr);
+                }
                 if set.complete && set.list.len() == 1 && call.object.is_none() && call.args.is_empty() {
                     self.note_value_call(callee, id, call.explicit);
                     self.omitted_reference(expr, callee, id, candidate);
                 }
                 if set.complete && set.list.len() == 1 && call.args.is_empty() && call.explicit.is_empty() {
                     self.selected_query(expr, callee, id, candidate);
+                }
+                #[cfg(feature = "cli")]
+                if set.complete && set.list.len() == 1 && candidate.on_object && call.explicit.is_empty() {
+                    super::demand::selected_method(self, expr, callee, id);
                 }
                 self.note_prototype(callee, &set, id, call);
                 self.selected_defaults(callee, &set, id, call);
@@ -741,6 +783,29 @@ impl Typer {
         if self.context.prefix_range.is_some() && site.is_some() && self.reports.len() == count {
             if let Some(problem) = self.alias_loop_argument(callee, &set, call, selected) {
                 self.report(at, problem, &[]);
+            }
+        }
+        let mut from_singleton = false;
+        if let Some(refusal @ Choice::Argument { index, .. }) =
+            site.and_then(|id| self.singleton_refusal(expr, id, &set, call, &choice))
+        {
+            if matches!(choice, Choice::One { .. }) {
+                let (target, member) = self.callee_of(&set, name);
+                if let Some(problem) = self.choice_problem(&refusal, target, member, call) {
+                    let arg = values[usize::from(index)];
+                    let before = self.reports.len();
+                    self.report(arg.expr.map_or(at, |expr| self.start(expr)), problem, &[arg, called]);
+                    self.mark_statement(before, self.start(expr));
+                }
+            } else {
+                choice = refusal;
+                from_singleton = true;
+            }
+        }
+        if site.is_some() && self.reports.len() == count && matches!(choice, Choice::One { .. } | Choice::Unknown) {
+            if let Some(problem) = self.missing_call_source(expr, callee, &set, call, selected) {
+                self.report(self.start(expr), problem, &[]);
+                self.mark_statement(count, self.start(self.context.prefix_range.unwrap_or(expr)));
             }
         }
         match choice {
@@ -832,6 +897,9 @@ impl Typer {
                             self.reports[before].local =
                                 Some(crate::base::LocalCheck::AccessorBody { body, nested: false });
                         }
+                    }
+                    if from_singleton {
+                        self.mark_statement(before, self.start(expr));
                     }
                 }
                 Value::UNKNOWN
@@ -1460,17 +1528,29 @@ impl Typer {
     }
 
     /// `None` if no argument brings a function of this name.
-    fn found_by_argument(&mut self, callee: ExprId, name: Symbol, values: &[Value]) -> Option<Value> {
+    fn found_by_argument(&mut self, callee: ExprId, name: Symbol, values: &[Value], before: usize) -> Option<Value> {
         let end = self.start(callee);
         let typed = matches!(self.program.expr_kind(callee), ExprKind::Name { path, .. }
             if self.program.path(path).iter().any(|part| part.args.is_some()));
         let none = Overloads { list: Rc::from([]), complete: true };
         let mut set = self.with_other_functions(none, callee, name, values, end);
+        let call = Call { object: None, explicit: &[], args: values, how: Init::Argument };
+        let mut associated = None;
         if set.list.is_empty() {
-            let LibraryName::Function(k) = self.library_beside_arguments(name, values)? else {
+            let library = self.library_beside_arguments(name, values);
+            let direct = set.complete && !typed && self.reports.len() == before;
+            if direct && library.is_none() {
+                if let Some(problem) = self.wrapped_argument(callee, call) {
+                    self.report(end, problem, values);
+                    self.mark_statement(before, end);
+                    return Some(Value::UNKNOWN);
+                }
+            }
+            let LibraryName::Function(k) = library? else {
                 return Some(Value::UNKNOWN);
             };
             set = self.library.functions(k, &mut self.types);
+            associated = direct.then_some(k);
             if !typed {
                 self.check_format_operand(callee, &set, values, true);
                 if let Some(problem) = self
@@ -1482,8 +1562,13 @@ impl Typer {
                 }
             }
         }
-        let call = Call { object: None, explicit: &[], args: values, how: Init::Argument };
-        Some(match self.choose(&set, call) {
+        let choice = self.choose(&set, call);
+        if let Some(k) = associated.filter(|_| self.reports.len() == before) {
+            if self.associated_input(callee, k, &set, values, &choice).is_some() {
+                self.mark_statement(before, end);
+            }
+        }
+        Some(match choice {
             Choice::One { candidate, result } if !self.is_forwarded_auto(&candidate, result) => {
                 self.need_instance(&set, &candidate, call);
                 self.value_of(result, Shape::Call)
@@ -2131,6 +2216,10 @@ impl Typer {
     }
 
     pub(super) fn checked_caller(&self, scope: ScopeId, at: u32) -> bool {
+        self.program.unread.is_empty() && self.plain_caller(scope, at)
+    }
+
+    fn plain_caller(&self, scope: ScopeId, at: u32) -> bool {
         let Some(id) = self.context.function else { return false };
         let caller = self.program.decl(id);
         self.program.extent == Extent::Whole
@@ -2140,7 +2229,6 @@ impl Typer {
                     entry.kind == DeclKind::Function && entry.body.is_some() && entry.templates.is_empty()
                 })
             })
-            && self.program.unread.is_empty()
             && self.context.live == Live::Always
             && self.context.arguments.is_none()
             && self.context.class.is_none()
@@ -2952,6 +3040,7 @@ impl Typer {
         let at = self.start(expr);
         let caller = p.decl(self.context.function?);
         if self.context.behind_return
+            || self.context.after_exit
             || caller.constraint.is_some()
             || caller.flags.has(Flags::FRIEND)
             || !self.checked_caller(scope, at)
@@ -3020,7 +3109,7 @@ impl Typer {
         let p = &self.program;
         let [one] = set.list[..] else { return None };
         let sig = self.types.signature(one.signature);
-        if !sig.variadic || !sig.params.is_empty() {
+        if !sig.variadic || !sig.params.is_empty() || self.context.after_exit {
             return None;
         }
         let made = self.made_in_place(set, call, name)?;
@@ -3039,7 +3128,11 @@ impl Typer {
             })
             && matches!(choice, Choice::One { result, .. } if self.is_of(*result, "std::shared_ptr")
                 && matches!(self.types.kind(result.id), TyKind::Class(_, parts) if self.types.args(parts)[..] == [made]));
+        let unique_slot = matches!(one.library, Some(LibraryName::Function(k)) if self.library.function_name(k) == "std::make_unique")
+            && single.is_some_and(|(arg, _)| arg.ty == QTy::INT32 && arg.shape == Shape::Literal)
+            && matches!(choice, Choice::One { result, .. } if self.owned_class(*result) == Some(made));
         if !list_or_member
+            && !unique_slot
             && !shared_text
             && !call
                 .args
@@ -3080,6 +3173,9 @@ impl Typer {
         if made.constant && !shared_text || self.is_open(made) {
             return None;
         }
+        if shared_text && factory && self.context.live == Live::Always && self.asked == 0 {
+            self.instances.text_sites.insert((expr, self.context.arguments), (name, made));
+        }
         if !list_or_member && !self.context.in_body_prefix {
             if !shared_text || !p.stuck.is_empty() {
                 return None;
@@ -3108,9 +3204,16 @@ impl Typer {
             }
             return self.text_forwarding_problem(expr, name, made, call.args);
         }
-        let statement = if shared_text && self.context.class.is_some() {
-            let member = self.construction_member(scope)?;
-            let StmtKind::Local(locals) = self.direct_statement(p.decl(member).body?, self.start(expr))? else {
+        let statement = if shared_text && (self.context.class.is_some() || !p.unread.is_empty()) {
+            let caller = if self.context.class.is_some() {
+                self.construction_member(scope)?
+            } else {
+                if !self.supply_visit() || !self.plain_caller(scope, self.start(expr)) || !self.unread_folds() {
+                    return None;
+                }
+                self.context.function?
+            };
+            let StmtKind::Local(locals) = self.direct_statement(p.decl(caller).body?, self.start(expr))? else {
                 return None;
             };
             let local = p.decl(p.list(locals).next()?);
@@ -3162,7 +3265,21 @@ impl Typer {
             _ => return None,
         }
         if shared_text {
-            return self.text_forwarding_problem(expr, name, made, call.args);
+            let issue = self.text_forwarding_problem(expr, name, made, call.args)?;
+            if self.supply_visit() && matches!(statement, StmtKind::Local(_)) {
+                self.conversion_sites.insert(issue.0);
+            }
+            return Some(issue);
+        }
+        if unique_slot {
+            let StmtKind::Local(locals) = statement else { return None };
+            let local = self.program.decl(self.program.list(locals).next()?);
+            let site = local.at;
+            if self.name_count(local.name) != 1 {
+                return None;
+            }
+            let problem = self.factory_slot(made, callee, single?.0)?;
+            return Some(self.conversion_issue((self.start(expr), problem), site));
         }
         if !list_or_member {
             return self.late_constructor(made, call.args).map(|problem| (self.start(expr), problem));
@@ -3207,17 +3324,21 @@ impl Typer {
         Some((self.start(value), Problem::Other { kind, parts }))
     }
 
-    fn text_forwarding_problem(
+    pub(super) fn text_forwarding_problem(
         &mut self,
         expr: ExprId,
         name: Symbol,
         made: QTy,
         args: &[Value],
     ) -> Option<(u32, Problem)> {
-        self.shared_text_constructor(name, made, args)?;
+        let local = self.shared_text_constructor(name, made, args)?;
         let parts = Parts { types: [Some(made), None], ..Parts::default() };
         let kind = if args.iter().any(|v| v.shape == Shape::Name) { &SHARED_ARRAY } else { &SHARED_TEXT };
-        Some((self.start(expr), Problem::Other { kind, parts }))
+        let issue = (self.start(expr), Problem::Other { kind, parts });
+        if local || !self.program.unread.is_empty() && self.supply_visit() {
+            self.statement_issue(issue, issue.0);
+        }
+        Some(issue)
     }
 
     fn made_in_place(&self, set: &Overloads, called: Call, name: Symbol) -> Option<QTy> {
@@ -3863,7 +3984,7 @@ impl Typer {
         })
     }
 
-    fn later_arity(&self, callee: ExprId, set: &Overloads, call: Call) -> Option<Candidate> {
+    fn namespace_pair(&self, callee: ExprId, set: &Overloads) -> Option<[Candidate; 2]> {
         let ExprKind::Name { path, scope } = self.program.expr_kind(callee) else { return None };
         let [space, part] = self.program.path(path) else { return None };
         let [before, after] = set.list[..] else { return None };
@@ -3877,8 +3998,6 @@ impl Typer {
             || space.args.is_some()
             || part.args.is_some()
             || self.library.find(self.program.tokens.names.text(space.name)).is_some()
-            || call.object.is_some()
-            || !call.explicit.is_empty()
             || self.asked != 0
             || self.instances.element.is_some()
             || self.context.behind_return
@@ -3893,8 +4012,6 @@ impl Typer {
             || !ns.named(part.name).eq([first, last])
             || first_decl.at >= at
             || self.program.decl(last).at <= at
-            || self.program.decl(last).params.len() != call.args.len()
-            || first_decl.params.len() >= call.args.len()
         {
             return None;
         }
@@ -3918,6 +4035,19 @@ impl Typer {
             {
                 return None;
             }
+        }
+        Some([before, after])
+    }
+
+    fn later_arity(&self, callee: ExprId, set: &Overloads, call: Call) -> Option<Candidate> {
+        if call.object.is_some() || !call.explicit.is_empty() {
+            return None;
+        }
+        let [before, after] = self.namespace_pair(callee, set)?;
+        if self.program.decl(after.decl?).params.len() != call.args.len()
+            || self.program.decl(before.decl?).params.len() >= call.args.len()
+        {
+            return None;
         }
         for arg in call.args {
             match self.program.expr_kind(arg.expr?) {

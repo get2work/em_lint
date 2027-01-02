@@ -530,7 +530,7 @@ impl<'s> Session<'s> {
             return Ok(taken);
         }
         let Some(mut top) = self.conditions.pop() else {
-            return Err(PpError::new(format!("unmatched #{op}")));
+            return Err(PpError::directive(Fault::Unmatched, format!("unmatched #{op}")));
         };
         if top.parent && op != "elif" && !arg.is_empty() {
             self.warn(Place { name: &name, line }, &format!("extra tokens at end of #{op} directive"))?;
@@ -539,7 +539,7 @@ impl<'s> Session<'s> {
             return Ok(top.parent);
         }
         if top.saw_else {
-            return Err(PpError::new(format!("#{op} after #else")));
+            return Err(PpError::directive(Fault::AfterElse, format!("#{op} after #else")));
         }
         let mut take = top.parent && !top.taken;
         if take && op == "elif" {
@@ -660,12 +660,17 @@ impl<'s> Session<'s> {
             }
             let skip = text.trim_end_matches(is_pps_space).len() - arg.len();
             let splices: Vec<usize> = line.splices[lead..].iter().map(|at| at.saturating_sub(skip)).collect();
-            let direct = is_entry && self.active && self.conditions.is_empty() && !held && span == 1 && issue.is_none();
+            let physical = is_entry && !held && span == 1 && issue.is_none();
+            let direct = physical && self.active && self.conditions.is_empty();
             if matches!(op, "if" | "ifdef" | "ifndef" | "elif" | "else" | "endif") {
+                let branch = physical
+                    && matches!(op, "elif" | "else")
+                    && matches!(self.conditions.as_slice(), [top] if top.parent && !top.is_open);
                 match self.condition(frame, op, arg, &splices) {
                     Ok(active) => self.active = active,
-                    Err(error) if direct && self.direct.conditions && matches!(op, "if" | "ifdef" | "ifndef") => {
+                    Err(error) if self.direct.conditions && (direct || branch) && self.conditions.is_empty() => {
                         span += self.reject(frame, op, arg, error)?;
+                        self.active = true;
                     }
                     Err(error) => return Err(error),
                 }

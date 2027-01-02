@@ -30,6 +30,7 @@ struct Function {
     params: List,
     flags: Flags,
     arguments: Option<List>,
+    operator_owner: Option<TypeNodeId>,
 }
 
 impl Program {
@@ -128,6 +129,14 @@ impl Reader<'_, '_> {
     fn special_member(&mut self, special: Special, flags: Flags) -> bool {
         let Special { kind, owner, global, at, token } = special;
         let target = if owner.is_empty() { self.own_target() } else { self.target(&owner, global) };
+        let operator_owner = (kind == DeclKind::Conversion && self.special_operator(target)).then(|| {
+            let end = std::mem::replace(&mut self.parser.end, token - 1);
+            let scope = std::mem::replace(&mut self.parser.scope, self.home);
+            let node = self.parser.plain_type().filter(|_| self.parser.at == self.parser.end);
+            self.parser.end = end;
+            self.parser.scope = scope;
+            node.unwrap_or_else(|| self.parser.program.type_node(TypeNode::Opaque))
+        });
         self.parser.at = token + 1;
         self.enter(target);
         let (mut name, mut ty) = (Symbol::CONSTRUCTOR, None);
@@ -151,8 +160,12 @@ impl Reader<'_, '_> {
         }
         let Some((params, variadic)) = self.parser.parameters() else { return false };
         let flags = if variadic { flags.with(Flags::VARIADIC) } else { flags };
-        self.function(Function { kind, name, at, ty, params, flags, arguments: None }, target)
+        self.function(Function { kind, name, at, ty, params, flags, arguments: None, operator_owner }, target)
             && (self.parser.take(Op::Semicolon) || self.ended_by_body() || self.ended_by_word())
+    }
+
+    fn special_operator(&self, target: Target) -> bool {
+        self.header.special && target.class.is_some() && !target.listed
     }
 
     fn ended_by_word(&self) -> bool {
@@ -226,6 +239,13 @@ impl Reader<'_, '_> {
             let name = last.map_or(Symbol::NONE, |part| part.name);
             if let Some(params) = declarator.params {
                 let kind = name.as_operator().map_or(DeclKind::Function, DeclKind::Operator);
+                let operator_owner = declarator
+                    .path
+                    .filter(|_| kind == DeclKind::Operator(Op::Arrow) && self.special_operator(target))
+                    .map(|mut path| {
+                        path.end -= 1;
+                        self.parser.program.type_node(TypeNode::Named { path, scope: self.home })
+                    });
                 let mut flags = if declarator.variadic { flags.with(Flags::VARIADIC) } else { flags };
                 if last.is_some_and(|part| part.args.is_some()) {
                     flags = flags.with(Flags::SPECIALIZED);
@@ -245,12 +265,32 @@ impl Reader<'_, '_> {
                 } else {
                     self.enter(target);
                 }
-                let function =
-                    Function { kind, name, at: declarator.at, ty: Some(declarator.ty), params, flags, arguments };
+                let function = Function {
+                    kind,
+                    name,
+                    at: declarator.at,
+                    ty: Some(declarator.ty),
+                    params,
+                    flags,
+                    arguments,
+                    operator_owner,
+                };
+                let inner = self.parser.scope;
                 if !self.function(function, target) {
                     return false;
                 }
                 if self.ended_by_body() {
+                    if self.header.special
+                        && self.header.outer.is_none()
+                        && target.listed
+                        && self.home == Program::FILE
+                        && kind == DeclKind::Function
+                    {
+                        let p = &mut *self.parser.program;
+                        if let Some(id) = p.scope_of(inner).owner {
+                            p.free_specializations.push((id, last.and_then(|part| part.args)));
+                        }
+                    }
                     return true;
                 }
                 // The compiler asks for no `;` behind `= default`, `= delete` and `= 0`.
@@ -337,7 +377,7 @@ impl Reader<'_, '_> {
     }
 
     fn function(&mut self, function: Function, target: Target) -> bool {
-        let Function { kind, name, at, ty, params, flags, arguments } = function;
+        let Function { kind, name, at, ty, params, flags, arguments, operator_owner } = function;
         let inner = self.parser.scope;
         let Tail { flags: more, result, constraint } = self.parser.tail();
         let flags = flags.with(more);
@@ -385,6 +425,9 @@ impl Reader<'_, '_> {
         let id = if target.listed { self.parser.program.declare(decl) } else { self.add_unlisted(decl) };
         if !target.listed {
             self.join_with_declaration(id);
+        }
+        if let Some(owner) = operator_owner {
+            self.parser.program.operator_owners.push((id, owner));
         }
         self.parser.program.scopes[inner.0 as usize].owner = Some(id);
         self.own_header(id);

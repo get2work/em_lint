@@ -29,8 +29,13 @@ impl Typer {
         for decl in self.program.decls.iter() {
             self.unread_bodies(decl, &mut unread);
         }
+        #[cfg(feature = "cli")]
+        if !unread.is_empty() {
+            super::demand::nested_defaults(self);
+        }
         self.reports.retain(|report| {
-            matches!(report.problem, Problem::Other { kind, .. } if FORMS.contains(&kind))
+            matches!(report.local, Some(crate::base::LocalCheck::NestedDefault { .. }))
+                || matches!(report.problem, Problem::Other { kind, .. } if FORMS.contains(&kind))
                 || !unread.iter().any(|&(start, end)| start <= report.at && report.at < end)
         });
     }

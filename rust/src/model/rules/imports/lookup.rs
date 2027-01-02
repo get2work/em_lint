@@ -17,6 +17,9 @@ kinds! {
     HOST_FUNCTION "undeclared", "`{name}` is a host function, not a type";
     CONCEPT_TYPE "undeclared", "`std::{name}` is a concept, not a type";
     NOT_SCOPE "undeclared", "`std::{name}` does not name a scope for `{name2}`";
+    NOT_CALLABLE "undeclared", "`std::{name}` is a constant, not a function";
+    NOT_NAMESPACE "undeclared", "`{name}` is a function, not a namespace";
+    FRIEND_ONLY "undeclared", "`{name}` is only declared as a friend and is not visible for these arguments";
     NOT_VALUE "undeclared", "`std::{name}` names a type, not a value";
     NEED_ARGUMENTS "undeclared", "`std::{name}` needs template arguments";
     HIDDEN_ALIAS "undeclared", "`{name2}::{name}` is not declared";
@@ -37,7 +40,9 @@ pub(super) fn check(typer: &mut Typer) {
         return;
     }
     let mut refused = Vec::new();
+    let mut deferred = Vec::new();
     let mut constraints = Vec::new();
+    let mut constants = Vec::new();
     for owner in typer.all_decls() {
         let decl = p.decl(owner);
         if decl.kind == DeclKind::Variable && p.unread.is_empty() {
@@ -66,6 +71,9 @@ pub(super) fn check(typer: &mut Typer) {
         if function.scope != Program::FILE || function.live == Live::WhenInstantiated && function.templates.is_empty() {
             continue;
         }
+        if function.live == Live::Always && function.templates.is_empty() {
+            refused.extend(alias_call(typer, body));
+        }
         for stmt in p.list(body) {
             let kind = p.stmt_kind(stmt);
             let expr = match kind {
@@ -78,8 +86,10 @@ pub(super) fn check(typer: &mut Typer) {
                     {
                         continue;
                     }
-                    if local.live == Live::Always || typer.checks_definition(owner) {
+                    if local.live == Live::Always {
                         refused.extend(local_type(typer, local));
+                    } else if typer.checks_definition(owner) {
+                        deferred.extend(local_type(typer, local).map(|issue| (stmt, issue)));
                     }
                     let Init::Value(expr) = local.init else { continue };
                     if function.live == Live::WhenInstantiated && !function.templates.is_empty() {
@@ -88,6 +98,7 @@ pub(super) fn check(typer: &mut Typer) {
                     expr
                 }
                 StmtKind::Expr(expr) | StmtKind::Return(Some(expr)) => expr,
+                StmtKind::Assert(_) if function.live == Live::Always => continue,
                 _ => break,
             };
             if function.live == Live::Always && function.templates.is_empty() {
@@ -95,13 +106,46 @@ pub(super) fn check(typer: &mut Typer) {
                     ExprKind::Name { path, scope } if matches!(kind, StmtKind::Local(_)) => {
                         refused.extend(std_value(typer, path, scope));
                     }
-                    ExprKind::Call { callee, args } => refused.extend(call(typer, callee, args)),
+                    ExprKind::Construct { ty, args, braces: false } if reached(typer, expr) => {
+                        if let TypeNode::Named { path, scope } = p.node(ty) {
+                            refused.extend(trait_call(typer, path, scope, args));
+                        }
+                    }
+                    ExprKind::Call { callee, args } => {
+                        refused.extend(call(typer, callee, args));
+                        if reached(typer, expr) {
+                            if let ExprKind::Name { path, scope } = p.expr_kind(callee) {
+                                refused.extend(trait_call(typer, path, scope, args));
+                            }
+                            constants.extend(constant_call(typer, callee, args));
+                            for arg in p.list(args) {
+                                refused.extend(indirect_call(typer, arg));
+                            }
+                        }
+                    }
                     _ => {}
                 }
+            }
+            if function.live == Live::WhenInstantiated && typer.checks_definition(owner) {
+                deferred.extend(function_scope(typer, expr).map(|issue| (stmt, issue)));
             }
             if matches!(kind, StmtKind::Return(_)) {
                 break;
             }
+        }
+    }
+    for (stmt, (at, kind, parts)) in deferred {
+        typer.defer_lookup(stmt, at, kind, parts);
+    }
+    for (part, constant) in constants {
+        use crate::model::types::{Owner, TyKind};
+        let ty = typer.library.constant(constant, &mut typer.types);
+        let TyKind::Class(Owner::Library(k), args) = typer.types.kind(ty.id) else { continue };
+        if typer.types.args(args).is_empty()
+            && typer.library.is_complete(LibraryName::Type(k))
+            && typer.library.member(k, &[], "operator()", &mut typer.types).is_no()
+        {
+            refused.push((part.at, &NOT_CALLABLE, named(part.name)));
         }
     }
     for (body, at, name) in constraints {
@@ -240,6 +284,33 @@ fn std_value(typer: &Typer, path: Path, scope: ScopeId) -> Option<Refusal> {
     None
 }
 
+fn trait_template(typer: &Typer, k: u16) -> bool {
+    let name = typer.library.type_name(k);
+    typer.library.form(k) == TypeForm::Other
+        && (name == "std::numeric_limits"
+            || name.starts_with("std::is_")
+                && matches!(typer.library.find(&format!("{name}_v")), Some(LibraryName::Constant(_))))
+}
+
+fn trait_call(typer: &Typer, path: Path, scope: ScopeId, args: List) -> Option<Refusal> {
+    let p = &typer.program;
+    let &[root, item] = p.path(path) else { return None };
+    if path.global
+        || item.args.is_some()
+        || args.len() != 1
+        || !std_root(typer, root, scope)
+        || !matches!(p.expr_kind(p.list(args).next()?), ExprKind::Literal(Literal::Number(_, Some(_))))
+    {
+        return None;
+    }
+    let Found::Library(LibraryName::Type(k)) = p.find_path(path, scope, &typer.library) else { return None };
+    (trait_template(typer, k) || CONCEPTS.contains(&p.tokens.names.text(item.name))).then_some((
+        item.at,
+        &NEED_ARGUMENTS,
+        named(item.name),
+    ))
+}
+
 fn local_type(typer: &Typer, local: &Decl) -> Option<Refusal> {
     let p = &typer.program;
     let node = local.ty?;
@@ -256,10 +327,18 @@ fn local_type(typer: &Typer, local: &Decl) -> Option<Refusal> {
     match p.path(path) {
         &[root, item] if node != plain && local.live == Live::Always && std_root(typer, root, scope) => {
             let Init::Value(value) = local.init else { return None };
-            (matches!(p.expr_kind(value), ExprKind::Literal(Literal::Null))
-                && CONCEPTS.contains(&t.names.text(item.name))
-                && item.args.is_none_or(|args| args.len() == 1 && p.list(args).all(|id| numeric(typer, id)))
-                && matches!(p.find_path(path, scope, &typer.library), Found::Library(LibraryName::Type(_))))
+            let Found::Library(LibraryName::Type(k)) = p.find_path(path, scope, &typer.library) else { return None };
+            if !matches!(p.expr_kind(value), ExprKind::Literal(Literal::Null)) {
+                return None;
+            }
+            if item.args.is_none()
+                && trait_template(typer, k)
+                && !crate::base::in_span(typer.after_exits(), item.at as usize)
+            {
+                return Some((item.at, &NEED_ARGUMENTS, named(item.name)));
+            }
+            (CONCEPTS.contains(&t.names.text(item.name))
+                && item.args.is_none_or(|args| args.len() == 1 && p.list(args).all(|id| numeric(typer, id))))
             .then_some((item.at, &CONCEPT_TYPE, named(item.name)))
         }
         &[first, alias, last] if node == plain && local.live == Live::WhenInstantiated && typer.clear_lookup(scope) => {
@@ -350,12 +429,102 @@ fn local_type(typer: &Typer, local: &Decl) -> Option<Refusal> {
     }
 }
 
+fn reached(typer: &Typer, expr: ExprId) -> bool {
+    !crate::base::in_span(typer.after_exits(), typer.start(expr) as usize)
+}
+
+fn alias_call(typer: &Typer, body: List) -> Option<Refusal> {
+    let p = &typer.program;
+    let mut stmts = p.list(body);
+    let StmtKind::Quiet = p.stmt_kind(stmts.next()?) else { return None };
+    let StmtKind::Expr(expr) = p.stmt_kind(stmts.next()?) else { return None };
+    let ExprKind::Call { callee, args } = p.expr_kind(expr) else { return None };
+    let ExprKind::Name { path, scope } = p.expr_kind(callee) else { return None };
+    let &[alias, _] = p.path(path) else { return None };
+    if path.global || !args.is_empty() || p.scope_of(scope).opened.is_empty() {
+        return None;
+    }
+    let Found::Functions(ids) = p.found(callee, &typer.library) else { return None };
+    let [id] = ids[..] else { return None };
+    super::opened_alias(typer, scope, p.path(path), Some(id)).then_some((
+        alias.at,
+        &super::HIDDEN_FUNCTION,
+        named(alias.name),
+    ))
+}
+
+fn literal_arguments(p: &Program, args: List) -> bool {
+    !args.is_empty() && p.list(args).all(|arg| matches!(p.expr_kind(arg), ExprKind::Literal(Literal::Number(..))))
+}
+
+fn constant_call(typer: &Typer, callee: ExprId, args: List) -> Option<(Part, LibraryName)> {
+    let p = &typer.program;
+    let ExprKind::Name { path, scope } = p.expr_kind(callee) else { return None };
+    let &[root, item] = p.path(path) else { return None };
+    if path.global || item.args.is_some() || !literal_arguments(p, args) || !std_root(typer, root, scope) {
+        return None;
+    }
+    let Found::Library(value @ LibraryName::Constant(_)) = p.found(callee, &typer.library) else { return None };
+    Some((item, value))
+}
+
+fn indirect_call(typer: &Typer, expr: ExprId) -> Option<Refusal> {
+    let p = &typer.program;
+    let ExprKind::Unary { op: Op::Star, value, postfix: false } = p.expr_kind(expr) else { return None };
+    let ExprKind::Call { callee, .. } = p.expr_kind(value) else { return None };
+    let ExprKind::Name { path, scope } = p.expr_kind(callee) else { return None };
+    let &[root, item] = p.path(path) else { return None };
+    let text = p.tokens.names.text(item.name);
+    (!path.global
+        && item.args.is_none()
+        && std_root(typer, root, scope)
+        && crate::names::refused_std(text)
+        && typer.decls_named(item.name).next().is_none()
+        && !typer.library.is_known_somewhere(text))
+    .then_some((item.at, &UNKNOWN_STD, named(item.name)))
+}
+
+fn function_scope(typer: &Typer, expr: ExprId) -> Option<Refusal> {
+    let p = &typer.program;
+    let ExprKind::Call { callee, args } = p.expr_kind(expr) else { return None };
+    let ExprKind::Name { path, scope } = p.expr_kind(callee) else { return None };
+    let &[root, item] = p.path(path) else { return None };
+    if path.global
+        || root.args.is_some()
+        || item.args.is_some()
+        || !typer.clear_lookup(scope)
+        || !p.list(args).all(|expr| matches!(p.expr_kind(expr), ExprKind::Literal(_)))
+        || typer.decls_named(root.name).next().is_some()
+    {
+        return None;
+    }
+    let Found::Library(LibraryName::Function(k)) = p.find(&[root.name], false, scope, root.at, &typer.library) else {
+        return None;
+    };
+    let text = p.tokens.names.text(root.name);
+    (typer.library.function_name(k) == text && crate::api::function(text).is_some()).then_some((
+        root.at,
+        &NOT_NAMESPACE,
+        Parts { names: [root.name; 2], ..Parts::default() },
+    ))
+}
+
 fn call(typer: &Typer, callee: ExprId, args: List) -> Option<Refusal> {
     let p = &typer.program;
     let ExprKind::Name { path, scope } = p.expr_kind(callee) else { return None };
     let &[part] = p.path(path) else { return None };
-    if path.global || part.args.is_some() || part.name.is_reserved() {
+    if part.args.is_some() || part.name.is_reserved() {
         return None;
+    }
+    if path.global {
+        if !typer.clear_lookup(scope)
+            || !reached(typer, callee)
+            || !p.may_find_by_argument(part.name, None)
+            || p.found(callee, &typer.library) != Found::Nothing
+        {
+            return None;
+        }
+        return hidden_function(typer, part, Program::FILE);
     }
     let text = p.tokens.names.text(part.name);
     if !typer.clear_lookup(scope) {
@@ -367,6 +536,23 @@ fn call(typer: &Typer, callee: ExprId, args: List) -> Option<Refusal> {
     let file = p.scope_of(Program::FILE);
     if let Some(id) = file.named(part.name).next() {
         let object = p.decl(id);
+        if object.kind == DeclKind::Function && object.flags.has(Flags::FRIEND) {
+            return (object.body.is_some()
+                && object.live == Live::Always
+                && object.at < part.at
+                && object.templates.is_empty()
+                && object.constraint.is_none()
+                && !object.flags.has(Flags::VARIADIC.with(Flags::SPECIALIZED))
+                && file.named(part.name).eq([id])
+                && literal_arguments(p, args)
+                && reached(typer, callee)
+                && p.may_find_by_argument(part.name, None)
+                && !p.may_find_by_argument(part.name, Some(Program::FILE))
+                && !typer.library.is_known_somewhere(text)
+                && !crate::api::is_global_name(text)
+                && p.found(callee, &typer.library) == Found::Functions(vec![id]))
+            .then_some((part.at, &FRIEND_ONLY, named(part.name)));
+        }
         if object.kind != DeclKind::Variable
             || object.at >= part.at
             || !file.named(part.name).eq([id])

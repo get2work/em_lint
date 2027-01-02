@@ -280,15 +280,6 @@ impl Checked {
                 Some(crate::base::LocalCheck::DefaultArgument { at, .. }) => defaults.insert(at),
                 _ => true,
             });
-            let deep = checked.guessed.iter().any(|f| DEEP_RULES.contains(&f.rule) && !f.offsets.is_empty());
-            proven.dedup_by(|next, first| {
-                let same = (&next.file, next.line, next.rule, &next.message)
-                    == (&first.file, first.line, first.rule, &first.message);
-                if same && deep && !next.advisory {
-                    first.offsets.append(&mut next.offsets);
-                }
-                same
-            });
             proven.retain(|new| {
                 new.rule != "stmt"
                     || !checked.guessed.iter().any(|old| tells_syntax(old, new) && !activation_only(unit, old))
@@ -305,6 +296,11 @@ impl Checked {
     fn keep_one_message(&mut self, unit: &Unit) {
         let mut certain: HashMap<(&str, usize), HashSet<&str>> = HashMap::default();
         let mut intrinsic = HashMap::default();
+        #[cfg(feature = "model")]
+        let mut other_names = HashMap::<_, Statements>::default();
+        #[cfg(feature = "model")]
+        let separate =
+            self.proven.iter().any(|f| f.local == Some(crate::base::LocalCheck::ClassUse) || f.rule == "call-type");
         let statement = |&at: &usize| crate::base::statement_start(&unit.text, at);
         for f in self.guessed.iter().filter(|f| !f.advisory && !auto_advisory(f.rule)) {
             if f.rule == "intrinsics" && !f.offsets.is_empty() {
@@ -316,19 +312,65 @@ impl Checked {
             if !self.proven.is_empty() && activation_only(unit, f) {
                 continue;
             }
+            #[cfg(feature = "model")]
+            if separate {
+                let sites = other_names.entry((f.file.as_str(), f.line)).or_default();
+                if f.rule == "undeclared" {
+                    sites.record(unit, f, false);
+                } else {
+                    sites.uncertain = true;
+                }
+            }
             let words = IDENT.find_iter(&f.message).map(|word| word.as_str());
             certain.entry((&f.file, f.line)).or_default().extend(words);
         }
         self.proven.retain(|new| {
             let key = (new.file.as_str(), new.line);
             if let Some(told) = certain.get(&key) {
+                #[cfg(feature = "model")]
+                if new.local == Some(crate::base::LocalCheck::ClassUse)
+                    && other_names.get(&key).is_some_and(|s| s.independent(unit, new))
+                {
+                    return true;
+                }
+                #[cfg(feature = "model")]
+                if new.rule == "call-type" && other_names.get(&key).is_some_and(|s| s.separate_conversion(unit, new)) {
+                    return true;
+                }
+                #[cfg(feature = "model")]
+                if matches!(
+                    new.local,
+                    Some(crate::base::LocalCheck::Syntax { .. } | crate::base::LocalCheck::CommonResult { .. })
+                ) && activation_only(unit, new)
+                {
+                    return true;
+                }
                 return new.unknown_value.as_deref().is_some_and(|name| !told.contains(name));
             }
-            new.unknown_value.is_some()
-                || intrinsic
-                    .get(&key)
-                    .is_none_or(|sites| new.offsets.first().is_some_and(|at| !sites.contains(&statement(at))))
+            true
         });
+        #[cfg(feature = "model")]
+        {
+            let deep = self.guessed.iter().any(|f| DEEP_RULES.contains(&f.rule) && !f.offsets.is_empty());
+            self.proven.dedup_by(|next, first| {
+                let same = (&next.file, next.line, next.rule, &next.message)
+                    == (&first.file, first.line, first.rule, &first.message);
+                if same && deep && !next.advisory {
+                    first.offsets.append(&mut next.offsets);
+                }
+                same
+            });
+        }
+        if !intrinsic.is_empty() {
+            self.proven.retain(|new| {
+                let key = (new.file.as_str(), new.line);
+                new.unknown_value.is_some()
+                    || certain.contains_key(&key)
+                    || intrinsic
+                        .get(&key)
+                        .is_none_or(|sites| new.offsets.first().is_some_and(|at| !sites.contains(&statement(at))))
+            });
+        }
         let mut guessed = ByLine::default();
         for old in &self.guessed {
             let line = guessed.entry((&old.file, old.line)).or_default();
@@ -368,7 +410,7 @@ impl Checked {
             }
             #[cfg(feature = "model")]
             if let Some(line) = guessed.get_mut(&key).filter(|line| line.has_deep()) {
-                line.proven.record(unit, new);
+                line.proven.record(unit, new, true);
             }
         }
         let is_told = |old: &Finding| {
@@ -450,20 +492,58 @@ impl Statements {
         Some(*sites.get(&u32::try_from(at).ok()?)? as usize)
     }
 
-    fn record(&mut self, unit: &Unit, finding: &Finding) {
+    fn direct_update(unit: &Unit, at: usize) -> bool {
+        struct Updates(HashSet<u32>);
+        let Updates(sites) = unit.cached(|| {
+            let model = crate::model::Analysis::wait(unit).ok().flatten();
+            Updates(model.and_then(|m| m.ask(|typer| typer.direct_updates.clone())).unwrap_or_default())
+        });
+        u32::try_from(at).is_ok_and(|at| sites.contains(&at))
+    }
+
+    fn record(&mut self, unit: &Unit, finding: &Finding, proven: bool) {
+        struct Sites(HashMap<(u32, &'static str), u32>);
+        let sites = proven.then(|| {
+            unit.cached(|| {
+                let model = crate::model::Analysis::wait(unit).ok().flatten();
+                Sites(model.and_then(|m| m.ask(|typer| typer.statement_sites.clone())).unwrap_or_default())
+            })
+        });
         let lookup = finding.local == Some(crate::base::LocalCheck::Lookup);
         self.uncertain |= finding.offsets.is_empty();
         for &at in &finding.offsets {
-            let site = if finding.rule == "call-type" { Self::sort_site(unit, at).unwrap_or(at) } else { at };
-            let Some((body, head)) = Self::statement(unit, site, lookup) else {
+            let marked = sites.and_then(|s| s.0.get(&(u32::try_from(at).ok()?, finding.rule)));
+            let site = match marked {
+                Some(&site) => site as usize,
+                None if finding.rule == "call-type" => Self::sort_site(unit, at).unwrap_or(at),
+                None => at,
+            };
+            let outer = lookup || marked.is_some();
+            let Some((body, head)) = Self::statement(unit, site, outer) else {
                 self.uncertain = true;
                 return;
             };
-            if let Some(parent) = body.filter(|_| !lookup) {
+            let update = finding.rule == "operand" && Self::direct_update(unit, at);
+            if let Some(parent) = body.filter(|_| !outer && !update) {
                 self.uncertain |= *self.body.get_or_insert(parent) != parent;
             }
             self.heads.insert(head);
         }
+    }
+
+    fn separate_conversion(&self, unit: &Unit, finding: &Finding) -> bool {
+        struct Calls(HashSet<u32>);
+        if self.uncertain || finding.offsets.is_empty() {
+            return false;
+        }
+        let Calls(sites) = unit.cached(|| {
+            let model = crate::model::Analysis::wait(unit).ok().flatten();
+            Calls(model.and_then(|m| m.ask(|typer| typer.conversion_sites.clone())).unwrap_or_default())
+        });
+        finding.offsets.iter().all(|&at| {
+            u32::try_from(at).is_ok_and(|k| sites.contains(&k))
+                && Self::statement(unit, at, false).is_some_and(|(_, head)| !self.heads.contains(&head))
+        })
     }
 
     fn independent(&self, unit: &Unit, finding: &Finding) -> bool {

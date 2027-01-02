@@ -281,6 +281,12 @@ fn malformed_definitions_remain_input_errors_for_build_and_expansion() {
 fn directive_errors_still_stop_build_and_expansion() {
     for (directive, cause) in [
         ("#if 1 = 2\n#endif", "unexpected token in #if at column 3: '='"),
+        ("#endif", "unmatched #endif"),
+        ("#if 08\n#endif", "invalid number: 08"),
+        ("#if '\\x123'\n#endif", "character constant out of range in #if"),
+        ("#define N __VA_ARGS__", "__VA_ARGS__ requires a variadic macro"),
+        ("#define F(x y) 2", "expected comma or ) in macro parameter list"),
+        ("#define F(\"word\") 1", "expected macro parameter name or ..."),
         ("#if defined(2)\n#endif", "expected a macro name after defined in #if"),
         ("#if 1 ? 2\nint64 n;\n#endif", "missing ':' in #if"),
         ("#if 1 / 0\n#endif", "division by zero in #if"),
@@ -309,6 +315,7 @@ fn macro_use_stays_strict_for_build_and_expansion() {
         ("M(x,y) 1", "int64 n = M(1);", "wrong argument count for macro 'M'"),
         ("M(x) 1", "int64 n = M(1,2);", "too many arguments for macro 'M'"),
         ("M(x,y) x ## y", "int64 n = M(+,1);", "## does not form a single token: '+1'"),
+        ("M(x,y) x ## y", "int64 n = M(\"a\",b);", "## does not form a single token: '\"a\"b'"),
         ("M 1", "#define M 2", "incompatible redefinition of macro 'M'"),
     ] {
         let text = format!("#define {definition}\n\n{use_site}\nvoid main() {{}}\n");

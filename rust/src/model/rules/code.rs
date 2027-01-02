@@ -10,7 +10,7 @@ use crate::model::program::{
 };
 use crate::model::syntax::{ExprId, ExprKind, List, Path, StmtId, StmtKind, TypeNode, TypeNodeId};
 use crate::model::typer::{is_true, Typer};
-use crate::model::types::{QTy, TyKind};
+use crate::model::types::{Binding, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
 
 kinds! {
@@ -74,6 +74,12 @@ pub(super) fn check_instances(typer: &mut Typer, classes: &mut Classes) {
         if decl.live == Live::WhenInstantiated {
             code.function(id, &decl);
         }
+    }
+}
+
+impl Typer {
+    pub(in crate::model) fn refuse_deleted_call(&mut self, at: u32, name: Symbol) {
+        self.refuse_name(at, &DELETED_CALLED, name);
     }
 }
 
@@ -176,6 +182,19 @@ impl Code<'_> {
                 }
             } else if decl.init == Init::None {
                 self.local_destructor(&decl, ty);
+            } else if let Init::Value(expr) = decl.init {
+                let p = &self.typer.program;
+                if matches!(self.typer.types.kind(ty.id), TyKind::Reference(of, Binding::Lvalue) if of.constant)
+                    && decl.live == Live::Always
+                    && !self.typer.inactive_locals.contains(&id)
+                    && matches!(decl.ty.map(|node| p.node(node)), Some(TypeNode::Reference(inner, _))
+                        if p.node(inner) == TypeNode::Auto)
+                    && operators::key_alternatives(self.typer, expr)
+                {
+                    let before = self.typer.reports.len();
+                    operators::writable_argument(self.typer, expr);
+                    self.typer.mark_statement(before, decl.at);
+                }
             }
             operators::initialized(self.typer, decl.init, ty);
             ambiguous::initialized(self.typer, ty, decl.init);
@@ -769,7 +788,7 @@ impl Code<'_> {
         let at = self.typer.start(callee);
         if decl.kind == DeclKind::Function && decl.flags.has(Flags::DELETED) && !self.typer.reported_in(at, at) {
             let before = self.typer.reports.len();
-            self.typer.refuse_name(at, &DELETED_CALLED, decl.name);
+            self.typer.refuse_deleted_call(at, decl.name);
             if decl.scope == Program::FILE && decl.templates.is_empty() && decl.params.is_empty() {
                 self.typer.mark_body(before, self.within, at);
             }

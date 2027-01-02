@@ -1,8 +1,8 @@
 use super::directive::Fault;
-use super::lexical::{closed, column, plain, program, Part};
+use super::lexical::{closed, column, plain, program, quoted_word, simple_text, Part};
 use super::macros::{ppm_params, PpMacros};
 use super::session::Direct;
-use super::token::{count_newlines, is_id, ppm_scan, Text, PPM_TOKEN_LIMIT};
+use super::token::{count_newlines, is_id, ppm_scan, PpmToken, Text, PPM_TOKEN_LIMIT};
 use super::PpError;
 use crate::base::Finding;
 
@@ -10,6 +10,7 @@ struct Definition<'a> {
     before: &'a str,
     name: &'a str,
     function: bool,
+    pair: bool,
     after: &'a str,
 }
 
@@ -33,7 +34,18 @@ fn definition<'a>(raw: &'a str, macros: &PpMacros) -> Option<Definition<'a>> {
     if function && ppm_params(&tokens[1..], None).ok()?.0.iter().any(|param| !is_id(param)) {
         return None;
     }
-    Some(Definition { before, name, function, after })
+    let pair = matches!(body, [_, x, comma, y, close, left, op, right] if &*comma.text == "," && &*close.text == ")"
+        && &*op.text == "##" && *x.text == *left.text && *y.text == *right.text);
+    Some(Definition { before, name, function, pair, after })
+}
+
+fn quoted_pair(raw: &str, args: &[PpmToken]) -> bool {
+    let [left, comma, right, close, ..] = args else { return false };
+    if &*comma.text != "," || &*close.text != ")" || !quoted_word(&left.text) {
+        return false;
+    }
+    let quotes = raw.matches('"').count();
+    quotes == 4 && quoted_word(&right.text) || quotes == 2 && is_id(&right.text) && !right.text.starts_with('_')
 }
 
 pub(super) fn invocation(
@@ -50,10 +62,10 @@ pub(super) fn invocation(
         Fault::Paste { .. } if direct.definitions => "declaration",
         _ => return None,
     };
-    if !plain(raw) {
+    if !simple_text(raw) {
         return None;
     }
-    let Definition { before, name, function, after } = definition(raw, macros)?;
+    let Definition { before, name, function, pair, after } = definition(raw, macros)?;
     if !function
         || after.contains('#')
         || !(after == text || text.strip_suffix('\n') == Some(after))
@@ -66,6 +78,7 @@ pub(super) fn invocation(
     let at = tokens.iter().position(|t| &*t.text == name)?;
     if tokens[at].line != *line
         || tokens.get(at + 1).is_none_or(|t| &*t.text != "(")
+        || raw.contains('"') && !(pair && matches!(fault, Fault::Paste { .. }) && quoted_pair(raw, &tokens[at + 2..]))
         || !program(&code, file, &tokens, macros, Part::Invocation(at))
     {
         return None;

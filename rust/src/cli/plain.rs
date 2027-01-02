@@ -180,7 +180,10 @@ fn without_followers(unit: &Unit, found: Vec<(Kind, Finding)>, rules: &[&str]) -
     let mut out: Vec<(Kind, Finding)> = Vec::new();
     let mut lines: HashMap<(String, usize), Vec<usize>> = HashMap::default();
     for (mut kind, new) in found.into_iter().filter(|(_, new)| rules.contains(&new.rule)) {
-        if kind == Kind::Syntax && new.rule == "separator" && super::places::activation_only(unit, &new) {
+        if (kind == Kind::Syntax && new.rule == "separator"
+            || matches!(new.local, Some(crate::base::LocalCheck::Syntax { .. })))
+            && super::places::activation_only(unit, &new)
+        {
             kind = Kind::Standalone;
         }
         let line = lines.entry((new.file.clone(), new.line)).or_default();

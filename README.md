@@ -148,14 +148,11 @@ A successful check exits 0 whether or not an update exists. A failed check exits
 
 Set `EM_LINT_NO_UPDATE=1` to disable automatic checks (`$env:EM_LINT_NO_UPDATE='1'` in PowerShell or `export EM_LINT_NO_UPDATE=1` on Linux). Explicit update commands still work. CLI update checks use system `curl` (`C:\Windows\System32\curl.exe` or `/usr/bin/curl`) over HTTPS to request release metadata without sending scripts or paths.
 
-## Testing v0.4.8
+## Testing v0.4.9
 
-Before updating the package version, we ran this release's linter code offline on **139,987 stored programs** with the default rules and compared the results with recorded compiler verdicts.
+The [offline Rust tests](rust/README.md#build-and-test) check both sides of the name lookup fixes. For example, `List<int64> all;` should work when a method named `List` hides a visible class template, but `all.nope()` should still report a missing method. See the [accepted](rust/tests/accepted.txt) and [rejected](rust/tests/rejected.txt) examples.
 
-- **89,585 rejected by the compiler:** `em_lint` reported blocking errors for **86,832 (96.93%)**, 371 more than in v0.4.6. It missed 2,405. The remaining 348 checks were incomplete and don't count as detections.
-- **50,402 accepted by the compiler:** We observed no false blocking errors. Of these programs, 89 needed a second check with `--root` to resolve includes.
-
-These results describe this benchmark, not accuracy on every script. Separately, 892 Rust tests passed and 2 were ignored. The stress test harness recorded no faults in 6,716 runs.
+The CLI tests also check that an unmatched `#endif` can produce a blocking error (exit 1) in both lint modes while `--expand` still stops with exit 2.
 
 ## Reference
 

@@ -1,4 +1,5 @@
 mod demand;
+mod implicit;
 
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -7,9 +8,9 @@ use std::sync::Arc;
 use super::bases::{Lookup, Origin};
 use super::{Answer, Call, Context, Known, Shape, Typer, Use, Value};
 use crate::base::{HashMap, HashSet, LocalCheck};
-use crate::model::problem::{AccessUse, Kind, Parts as Named, Problem};
+use crate::model::problem::{AccessUse, Kind, Parts as Named, Problem, Report};
 use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, ScopeId, ScopeKind};
-use crate::model::syntax::{ExprId, ExprKind, Span, StmtKind, TypeNode, TypeNodeId};
+use crate::model::syntax::{ExprId, ExprKind, Span, StmtId, StmtKind, TypeNode, TypeNodeId};
 use crate::model::tokens::Tokens;
 use crate::model::types::{ArgsId, Binding, Candidate, Number, Overloads, Owner, QTy, TyKind};
 use crate::model::words::{Op, Symbol};
@@ -30,11 +31,20 @@ pub(super) struct Instances {
     known: HashSet<(DeclId, ArgsId)>,
     pub(super) direct: HashSet<(DeclId, ArgsId)>,
     pub(super) binding_calls: HashSet<(DeclId, ArgsId)>,
-    pub(super) definition_calls: HashSet<DeclId>,
+    pub(super) class_inputs: HashSet<(DeclId, ArgsId)>,
+    pub(super) definition_calls: HashMap<DeclId, HashSet<ArgsId>>,
+    lookups: HashMap<StmtId, Report>,
+    operators: HashSet<(OperatorKey, Option<QTy>)>,
+    pub(super) empty_test: Option<ExprId>,
+    scalar_calls: HashMap<ExprId, (DeclId, ExprId, Number)>,
     pub(super) query_methods: HashMap<u32, DeclId>,
     pub(super) selected_methods: HashSet<DeclId>,
+    #[cfg(feature = "cli")]
+    pub(super) full_methods: HashMap<DeclId, u32>,
     pub(super) specifications: HashMap<DeclId, Option<Problem>>,
     pub(super) value_calls: HashSet<(DeclId, ArgsId)>,
+    pub(super) owner_calls: HashMap<(DeclId, ArgsId), ExprId>,
+    pub(super) text_sites: HashMap<(ExprId, Option<ArgsId>), (Symbol, QTy)>,
     waiting: Vec<(DeclId, ArgsId)>,
     known_defaults: HashMap<(DeclId, ArgsId), Option<DefaultDemand>>,
     waiting_defaults: Vec<(DeclId, DeclId, ArgsId)>,
@@ -50,6 +60,13 @@ pub(super) struct Instances {
     pub(super) element: Option<(DeclId, QTy)>,
     expanded: usize,
     pub(super) querying: bool,
+}
+
+type OperatorKey = (ScopeId, Symbol, u32);
+
+fn operator_key(decl: &Decl) -> OperatorKey {
+    let qualifiers = Flags::CONST.with(Flags::LVALUE_ONLY).with(Flags::RVALUE_ONLY);
+    (decl.scope, decl.name, decl.flags.0 & qualifiers.0)
 }
 
 struct DefaultDemand {
@@ -77,12 +94,35 @@ fn opens_list(tokens: &Tokens, from: u32, to: u32) -> bool {
 impl Typer {
     /// The compiler reads the body of a template once more for every call, with the types of that call.
     /// `template<> int32 Box<int32>::size() { ... }` replaces the body, and the class does not list it.
-    fn has_special_body(&mut self, method: DeclId) -> bool {
-        let name = self.program.decl(method).name;
+    fn has_special_body(&mut self, method: DeclId, object: Option<&Value>) -> bool {
+        let decl = self.program.decl(method);
+        let name = decl.name;
+        if matches!(decl.kind, DeclKind::Conversion | DeclKind::Operator(Op::Arrow)) {
+            let overrides = &self.instances.operators;
+            let receiver = object.map(|value| value.ty.without_const());
+            let key = operator_key(decl);
+            return overrides.contains(&(key, receiver)) || overrides.contains(&(key, None));
+        }
         if self.instances.special.is_none() {
             self.instances.special = Some(self.special_methods());
         }
         self.instances.special.as_ref().is_some_and(|names| names.contains(&name))
+    }
+
+    pub(super) fn operator_overrides(&mut self) {
+        if self.program.operator_owners.is_empty() {
+            return;
+        }
+        let before = self.reports.len();
+        self.without_instances(|typer| {
+            for k in 0..typer.program.operator_owners.len() {
+                let (method, node) = typer.program.operator_owners[k];
+                let ty = typer.resolve(node);
+                let owner = (!typer.is_open(ty)).then(|| ty.without_const());
+                typer.instances.operators.insert((operator_key(typer.program.decl(method)), owner));
+            }
+        });
+        self.reports.truncate(before);
     }
 
     fn special_methods(&self) -> HashSet<Symbol> {
@@ -91,8 +131,11 @@ impl Typer {
         let mut found = HashSet::default();
         for first in (0..tokens.len()).filter(|&k| tokens.name(k) == Some(Symbol::TEMPLATE)) {
             if tokens.is(first + 1, Op::Less) && tokens.is(first + 2, Op::Greater) {
-                let end = (first + 3..tokens.len()).find(|&k| ends(k)).unwrap_or(first);
-                found.extend(tokens.name(end - 1).filter(|_| tokens.is(end - 2, Op::Scope)));
+                let Some(end) = (first + 3..tokens.len()).find(|&k| ends(k)) else { break };
+                let operator = |k| tokens.name(k) == Some(Symbol::OPERATOR);
+                if tokens.is(end - 2, Op::Scope) && !(first + 3..end).any(operator) {
+                    found.extend(tokens.name(end - 1));
+                }
             }
         }
         found
@@ -133,7 +176,7 @@ impl Typer {
             return;
         }
         let in_class = self.program.scope_of(self.program.decl(id).scope).kind == ScopeKind::Class;
-        if in_class && self.has_special_body(id) {
+        if in_class && self.has_special_body(id, call.object) {
             return;
         }
         let decl = *self.program.decl(id);
@@ -211,6 +254,23 @@ impl Typer {
         if self.instances.known.insert((id, args)) {
             self.instances.waiting.push((id, args));
         }
+        if let Some((expr, selected)) = site.filter(|_| is_only && !self.instances.querying) {
+            if selected == Some(id) || selected.is_none() && self.selected_owner_pointer(set, call, args, id) {
+                self.owner_call(expr, id, args, candidate, call);
+                if selected == Some(id)
+                    && decl.scope == crate::model::program::Program::FILE
+                    && call.explicit.is_empty()
+                    && call.args.first().is_some_and(|a| a.shape == Shape::Name && self.is_script_class(a.ty))
+                    && self.types.args(args).iter().any(|v| matches!(self.types.kind(v.id), TyKind::Constant(_)))
+                    && self.context.in_body_prefix
+                    && self.plain_operator_body()
+                    && self.deduction_site(expr).and_then(|stmt| self.statement_value(stmt)) == Some(expr)
+                    && matches!(self.program.expr_kind(expr), ExprKind::Call { callee, .. } if self.checked_call(callee))
+                {
+                    self.instances.class_inputs.insert((id, args));
+                }
+            }
+        }
         if self.instances.querying
             || decl.templates.is_empty()
             || !matches!(scope_kind, ScopeKind::File | ScopeKind::Namespace)
@@ -229,7 +289,12 @@ impl Typer {
                 self.checked_call(callee) || selected == Some(id) && self.explicit_definition_call(callee, id, call)
             })
         {
-            self.instances.definition_calls.insert(id);
+            self.instances.definition_calls.entry(id).or_default().insert(args);
+            if let Some((expr, Some(selected))) = site {
+                if selected == id && self.context.in_body_prefix && self.asked == 0 && call.explicit.is_empty() {
+                    self.record_scalar_call(expr, id, args, call.args);
+                }
+            }
         }
         let site = site.filter(|_| is_only && call.args.len() < params.len() && call.object.is_none());
         let call_site = site.and_then(|(expr, _)| self.default_call(id, expr));
@@ -253,6 +318,50 @@ impl Typer {
                 None => *demand = Some(DefaultDemand { wanted, call, others: Vec::new() }),
             }
         }
+    }
+
+    pub(in crate::model) fn defer_lookup(&mut self, stmt: StmtId, at: u32, kind: &'static Kind, parts: Named) {
+        let problem = Problem::Other { kind, parts };
+        let report = Report { at, live: Live::Always, in_instance: false, local: Some(LocalCheck::Lookup), problem };
+        self.instances.lookups.insert(stmt, report);
+    }
+
+    pub(super) fn instance_statement(&mut self, stmt: StmtId, function: DeclId, args: ArgsId) -> bool {
+        if self.context.after_exit {
+            return !matches!(
+                self.program.decl(function).kind,
+                DeclKind::Conversion | DeclKind::Operator(Op::Arrow | Op::Equal)
+            );
+        }
+        if !self.instances.lookups.is_empty()
+            && self.instances.definition_calls.get(&function).is_some_and(|calls| calls.contains(&args))
+        {
+            if let Some(report) = self.instances.lookups.remove(&stmt) {
+                self.reports.push(report);
+            }
+        }
+        true
+    }
+
+    fn record_scalar_call(&mut self, expr: ExprId, id: DeclId, args: ArgsId, values: &[Value]) {
+        let ([ty], [arg]) = (&self.types.args(args)[..], values) else { return };
+        let Some(number) = self.number_of(*ty) else { return };
+        let d = self.program.decl(id);
+        if *ty != arg.ty || ty.constant || arg.shape != Shape::Literal || d.params.len() != 1 {
+            return;
+        }
+        let Some(StmtKind::Block(body)) = d.body.map(|stmt| self.program.stmt_kind(stmt)) else { return };
+        let Some(first) = self.program.list(body).next() else { return };
+        let StmtKind::Return(Some(call)) = self.program.stmt_kind(first) else { return };
+        let ExprKind::Call { callee, .. } = self.program.expr_kind(call) else { return };
+        let ExprKind::Name { path, .. } = self.program.expr_kind(callee) else { return };
+        if self.program.path(path).len() == 2 && !self.has_library_function(d.name) && self.is_head_certain(id) {
+            self.instances.scalar_calls.insert(expr, (id, callee, number));
+        }
+    }
+
+    pub(in crate::model) fn scalar_call(&self, expr: ExprId) -> Option<(DeclId, ExprId, Number)> {
+        self.instances.scalar_calls.get(&expr).copied()
     }
 
     fn explicit_definition_call(&mut self, callee: ExprId, id: DeclId, call: Call) -> bool {
@@ -335,7 +444,7 @@ impl Typer {
                 && fixed.is_some_and(|n| n <= given && n + 1 == method.params.len())
                 && prefix.is_some_and(|n| call.explicit.len() <= n)
                 && self.is_head_certain(id)
-                && !self.has_special_body(id)
+                && !self.has_special_body(id, call.object)
             {
                 self.sizes_explicit(&method, call.explicit);
             }
@@ -783,6 +892,7 @@ impl Typer {
         for expr in &parts.exprs {
             self.values[expr.0 as usize] = None;
             self.objects.remove(expr);
+            self.noreturn_calls.remove(expr);
         }
         for decl in &parts.decls {
             self.declared[decl.0 as usize] = Known::Not;

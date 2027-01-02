@@ -33,6 +33,10 @@ pub(crate) fn absent_from_std(name: &str) -> bool {
     !name.starts_with('_') && !is_std_name(name) && !UNASKED.contains(name) && !listed().has("", name)
 }
 
+pub(crate) fn refused_std(name: &str) -> bool {
+    REFUSED.contains(name) && absent_from_std(name)
+}
+
 fn is_host_function(name: &str) -> bool {
     listed().has("", name) && !listed().is_type(name) && !listed().is_space(name) && function(name).is_some()
 }

@@ -540,63 +540,93 @@ impl Typer {
         }
     }
 
-    // Even a later call through a template can supply the control block's constructor.
-    fn shared_sources(&self, name: Symbol) -> Option<(DeclId, u32, bool)> {
+    fn forwarded_parameter(&self, expr: ExprId) -> Option<&Decl> {
         let p = &self.program;
-        let mut seen = HashSet::default();
-        let mut class = None;
-        let mut first = u32::MAX;
-        let mut ordinary = false;
-        for &(kind, _) in &p.exprs {
-            let ExprKind::Call { callee, args } = kind else { continue };
-            let ExprKind::Name { path, .. } = p.expr_kind(callee) else { continue };
-            let [_, part] = p.path(path) else { continue };
-            if part.name != name {
-                continue;
-            }
-            let Found::Library(LibraryName::Function(k)) = p.found(callee, &self.library) else { return None };
-            let (id, _) = self.factory_type(callee)?;
-            if self.library.function_name(k) != "std::make_shared"
-                || !seen.insert(part.at)
-                || class.replace(id).is_some_and(|other| other != id)
-                || !(1..=2).contains(&args.len())
-            {
-                return None;
-            }
-            let mut text = false;
-            for expr in p.list(args) {
-                match p.expr_kind(expr) {
-                    ExprKind::Literal(Literal::Text { wide: false, .. }) if !text => {
-                        first = first.min(self.start(expr));
-                        text = true;
-                    }
-                    ExprKind::Literal(Literal::Number(Number::Int32, _)) if args.len() == 2 => {}
-                    _ if args.len() == 1 => {
-                        self.other_text_source(expr)?;
-                        ordinary = true;
-                    }
-                    _ => return None,
-                }
-            }
-            if !text && args.len() != 1 {
-                return None;
-            }
-        }
-        (seen.len() == self.name_count(name)).then_some((class?, first, ordinary))
+        let ExprKind::Name { path, scope } = p.expr_kind(expr) else { return None };
+        let Found::Decl(id) = p.found(expr, &self.library) else { return None };
+        let decl = p.decl(id);
+        let f = p.decl(p.scope_of(decl.scope).owner?);
+        (decl.kind == DeclKind::Parameter
+            && decl.flags == Flags::default()
+            && decl.init == Written::None
+            && decl.live == Live::Always
+            && p.scope_of(scope).parent == Some(decl.scope)
+            && !path.global
+            && matches!(p.path(path), [part] if part.name == decl.name && part.args.is_none())
+            && f.kind == DeclKind::Function
+            && f.templates.is_empty()
+            && f.constraint.is_none()
+            && f.arguments.is_none()
+            && f.flags == Flags::default())
+        .then_some(decl)
     }
 
-    pub(super) fn first_shared_text(&self, name: Symbol, class: DeclId, expr: ExprId, params: &[QTy]) -> Option<()> {
-        if self.name_count(name) == 1 {
-            return Some(());
+    pub(super) fn shared_slots(&self, args: List, shared: &mut super::supply::Shared) -> Option<()> {
+        let p = &self.program;
+        if args.len() == 2 {
+            let mut inputs = p.list(args);
+            let text = inputs.next()?;
+            let count = inputs.next()?;
+            if matches!(p.expr_kind(text), ExprKind::Name { .. }) {
+                let source = self.forwarded_parameter(text)?;
+                let other = self.forwarded_parameter(count)?;
+                let TypeNode::Reference(inner, Binding::Lvalue) = p.node(source.ty?) else { return None };
+                let TypeNode::Const(inner) = p.node(inner) else { return None };
+                self.written_string(inner)?;
+                let TypeNode::Named { path, .. } = p.node(other.ty?) else { return None };
+                if source.scope != other.scope
+                    || !matches!(p.path(path), [part] if part.args.is_none() && Number::named(p.tokens.names.text(part.name)) == Some(Number::Int32))
+                {
+                    return None;
+                }
+                shared.paired = true;
+                return Some(());
+            }
         }
-        let (target, at, ordinary) = (*self.shared_sources.get_or_init(|| self.shared_sources(name)))?;
-        if ordinary {
-            let &[param] = params else { return None };
+        let mut text = None;
+        for expr in p.list(args) {
+            match p.expr_kind(expr) {
+                ExprKind::Literal(Literal::Text { wide: false, .. }) if text.is_none() => text = Some(expr),
+                ExprKind::Literal(Literal::Number(Number::Int32, _)) if args.len() == 2 => {}
+                _ if args.len() == 1 => {
+                    self.other_text_source(expr)?;
+                    shared.ordinary = true;
+                    return Some(());
+                }
+                _ => return None,
+            }
+        }
+        let text = text?;
+        if shared.first.is_none_or(|old| self.start(text) < self.start(old)) {
+            shared.first = Some(text);
+        }
+        Some(())
+    }
+
+    pub(super) fn first_shared_text(&self, name: Symbol, class: DeclId, expr: ExprId, params: &[QTy]) -> Option<bool> {
+        if self.name_count(name) == 1 {
+            return Some(false);
+        }
+        let index = self.shared_sources();
+        let target = index.shared.get(&class)?;
+        let local = target.paired || index.shared.len() > 1;
+        if target.unknown
+            || target.first != Some(expr)
+            || index.factories.len() != self.name_count(name)
+            || local && self.shared_local(expr).is_none()
+        {
+            return None;
+        }
+        if target.ordinary || target.paired {
+            let (&param, rest) = params.split_first()?;
+            if target.ordinary && !rest.is_empty() || target.paired && rest != [QTy::INT32] {
+                return None;
+            }
             let (ty, binding) = self.types.referred(param);
             if !ty.constant || binding != Some(Binding::Lvalue) || !self.is_of(ty, "std::string") {
                 return None;
             }
         }
-        (class == target && at == self.start(expr)).then_some(())
+        Some(local)
     }
 }

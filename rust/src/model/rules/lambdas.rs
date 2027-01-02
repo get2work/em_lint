@@ -1,5 +1,5 @@
 use super::{kinds, lifetime, DECLARATION};
-use crate::base::HashMap;
+use crate::base::{HashMap, HashSet};
 use crate::model::library::LibraryName;
 use crate::model::problem::Parts;
 use crate::model::program::{
@@ -924,12 +924,102 @@ fn mark_capture(typer: &mut Typer, lambda: &Decl, before: usize, at: u32, name: 
     }
 }
 
-pub(super) fn check(typer: &mut Typer) {
-    for id in typer.all_decls() {
-        let decl = *typer.program.decl(id);
-        if decl.kind != DeclKind::Lambda || decl.live != Live::Always {
+fn capture_sites(typer: &Typer) -> HashSet<DeclId> {
+    let p = &typer.program;
+    let mut sites = HashSet::default();
+    if p.extent != Extent::Whole || !p.stuck.is_empty() || !p.unread.is_empty() || !typer.is_whole() {
+        return sites;
+    }
+    let file = p.scope_of(Program::FILE);
+    for id in file.decls() {
+        let function = p.decl(id);
+        if function.kind == DeclKind::Variable && function.live == Live::Always {
+            let Init::Value(expr) = function.init else { continue };
+            let ExprKind::Lambda(lambda) = p.expr_kind(expr) else { continue };
+            if function.ty.is_some_and(|node| p.node(node) == TypeNode::Auto)
+                && function.flags == Flags::default()
+                && !typer.is_qualified(function)
+                && function.templates.is_empty()
+                && p.decl(lambda).scope == Program::FILE
+                && p.decl(lambda).live == Live::Always
+            {
+                sites.insert(lambda);
+            }
             continue;
         }
+        if function.kind != DeclKind::Function
+            || function.live != Live::WhenInstantiated
+            || function.templates.is_empty()
+            || function.arguments.is_some()
+            || function.constraint.is_some()
+            || function.flags.has(Flags::SPECIALIZED.with(Flags::FRIEND).with(Flags::VARIADIC))
+            || !typer.checks_definition(id)
+            || !file.named(function.name).eq([id])
+            || p.list(function.templates).any(|param| {
+                let param = p.decl(param);
+                param.kind != DeclKind::TypeParameter || param.flags.has(Flags::PACK) || param.constraint.is_some()
+            })
+        {
+            continue;
+        }
+        let Some(StmtKind::Block(body)) = function.body.map(|body| p.stmt_kind(body)) else { continue };
+        for stmt in p.list(body) {
+            let StmtKind::Local(locals) = p.stmt_kind(stmt) else { break };
+            let Some(local) = p.list(locals).next().filter(|_| locals.len() == 1) else { break };
+            let decl = p.decl(local);
+            let Init::Value(value) = decl.init else { continue };
+            let ExprKind::Lambda(lambda) = p.expr_kind(value) else { continue };
+            let closure = p.decl(lambda);
+            if decl.kind == DeclKind::Variable
+                && decl.flags == Flags::default()
+                && decl.ty.is_some_and(|node| p.node(node) == TypeNode::Auto)
+                && decl.scope == closure.scope
+                && closure.templates.is_empty()
+                && closure.constraint.is_none()
+                && !closure.flags.has(Flags::VARIADIC)
+                && typer.clear_lookup(decl.scope)
+                && p.list(closure.params).all(|param| {
+                    let param = p.decl(param);
+                    param.init == Init::None && param.ty.is_some_and(|ty| super::method::number(p, ty).is_some())
+                })
+                && p.list(closure.inits).all(|capture| match p.expr_kind(capture) {
+                    ExprKind::Capture { name: None, value: None, .. } => true,
+                    ExprKind::Capture { name: Some(name), value: None, .. } => {
+                        let Found::Decl(id) = p.find(&[name], false, decl.scope, decl.at, &typer.library) else {
+                            return false;
+                        };
+                        let source = p.decl(id);
+                        source.kind == DeclKind::Variable
+                            && (source.scope == decl.scope || source.scope == Program::FILE)
+                            && source.at < decl.at
+                            && source.ty.is_some_and(|ty| super::method::number(p, ty).is_some())
+                    }
+                    ExprKind::Capture { value: Some(expr), .. } => {
+                        matches!(p.expr_kind(expr), ExprKind::Literal(Literal::Number(..)))
+                    }
+                    _ => false,
+                })
+            {
+                sites.insert(lambda);
+            }
+        }
+    }
+    sites
+}
+
+pub(super) fn check(typer: &mut Typer) {
+    let mut sites = None;
+    for id in typer.all_decls() {
+        let decl = *typer.program.decl(id);
+        if decl.kind != DeclKind::Lambda
+            || decl.inits.is_empty()
+            || decl.live != Live::Always
+                && (decl.live != Live::WhenInstantiated
+                    || !sites.get_or_insert_with(|| capture_sites(typer)).contains(&id))
+        {
+            continue;
+        }
+        let first = typer.reports.len();
         let captures: Vec<ExprId> = typer.program.list(decl.inits).collect();
         let mut own: Vec<Symbol> = Vec::new();
         let mut all_by_copy = None;
@@ -945,7 +1035,10 @@ pub(super) fn check(typer: &mut Typer) {
                 continue;
             };
             if name == Symbol::THIS {
-                if value.is_none() && has_no_object(typer, decl.scope) {
+                let global = decl.scope == Program::FILE
+                    && sites.get_or_insert_with(|| capture_sites(typer)).contains(&id)
+                    && typer.program.tokens.name(typer.token_of(&decl) + 1) == Some(Symbol::THIS);
+                if value.is_none() && (global || has_no_object(typer, decl.scope)) {
                     typer.refuse_name(at, &NO_OBJECT, name);
                     break;
                 }
@@ -996,6 +1089,20 @@ pub(super) fn check(typer: &mut Typer) {
                     let ty = typer.quiet(value).ty;
                     matches!(typer.types.kind(ty.id), TyKind::Number(_))
                 }
+                ExprKind::Conditional { .. } if by_reference => super::operators::key_alternatives(typer, value),
+                ExprKind::Unary { op: Op::Minus, value: operand, postfix: false } if by_reference => {
+                    let result = typer.quiet(value);
+                    let input = typer.quiet(operand);
+                    typer.program.extent == Extent::Whole
+                        && typer.program.unread.is_empty()
+                        && result.place == Place::Temporary
+                        && matches!(typer.types.kind(input.ty.id), TyKind::Number(_))
+                        && matches!(typer.types.kind(result.ty.id), TyKind::Number(_))
+                        && matches!(typer.program.found(operand, &typer.library), Found::Decl(id)
+                            if typer.program.decl(id).kind == DeclKind::Variable
+                            && typer.program.decl(id).scope == Program::FILE
+                            && typer.program.decl(id).at < at)
+                }
                 ExprKind::Unary { postfix: true, value, .. } => {
                     let ty = typer.quiet(value).ty;
                     matches!(typer.types.kind(ty.id), TyKind::Number(_))
@@ -1014,7 +1121,16 @@ pub(super) fn check(typer: &mut Typer) {
                 _ => false,
             });
             if by_reference && literal && !typer.reported_in(at, typer.program.expr_span(capture).end) {
+                let before = typer.reports.len();
                 typer.refuse_name(at, &VALUE_BY_REFERENCE, name);
+                if value.is_some_and(|expr| {
+                    matches!(
+                        typer.program.expr_kind(expr),
+                        ExprKind::Conditional { .. } | ExprKind::Unary { op: Op::Minus, postfix: false, .. }
+                    )
+                }) {
+                    typer.mark_statement(before, decl.at);
+                }
                 break;
             }
             if value.is_none() {
@@ -1030,6 +1146,9 @@ pub(super) fn check(typer: &mut Typer) {
                 mark_capture(typer, &decl, before, at, name, false);
                 break;
             }
+        }
+        if sites.as_ref().is_some_and(|sites| sites.contains(&id)) {
+            typer.mark_statement(first, decl.at);
         }
     }
 }

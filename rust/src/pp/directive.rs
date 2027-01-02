@@ -1,12 +1,16 @@
 use super::condition::PpiTokens;
-use super::lexical::{closed, column, plain, program, Part};
+use super::lexical::{closed, column, number_message, plain, program, Part};
 use super::macros::PpMacros;
-use super::token::{count_newlines, is_id, is_number, ppm_scan, PpmToken, PPM_TOKEN_LIMIT};
+use super::token::{count_newlines, is_id, is_number, number, ppm_scan, NumberError, PpmToken, PPM_TOKEN_LIMIT};
 use super::PpError;
 use crate::base::Finding;
 
 pub(crate) enum Fault {
     Identifier,
+    Unmatched,
+    AfterElse,
+    InvalidNumber,
+    CharRange,
     Defined,
     Expression,
     Operand { reason: String, truncated: bool },
@@ -20,6 +24,26 @@ pub(crate) enum Fault {
     Redefinition,
 }
 
+fn arm<'a>(head: &'a str, macros: &PpMacros) -> Option<(&'a str, &'a str)> {
+    let (body, end) = head[head.find('\n')?..].split_once('#')?;
+    if !body.rsplit_once('\n')?.1.trim_matches([' ', '\t']).is_empty() || !plain(body) || !macros.leaves_unchanged(body)
+    {
+        return None;
+    }
+    let (tokens, _) = ppm_scan(body, 1, PPM_TOKEN_LIMIT, &[]).ok()?;
+    if tokens.last().is_some_and(|t| !matches!(&*t.text, ";" | "}"))
+        || tokens.iter().any(|t| &*t.text == "main")
+        || !closed(&tokens, macros, Part::Definition)
+    {
+        return None;
+    }
+    Some((body, end))
+}
+
+fn simple_integer(word: &str) -> bool {
+    decimal(word) && (word == "0" || !word.starts_with('0')) && word.parse::<i32>().is_ok()
+}
+
 pub(super) fn site(
     raw: &str,
     file: &str,
@@ -31,42 +55,50 @@ pub(super) fn site(
 ) -> Option<(usize, i64)> {
     if raw.len() > 16_384
         || !raw.is_ascii()
-        || raw.contains('\\')
+        || raw.contains("\\\n")
         || ["//", "/*", "*/", "[["].iter().any(|s| raw.contains(s))
     {
         return None;
     }
-    let hash = raw.find('#')?;
-    let before = &raw[..hash];
-    if count_newlines(before) + 1 != line || !before.trim().is_empty() && !before.trim_end().ends_with([';', '}']) {
+    let (before, mut head) = raw.split_once('#')?;
+    if !before.trim().is_empty() && !before.trim_end().ends_with([';', '}']) {
         return None;
     }
-    let mut after = match raw[hash..].find('\n') {
-        Some(length) => &raw[hash + length..],
-        None if needs_operand => return None,
-        None => "",
-    };
-    let mut extra = 0;
-    if conditional {
-        let (body, end) = after.split_once('#')?;
-        let (last, rest) = end.split_at(end.find('\n').unwrap_or(end.len()));
-        if last.trim_matches([' ', '\t']) != "endif"
-            || !body.rsplit_once('\n')?.1.trim_matches([' ', '\t']).is_empty()
-            || !plain(body)
-            || !macros.leaves_unchanged(body)
-        {
+    let mut current = count_newlines(before) + 1;
+    let mut col = column(before);
+    if conditional && current < line {
+        let mut words = head.split_once('\n')?.0.split_ascii_whitespace();
+        if words.next()? != "if" || !simple_integer(words.next()?) || words.next().is_some() {
             return None;
         }
-        let (tokens, _) = ppm_scan(body, line, PPM_TOKEN_LIMIT, &[]).ok()?;
-        if tokens.last().is_some_and(|t| !matches!(&*t.text, ";" | "}"))
-            || tokens.iter().any(|t| &*t.text == "main")
-            || !closed(&tokens, macros, Part::Definition)
-        {
-            return None;
+        let (body, next) = arm(head, macros)?;
+        head = next;
+        current += count_newlines(body);
+        col = column(body);
+        if current < line && head.split_once('\n')?.0.trim_matches([' ', '\t']) == "else" {
+            let (body, next) = arm(head, macros)?;
+            head = next;
+            current += count_newlines(body);
+            col = column(body);
         }
-        extra = count_newlines(body);
-        after = rest;
     }
+    if current != line {
+        return None;
+    }
+    let (after, extra) = if conditional {
+        let (body, end) = arm(head, macros)?;
+        let (last, rest) = end.split_at(end.find('\n').unwrap_or(end.len()));
+        if last.trim_matches([' ', '\t']) != "endif" {
+            return None;
+        }
+        (rest, count_newlines(body))
+    } else {
+        match head.find('\n') {
+            Some(length) => (&head[length..], 0),
+            None if needs_operand => return None,
+            None => ("", 0),
+        }
+    };
     if after.contains('#') {
         return None;
     }
@@ -78,7 +110,7 @@ pub(super) fn site(
     if tokens.iter().any(|t| Some(&*t.text) == excluded) || !program(&code, file, &tokens, macros, Part::Program) {
         return None;
     }
-    Some((column(before), extra))
+    Some((col, extra))
 }
 
 fn decimal(word: &str) -> bool {
@@ -173,17 +205,66 @@ pub(super) fn diagnose(
     arg: &str,
     macros: &PpMacros,
 ) -> Option<(Finding, i64)> {
-    let PpError::Value { fault: Some(fault), message, .. } = error else { return None };
-    if raw.len() > 16_384 || arg.contains('#') || arg.contains("__") || !macros.leaves_unchanged(arg) {
+    let PpError::Value { fault: Some(fault), message, line: at } = error else { return None };
+    if raw.len() > 16_384
+        || arg.contains('#')
+        || arg.contains("__")
+        || raw.contains('\\') && !matches!(fault, Fault::CharRange)
+    {
         return None;
     }
+    let conditional = matches!(op, "if" | "ifdef" | "ifndef" | "elif" | "else" | "endif");
+    let group = conditional && !matches!(fault, Fault::Unmatched);
     let (tokens, _) = ppm_scan(arg, line, 96, &[]).ok()?;
-    if !closed(&tokens, macros, Part::Definition) || !tokens.iter().all(|t| simple_literal(&t.text)) {
-        return None;
-    }
-    let reason = fault.reason(arg, &tokens, message)?;
-    let conditional = matches!(op, "if" | "ifdef" | "ifndef");
-    let (col, extra) = site(raw, file, line, macros, conditional, None, tokens.is_empty())?;
+    let integer;
+    let reason = match fault {
+        Fault::InvalidNumber if op == "if" && *at == Some(line) => {
+            let [token] = tokens.as_slice() else { return None };
+            if token.line != line || &*token.text != arg || arg.len() > 60 || !is_number(arg) || arg.contains('\'') {
+                return None;
+            }
+            let issue = number(arg).err()?;
+            if !matches!(
+                issue,
+                NumberError::BinaryDigits
+                    | NumberError::BinaryDigit(_)
+                    | NumberError::HexDigits
+                    | NumberError::OctalDigit(_)
+                    | NumberError::IntegerSuffix
+            ) {
+                return None;
+            }
+            integer = number_message(arg, issue)?;
+            integer.as_str()
+        }
+        Fault::CharRange if op == "if" => {
+            let digits = arg.strip_prefix("'\\x")?.strip_suffix('\'')?;
+            if digits.len() > 8
+                || !digits.bytes().all(|b| b.is_ascii_hexdigit())
+                || u32::from_str_radix(digits, 16).ok()? <= 255
+            {
+                return None;
+            }
+            message.as_str()
+        }
+        Fault::Unmatched | Fault::AfterElse => {
+            if !(matches!(op, "else" | "endif") && arg.is_empty() || op == "elif" && simple_integer(arg)) {
+                return None;
+            }
+            message.as_str()
+        }
+        _ => {
+            if !macros.leaves_unchanged(arg)
+                || !closed(&tokens, macros, Part::Definition)
+                || !tokens.iter().all(|t| simple_literal(&t.text))
+            {
+                return None;
+            }
+            fault.reason(arg, &tokens, message)?
+        }
+    };
+    let needs_newline = tokens.is_empty() || matches!(fault, Fault::Unmatched);
+    let (col, extra) = site(raw, file, line, macros, group, None, needs_newline)?;
     let rule = if conditional { "constant" } else { "declaration" };
     let message = format!("`#{op}`: {reason}{} (column {col})", fault.note());
     Some((Finding::new(rule, file, line as usize, message), extra))

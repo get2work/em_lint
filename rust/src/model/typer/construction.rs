@@ -1,6 +1,10 @@
 mod aggregate;
+mod demand;
 mod lists;
 mod suppliers;
+mod supply;
+
+pub(super) use supply::Supply;
 
 use super::{Call, Choice, Init, Place, Shape, Typer, Value};
 use crate::base::HashMap;
@@ -45,20 +49,22 @@ impl Typer {
     }
 
     fn owned_temporary(&self, value: &Value) -> Option<DeclId> {
+        let ExprKind::Call { callee, .. } = self.program.expr_kind(value.expr?) else { return None };
+        let ExprKind::Name { scope, .. } = self.program.expr_kind(callee) else { return None };
+        self.checked_caller(scope, self.start(callee)).then_some(())?;
+        self.factory_owner(value)
+    }
+
+    fn factory_owner(&self, value: &Value) -> Option<DeclId> {
         let p = &self.program;
         let ExprKind::Call { callee, args } = p.expr_kind(value.expr?) else { return None };
-        let ExprKind::Name { scope, .. } = p.expr_kind(callee) else { return None };
         let Found::Library(LibraryName::Function(k)) = p.found(callee, &self.library) else { return None };
         let owner = match self.library.function_name(k) {
             "std::make_unique" => "std::unique_ptr",
             "std::make_shared" => "std::shared_ptr",
             _ => return None,
         };
-        if !args.is_empty()
-            || value.place != Place::Temporary
-            || !self.is_of(value.ty, owner)
-            || !self.checked_caller(scope, self.start(callee))
-        {
+        if !args.is_empty() || value.place != Place::Temporary || !self.is_of(value.ty, owner) {
             return None;
         }
         let id = self.concrete_record(self.owned_class(value.ty)?)?;
@@ -84,6 +90,18 @@ impl Typer {
         params: impl Iterator<Item = QTy>,
         other_uses: bool,
     ) -> Option<()> {
+        let source =
+            if other_uses && self.context.class.is_some() { Self::member_owner_source } else { Self::owner_source };
+        self.owner_conversions(args, params, other_uses, source)
+    }
+
+    fn owner_conversions(
+        &mut self,
+        args: &[Value],
+        params: impl Iterator<Item = QTy>,
+        other_uses: bool,
+        producer: fn(&Self, &Value) -> Option<DeclId>,
+    ) -> Option<()> {
         let mut producers = HashMap::default();
         let mut previous = None;
         for (arg, param) in args.iter().zip(params) {
@@ -97,11 +115,7 @@ impl Typer {
             {
                 continue;
             }
-            let source = if other_uses && self.context.class.is_some() {
-                self.member_owner_source(arg)?
-            } else {
-                self.owner_source(arg)?
-            };
+            let source = producer(self, arg)?;
             let (param, binding) = self.types.referred(param);
             if binding.is_some() && !(binding == Some(Binding::Lvalue) && param.constant) {
                 return None;
@@ -114,7 +128,7 @@ impl Typer {
             let parent = self.concrete_record(base)?;
             let of = self.owned_class(arg.ty)?;
             let decl = self.program.decl(source);
-            let at = self.start(arg.expr?);
+            let at = self.start(self.conversion_input(arg, target)?);
             if previous.is_some_and(|last| last >= at)
                 || decl.at >= at
                 || self.program.scope_of(decl.inner?).decls().next().is_some()
@@ -226,7 +240,7 @@ impl Typer {
         text.then_some(())
     }
 
-    fn instantiated_text_class(&self, made: QTy) -> Option<DeclId> {
+    fn numeric_record(&self, made: QTy) -> Option<DeclId> {
         let (id, args) = self.class_of(made)?;
         let p = &self.program;
         let decl = p.decl(id);
@@ -258,7 +272,7 @@ impl Typer {
         (set.list.len() == 1 && !one.explicit && self.types.kind(param.id) == TyKind::Pointer(letter)).then_some(())
     }
 
-    pub(super) fn shared_text_constructor(&mut self, name: Symbol, made: QTy, args: &[Value]) -> Option<()> {
+    pub(super) fn shared_text_constructor(&mut self, name: Symbol, made: QTy, args: &[Value]) -> Option<bool> {
         if self.instances.querying || self.asked != 0 || self.program.tokens.names.find("__sp_cb_obj").is_some() {
             return None;
         }
@@ -268,11 +282,11 @@ impl Typer {
         }
         let made = made.without_const();
         if alone && (self.is_of(made, "std::string") || self.is_of(made, "std::pair")) {
-            return self.library_text_constructor(made, args);
+            return self.library_text_constructor(made, args).map(|()| false);
         }
         let class = match self.concrete_record(made) {
             Some(class) => class,
-            None if alone && args.len() == 1 => self.instantiated_text_class(made)?,
+            None if alone && args.len() == 1 => self.numeric_record(made)?,
             _ => return None,
         };
         let root = self.constructor_root(made, alone)?;
@@ -286,7 +300,20 @@ impl Typer {
             }
             _ => return None,
         }
-        let set = self.constructors(made);
+        let mut set = self.constructors(made);
+        let mut owner = class;
+        if alone && args.len() == 1 && self.text_input(&args[0], made).and_then(|id| self.shared_local(id)).is_some() {
+            if !set.complete && set.list.is_empty() && root != made && self.constructor_base(made)?.0 == root {
+                owner = self.concrete_record(root)?;
+                set = self.constructors(root);
+                self.fixed_constructor(&set, 1)?;
+                if set.list.len() != 1 {
+                    return None;
+                }
+            } else if root == made && matches!(set.list[..], [one] if one.templates != 0) {
+                return self.shared_reference_head(class, &set).map(|()| true);
+            }
+        }
         if alone && set.complete && set.list.is_empty() && self.program.bases_of(class).is_empty() {
             let [arg] = args else { return None };
             let [field] = self.aggregate(made).yes()?[..] else { return None };
@@ -303,7 +330,7 @@ impl Typer {
             {
                 return None;
             }
-            return self.argument_sequence(arg, field, Init::Argument).yes()?.is_certain().then_some(());
+            return self.argument_sequence(arg, field, Init::Argument).yes()?.is_certain().then_some(false);
         }
         let (Choice::One { candidate, .. }, Some(id)) =
             self.rank_call(&set, Call::constructor(args, Init::Direct), None)
@@ -316,7 +343,7 @@ impl Typer {
             || decl.access != Access::Public
             || decl.body.is_none()
             || decl.flags.has(Flags::DELETED)
-            || self.program.decl(class).inner != Some(decl.scope)
+            || self.program.decl(owner).inner != Some(decl.scope)
             || set.list.iter().any(|one| {
                 one.templates != 0 || self.is_constrained(one) || self.types.signature(one.signature).variadic
             })
@@ -370,7 +397,8 @@ impl Typer {
             }
             text = arg.expr;
         }
-        self.first_shared_text(name, class, text?, &sig.params)
+        let local = self.first_shared_text(name, class, text?, &sig.params)?;
+        Some(local || owner != class)
     }
 
     pub(super) fn late_constructor(&mut self, made: QTy, args: &[Value]) -> Option<Problem> {
@@ -556,7 +584,7 @@ impl Typer {
     }
 
     pub(super) fn listed_variant(&mut self, to: QTy, local: &Decl) -> Option<(u32, Problem)> {
-        self.variant_sequence(to, local, local.init)
+        self.variant_sequence(to, local, local.init).or_else(|| self.alternative_supply(to, local))
     }
 
     fn isolated_variant_field(&self, field: &Decl) -> Option<()> {
@@ -678,6 +706,18 @@ impl Typer {
         let kind = ["std::vector", "std::list", "std::deque"].into_iter().find(|name| self.is_of(to, name))?;
         let written = self.written_container(ty, kind)?;
         let item = p.list(written).next()?;
+        if self.variant_vector(to)
+            && written.len() == 1
+            && init == local.init
+            && local.kind == DeclKind::Variable
+            && matches!(init, Written::Value(expr) if matches!(p.expr_kind(expr), ExprKind::Braces { .. }))
+            && !self.context.after_exit
+            && self.in_plain_function()
+            && matches!(p.expr_kind(p.list(items).next()?), ExprKind::Braces { .. })
+        {
+            let issue = self.nested_alternatives(to, element, item, local, items)?;
+            return Some(self.statement_issue(issue, local.at));
+        }
         let args: Vec<Value> = p.list::<ExprId>(items).map(|id| self.values[id.0 as usize]).collect::<Option<_>>()?;
         let set = self.constructors(to);
         if written.len() != 1 || !set.complete {
@@ -708,19 +748,62 @@ impl Typer {
             if self.is_of(to, "std::vector") && init == local.init && args[0].ty == QTy::INT32 {
                 self.literal_alternatives(item, element, &args)?;
             } else {
-                self.missing_alternative(element, item, local, &args)?;
-                match self.choose(&set, Call::constructor(&args, Init::Braces)) {
-                    Choice::Nothing => {}
-                    Choice::One { candidate, .. }
-                        if self.variant_vector(to)
-                            && matches!(args[..], [a, b] if a.ty == b.ty)
-                            && self.types.signature(candidate.signature).params[..] == [args[0].ty; 2]
-                            && self.record_alternative(args[0].ty).is_some() => {}
-                    _ => return None,
-                }
+                self.alternative_entries(to, element, item, local, &args, &set)?;
             }
         }
         Some((at, Problem::NoOverload { callee: Callee::Type(to), member: Symbol::NONE, given: args.len() as u16 }))
+    }
+
+    fn nested_alternatives(
+        &mut self,
+        to: QTy,
+        element: QTy,
+        item: TypeNodeId,
+        local: &Decl,
+        items: List,
+    ) -> Option<(u32, Problem)> {
+        if !self.constructors(to).complete || items.len() != 2 || self.list_element(to) != Some((element, false)) {
+            return None;
+        }
+        let p = &self.program;
+        let at = self.start(p.list(items).next()?);
+        let mut args = Vec::new();
+        for entry in p.list(items) {
+            let ExprKind::Braces { items, designated: false } = p.expr_kind(entry) else { return None };
+            let arg: ExprId = p.list(items).next()?;
+            let value = self.values[arg.0 as usize]?;
+            if items.len() != 1 || value.place != Place::Temporary || value.ty == element || value.expr != Some(arg) {
+                return None;
+            }
+            args.push(value);
+        }
+        if args[0].ty == args[1].ty || !args.iter().all(|arg| self.needs_specialization(element, arg)) {
+            return None;
+        }
+        self.missing_alternative(element, item, local, &args)?;
+        Some((at, Problem::NoOverload { callee: Callee::Type(element), member: Symbol::NONE, given: 1 }))
+    }
+
+    fn alternative_entries(
+        &mut self,
+        to: QTy,
+        element: QTy,
+        item: TypeNodeId,
+        local: &Decl,
+        args: &[Value],
+        set: &Overloads,
+    ) -> Option<()> {
+        self.missing_alternative(element, item, local, args)?;
+        match self.choose(set, Call::constructor(args, Init::Braces)) {
+            Choice::Nothing => {}
+            Choice::One { candidate, .. }
+                if self.variant_vector(to)
+                    && matches!(args[..], [a, b] if a.ty == b.ty)
+                    && self.types.signature(candidate.signature).params[..] == [args[0].ty; 2]
+                    && self.record_alternative(args[0].ty).is_some() => {}
+            _ => return None,
+        }
+        Some(())
     }
 
     fn missing_alternative(&mut self, element: QTy, item: TypeNodeId, local: &Decl, args: &[Value]) -> Option<()> {

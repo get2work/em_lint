@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.9 (Unreleased)
+## 0.4.9 (2027-01-02)
 
 ### Fixed
 
@@ -8,6 +8,15 @@ The linter no longer reports these false errors:
 
 - `stmt`, `undeclared` and `member`: `List<int64> all;` when a method, field, variable, parameter, enumerator or function named `List` is nearer than the class template.
 - `undeclared`: a host name without its namespace inside that namespace, such as `get_text_size` in `namespace render { ... }`. The same goes for `vk`, `kernel` and `std`.
+
+Thanks to @313xx for both fixes ([#1](https://github.com/get2work/em_lint/pull/1)).
+
+### New lint checks
+
+- `return` catches more missing return values in explicit function template specializations and in methods called on partially specialized classes.
+- When a call uses a default argument, the linter catches more unknown names, missing members and incompatible arguments in the default expression.
+- `order` catches more uses of a concept before its definition. `declaration` can flag a missing `...` in a parameter type when the program calls the variadic function template.
+- An unmatched `#endif`, an `#elif` after `#else` or a missing comma between macro parameters can now produce a blocking error (exit 1) instead of an incomplete check (exit 2).
 
 ## 0.4.8 (2027-01-01)
 

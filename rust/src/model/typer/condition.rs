@@ -1321,6 +1321,7 @@ impl Typer {
             return;
         }
         let end = self.program.expr_span(expr).end;
+        let mut explicit = false;
         let missing = if !tokens.is(head + 1, Op::OpenParen) {
             if word != Symbol::SIZEOF || argument_only {
                 return;
@@ -1341,10 +1342,17 @@ impl Typer {
             } else {
                 let Some(&scope) = self.program.homes.get(&expr) else { return };
                 let allocation = tokens.is(start + 1, Op::OpenParen) && tokens.name(start + 2) == Some(Symbol::NEW);
-                let cast = !argument_only
-                    && tokens.is(start + 1, Op::Plus)
-                    && tokens.name(start + 2) == Some(Symbol::STATIC_CAST);
-                if !(allocation || cast)
+                let sum = !argument_only && tokens.is(start + 1, Op::Plus);
+                let cast = sum && tokens.name(start + 2) == Some(Symbol::STATIC_CAST);
+                explicit = sum
+                    && !cast
+                    && self.context.in_body_prefix
+                    && !self.context.after_exit
+                    && tokens.name(start + 2).is_some()
+                    && tokens.is(start + 3, Op::Less)
+                    && tokens.is(start + 5, Op::Greater)
+                    && tokens.is(start + 6, Op::OpenParen);
+                if !(allocation || cast || explicit)
                     || close - start > 9
                     || !(start..close).all(|k| match tokens.get(k).kind {
                         TokenKind::Name(name) => !name.is_reserved() || k == start + 2,
@@ -1370,7 +1378,11 @@ impl Typer {
             }
         };
         if let Some(part) = missing {
+            let before = self.reports.len();
             self.report_formation(at, part);
+            if explicit {
+                self.mark_statement(before, at);
+            }
         }
     }
 
@@ -1411,6 +1423,9 @@ impl Typer {
             _ => return None,
         };
         let (ty, offset) = match (cast, self.program.expr_kind(operand)) {
+            (true, ExprKind::Call { callee, args }) if matches!(word, Symbol::SIZEOF | Symbol::TYPEID) => {
+                return self.explicit_query_type(callee, args);
+            }
             (false, ExprKind::New { ty, args: Some(init), braces: false, size: None }) if init.is_empty() => (ty, 1),
             (true, ExprKind::Cast { kind: super::CastKind::Static, ty, value })
                 if matches!(self.program.expr_kind(value), ExprKind::Literal(Literal::Number(..))) =>
@@ -1427,6 +1442,44 @@ impl Typer {
             && tokens.name(index) == Some(part.name)
             && !self.program.reaches(scope, |s| self.program.scope_of(s).unsure))
         .then_some(part)
+    }
+
+    fn explicit_query_type(&mut self, callee: ExprId, args: List) -> Option<Part> {
+        let p = &self.program;
+        let ExprKind::Name { path, scope } = p.expr_kind(callee) else { return None };
+        let &[part] = p.path(path) else { return None };
+        let param = p.list(part.args.filter(|list| list.len() == 1)?).next()?;
+        let Found::Functions(ids) = p.found(callee, &self.library) else { return None };
+        let [id] = ids[..] else { return None };
+        let d = p.decl(id);
+        if path.global
+            || d.kind != DeclKind::Function
+            || d.scope != Program::FILE
+            || d.flags != Flags::default()
+            || d.at >= part.at
+            || d.body.is_none()
+            || d.params.len() != 1
+            || args.len() != 1
+            || d.arguments.is_some()
+            || p.decl(crate::model::rules::template_parameter(p, d)?).kind != DeclKind::TypeParameter
+            || !matches!(p.expr_kind(p.list(args).next()?), ExprKind::Literal(Literal::Number(_, Some(_))))
+            || !p.scope_of(d.scope).named(d.name).eq([id])
+            || !self.clear_lookup(scope)
+            || p.may_find_by_argument(d.name, None)
+            || self.has_library_function(part.name)
+            || !self.is_head_certain(id)
+        {
+            return None;
+        }
+        let name = self.absent_argument(param)?;
+        let signature = self.signature(id).yes()?;
+        let signature = self.types.signature(signature);
+        (self.program.tokens.names.text(name.name).starts_with(|ch: char| ch.is_ascii_lowercase())
+            && !self.is_unlisted_call(name.name)
+            && !self.program.may_find_by_argument(name.name, None)
+            && matches!(self.types.kind(signature.result.id), TyKind::Parameter(0))
+            && signature.params[..] == [signature.result])
+        .then_some(name)
     }
 
     fn report_formation(&mut self, at: u32, part: Part) {
@@ -1457,6 +1510,10 @@ impl Typer {
             if self.checked_caller(scope, at) {
                 if let Some(name) = self.untyped_size(expr, first + 1) {
                     self.report_query(at, word, name);
+                } else if let Some(name) = self.refused_size_operand(expr, first + 1) {
+                    let before = self.reports.len();
+                    self.report_query(at, word, name);
+                    self.mark_statement(before, at);
                 }
             }
             return;

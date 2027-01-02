@@ -7,8 +7,8 @@ use crate::model::program::{
     Decl, DeclId, DeclKind, Extent, Flags, Found, Overloads, Program, Scope, ScopeId, ScopeKind,
 };
 use crate::model::syntax::{ExprId, ExprKind, Part, Path, TypeNode, TypeNodeId};
-use crate::model::types::Number;
-use crate::model::words::Symbol;
+use crate::model::types::{Number, TyKind, Types};
+use crate::model::words::{Op, Symbol};
 
 const DEPTH: u32 = 12;
 const LINEAR: usize = 16;
@@ -46,6 +46,7 @@ struct Hits {
     value: Option<DeclId>,
     ty: Option<DeclId>,
     library: Option<LibraryName>,
+    later: bool,
     unclear: bool,
     rivals: bool,
 }
@@ -295,6 +296,7 @@ impl<'p> Search<'p> {
             let list = known.list;
             if known.only_functions && hits.functions.is_empty() {
                 let count = list.partition_point(|&id| self.all || self.program.decl(id).at < self.at);
+                hits.later |= count < list.len();
                 if !self.scopes_only && count > 0 {
                     hits.functions = list[..count].to_vec();
                     hits.largest = Some(list[count - 1]);
@@ -321,6 +323,7 @@ impl<'p> Search<'p> {
             || here.kind == ScopeKind::Class && decl.flags.has(Flags::FRIEND)
             || self.scopes_only && !self.opens(decl);
         if !placed || hidden {
+            hits.later |= !placed && !hidden && matches!(here.kind, ScopeKind::File | ScopeKind::Namespace);
             return;
         }
         if decl.kind == DeclKind::Using {
@@ -406,9 +409,32 @@ impl<'p> Search<'p> {
         }
     }
 
-    /// `namespace render { ... get_text_size(font, text) ... }` beside a `get_text_size` of the script further out.
-    fn beside_library(self, found: Found, library: LibraryName) -> Found {
-        let Found::Decl(id) = found else { return Found::Unknown };
+    fn calls_outer_function(self, name: Symbol, library: LibraryName) -> bool {
+        let tokens = &self.program.tokens;
+        let k = tokens.at_offset(self.at);
+        if tokens.get(k).at != self.at || tokens.name(k) != Some(name) || !tokens.is(k + 1, Op::OpenParen) {
+            return false;
+        }
+        match library {
+            LibraryName::Enumerator(..) => true,
+            LibraryName::Constant(_) => {
+                let mut types = Types::default();
+                let ty = self.library.constant(library, &mut types);
+                matches!(types.kind(ty.id), TyKind::Number(_))
+            }
+            _ => false,
+        }
+    }
+
+    fn beside_library(self, name: Symbol, library: LibraryName, hits: Hits, doubtful: bool) -> Found {
+        let clear = !doubtful && hits.ty.is_none();
+        let found = hits.found();
+        let id = match found {
+            Found::Library(other) if clear && other == library => return found,
+            Found::Functions(_) if clear && self.calls_outer_function(name, library) => return found,
+            Found::Decl(id) => id,
+            _ => return Found::Unknown,
+        };
         let decl = self.program.decl(id);
         let is_value = !self.opens(decl) && decl.kind != DeclKind::Enumerator && decl.templates.is_empty();
         if is_value || matches!(library, LibraryName::Type(_)) {
@@ -547,6 +573,7 @@ impl<'p> Search<'p> {
         for all in [false, true] {
             let search = Search { all, ..self };
             let (mut levels, mut reached) = (Levels::default(), Vec::new());
+            let mut later = false;
             let mut next = Some(from);
             while let Some(scope) = next {
                 let here = self.program.scope_of(scope);
@@ -612,11 +639,11 @@ impl<'p> Search<'p> {
                         search.opened_space(space, name, &mut hits);
                     }
                 }
+                later |= hits.later;
                 if !hits.is_empty() {
-                    let found = hits.found();
                     return match library {
-                        Some(library) => self.beside_library(found, library),
-                        None => found,
+                        Some(library) => self.beside_library(name, library, hits, doubtful || here.unsure || later),
+                        None => hits.found(),
                     };
                 }
                 library = library.or_else(|| self.library_name(scope, name));
@@ -781,7 +808,7 @@ impl Program {
         let template = search.plain(name, from);
         match template {
             Found::Decl(id) if self.decl(id).is_type() && !self.decl(id).templates.is_empty() => Some(template),
-            Found::Library(LibraryName::Type(k)) if matches!(library.form(k), TypeForm::Class) => Some(template),
+            Found::Library(LibraryName::Type(k)) if library.parameter_count(k).1 != Some(0) => Some(template),
             _ => None,
         }
     }
@@ -813,12 +840,20 @@ impl Program {
     }
 
     pub fn find_path(&self, path: Path, from: ScopeId, library: &Library) -> Found {
+        self.lookup_path(path, from, library, false)
+    }
+
+    pub(crate) fn find_type_path(&self, path: Path, from: ScopeId, library: &Library) -> Found {
+        self.lookup_path(path, from, library, true)
+    }
+
+    fn lookup_path(&self, path: Path, from: ScopeId, library: &Library, as_type: bool) -> Found {
         let parts = self.path(path);
         let at = parts.first().map_or(0, |part| part.at);
         match parts {
             [Part { name, args, .. }] => {
                 let found = self.find(&[*name], path.global, from, at, library);
-                let may_hide = args.is_some() && !path.global && !self.has_template(&found);
+                let may_hide = args.is_some() && !path.global && (as_type || !self.has_template(&found));
                 let template = may_hide.then(|| self.hidden_template(&found, *name, from, at, library)).flatten();
                 template.unwrap_or(found)
             }

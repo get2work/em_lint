@@ -73,8 +73,8 @@ pub(super) fn ppm_params<'t>(
             continue;
         }
         let number = word.bytes().all(|byte| byte.is_ascii_digit());
-        if !is_id(word) && !number {
-            return Err(PpError::new("expected macro parameter name or ..."));
+        if !is_id(word) && !number && !matches!(allowed.take(), Some(Issue::Parameter(at)) if *at == i) {
+            return Err(PpError::Definition(Issue::Parameter(i)));
         }
         if is_variadic_name(word) && !matches!(allowed.take(), Some(Issue::Reserved)) {
             return Err(PpError::Definition(Issue::Reserved));
@@ -95,7 +95,21 @@ pub(super) fn ppm_params<'t>(
                 return Ok((params, i + 2));
             }
             if &*t.text != "," {
-                return Err(PpError::new("expected comma or ) in macro parameter list"));
+                if !matches!(allowed.take(), Some(Issue::Separator(at)) if *at == i) {
+                    return Err(PpError::Definition(Issue::Separator(i)));
+                }
+                if is_id(&t.text) && !t.gap.is_empty() {
+                    continue;
+                }
+                if &*t.text != "=" || !tokens.get(i + 1).is_some_and(|t| t.text.bytes().all(|b| b.is_ascii_digit())) {
+                    return Err(PpError::Definition(Issue::Separator(i)));
+                }
+                i += 2;
+                match tokens.get(i).map(|t| &*t.text) {
+                    Some(")") => return Ok((params, i + 1)),
+                    Some(",") => {}
+                    _ => return Err(PpError::Definition(Issue::Separator(i))),
+                }
             }
             i += 1;
         }

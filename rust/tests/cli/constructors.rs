@@ -1278,3 +1278,527 @@ fn owner_supplier_in_suffix_call() {
         }
     }
 }
+
+const COLLECT: &str = "std::vector<std::shared_ptr<Node>> roots = {std::make_shared<Leaf>()};";
+const LIST_EVENTS: &str = "std::vector<Event> events = {Start{1}, Stop{2}};";
+const SEND: &str = "auto send = [](std::unique_ptr<Node> child) {}; send(std::make_unique<Leaf>());";
+
+#[test]
+fn demanded_owner_lambda() {
+    let cli = Cli::new();
+    for (head, site) in [(LABEL, "auto v = std::make_shared<Label>(\"x\");"), (BASE, COLLECT), (EVENTS, LIST_EVENTS)] {
+        let source = format!("{head}\nvoid build() {{ auto fill = []() {{\n{site}\n}}; fill(); }}");
+        cli.check_pair(&source, &source.replace("fill();", ""), "call-type", 3);
+        let later = source.replace(site, &format!("int32 seed = 1; {site}"));
+        cli.check_pair(&later, &later.replace("fill();", ""), "call-type", 3);
+        for mode in MODES {
+            let only = [mode, &["--rules", "call-type"]].concat();
+            for control in [
+                source.replace("fill();", "if constexpr (false) { fill(); }"),
+                source.replace("fill();", "{ return; } fill();"),
+                source.replace("fill();", "bool ok = noexcept(fill());"),
+                source.replace(site, &format!("return; {site}")),
+                source.replace(site, &format!("{{ return; }} {site}")),
+                source.replace(site, &format!("if constexpr (false) {{ {site} }}")),
+            ] {
+                cli.lint(&only, &control, Expect::default());
+            }
+        }
+    }
+}
+
+#[test]
+fn demanded_owner_instance() {
+    let cli = Cli::new();
+    for (head, site) in
+        [(LABEL, "auto v = std::make_shared<Label>(\"x\");"), (BASE, COLLECT), (EVENTS, LIST_EVENTS), (BASE, SEND)]
+    {
+        let source = format!("{head}\ntemplate<class T> void build(T n) {{\n{site}\n}}\nvoid main() {{ build(1); }}");
+        cli.check_pair(&source, &source.replace("build(1);", ""), "call-type", 3);
+        for mode in MODES {
+            let only = [mode, &["--rules", "call-type"]].concat();
+            for call in [
+                "{ return; } build(1);",
+                "if constexpr (false) { build(1); }",
+                "bool b = noexcept(build(1));",
+                "auto ptr = build<int32>;",
+            ] {
+                cli.lint(&only, &source.replace("build(1);", call), Expect::default());
+            }
+            cli.lint(&only, &source.replace(site, &format!("{{ return; }} {site}")), Expect::default());
+            cli.lint(&only, &source.replace("void main", "void build(int32 n) {} void main"), Expect::default());
+        }
+    }
+}
+
+#[test]
+fn demanded_owner_after_selected_exit() {
+    let cli = Cli::new();
+    let stop = "[[noreturn]] void halt() { throw 1; }";
+    let site = "auto v = std::make_shared<Label>(\"x\");";
+    for (head, tail) in [
+        ("template<class T> void build(T n) {", "} void main() { build(1); }"),
+        ("template<class T> struct Job { T n; void build() {", "} }; void main() { Job<int32> j; j.build(); }"),
+        ("struct Task { void build() {", "} }; void main() { Task j; j.build(); }"),
+        ("void main() {", "}"),
+    ] {
+        let program = |body: &str| format!("{stop} {LABEL} {head}\n{body} {tail}");
+        cli.check_pair(&program(&format!("{site} halt();")), &program(&format!("halt(); {site}")), "call-type", 2);
+        cli.check_pair(
+            &program(&format!("noexcept(halt()); {site}")),
+            &program(&format!("{{ halt(); }} {site}")),
+            "call-type",
+            2,
+        );
+    }
+    let head = format!("{stop} {LABEL}\ntemplate<class T> void build(T n) {{ {site} }}");
+    let dead = "void skip() { halt(); build(1); }";
+    let live = "void main() { build(1); }";
+    for body in [format!("{dead} {live}"), format!("{live} {dead}")] {
+        cli.check_pair(&format!("{head}\n{body}"), &format!("{head}\n{dead}"), "call-type", 2);
+    }
+}
+
+#[test]
+fn demanded_owner_exit_per_instance() {
+    let cli = Cli::new();
+    let program = |calls: &str| {
+        format!("{LABEL} [[noreturn]] void halt(int32 n) {{ throw n; }} void halt(float64 n) {{}}\ntemplate<class T> void build(T n) {{ halt(n);\nauto v = std::make_shared<Label>(\"x\"); }}\nvoid main() {{ {calls} }}")
+    };
+    for calls in ["build(1.0);", "build(1); build(1.0);", "build(1.0); build(1);"] {
+        cli.check_pair(&program(calls), &program("build(1);"), "call-type", 3);
+    }
+}
+
+#[test]
+fn demanded_owner_method() {
+    let cli = Cli::new();
+    for (head, site) in
+        [(LABEL, "auto v = std::make_shared<Label>(\"x\");"), (BASE, COLLECT), (EVENTS, LIST_EVENTS), (BASE, SEND)]
+    {
+        let source = format!("{head}\ntemplate<class T> struct Job {{ T n; void build() {{\n{site}\n}} }};\nvoid main() {{ Job<int32> j; j.build(); }}");
+        cli.check_pair(&source, &source.replace("j.build();", ""), "call-type", 3);
+        for mode in MODES {
+            let only = [mode, &["--rules", "call-type"]].concat();
+            for call in
+                ["{ return; } j.build();", "if constexpr (false) { j.build(); }", "bool b = noexcept(j.build());"]
+            {
+                cli.lint(&only, &source.replace("j.build();", call), Expect::default());
+            }
+            cli.lint(&only, &source.replace(site, &format!("return; {site}")), Expect::default());
+        }
+    }
+}
+
+#[test]
+fn demanded_owner_callback() {
+    let cli = Cli::new();
+    let sink = "void store(std::unique_ptr<Node> p) {}";
+    let relay = "template<class F> void deliver_one(F sink) { sink(std::make_unique<Leaf>()); }";
+    let program = |call: &str| format!("{BASE}\n{sink}\n{relay}\nvoid main() {{ {call} }}");
+    let lambda = "deliver_one([](std::unique_ptr<Node> p) {});";
+    cli.check_pair(&program("deliver_one(store);"), &program(lambda), "call-type", 3);
+    let via_delegate = program("Send cb = store; deliver_one(cb);")
+        .replace(sink, &format!("delegate void Send(std::unique_ptr<Node> p); {sink}"));
+    cli.check_pair(&via_delegate, &via_delegate.replace("<Leaf>", "<Node>"), "call-type", 3);
+    cli.accepted(&[
+        &program(""),
+        &program("store(std::make_unique<Leaf>()); deliver_one(store);"),
+        &program("deliver_one(store); store(std::make_unique<Leaf>());"),
+        &program(&format!("deliver_one(store); {lambda}")),
+        &program(&format!("{lambda} deliver_one(store);")),
+        &program("deliver_one(store);").replace(sink, &format!("{sink} void store(int32 n) {{}}")),
+        &program("deliver_one(store);").replace("deliver_one", "apply"),
+        &program("if constexpr (false) { deliver_one(store); }"),
+        &program("bool check = noexcept(deliver_one(store));"),
+    ]);
+}
+
+#[test]
+fn demanded_owner_suppliers() {
+    let cli = Cli::new();
+    let site = format!("{BASE}\ntemplate<class T> void build(T n) {{ {COLLECT} }}\nvoid main() {{ build(1); }}");
+    let supplier = "using Branch = Leaf; void other() { std::shared_ptr<Node> p = std::make_shared<Branch>(); }";
+    cli.check_pair(&site, &format!("{site}\n{supplier}"), "call-type", 2);
+    cli.accepted(&[
+        &site.replace(BASE, &format!("{BASE}\n{supplier}")),
+        &format!("{site}\nvoid warm() {{ auto child = std::make_shared<Leaf>(); std::shared_ptr<Node> p = child; }}"),
+        &format!("{site}\nvoid warm() {{ std::vector<std::shared_ptr<Node>> v; v.push_back(std::make_shared<Leaf>()); }}"),
+        &format!("{site}\ntemplate<class T> void _tag(T x) {{ std::shared_ptr<Node> p = std::make_shared<Leaf>(); }} void activate() {{ 3_tag; }}"),
+        &site.replace("build(1);", "build(1); warm(2);").replace(
+            "void main",
+            "template<class U> void warm(U n) { std::shared_ptr<Node> q = std::make_shared<Leaf>(); } void main",
+        ),
+        &site.replace(
+            COLLECT,
+            "struct Entry { int32 id; std::shared_ptr<Node> item; }; Entry e = {2, std::make_shared<Leaf>()};",
+        ),
+    ]);
+    for call in ["build(1); missing();", "missing(); build(1);"] {
+        let source = site.replace("build(1);", call);
+        for mode in MODES {
+            let both = cli.diagnostics(mode, &source, 1);
+            assert_eq!(both.len(), 2, "{both:?}");
+            for (d, (line, rule)) in both.iter().zip([(2, "call-type"), (3, "undeclared")]) {
+                assert_eq!(d["line"], line);
+                assert_eq!(d["rule"], rule);
+                assert_eq!(d["severity"], "error");
+            }
+            cli.lint(&[mode, &["--allow", "missing"]].concat(), &source, error("call-type"));
+            cli.lint(&[mode, &["--skip", "call-type"]].concat(), &source, error("undeclared"));
+            cli.lint(&[mode, &["--rules", "call-type"]].concat(), &source, error("call-type"));
+        }
+    }
+}
+
+#[test]
+fn demanded_owner_initializers() {
+    let cli = Cli::new();
+    for site in [
+        LIST_EVENTS.to_owned(),
+        format!("struct Batch {{ {LIST_EVENTS} }};"),
+        format!("struct Batch {{ {LIST_EVENTS} }}; void main() {{ Batch b; }}"),
+    ] {
+        let source = format!("{EVENTS}\n{site}");
+        cli.check_pair(
+            &source,
+            &format!("{source}\nvoid other() {{ Event a = Start{{1}}, b = Stop{{2}}; }}"),
+            "call-type",
+            2,
+        );
+    }
+    let batch = format!("{EVENTS}\nstruct Batch {{ {LIST_EVENTS} }};");
+    cli.accepted(&[
+        &format!("{batch}\nvoid main() {{ Batch b; auto [v] = b; v.push_back(Start{{1}}); }}"),
+        &batch.replace("struct Batch", "template<class T> struct Batch"),
+        &batch.replace("events =", "events, more ="),
+        &batch.replace("events =", "more, events ="),
+        &format!("{EVENTS}\nstd::vector<Event> other, events = {{Start{{2}}}}; void main() {{ other.push_back(Start{{1}}); }}"),
+        &format!("{batch}\nusing Copy = Event; void other() {{ Copy a = Start{{1}}; }}"),
+    ]);
+    for (head, field) in [(LABEL, "std::shared_ptr<Label> label = std::make_shared<Label>(\"tag\");"), (BASE, COLLECT)]
+    {
+        let source = format!("{head}\nstruct Batch {{ {field} }};\nvoid main() {{ Batch b; }}");
+        cli.check_pair(&source, &source.replace("Batch b;", ""), "call-type", 2);
+        cli.accepted(&[
+            &source.replace("Batch b;", "{ return; } Batch b;"),
+            &source.replace("Batch b;", "Batch b = {{}};"),
+        ]);
+    }
+}
+
+#[test]
+fn demanded_owner_wrapped_alternatives() {
+    let cli = Cli::new();
+    for items in ["{Start{1}}, {Stop{2}}", "{Stop{2}}, {Start{1}}"] {
+        let site = format!("void build() {{ std::vector<Event> events = {{\n{items}}}; }}");
+        let source = format!("{EVENTS}\n{site}");
+        cli.check_pair(
+            &source,
+            &format!("{source}\nvoid warm() {{ Event a = Start{{1}}, b = Stop{{2}}; }}"),
+            "call-type",
+            3,
+        );
+        cli.accepted(&[
+            &source.replace("void build", "template<class T> void build"),
+            &source.replace("build() {", "build() { return;"),
+        ]);
+    }
+}
+
+#[test]
+fn same_line_owner_template_peers() {
+    let cli = Cli::new();
+    let template = "template<class T> int32 number(T item) { return item; }";
+    let peer = "auto n = number(\"text\");";
+    let make = "auto v = std::make_shared<Label>(\"tag\");";
+    let closure = format!("auto fill = []() {{ {make} }}; fill();");
+    let wrapped = "std::vector<Event> events = {{Start{1}}, {Stop{2}}};";
+    let field = "struct Job { std::shared_ptr<Label> label = std::make_shared<Label>(\"tag\"); };";
+    let main = format!("void main() {{ {peer} }}");
+    for mode in MODES {
+        let selected = [mode, &["--rules", "call-type,template"]].concat();
+        let check = |source: &str, file: &str, line: usize| {
+            let both = cli.diagnostics(&selected, source, 1);
+            assert_eq!(both.len(), 2, "{mode:?} {source} {both:?}");
+            for rule in ["call-type", "template"] {
+                let only = cli.lint(&[mode, &["--rules", rule]].concat(), source, error(rule));
+                assert!(both.contains(&only["diagnostics"][0]));
+            }
+            assert!(both.iter().all(|d| d["file"] == file && d["line"] == line && d["severity"] == "error"));
+        };
+        for (a, b) in [(peer, closure.as_str()), (closure.as_str(), peer)] {
+            check(&format!("{template} {LABEL}\nvoid main() {{ {a} {b} }}"), "<stdin>", 2);
+        }
+        for item in [
+            LIST_EVENTS.to_string(),
+            format!("struct Batch {{ {LIST_EVENTS} }};"),
+            format!("void build() {{ {wrapped} }}"),
+        ] {
+            for (a, b) in [(&item, &main), (&main, &item)] {
+                check(&format!("{template} {EVENTS}\n{a} {b}"), "<stdin>", 2);
+            }
+        }
+        check(&format!("{template} {LABEL}\n{field} void main() {{ Job j; {peer} }}"), "<stdin>", 2);
+        for (start, end, call) in [
+            ("template<class T> void build(T t) {", "}", "build(1);"),
+            ("template<class T> struct Job { T data; void build() {", "} };", "Job<int32> j; j.build();"),
+            ("void run() { auto fill = []() {", "}; fill(); }", ""),
+        ] {
+            let source = format!("{template} {LABEL}\n{start}\n#line 19 \"both.em\"\n{make}\n#line 5 \"other.em\"\n{end}\n#line 19 \"both.em\"\nvoid main() {{ {call} {peer} }}");
+            check(&source, "both.em", 19);
+        }
+        let old = format!("{template} {LABEL}\nvoid run() {{ {make} }} {main}");
+        cli.lint(&selected, &old, error("call-type"));
+    }
+}
+
+#[test]
+fn supply_shared_slots() {
+    let cli = Cli::new();
+    let record = "struct Label { Label(const std::string& name, int32 rank) {} };";
+    let extra = "struct Index { Index(int32 n) {} };";
+    let item = "auto item = std::make_shared<Label>(\"blue\", 1);";
+    let peer = "void init(const std::string& name, int32 n) { auto other = std::make_shared<Label>(name, n); }";
+    let build = format!("void build() {{ auto i = std::make_shared<Index>(1); {item} }}");
+    for (first, last, line) in [(peer, build.as_str(), 3), (build.as_str(), peer, 2)] {
+        let source = format!("{record} {extra}\n{first}\n{last}");
+        cli.check_pair(&source, &source.replace("name, n)", "name, 3)"), "call-type", line);
+        cli.accepted(&[
+            &source.replace("\"blue\"", "std::string(\"blue\")"),
+            &source.replace(item, &format!("return; {item}")),
+            &source.replace("<Label>(name", "<T>(name").replace("void init", "template<class T> void init"),
+            &source.replace(
+                record,
+                "struct Label { Label(const std::string& s, int32 n) {} Label(const char* s, int32 n) {} };",
+            ),
+        ]);
+    }
+    let source = format!("{extra} {LABEL}\nvoid init() {{ auto i = std::make_shared<Index>(3); }}\n{SHARE_LABEL}");
+    cli.check_pair(&source, &source.replace("\"title\"", "std::string(\"title\")"), "call-type", 3);
+    cli.accepted(&[&format!("{source}\nvoid again(const std::string& t) {{ auto y = std::make_shared<Label>(t); }}")]);
+}
+
+#[test]
+fn supply_beside_fold() {
+    let cli = Cli::new();
+    let fold =
+        "template<class... Ts> void append(std::vector<int32>& values, Ts... data) { (values.push_back(data), ...); }";
+    let source = format!("{LABEL}\n{fold}\n{SHARE_LABEL}");
+    cli.check_pair(&source, &source.replace("\"title\"", "std::string(\"title\")"), "call-type", 3);
+    cli.accepted(&[
+        &source.replace("auto p", "return; auto p"),
+        &format!("{source}\nvoid init(const std::string& s) {{ auto p = std::make_shared<Label>(s); }}"),
+    ]);
+}
+
+#[test]
+fn supply_text_constructor_heads() {
+    let cli = Cli::new();
+    let parent = "struct Parent { Parent(const std::string& s) {} };";
+    for head in [
+        "struct Label { int32 size; template<class V> Label(const V& x) : size(0) {} };",
+        "struct Label { int32 size; template<class V> Label(V&& x) : size(0) {} };",
+        "struct Label : Parent { using Parent::Parent; };",
+    ] {
+        let source = format!("{parent} {head}\n{SHARE_LABEL}");
+        cli.check_pair(&source, &source.replace("\"title\"", "std::string(\"title\")"), "call-type", 2);
+        cli.accepted(&[
+            &source.replace("void build", "template<class U> void build"),
+            &source.replace("auto p", "return; auto p"),
+            &format!("{source}\nvoid other(const std::string& s) {{ auto p = std::make_shared<Label>(s); }}"),
+            &source
+                .replace("{} };\n", "{} Label(const char* x) {} };\n")
+                .replace("Parent::Parent;", "Parent::Parent; Label(const char* x) : Parent(std::string(x)) {}"),
+        ]);
+        for mode in MODES {
+            assert!(cli.diagnostics(mode, &source, 0).is_empty());
+        }
+    }
+}
+
+#[test]
+fn supply_optional_conversions() {
+    let cli = Cli::new();
+    let item = "std::optional<std::string>";
+    let other = format!("void init() {{ {item} spare = \"one\"; }}");
+    for init in [
+        format!("std::pair<int32, {item}> entry = {{1, \"two\"}};"),
+        format!("std::vector<{item}> list = {{\"two\"}};"),
+        format!("std::vector<{item}> list = {{\"two\", \"six\"}};"),
+    ] {
+        let build = format!("void build() {{ {init} }}");
+        for (a, b, line) in [(&other, &build, 2), (&build, &other, 1)] {
+            let source = format!("{a}\n{b}");
+            cli.check_pair(&source, &source.replace("\"one\"", "std::string(\"one\")"), "call-type", line);
+            cli.accepted(&[
+                &source.replace("void build", "template<class U> void build"),
+                &source.replace("build() {", "build() { return;"),
+                &source.replace("spare =", "spare, another ="),
+                &source.replace("spare = \"one\";", "spare = \"one\"; auto copy = spare;"),
+            ]);
+        }
+    }
+    let source = format!("void build() {{ std::vector<{item}> list = {{\"a\", \"b\"}}; }}");
+    cli.check_pair(&source, &source.replace(" = {\"a\", \"b\"}", ""), "call-type", 1);
+}
+
+#[test]
+fn supply_variant_alternatives() {
+    let cli = Cli::new();
+    let record =
+        "struct Open { float32 at; }; struct Span { float32 from, to; }; using Item = std::variant<Open, Span>;";
+    let reader = "float32 start(const Item& item) { if (const Open* o = std::get_if<Open>(&item)) return o->at; return std::get<Span>(item).from; }";
+    let build = "void build() { std::vector<Item> work = {Open{1}, Span{2, 3}}; work.push_back(Open{4}); for (const auto& x : work) start(x); }";
+    let source = format!("{record}\n{reader}\n{build}");
+    cli.check_pair(&source, &source.replace("for (", "work.push_back(Span{5, 6}); for ("), "call-type", 3);
+    cli.accepted(&[
+        &source.replace("start(x)", "start(Span{5, 6})"),
+        &source.replace("work.push_back", "auto copy = work; copy.push_back(Span{5, 6}); work.push_back"),
+        &format!("{source}\nvoid other() {{ std::vector<Item> v; v.push_back(Span{{1, 2}}); }}"),
+        &source.replace("void build", "template<class U> void build"),
+    ]);
+    cli.accepted(&[&format!(
+        "{EVENTS}\nvoid build() {{ std::vector<Event> items = {{Event(Start{{1}}), Start{{2}}}}; }}"
+    )]);
+}
+
+#[test]
+fn supply_variant_readers() {
+    let cli = Cli::new();
+    let read = "int32 time_of(const std::vector<Event>& seq, int32 i) { return std::get<0>(seq[i]).tick; }";
+    let source = format!("{EVENTS}\n{read}\nvoid build() {{ std::vector<Event> seq = {{Start{{1}}, Start{{2}}, Stop{{3}}}}; time_of(seq, 0); }}");
+    cli.check_pair(&source, &source.replace(" = {Start{1}, Start{2}, Stop{3}}", ""), "call-type", 3);
+    cli.accepted(&[
+        &source.replace("return std::get", "auto copy = seq; copy.push_back(Start{1}); return std::get"),
+        &source.replace("void build() {", "void build() { return;"),
+    ]);
+    let numbers = "using Data = std::variant<int32, float64, std::string>;";
+    let read = "int32 index_of(const Data& d) { return std::holds_alternative<int32>(d) ? 1 : 0; }";
+    let list = "std::vector<Data> items = {2, 3.5, std::string(\"a\")};";
+    let source = format!("{numbers}\n{read}\nvoid build() {{ {list} for (const auto& x : items) index_of(x); items[0] = std::string(\"b\"); index_of(items[0]); }}");
+    cli.check_pair(&source, &source.replace(list, "std::vector<Data> items;"), "call-type", 3);
+}
+
+#[test]
+fn supply_indirect_slots() {
+    let cli = Cli::new();
+    let item = "std::variant<int32, std::string>";
+    let take = format!("void take({item} x) {{}}");
+    let functor = format!("struct Store {{ void operator()({item} x) {{}} }};");
+    let ctor = format!("struct Store {{ Store({item} x) {{}} }};");
+    for (head, body) in [
+        (&take, "auto send = take; send(1);"),
+        (&functor, "Store send; send(1);"),
+        (&ctor, "auto send = std::make_unique<Store>(1);"),
+    ] {
+        let source = format!("{head}\nvoid build() {{ {body} }}");
+        let other = format!("void init() {{ {item} input = 1; }}");
+        cli.check_pair(&source, &format!("{source}\n{other}"), "call-type", 2);
+        cli.accepted(&[
+            &format!("{other}\n{source}"),
+            &source.replace("void build", "template<class T> void build"),
+            &source.replace("build() {", "build() { return;"),
+        ]);
+    }
+    let source = "void build() { auto send = [](std::optional<std::string> value) {}; send(\"input\"); }";
+    cli.check_pair(source, &source.replace("\"input\"", "std::string(\"input\")"), "call-type", 1);
+    cli.accepted(&[
+        &format!("{take} void build() {{ auto send = take; send(1); take(2); }}"),
+        &format!("{functor} void build() {{ Store send; Store extra; send(1); extra(2); }}"),
+        &format!("{ctor} void build() {{ Store extra(2); auto send = std::make_unique<Store>(1); }}"),
+        &source.replace("send(\"input\")", "bool ok = noexcept(send(\"input\"))"),
+    ]);
+}
+
+#[test]
+fn supply_variant_receiver() {
+    let cli = Cli::new();
+    let record = "struct Pause { int32 tick; };";
+    for arg in ["Pause{3}", "2.5"] {
+        let source = format!("{record} {EVENTS}\nvoid build() {{ Event x = Start{{1}}; std::vector<Event> entries; entries.push_back({arg}); }}");
+        cli.check_pair(&source, &source.replace(arg, "Stop{3}"), "call-type", 2);
+        cli.accepted(&[
+            &source.replace("void build", "template<class T> void build"),
+            &source.replace("entries.push", "return; entries.push"),
+        ]);
+    }
+}
+
+#[test]
+fn supply_optional_receiver() {
+    let cli = Cli::new();
+    let item = "std::optional<std::string>";
+    let use_site = format!("void build() {{ std::vector<{item}> names; names.push_back(\"new\"); }}");
+    for init in [
+        format!("std::vector<{item}> entries = {{\"old\"}};"),
+        format!("std::pair<int32, {item}> entry = {{1, \"old\"}};"),
+    ] {
+        let other = format!("void init() {{ {init} }}");
+        for (first, last, line) in [(&other, &use_site, 2), (&use_site, &other, 1)] {
+            let source = format!("{first}\n{last}");
+            cli.check_pair(&source, &source.replace("\"new\"", "std::string(\"new\")"), "call-type", line);
+            cli.accepted(&[
+                &source.replace("names.push", "return; names.push"),
+                &source.replace("\"old\"", "std::string(\"old\")"),
+                &format!("{source}\nvoid supply() {{ {item} warm = std::string(\"other\"); }}"),
+            ]);
+        }
+    }
+}
+
+#[test]
+fn supply_same_line_query_and_lookup() {
+    let cli = Cli::new();
+    let head = "enum class Shade { pale }; struct Label { int32 n; template<class V> Label(V&& x) : n(0) {} };";
+    let factory = "void draw() { auto label = std::make_shared<Label>(\"red\"); }";
+    let query = "void measure() { int64 n = sizeof Shade::unknown; }";
+    let lookup = "void inspect() { std::is_const(1); }";
+    let map = "\n#line 32 \"pair.em\"\n";
+    for (a, b) in [(factory, lookup), (lookup, factory)] {
+        let source = entry(&format!("{head}{map}{a}{map}{query}{map}{b}"));
+        for mode in MODES {
+            let all = cli.diagnostics(mode, &source, 1);
+            assert_eq!(all.len(), 3, "{all:?}");
+            assert!(all.iter().all(|d| d["file"] == "pair.em" && d["line"] == 32 && d["severity"] == "error"));
+            for (rule, flag, value) in [
+                ("call-type", "--skip", "call-type"),
+                ("constant", "--allow", "unknown"),
+                ("undeclared", "--allow", "is_const"),
+            ] {
+                let only = cli.lint(&[mode, &["--rules", rule]].concat(), &source, error(rule));
+                assert!(all.contains(&only["diagnostics"][0]));
+                let rest = cli.diagnostics(&[mode, &[flag, value]].concat(), &source, 1);
+                assert_eq!(rest, all.iter().filter(|d| d["rule"] != rule).cloned().collect::<Vec<_>>());
+            }
+        }
+    }
+}
+
+#[test]
+fn supply_same_line_peers() {
+    let cli = Cli::new();
+    let ctor = "struct Label { int32 n; template<class V> Label(V&& x) : n(0) {} };";
+    for (head, init) in [
+        ("", "std::vector<std::optional<std::string>> items = {\"one\", \"two\"};"),
+        (ctor, "auto label = std::make_shared<Label>(\"red\");"),
+    ] {
+        for mode in MODES {
+            for (a, b) in [(init, "missing();"), ("missing();", init)] {
+                for source in [
+                    format!("{head} void main() {{ {a} {b} }}"),
+                    format!("{head} void run() {{ {a} }} void main() {{ {b} }}"),
+                ] {
+                    let found = cli.diagnostics(mode, &source, 1);
+                    assert_eq!(found.len(), 2, "{source} {found:?}");
+                    for rule in ["call-type", "undeclared"] {
+                        let only = cli.lint(&[mode, &["--rules", rule]].concat(), &source, error(rule));
+                        assert!(found.contains(&only["diagnostics"][0]));
+                    }
+                    cli.lint(&[mode, &["--skip", "call-type"]].concat(), &source, error("undeclared"));
+                    cli.lint(&[mode, &["--allow", "missing"]].concat(), &source, error("call-type"));
+                }
+            }
+        }
+    }
+}

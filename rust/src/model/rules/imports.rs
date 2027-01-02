@@ -5,7 +5,7 @@ use super::{kinds, named, DECLARATION};
 use crate::model::index::ARGUMENT_DEPENDENT;
 use crate::model::library::LibraryName;
 use crate::model::problem::Parts;
-use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeKind};
+use crate::model::program::{Decl, DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeId, ScopeKind};
 use crate::model::syntax::{Constant, ExprKind, Literal, Part, StmtKind, TypeNode};
 use crate::model::typer::Typer;
 use crate::model::types::Number;
@@ -302,12 +302,17 @@ fn through_alias(typer: &Typer, decl: &Decl, ty: Part) -> bool {
 }
 
 fn imported_alias(typer: &Typer, decl: &Decl, parts: &[Part]) -> bool {
-    let p = &typer.program;
-    let file = p.scope_of(Program::FILE);
-    let local = p.scope_of(decl.scope);
+    let local = typer.program.scope_of(decl.scope);
     if local.opened.is_empty() {
         return matches!(parts, [ty] if local.kind == ScopeKind::Block && through_alias(typer, decl, *ty));
     }
+    decl.live == Live::Always && opened_alias(typer, decl.scope, parts, None)
+}
+
+fn opened_alias(typer: &Typer, from: ScopeId, parts: &[Part], called: Option<DeclId>) -> bool {
+    let p = &typer.program;
+    let file = p.scope_of(Program::FILE);
+    let local = p.scope_of(from);
     let &[(opened, at)] = local.opened.as_slice() else { return false };
     let Some(function) = local.parent.map(|scope| p.scope_of(scope)) else { return false };
     if p.extent != Extent::Whole
@@ -319,7 +324,6 @@ fn imported_alias(typer: &Typer, decl: &Decl, parts: &[Part]) -> bool {
         || local.unsure
         || function.kind != ScopeKind::Function
         || !function.owner.is_some_and(|id| p.decl(id).scope == Program::FILE && p.decl(id).templates.is_empty())
-        || decl.live != Live::Always
         || parts.iter().any(|part| part.args.is_some() || part.at <= at || part.name.is_reserved())
     {
         return false;
@@ -347,7 +351,7 @@ fn imported_alias(typer: &Typer, decl: &Decl, parts: &[Part]) -> bool {
     if tokens.get(after).at != first.at {
         return false;
     }
-    let Found::Decl(owner) = p.find(&[root], false, decl.scope, at, &typer.library) else { return false };
+    let Found::Decl(owner) = p.find(&[root], false, from, at, &typer.library) else { return false };
     let space = p.decl(owner);
     let Some(inner) = space.inner else { return false };
     if space.kind != DeclKind::Namespace
@@ -369,13 +373,31 @@ fn imported_alias(typer: &Typer, decl: &Decl, parts: &[Part]) -> bool {
     let Some(TypeNode::Named { path, scope }) = binding.ty.map(|node| p.node(node)) else { return false };
     let Found::Decl(target) = p.find_path(path, scope, &typer.library) else { return false };
     let Some(target) = p.decl(target).inner else { return false };
-    let Found::Decl(id) = p.find(&[root, alias, ty.name], false, decl.scope, ty.at, &typer.library) else {
+    if opened != (if parts.len() == 1 { target } else { inner }) {
         return false;
-    };
-    opened == (if parts.len() == 1 { target } else { inner })
-        && p.decl(id).scope == target
-        && p.decl(id).at < at
-        && typer.is_plain_class(id)
+    }
+    let found = p.find(&[root, alias, ty.name], false, from, ty.at, &typer.library);
+    if let Some(id) = called {
+        let decl = p.decl(id);
+        let ns = p.scope_of(target);
+        return found == Found::Functions(vec![id])
+            && ns.kind == ScopeKind::Namespace
+            && !ns.unsure
+            && ns.opened.is_empty()
+            && !p.is_merged(target)
+            && ns.named(ty.name).eq([id])
+            && decl.scope == target
+            && decl.at < binding.at
+            && decl.kind == DeclKind::Function
+            && decl.flags == Flags::default()
+            && decl.live == Live::Always
+            && decl.templates.is_empty()
+            && decl.arguments.is_none()
+            && decl.params.is_empty()
+            && decl.constraint.is_none()
+            && decl.body.is_some();
+    }
+    matches!(found, Found::Decl(id) if p.decl(id).scope == target && p.decl(id).at < at && typer.is_plain_class(id))
 }
 
 #[cfg(all(feature = "names", feature = "decl"))]

@@ -1437,3 +1437,214 @@ fn macro_call_shortened_paste() {
     let exact = &word[..59];
     shortened_token(&code(exact), "declaration", &format!("{exact}."), false);
 }
+
+#[test]
+fn direct_pp_unmatched_branch() {
+    for (bad, reason) in [("#endif", "unmatched #endif"), ("#else", "unmatched #else"), ("#elif 2", "unmatched #elif")]
+    {
+        directive_pair(bad, "#if 1\n#endif", "constant", reason, reason);
+    }
+}
+
+#[test]
+fn direct_pp_branch_order() {
+    let cli = Cli::new();
+    for (prefix, branch, reason) in [
+        ("#if 0\n", "#elif", "expected operand at end"),
+        ("#if 0\n", "#elif 1 2", "unexpected token in #if"),
+        ("#if 1\n#else\n", "#elif 1", "#elif after #else"),
+        ("#if 0\n#else\n", "#else", "#else after #else"),
+    ] {
+        let line = prefix.lines().count() + 2;
+        let source = format!("int64 n;\n{prefix}   {branch}\nint64 a;\n#endif\n{MAIN}").replace('\n', "\r\n");
+        cli.write("main.em", &source);
+        let strict = cli.cli(&["-E", "--bundle", "main.em"], "", 2);
+        assert!(strict.stdout.is_empty() && strict.stderr.contains(&format!("main.em:{line}: {reason}")));
+        for mode in MODES {
+            let report = cli.lint(mode, &source, error("constant"));
+            assert_eq!(report["analysis"], Value::Null);
+            let d = &report["diagnostics"][0];
+            assert_eq!(d["line"], line);
+            let message = d["message"].as_str().unwrap();
+            assert!(message.contains(reason) && message.ends_with("(column 4)"), "{message}");
+            let selected = [mode, &["--rules", "constant", "--bundle", "main.em"]].concat();
+            assert_eq!(cli.report(&selected, None, error("constant"))["diagnostics"][0]["message"], message);
+            for flags in [&["--skip", "constant"][..], &["--rules", "literal"], &["-DOTHER=1"]] {
+                cli.lint(&[mode, flags].concat(), &source, problem(reason));
+            }
+            cli.lint(mode, &source.replace(&format!("   {branch}"), ""), Expect::default());
+        }
+    }
+}
+
+#[test]
+fn direct_pp_integer_condition() {
+    for (bad, good, reason) in [
+        ("019", "017", "invalid digit `9` in octal literal"),
+        ("0B102", "0B101", "invalid digit `2` in binary literal"),
+        ("0x", "0xA", "expected hexadecimal digits"),
+        ("23Ulu", "23Ull", "invalid integer suffix"),
+    ] {
+        directive_pair(
+            &format!("#if {bad}\n#endif"),
+            &format!("#if {good}\n#endif"),
+            "constant",
+            reason,
+            "invalid number",
+        );
+    }
+}
+
+#[test]
+fn direct_pp_character_range() {
+    directive_pair(
+        "#if '\\x1ff'\n#endif",
+        "#if '\\xff'\n#endif",
+        "constant",
+        "character constant out of range",
+        "character constant out of range",
+    );
+}
+
+#[test]
+fn direct_pp_parameter_separator() {
+    for bad in ["F(a b) a", "F(a = 3) a", "F(c, a b, d) a"] {
+        directive_pair(
+            &format!("#define {bad}"),
+            "#define F(a,b) a",
+            "declaration",
+            "expected comma or )",
+            "expected comma or )",
+        );
+    }
+}
+
+#[test]
+fn direct_pp_quoted_names() {
+    for bad in ["\"word\" 1", "'q' 2"] {
+        directive_pair(
+            &format!("#define {bad}"),
+            "#define X 1",
+            "declaration",
+            "expected macro name",
+            "expected macro name",
+        );
+    }
+    directive_pair(
+        "#define F(\"word\") 1",
+        "#define F(word) 1",
+        "declaration",
+        "expected macro parameter name",
+        "expected macro parameter name",
+    );
+}
+
+#[test]
+fn direct_pp_object_replacement() {
+    for bad in ["__VA_ARGS__", "__VA_OPT__(3)"] {
+        directive_pair(
+            &format!("#define N {bad}"),
+            &format!("#define N(...) {bad}"),
+            "declaration",
+            "requires a variadic",
+            if bad == "__VA_ARGS__" { "__VA_ARGS__ requires" } else { "__VA_OPT__ requires" },
+        );
+    }
+}
+
+#[test]
+fn direct_pp_quoted_paste() {
+    for (bad, word) in [("M(\"one\", two)", "\"one\"two"), ("M(\"one\", \"two\")", "\"one\"\"two\"")] {
+        macro_call_pair(
+            "M(x,y) x ## y",
+            bad,
+            "M(1, 2)",
+            "declaration",
+            &format!("## does not form a single token: '{word}'"),
+        );
+    }
+}
+
+#[test]
+fn direct_pp_isolation() {
+    let cli = Cli::new();
+    for mode in MODES {
+        for prefix in [
+            "#endif extra",
+            "#else 1",
+            "#elif",
+            "#elif NAME",
+            "#elif 1 2",
+            "#if 0\n#elif 2 +",
+            "#if 0\n#elif 1 2\n#else\n#endif",
+            "#if 0\n#elif NAME(1)\n#endif",
+            "#if 0\n#elif 1 2\n#endif extra",
+            "#if 1\n#else\n#else",
+            "#if 1\n#else extra\n#else\n#endif",
+            "#if 1\n#else\n#elif FLAG\n#endif",
+            "#if 1\n#else\n#elif 0\n#elif 1\n#endif",
+            "#if 1\n#else\n#else\n{\n#endif",
+            "#if 0\n{\n#else\n#else\n#endif",
+            "#if 1\n#else\nvoid main() {}\n#else\n#endif",
+            "#if FLAG\n#else\n#else\n#endif",
+            "#if 1\n#if 1\n#else\n#else\n#endif\n#endif",
+            "#if 1\n#endif\n#endif",
+            "#line 12\n#endif",
+            "#if 08\n#endif\n#define X 1",
+            "#if 09 + 1\n#endif",
+            "#if 09\n#else\n#endif",
+            "#if 0x\n#endif extra",
+            "#if 1.0.1\n#endif",
+            "#if 1i64\n#endif",
+            "#if 0x1g\n#endif",
+            "#if 18446744073709551616\n#endif",
+            "#if '\\x141' + 1\n#endif",
+            "#if '\\x141'\n#end\\\nif",
+            "#if '\\q'\n#endif",
+            "#define F(a b",
+            "#define F(a b,)",
+            "#define F(a = ) 1",
+            "#define F(a b, x y) 1",
+            "#define F(a b) 1e",
+            "#define F(a b) #x",
+            "#define F(\"p\", \"q\") 1",
+            "#define F(\"p\" extra) 1",
+            "#define F(\"p\") 1\nint64 y = F(1);",
+            "#define \"name\"_suffix 1",
+            "#define N __VA_OPT__",
+            "#define N __VA_OPT__(1",
+            "#define N __VA_ARGS__ __VA_OPT__(1)",
+            "#define N __VA_ARGS__\nint64 y = N;",
+            "#define N(x,y) x##y\nint64 g = N(\"one\",two) + N(1,2);",
+            "#define N(x,y) x##y\nint64 g = N(\"one\",two); auto q = \"text\";",
+            "#define N(x,y) x##y\nint64 g = N(\"one\",two) + 09;",
+            "#define N(x,y) x##y\nint64 g = N(\"one\",two + b);",
+            "#define N(x,y) x##y\nint64 g = N(\"one\"_q,+);",
+            "#define N(x,y) x##y\nint64 g = N(\"one\",two;",
+        ] {
+            assert!(cli.diagnostics(mode, &format!("{prefix}\n{MAIN}"), 2).is_empty(), "{prefix}");
+        }
+        for source in [
+            "#endif\n",
+            "#if 1\n#else\n#else\n#endif\nvoid main() {",
+            "#if 0\n#elif 1 2\n#endif\nvoid main() {}\nauto n =",
+            "#if 09\n#endif\nstruct S { void main() {} };",
+            "void main() {}\n#define F(a = ",
+            "void main() {}\n#define F(a b) x +",
+            "void main() {}\n#define N __VA_ARGS__",
+            "void main() {}\n#elif 1",
+            "void main() {}\n#define N __VA_OPT__",
+        ] {
+            assert!(cli.diagnostics(mode, source, 2).is_empty(), "{source}");
+        }
+        for ok in [
+            "#define N(x,y) x##y\nint64 g = N(\"one\"_q,two);",
+            "#if 1\n#elif 1 2\n#endif",
+            "#if 0\n#elif 1\n#else\n#endif",
+            "#if L'\\x141'\n#endif",
+            "#define N 1",
+        ] {
+            cli.lint(mode, &format!("{ok}\n{MAIN}"), Expect::default());
+        }
+    }
+}

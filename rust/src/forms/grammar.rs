@@ -167,6 +167,9 @@ pub fn rule_grammar(unit: &Unit, state: &State) -> Vec<Finding> {
         let found = found.or_else(|| in_wrong_place(&forms, i)).or_else(|| cannot_follow(&forms, i));
         if is_default_lambda(&forms, i) {
             forms.report_token(i, "a `=>` lambda cannot be a default value; write `[](...) { ... }`".to_string());
+            if let Some(check) = local_default_lambda(&forms, i) {
+                forms.out.last_mut().unwrap().local = Some(check);
+            }
         }
         if let Some(name) = joined_to_struct(&forms, i) {
             let message = format!("expected `;` before `{}`: the struct ends here", forms.text(name));
@@ -174,6 +177,17 @@ pub fn rule_grammar(unit: &Unit, state: &State) -> Vec<Finding> {
         }
         if let Some((at, message)) = found {
             forms.report_token(at, message);
+            if at == i && forms.tokens.is_word(i, Symbol::NAMESPACE) && forms.tokens.is(i + 1, Op::OpenBrace) {
+                if let Some(open) = forms.tokens.parent(i).filter(|&k| forms.tokens.block(k) == Some(Block::Function)) {
+                    let at = forms.tokens.at(i) as u32;
+                    forms.out.last_mut().unwrap().local = Some(crate::base::LocalCheck::Syntax {
+                        part: crate::base::Obligation::Namespace,
+                        owner: forms.tokens.at(open) as u32,
+                        target: at,
+                        at,
+                    });
+                }
+            }
             let ends = |&k: &usize| matches!(forms.tokens.op(k), Some(Op::Semicolon | Op::OpenBrace | Op::CloseBrace));
             next = (at..forms.tokens.len()).find(ends).unwrap_or(at) + 1;
         }
@@ -191,6 +205,31 @@ fn joined_to_struct(forms: &Forms, i: usize) -> Option<usize> {
         && tokens.is(close + 4, Op::Semicolon);
     let built = (i + 3..close).any(|k| tokens.word(k) == tokens.word(i + 1) || tokens.is_word(k, Symbol::USING));
     (assigned && !built).then_some(close + 1)
+}
+
+fn local_default_lambda(forms: &Forms, i: usize) -> Option<crate::base::LocalCheck> {
+    let tokens = forms.tokens;
+    let params = tokens.parent(i)?;
+    let method = params.checked_sub(1)?;
+    let class = tokens.parent(method)?;
+    let end = tokens.partner(i)? + 2;
+    if !forms.is_in_class(method)
+        || !forms.is_in_code(class)
+        || params + 4 != i
+        || !tokens.is_name(params + 1)
+        || !tokens.is_name(params + 2)
+        || !tokens.is(end, Op::OpenBrace)
+        || tokens.partner(end)? + 1 != tokens.partner(params)?
+        || !tokens.is(tokens.partner(params)? + 1, Op::OpenBrace)
+    {
+        return None;
+    }
+    Some(crate::base::LocalCheck::Syntax {
+        part: crate::base::Obligation::DefaultLambda,
+        owner: tokens.at(class) as u32,
+        target: tokens.at(method) as u32,
+        at: tokens.at(i) as u32,
+    })
 }
 
 fn is_default_lambda(forms: &Forms, i: usize) -> bool {

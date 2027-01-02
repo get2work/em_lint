@@ -3,12 +3,12 @@ use std::collections::BTreeMap;
 use super::{declarations, templates, LocalCheck, Problem, Typer};
 use crate::model::library::LibraryName;
 use crate::model::program::{DeclId, DeclKind, Extent, Flags, Found, Init, Live, Program, ScopeKind};
-use crate::model::syntax::{Constant, ExprId, ExprKind, StmtId, StmtKind, TypeNode, TypeNodeId};
+use crate::model::syntax::{Constant, ExprId, ExprKind, List, StmtId, StmtKind, TypeNode, TypeNodeId};
 use crate::model::types::{Number, TyKind};
 use crate::model::words::{Op, Symbol};
 
 impl Typer {
-    fn selected_size(&mut self, test: ExprId) -> Option<bool> {
+    pub(in crate::model) fn selected_size(&mut self, test: ExprId) -> Option<bool> {
         let ExprKind::Binary { op, left, right } = self.program.expr_kind(test) else { return None };
         let p = &self.program;
         let tokens = &p.tokens;
@@ -139,19 +139,7 @@ pub(super) fn check(typer: &mut Typer) {
         return;
     }
     for id in typer.all_decls() {
-        let function = typer.program.decl(id);
-        if function.kind != DeclKind::Function
-            || function.scope != Program::FILE
-            || function.live != Live::Always
-            || function.arguments.is_some()
-            || !function.templates.is_empty()
-            || function.constraint.is_some()
-            || function.flags.has(Flags::SPECIALIZED)
-            || !typer.bodies.contains_key(&id)
-        {
-            continue;
-        }
-        let Some(StmtKind::Block(body)) = function.body.map(|stmt| typer.program.stmt_kind(stmt)) else { continue };
+        let Some(body) = typer.selection_body(id) else { continue };
         for k in body.start..body.end {
             let stmt = typer.program.lists[k as usize];
             let (kind, span) = typer.program.stmts[stmt as usize];
@@ -191,5 +179,47 @@ pub(super) fn check(typer: &mut Typer) {
                 }
             }
         }
+    }
+}
+
+impl Typer {
+    fn selection_body(&self, id: DeclId) -> Option<List> {
+        let function = self.program.decl(id);
+        let StmtKind::Block(body) = self.program.stmt_kind(function.body?) else { return None };
+        (function.kind == DeclKind::Function
+            && function.scope == Program::FILE
+            && function.live == Live::Always
+            && function.arguments.is_none()
+            && function.templates.is_empty()
+            && function.constraint.is_none()
+            && !function.flags.has(Flags::SPECIALIZED)
+            && self.bodies.contains_key(&id))
+        .then_some(body)
+    }
+
+    #[cfg(feature = "cli")]
+    pub(crate) fn size_branches(&mut self) -> crate::base::HashMap<usize, bool> {
+        let mut branches = crate::base::HashMap::default();
+        let p = &self.program;
+        if p.extent != Extent::Whole || !p.stuck.is_empty() || !p.unread.is_empty() || !self.is_whole() {
+            return branches;
+        }
+        for id in self.all_decls() {
+            let Some(body) = self.selection_body(id) else { continue };
+            for k in body.start..body.end {
+                let stmt = self.program.lists[k as usize];
+                let (kind, span) = self.program.stmts[stmt as usize];
+                let StmtKind::If { first: None, test: Some(test), yes, no, constant: true } = kind else { continue };
+                if crate::base::in_span(self.after_exits(), span.start as usize) {
+                    continue;
+                }
+                let Some(selected) = self.selected_size(test) else { continue };
+                for arm in [Some(yes), no].into_iter().flatten() {
+                    let (StmtKind::Block(_), span) = self.program.stmts[arm.0 as usize] else { continue };
+                    branches.insert(span.start as usize, selected == (arm == yes));
+                }
+            }
+        }
+        branches
     }
 }

@@ -147,6 +147,23 @@ pub(super) fn key_choice(typer: &mut Typer, expr: ExprId) -> Option<Symbol> {
     key_choice(typer, yes).or_else(|| key_choice(typer, no))
 }
 
+pub(super) fn key_alternatives(typer: &mut Typer, expr: ExprId) -> bool {
+    let ExprKind::Conditional { yes, no, .. } = typer.program.expr_kind(expr) else { return false };
+    let Some(method) = super::forwarded::own_method(typer, yes, true) else { return false };
+    if typer.program.extent != crate::model::program::Extent::Whole
+        || !typer.program.unread.is_empty()
+        || !method.templates.is_empty()
+        || method.constraint.is_some()
+        || method.arguments.is_some()
+        || !super::forwarded::own_method(typer, no, true).is_some_and(|other| other.at == method.at)
+        || !is_key_in_every_arm(typer, expr)
+    {
+        return false;
+    }
+    let first = typer.quiet(yes);
+    first.ty == typer.quiet(no).ty && matches!(typer.types.kind(first.ty.id), TyKind::Number(_))
+}
+
 pub(super) fn is_key_in_every_arm(typer: &mut Typer, expr: ExprId) -> bool {
     match typer.program.expr_kind(expr) {
         ExprKind::Conditional { yes, no, .. } => is_key_in_every_arm(typer, yes) && is_key_in_every_arm(typer, no),

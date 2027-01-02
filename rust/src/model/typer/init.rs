@@ -8,7 +8,7 @@ use crate::model::program::{
     Access, DeclId, DeclKind, Extent, Flags, Found, Init as Written, Live, ScopeId, ScopeKind,
 };
 use crate::model::quirks;
-use crate::model::syntax::{CastKind, Constant, ExprId, ExprKind, List, Literal, StmtKind, TypeNode, TypeNodeId};
+use crate::model::syntax::{CastKind, Constant, ExprId, ExprKind, List, Literal, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, Candidate, Number, Overloads, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -633,8 +633,15 @@ impl Typer {
             }
         }
         let fit = self.value_fits(to, &value, how, at);
-        if matches!(fit, Fit::Unknown) && self.reports.len() == before && self.refuses_source(to, &value, how) {
-            return Fit::bad(at, Problem::Convert { how, from: value.ty, to }, value);
+        if matches!(fit, Fit::Unknown) && self.reports.len() == before {
+            if self.refuses_source(to, &value, how) {
+                return Fit::bad(at, Problem::Convert { how, from: value.ty, to }, value);
+            }
+            if let Some((source, problem)) = self.refused_origin(value, to, how) {
+                let site = self.context.prefix_range.map_or(at, |range| self.start(range));
+                self.statement_issue((at, problem), site);
+                return Fit::bad(at, problem, source);
+            }
         }
         if let (Fit::Unknown, TyKind::Pointer(of), Init::Copy | Init::Assign) = (&fit, self.types.kind(to.id), how) {
             let local = !outside && self.context.arguments.is_none() && self.reports.len() == before;
@@ -662,32 +669,7 @@ impl Typer {
                 && self.types.args(args).iter().all(|&ty| self.number_of(ty).is_some());
             return (params.is_empty() && call && (pair || self.is_of(to, "vec2"))).then_some(QTy::BOOL);
         }
-        let ExprKind::Call { callee, args } = p.expr_kind(expr) else { return None };
-        let ExprKind::Lambda(function) = p.expr_kind(callee) else { return None };
-        let decl = p.decl(function);
-        if !self.plain_operator_body()
-            || args.len() != 1
-            || decl.params.len() != 1
-            || !decl.inits.is_empty()
-            || !decl.templates.is_empty()
-            || decl.constraint.is_some()
-            || decl.flags.has(Flags::VARIADIC)
-            || p.node(decl.ty?) != TypeNode::Auto
-        {
-            return None;
-        }
-        let StmtKind::Block(body) = p.stmt_kind(decl.body?) else { return None };
-        let StmtKind::Return(Some(name)) = p.stmt_kind(p.list(body).next()?) else { return None };
-        let Found::Decl(param) = p.found(name, &self.library) else { return None };
-        if body.len() != 1 || p.list(decl.params).next() != Some(param) {
-            return None;
-        }
-        match p.node(p.decl(param).ty?) {
-            TypeNode::Auto => {}
-            TypeNode::Reference(inner, Binding::Rvalue) if p.node(inner) == TypeNode::Auto => {}
-            _ => return None,
-        }
-        let arg: ExprId = p.list(args).next()?;
+        let arg = self.identity_input(expr)?;
         let given = self.values[arg.0 as usize]?;
         match p.expr_kind(arg) {
             ExprKind::Literal(Literal::Text { wide: false, .. }) if self.number_of(to).is_some() => {
@@ -1049,14 +1031,19 @@ impl Typer {
         if matches!(how, Init::Copy | Init::Assign) && self.refuses_value(to, value, how) {
             return Fit::bad(at, Problem::Convert { how, from: value.ty, to }, *value);
         }
-        match self.convert(value, to, how) {
+        match self.sequence(value, to, how, true) {
             Answer::Unknown if matches!(how, Init::Braces | Init::Element) && self.changes_sign(value, to) => {
                 Fit::bad(at, Problem::Narrowing { from: value.ty, to }, *value)
             }
             Answer::Unknown if matches!(how, Init::Braces | Init::Element) && self.narrows(value, to) => {
                 Fit::bad(at, Problem::Narrowing { from: value.ty, to }, *value)
             }
-            Answer::Yes(rank) => Fit::Fits(rank),
+            Answer::Yes(sequence) => {
+                if how == Init::Copy && sequence.rank == Rank::User && self.is_of(to, "std::string") {
+                    self.selected_conversion(value, to, sequence);
+                }
+                Fit::Fits(sequence.rank)
+            }
             Answer::No => Fit::bad(at, self.conversion_problem(value, to, how), *value),
             Answer::Unknown => Fit::Unknown,
         }

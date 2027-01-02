@@ -6,7 +6,7 @@ use crate::base::HashSet;
 use crate::model::library::Chosen;
 use crate::model::problem::{Kind, Parts, Problem, Report};
 use crate::model::program::{Access, DeclId, DeclKind, Extent, Flags, Found, Init as Written, Live, Program};
-use crate::model::syntax::{Arm, Constant, ExprId, ExprKind, Literal, StmtId, TypeNode, TypeNodeId};
+use crate::model::syntax::{Arm, Constant, ExprId, ExprKind, Literal, StmtId, StmtKind, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, Number, Overloads, Owner, QTy, TyId, TyKind};
 use crate::model::words::{Op, Symbol};
 
@@ -16,7 +16,7 @@ static COMPETING_BUILTIN: Kind = Kind {
     live: &[Live::Always],
     silent: None,
 };
-static MATCH_ARMS: Kind = Kind {
+pub(super) static MATCH_ARMS: Kind = Kind {
     rule: "operand",
     text: "the results {type} and {type2} of `match` have no common type",
     live: &[Live::Always],
@@ -219,7 +219,9 @@ impl Typer {
         if let Some(known) = known {
             return known;
         }
-        let chosen = match self.choose(set, Call { object: None, explicit: &[], args, how: Init::Argument }) {
+        let call = Call { object: None, explicit: &[], args, how: Init::Argument };
+        let (choice, selected) = self.rank_call(set, call, None);
+        let chosen = match choice {
             Choice::One { candidate, result } => {
                 let own = matches!(set.list.iter().find(|one| one.decl == candidate.decl), Some(one) if one.on_object);
                 // The compiler never makes the reversed `r == s` of a free template.
@@ -230,6 +232,8 @@ impl Typer {
                     if self.checks_index_use() && set.complete && (set.list.len() == 1 || candidate.library.is_some()) {
                         self.read_parameters(&candidate, args);
                     }
+                } else if op == Op::Equal && selected.is_some() {
+                    self.implicit_equality(set, &candidate, args);
                 }
                 Chosen::One(result)
             }
@@ -1019,7 +1023,7 @@ impl Typer {
         Value::UNKNOWN
     }
 
-    pub(super) fn unary_value(&mut self, _expr: ExprId, op: Op, value: ExprId, postfix: bool, usage: Use) -> Value {
+    pub(super) fn unary_value(&mut self, expr: ExprId, op: Op, value: ExprId, postfix: bool, usage: Use) -> Value {
         let written = matches!(op, Op::Increment | Op::Decrement);
         let operand = self.value(value, Use { written, address: op == Op::Amp, ..Use::default() });
         let at = self.start(value);
@@ -1061,7 +1065,11 @@ impl Typer {
         if matches!(op, Op::Minus | Op::Tilde) && self.closure_operand(op, &operand) {
             return self.refuse_operator(Outcome::No, op, &operand, None, at);
         }
-        match self.unary_outcome(op, &operand) {
+        let outcome = self.unary_outcome(op, &operand);
+        if op == Op::Minus && matches!(outcome, Outcome::Yes(_) | Outcome::Unknown) {
+            self.missing_operand_source(expr, op, &operand, None);
+        }
+        match outcome {
             Outcome::Yes(ty) => self.value_of(ty, if op == Op::Star { Shape::Pointee } else { Shape::Computed }),
             Outcome::Unknown => Value::UNKNOWN,
             wrong => self.refuse_operator(wrong, op, &operand, None, at),
@@ -1485,6 +1493,9 @@ impl Typer {
             return Value::UNKNOWN;
         }
         let outcome = self.binary_outcome(op, &a, &b);
+        if self.reports.len() == count && matches!(outcome, Outcome::Yes(_) | Outcome::Unknown) {
+            self.missing_operand_source(expr, op, &a, Some(&b));
+        }
         let mixed = op == Op::Star
             && self.is_of(a.ty, "vec3")
             && (self.is_of(b.ty, "vec2") || self.is_of(b.ty, "mat4"))
@@ -1923,6 +1934,89 @@ impl Typer {
         self.report(self.start(expr), Problem::Other { kind: &ENUM_KEY_ADD, parts }, &[object, key])
     }
 
+    pub(super) fn scalar_update(&mut self, target: ExprId) -> Option<Op> {
+        if !self.context.in_body_prefix
+            || self.context.after_exit
+            || !self.plain_operator_body()
+            || !self.program.stuck.is_empty()
+            || self.instances.querying
+            || self.asked != 0
+        {
+            return None;
+        }
+        let body = self.program.decl(self.context.function?).body?;
+        let StmtKind::Expr(expr) = self.direct_statement(body, self.start(target))? else { return None };
+        let ExprKind::Assign { op, target: left, value } = self.program.expr_kind(expr) else { return None };
+        if left != target {
+            return None;
+        }
+        match self.program.expr_kind(value) {
+            ExprKind::Literal(Literal::Number(..)) => Some(op),
+            ExprKind::Name { .. } => {
+                let Found::Decl(id) = self.program.found(value, &self.library) else { return None };
+                let decl = self.program.decl(id);
+                if !matches!(decl.kind, DeclKind::Parameter | DeclKind::Variable) || decl.at >= self.start(value) {
+                    return None;
+                }
+                let ty = self.declared(id);
+                self.number_of(self.types.referred(ty).0).map(|_| op)
+            }
+            _ => None,
+        }
+    }
+
+    fn refused_vector_update(&mut self, op: Op, target: &Value, value: &Value) -> bool {
+        if op != Op::StarAssign
+            || target.shape != Shape::Name
+            || target.place != Place::Object
+            || target.ty.constant
+            || self.number_of(value.ty).is_none()
+            || target.expr.and_then(|expr| self.scalar_update(expr)) != Some(op)
+        {
+            return false;
+        }
+        let set = self.operators(op, target.ty, Some(value.ty));
+        if !set.complete || set.list.is_empty() || self.written_operators(op) != set.list.len() {
+            return false;
+        }
+        for one in set.list.iter() {
+            let Some(id) = one.decl else { return false };
+            let decl = self.program.decl(id);
+            let sig = self.types.signature(one.signature);
+            let [left, right] = sig.params[..] else { return false };
+            let (receiver, binding) = self.types.referred(left);
+            let (rhs, reference) = self.types.referred(right);
+            if decl.scope != Program::FILE
+                || decl.kind != DeclKind::Operator(op)
+                || decl.body.is_none()
+                || decl.flags.has(Flags::FRIEND.with(Flags::SPECIALIZED))
+                || one.templates != 0
+                || self.is_constrained(one)
+                || !self.fixed_signature(one.signature)
+                || sig.required != 2
+                || decl.ty.is_some_and(|ty| self.program.several.contains_key(&ty))
+                || binding != Some(Binding::Lvalue)
+                || receiver.constant
+                || !matches!(self.types.kind(receiver.id), TyKind::Class(..))
+                || reference.is_some() && !(rhs.constant && reference == Some(Binding::Lvalue))
+            {
+                return false;
+            }
+            if receiver.id == target.ty.id && self.number_of(rhs).is_none() && rhs.id != target.ty.id {
+                let Some((class, args)) = self.class_of(rhs) else { return false };
+                let decl = self.program.decl(class);
+                if !args.is_empty() || !decl.templates.is_empty() || !self.program.bases_of(class).is_empty() {
+                    return false;
+                }
+            }
+        }
+        let call = Call { object: None, explicit: &[], args: &[*target, *value], how: Init::Argument };
+        let previous = self.unsatisfied;
+        let choice = self.choose(&set, call);
+        self.unsatisfied = previous;
+        matches!(choice, Choice::Nothing | Choice::Argument { .. })
+    }
+
     pub(super) fn compound(&mut self, op: Op, target: &Value, value: &Value, at: u32) {
         if self.is_open(target.ty) || self.is_open(value.ty) || op.without_assign().is_none() {
             return;
@@ -1968,12 +2062,15 @@ impl Typer {
         let number = single || matches!(self.number_of(value.ty), Some(Number::Int32 | Number::Float64));
         if is_vec && (number || op == Op::StarAssign && value.ty.id == target.ty.id) {
             if matches!(op, Op::StarAssign | Op::SlashAssign) {
-                if !self.may_be_declared(op, target, Some(value)) {
+                let declared = self.may_be_declared(op, target, Some(value));
+                if !declared || self.refused_vector_update(op, target, value) {
                     let problem = Problem::Operand { op, left: target.ty, right: Some(value.ty) };
                     if single {
                         self.defer_field_operand(at, problem);
                     }
-                    self.report(at, problem, &[*target, *value]);
+                    if self.report(at, problem, &[*target, *value]) && declared {
+                        self.direct_updates.insert(at);
+                    }
                 }
                 return;
             }

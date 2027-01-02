@@ -1,3 +1,5 @@
+mod lookup;
+
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -15,6 +17,10 @@ impl Typer {
     }
 
     fn unopposed_site(&self, callee: ExprId) -> Option<(Symbol, StmtKind)> {
+        self.site_beside(callee, None)
+    }
+
+    fn site_beside(&self, callee: ExprId, besides: Option<super::ScopeId>) -> Option<(Symbol, StmtKind)> {
         let p = &self.program;
         let ExprKind::Name { path, scope } = p.expr_kind(callee) else { return None };
         let [part] = p.path(path) else { return None };
@@ -26,7 +32,7 @@ impl Typer {
             || self.instances.element.is_some()
             || !p.stuck.is_empty()
             || p.reaches(scope, |id| p.scope_of(id).named(part.name).next().is_some())
-            || p.may_find_by_argument(part.name, None)
+            || p.may_find_by_argument(part.name, besides)
         {
             return None;
         }

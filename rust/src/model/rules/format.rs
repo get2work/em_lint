@@ -198,6 +198,15 @@ fn has_text(typer: &Typer, ty: QTy) -> bool {
 }
 
 impl Typer {
+    pub(in crate::model) fn associated_format(&mut self, name: LibraryName, args: List, address: Option<QTy>) {
+        if let Some(ty) = address {
+            let Some(first) = self.program.list(args).next() else { return };
+            self.refuse(self.start(first), &NOT_LITERAL, typed(ty, Symbol::NONE));
+        } else {
+            call(self, name, args);
+        }
+    }
+
     fn may_convert_to_text(&self, class: DeclId) -> bool {
         let converts = |kind| matches!(kind, DeclKind::Conversion | DeclKind::Unsure | DeclKind::Using);
         !self.program.bases_of(class).is_empty()

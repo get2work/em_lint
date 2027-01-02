@@ -56,8 +56,19 @@ pub const TYPE_RULES: &[&str] = if cfg!(feature = "model") {
 } else {
     &[]
 };
-pub const TYPE_CHECKED_RULES: &[&str] =
-    &["member", "arity", "api-arity", "call-type", "return", "undeclared", "redeclared", "stmt", "switch", "scope"];
+pub const TYPE_CHECKED_RULES: &[&str] = &[
+    "member",
+    "arity",
+    "api-arity",
+    "call-type",
+    "return",
+    "undeclared",
+    "order",
+    "redeclared",
+    "stmt",
+    "switch",
+    "scope",
+];
 pub const CLOSURE_RULES: &[&str] = &["pragma", "cycle"];
 pub const ADVISORY_RULES: &[&str] = &["pragma", "const-order", "delegate-ref", "tuple-param"];
 pub const DIRECT_RULES: &[&str] = &[

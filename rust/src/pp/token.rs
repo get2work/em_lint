@@ -1,3 +1,4 @@
+use super::directive::Fault;
 use super::text::{json_string, prefix, repr};
 use super::PpError;
 use crate::base::{char_count, is_alnum, is_digit};
@@ -407,8 +408,11 @@ pub(super) fn check_number(text: &str) -> Result<(), Cow<'_, str>> {
 pub(super) fn ppm_validate(token: &PpmToken) -> Result<(), PpError> {
     let text: &str = &token.text;
     if is_number(text) {
-        check_number(text)
-            .map_err(|number| PpError::at(format!("invalid number: {}", prefix(&number, 60)), token.line))?;
+        check_number(text).map_err(|number| PpError::Value {
+            message: format!("invalid number: {}", prefix(&number, 60)),
+            line: Some(token.line),
+            fault: Some(Fault::InvalidNumber),
+        })?;
     } else if text.len() <= 4 {
         let mut chars = text.chars();
         if let (Some(c), None) = (chars.next(), chars.next()) {

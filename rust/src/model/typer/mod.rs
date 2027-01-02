@@ -22,9 +22,12 @@ mod literal;
 mod member;
 mod name;
 mod operator;
+mod origin;
 mod overload;
+mod producer;
 mod required;
 mod resolve;
+pub(crate) mod specialization;
 mod static_name;
 mod subscript;
 mod unread;
@@ -217,6 +220,10 @@ pub struct Typer {
     pub(crate) required_calls: HashSet<u32>,
     pub(crate) selected_prototypes: HashMap<u32, u32>,
     pub(crate) sort_sites: HashMap<u32, u32>,
+    pub(crate) direct_updates: HashSet<u32>,
+    pub(crate) conversion_sites: HashSet<u32>,
+    pub(crate) statement_sites: HashMap<(u32, &'static str), u32>,
+    pub(super) formed_objects: HashMap<DeclId, u32>,
     pub(super) local_guards: HashMap<DeclId, u32>,
     pub(super) case_bodies: HashMap<ExprId, u32>,
     loop_parts: HashSet<DeclId>,
@@ -238,6 +245,8 @@ pub struct Typer {
     pub(super) named_outside: OnceCell<HashSet<Symbol>>,
     pub(super) sorted_exprs: OnceCell<Vec<ExprId>>,
     pub(super) constant_places: OnceCell<SpanIndex>,
+    noreturn: HashSet<DeclId>,
+    noreturn_calls: HashSet<ExprId>,
     skipped: Vec<(usize, usize)>,
     after_exits: OnceCell<SpanIndex>,
     pub(super) loop_ranges: OnceCell<HashMap<DeclId, ExprId>>,
@@ -249,7 +258,7 @@ pub struct Typer {
     unused_accessors: OnceCell<HashMap<DeclId, usize>>,
     isolated_owners: OnceCell<HashMap<Symbol, usize>>,
     other_owners: OnceCell<HashMap<(DeclId, DeclId, &'static str), construction::OtherOwners>>,
-    shared_sources: OnceCell<Option<(DeclId, u32, bool)>>,
+    shared_sources: OnceCell<construction::Supply>,
     library_functions: HashMap<Symbol, bool>,
     pub(super) decls_by_name: OnceCell<HashMap<Symbol, Vec<DeclId>>>,
     pub(super) run_time_constants: HashMap<DeclId, bool>,
@@ -279,6 +288,8 @@ impl Typer {
             named_outside: OnceCell::new(),
             sorted_exprs: OnceCell::new(),
             constant_places: OnceCell::new(),
+            noreturn: HashSet::default(),
+            noreturn_calls: HashSet::default(),
             skipped: Vec::new(),
             after_exits: OnceCell::new(),
             loop_ranges: OnceCell::new(),
@@ -324,6 +335,10 @@ impl Typer {
             required_calls: HashSet::default(),
             selected_prototypes: HashMap::default(),
             sort_sites: HashMap::default(),
+            direct_updates: HashSet::default(),
+            conversion_sites: HashSet::default(),
+            statement_sites: HashMap::default(),
+            formed_objects: HashMap::default(),
             local_guards: HashMap::default(),
             case_bodies: HashMap::default(),
             loop_parts: HashSet::default(),
@@ -606,6 +621,17 @@ impl Typer {
             self.reports.push(Report { at, live: self.context.live, in_instance, local: None, problem });
         }
         loud
+    }
+
+    fn statement_issue(&mut self, issue: (u32, Problem), site: u32) -> (u32, Problem) {
+        self.statement_sites.insert((issue.0, render::rule_of(&issue.1)), site);
+        issue
+    }
+
+    pub(super) fn mark_statement(&mut self, before: usize, site: u32) {
+        if let Some([report]) = self.reports.get(before..) {
+            self.statement_issue((report.at, report.problem), site);
+        }
     }
 
     fn checked_body(&self, at: u32) -> Option<u32> {

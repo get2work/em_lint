@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "cli/arms.rs"]
+mod arms;
 #[path = "cli/cases.rs"]
 mod cases;
 #[path = "cli/constructors.rs"]
@@ -19,8 +21,12 @@ mod deduction;
 mod depth;
 #[path = "cli/names.rs"]
 mod names;
+#[path = "cli/obligations.rs"]
+mod obligations;
 #[path = "cli/options.rs"]
 mod options;
+#[path = "cli/specialization.rs"]
+mod specialization;
 #[path = "cli/types.rs"]
 mod types;
 

@@ -3,6 +3,99 @@ use super::*;
 const PAIR: &str = "template<class V> V choose_one(V a, V b) { return a; }";
 
 #[test]
+fn hidden_type_without_parameters() {
+    let cli = Cli::new();
+    for (head, name) in [("", "vec2"), ("using namespace std;", "string"), ("struct Point {};", "Point")] {
+        let source = format!("{head}\nvoid f(int64 {name}) {{ {name}<int32>* p = nullptr; }}");
+        cli.rejected("stmt", &[(&source, 2, "expected a value before `>`")]);
+    }
+}
+
+#[test]
+fn hidden_type_in_a_comparison() {
+    Cli::new().accepted(&[
+        "void f(int64 vec2) { int64 b = 1; vec2 < 3 > b; }",
+        "void f() { int64 color = 1; int64 b = 1; color < 3 > b; }",
+        "struct Point {}; void f(int64 Point) { int64 b = 1; Point < 3 > b; }",
+    ]);
+}
+
+#[test]
+fn hidden_type_beside_a_method_template() {
+    let cli = Cli::new();
+    let head = "template<class T> struct List { T last; };
+        struct S { template<class U> int64 List(U a) { return 1; } void f() {";
+    for name in ["List", "::List"] {
+        let body = format!("{head}\n{name}<int64> a; a.nope(); }} }};");
+        cli.rejected("member", &[(&body, 3, "no method `nope` on type `List<int64>`")]);
+        cli.accepted(&[&body.replace("a.nope()", "a.last = List<int64>(1)")]);
+    }
+    cli.rejected(
+        "call-type",
+        &[(
+            &format!("{head}\nList<int64>(\"bad\"); }} }};"),
+            3,
+            "argument 1 (`a`) of `S::List` is a string literal, but `int64` is wanted",
+        )],
+    );
+}
+
+#[test]
+fn hidden_type_with_library_and_alias_templates() {
+    let cli = Cli::new();
+    for (head, name) in [("using namespace std;", "vector"), ("template<class T> using Rows = std::vector<T>;", "Rows")]
+    {
+        let method = format!("struct S {{ template<class T> int64 {name}(T n) {{ return 1; }}");
+        let body = format!("{head}\n{method} void f() {{ {name}<int64> a; a.nope(); }} }};");
+        cli.rejected("member", &[(&body, 2, "no method `nope` on type `std::vector<int64>`")]);
+        cli.accepted(&[
+            &body.replace("a.nope()", &format!("a.push_back({name}<int64>(1))")),
+            &format!("{head}\nvoid f(int64 {name}) {{ {name}<int64> a; a.push_back({name}); }}"),
+        ]);
+    }
+    let head = "template<class T> struct List { T last; };";
+    cli.accepted(&[
+        &format!("{head} namespace n {{ template<class T> T List(T x) {{ return x; }} int64 f() {{ return List<int64>(1); }} }}"),
+        &format!("{head} namespace n {{ template<class T> constexpr int64 List = 1; int64 f() {{ return List<int64>; }} }}"),
+    ]);
+}
+
+#[test]
+fn written_type_beside_a_library_namesake() {
+    let cli = Cli::new();
+    let head = "namespace std { struct S { template<class T> int64 vector(T n) { return 1; }";
+    for ty in ["vector", "std::vector"] {
+        let source = format!("{head}\nvoid f() {{ {ty}<int64> a; a.push_back(1); }} }}; }}");
+        cli.accepted(&[&source, &source.replace("push_back(1)", "push_back(vector<int64>(1))")]);
+        let bad = source.replace("push_back(1)", "nope()");
+        cli.rejected("member", &[(&bad, 2, "no method `nope` on type `std::vector<int64>`")]);
+        for mode in MODES {
+            cli.lint(&[mode, &["--rules", "undeclared"]].concat(), &bad, Expect::default());
+            cli.lint(&[mode, &["--rules", "member"]].concat(), &bad, error("member"));
+        }
+        cli.rejected(
+            "call-type",
+            &[(
+                &source.replace("push_back(1)", "push_back(vector<int64>(\"bad\"))"),
+                2,
+                "argument 1 (`n`) of `std::S::vector` is a string literal, but `int64` is wanted",
+            )],
+        );
+    }
+    let missing = format!("{head}\nvoid f() {{ vectro<int64> a; }} }}; }}");
+    cli.rejected("undeclared", &[(&missing, 2, "unknown type `vectro`")]);
+}
+
+#[test]
+fn written_type_beside_a_non_type_method_argument() {
+    let cli = Cli::new();
+    let source = "namespace std { struct S { template<int64 N> int64 array() { return N; }
+        void f() { array<int64, 2> a; a[1] = array<1>(1); } }; }";
+    cli.rejected("arity", &[(source, 2, "call to `std::S::array` passes 1 argument(s), but it takes 0")]);
+    cli.accepted(&[&source.replace("(1)", "()")]);
+}
+
+#[test]
 fn nested_local_callable() {
     let cli = Cli::new();
     for name in ["hour", "sum"] {
@@ -854,4 +947,848 @@ fn iterator_predicate_constraint() {
         &any.replace("any_of(", "{ return; } any_of("),
         &find.replace("std::find_if(", "if (true) { return; } else { return; } std::find_if("),
     ]);
+}
+
+#[test]
+fn delegate_overloads_across_the_binding() {
+    let cli = Cli::new();
+    let source = "delegate void Draw(int32 x); namespace paint { void line() {} }\nvoid attach() { Draw draw = paint::line; }\nnamespace paint { void line(int32 x, int32 y) {} }";
+    cli.check_pair(source, &source.replace(", int32 y", ""), "convert", 2);
+    cli.accepted(&[
+        &source.replace("line()", "line(int32 z)"),
+        &source.replace("int32 y", "int32 y = 0"),
+        &source.replace("void attach", "template<class T> void attach"),
+        &source.replace("void attach", "namespace other = paint; void attach").replace("paint::line", "other::line"),
+        &source.replace("void line(int32 x, int32 y)", "template<typename V> void line(V v)"),
+        &source.replace("Draw draw", "if constexpr (false) { Draw draw").replace("::line;", "::line; }"),
+        &format!("{source}\nnamespace paint {{ void line(int32 z) {{}} }}"),
+    ]);
+    for mode in MODES {
+        cli.diagnostics(mode, source, 0);
+    }
+}
+
+const SELECT_NUMBER: &str = "template<class T> T sum(const std::vector<T>& data) { return data[0]; }\nvoid write() { std::vector<int64> counts = {7}; std::vector<float64> sizes = {0.25}; int64 n = 4;";
+
+#[test]
+fn text_consumer_of_an_extremum() {
+    let cli = Cli::new();
+    for value in ["std::min(sum(counts), sum(sizes))", "std::max(n, sum(sizes))"] {
+        let source = format!("{SELECT_NUMBER}\nprintln({value}); }}");
+        cli.check_pair(&source, &source.replace(value, &format!("float_to_str({value})")), "call-type", 3);
+        cli.accepted(&[
+            &source.replace(&format!("println({value})"), value),
+            &source.replace("println(", "if constexpr (false) println("),
+            &source.replace("void write", "template<class U> void write"),
+            &source.replace("println(", "return; println("),
+            &format!("void println(int64 x) {{}}\n{source}"),
+        ]);
+        for mode in MODES {
+            cli.diagnostics(mode, &source, 0);
+        }
+    }
+}
+
+#[test]
+fn text_consumer_through_a_copy() {
+    let cli = Cli::new();
+    let head = format!("{PAIR}\n{SELECT_NUMBER}\nauto picked = choose_one(sum(counts), sum(sizes));");
+    cli.check_pair(
+        &format!("{head}\nprintln(picked); }}"),
+        &format!("{head}\nprintln(float_to_str(picked)); }}"),
+        "call-type",
+        5,
+    );
+    cli.accepted(&[
+        &format!("{head} }}"),
+        &format!("{head} (void)sizeof(picked); }}"),
+        &format!("{head} bool valid = noexcept(println(picked)); }}"),
+        &format!("{head} if (true) {{ return; }} else {{ return; }} println(picked); }}"),
+        &format!("{head} if constexpr (false) println(picked); }}"),
+        &format!("std::string choose_one(int64 x, float64 y) {{ return \"\"; }}\n{head} println(picked); }}"),
+    ]);
+}
+
+#[test]
+fn text_consumer_of_a_deduced_return() {
+    let cli = Cli::new();
+    let source = "auto pick(auto a, auto b) { return a < b ? a : b; }\nvoid write() { int64 n = 2; float64 f = 0.25;\nprintln(pick(n, f)); }";
+    cli.check_pair(source, &source.replace("pick(n, f)", "float_to_str(pick(n, f))"), "call-type", 3);
+    cli.accepted(&[
+        &source.replace("a < b ? a : b", "std::string(\"result\")"),
+        &source.replace("println(pick(n, f))", "pick(n, f)"),
+        &source.replace("println(", "if constexpr (false) println("),
+    ]);
+}
+
+#[test]
+fn tuple_projection_needs_the_comparator_instance() {
+    let cli = Cli::new();
+    let head = "void order() { std::vector<std::tuple<int32, int32>> rows = {{3, 4}, {7, 8}}; auto key = [](const auto& x, const auto& y) { return std::get<0>(x) < std::get<0>(y); };";
+    let sort = "std::sort(rows.begin(), rows.end(), key);";
+    let call = "bool before = key(rows[0], rows[1]);";
+    let body = format!("{head}\n{sort} }}");
+    cli.check_pair(&body, &format!("{head} {call}\n{sort} }}"), "call-type", 2);
+    cli.accepted(&[
+        &format!("{head}\n{sort} {call} }}"),
+        &body.replace(sort, ""),
+        &body.replace("const auto&", "const std::tuple<int32, int32>&"),
+        &body.replace("std::sort", "if constexpr (false) std::sort"),
+        &body.replace("void order", "template<class T> void order"),
+        &body.replace("std::sort", "return; std::sort"),
+        &body.replace("std::sort", "auto copy = key; std::sort"),
+    ]);
+}
+
+#[test]
+fn tuple_projection_in_a_predicate() {
+    let cli = Cli::new();
+    let source = "void measure() { std::vector<std::tuple<int32, int32>> rows;\nauto count = std::count_if(rows.begin(), rows.end(), [](const auto& row) { return std::get<0>(row) == 3; }); }";
+    cli.check_pair(source, &source.replace("std::get<0>(row) == 3", "true"), "call-type", 2);
+    cli.accepted(&[
+        &source.replace("void measure", "template<typename T> void measure"),
+        &source.replace("auto count", "if constexpr (false) auto count"),
+        &source.replace("std::tuple<int32, int32>", "std::pair<int32, int32>"),
+    ]);
+}
+
+#[test]
+fn tuple_parameter_in_the_selected_range() {
+    let cli = Cli::new();
+    let head = "template<class C, class F> void apply_rows(C& rows, F visit) { for (auto& row : rows) visit(row); }\nvoid send() { std::vector<std::tuple<int32, int32>> rows;";
+    for (ty, rule) in [("auto", "call-type"), ("std::tuple<int32, int32>", "convert")] {
+        let source = format!("{head}\napply_rows(rows, [](const {ty}& row) {{ return std::get<0>(row); }}); }}");
+        cli.check_pair(&source, &source.replace("visit(row);", "{}"), rule, 3);
+        cli.accepted(&[
+            &source.replace("visit(row);", "if constexpr (false) visit(row);"),
+            &source.replace("apply_rows(rows,", "return; apply_rows(rows,"),
+        ]);
+    }
+}
+
+#[test]
+fn tuple_parameter_at_a_selected_invocation() {
+    let cli = Cli::new();
+    let source = "template<typename F> void emit(F consume) { consume(std::make_tuple(3, 9)); }\nvoid send() {\nemit([](std::tuple<int32, int32> value) {}); }";
+    cli.check_pair(source, &source.replace("consume(std::make_tuple(3, 9));", ""), "convert", 3);
+    cli.accepted(&[
+        &source.replace("void send", "template<class T> void send"),
+        &source.replace("emit([]", "bool valid = noexcept(emit([]").replace("{});", "{}));"),
+        &source.replace("emit(F consume)", "emit(F consume, int32 n = 1)"),
+        &format!("using Pair = std::tuple<int32, int32>;\n{source}"),
+        &source.replace("emit([]", "if constexpr (false) emit([]"),
+        &source.replace("emit([]", "return; emit([]"),
+        &source.replace("std::tuple<int32, int32>", "auto"),
+        &source.replace("consume(std::make_tuple", "if constexpr (false) consume(std::make_tuple"),
+        &format!("using Row = std::tuple<int32, int32>;\n{}", source.replace("std::tuple<int32, int32>", "Row")),
+    ]);
+}
+
+#[test]
+fn numeric_overloads_with_a_vector() {
+    let cli = Cli::new();
+    for (ty, name) in [("vec2", "ceil"), ("vec4", "fabs")] {
+        let source = format!("void measure() {{ {ty} position;\n{name}(position); }}");
+        cli.check_pair(&source, &source.replace("(position)", "(position.x)"), "call-type", 2);
+        cli.accepted(&[
+            &format!("void {name}({ty} value) {{}}\n{source}"),
+            &source.replace("void measure", "template<class T> void measure"),
+            &source.replace(&format!("{name}("), &format!("if constexpr (false) {name}(")),
+        ]);
+    }
+}
+
+#[test]
+fn text_consumer_beside_an_independent_error() {
+    let cli = Cli::new();
+    let outer = "println(std::max(n, sum(sizes)));";
+    let other = "missing_action();";
+    for (a, b) in [(outer, other), (other, outer)] {
+        let source = entry(&format!("{SELECT_NUMBER}\n{a} {b} }}"));
+        for mode in MODES {
+            let both = cli.diagnostics(mode, &source, 1);
+            assert!(both.iter().any(|d| d["rule"] == "undeclared"));
+            for (rule, skip) in [("call-type", "undeclared"), ("undeclared", "call-type")] {
+                let only = cli.diagnostics(&[mode, &["--rules", rule]].concat(), &source, 1);
+                assert_eq!(only, cli.diagnostics(&[mode, &["--skip", skip]].concat(), &source, 1));
+                assert_eq!(only.len(), 1);
+                assert_eq!(only[0]["line"], 3);
+                assert_eq!(only[0]["severity"], "error");
+                assert_eq!(only[0]["rule"], rule);
+            }
+            let conversion = source.replace(other, "int64 count = \"text\";");
+            let independent = cli.diagnostics(mode, &conversion, 1);
+            assert_eq!(independent.len(), 2, "{conversion} {independent:?}");
+            for rule in ["call-type", "convert"] {
+                assert!(independent.iter().any(|d| d["rule"] == rule));
+            }
+            cli.lint(&[mode, &["--allow", "missing_action"]].concat(), &source, error("call-type"));
+            cli.lint(mode, &source.replace(outer, ""), error("undeclared"));
+        }
+    }
+}
+
+#[test]
+fn argument_origin_wrapped_record() {
+    let cli = Cli::new();
+    let head = "namespace shapes { struct Point { int32 x; }; void draw(Point p) {}";
+    for more in ["", "void draw(Point* p) {} void draw(int32 n, Point p) {}"] {
+        for wrapper in ["vector", "optional"] {
+            let ty = format!("std::{wrapper}<shapes::Point>");
+            let body = format!("void paint(shapes::Point p) {{ {ty} rows;\ndraw(rows); }}");
+            let source = format!("{head} {more} }}\n{body}");
+            cli.check_pair(&source, &source.replace("draw(rows)", "draw(p)"), "call-type", 3);
+            cli.accepted(&[
+                &format!("{head} {more} void draw({ty} rows) {{}} }}\n{body}"),
+                &format!("{source}\nnamespace shapes {{ void draw({ty} rows) {{}} }}"),
+                &format!("{head} {more} }} void draw({ty} rows) {{}}\n{body}"),
+                &format!("{head} template<class T> void draw(T value) {{}} }}\n{body}"),
+            ]);
+        }
+    }
+    let source = format!("{head} }} void paint(std::vector<shapes::Point> rows) {{ draw(rows); }}");
+    for mode in MODES {
+        let report = cli.lint(mode, &source, error("call-type"));
+        assert!(report["findings"][0]["message"].as_str().unwrap().contains("vector"));
+    }
+}
+
+#[test]
+fn argument_origin_beside_handles() {
+    let cli = Cli::new();
+    let head = "namespace rows { struct Row { int32 n; }; void set(Row& row, int32 n = 0) {}";
+    let body = "void edit(rows::Row row, rows::Row* ptr) {";
+    for (args, rule) in [("row, \"x\"", "call-type"), ("row, 1, 2", "arity"), ("ptr", "call-type")] {
+        let source = format!("{head} }} {body}\nset({args}); }}");
+        cli.check_pair(&source, &format!("{head} }} {body}\nset(row); }}"), rule, 2);
+    }
+    cli.accepted(&[
+        &format!("{head} }} {body} set(row, 4); }}"),
+        &format!("{head} void set(Row& row, const char* text) {{}} }} {body} set(row, \"x\"); }}"),
+        &format!("{head} }} {body} set(row, 1, 2); }} namespace rows {{ void set(Row row, int32 n, int32 m) {{}} }}"),
+        &format!("{head} }} void edit(text_input_t field) {{ set(field, \"x\"); }}"),
+        &format!("{head} template<class T> void set(Row& row, T x) {{}} }} {body} set(row, \"x\"); }}"),
+    ]);
+}
+
+#[test]
+fn argument_origin_format_input() {
+    let cli = Cli::new();
+    let head = "void print_label(std::string label) {";
+    for args in ["label", "label, 3", "&label", "\"{:d}\", label"] {
+        cli.check_pair(
+            &format!("{head}\nformat({args}); }}"),
+            &format!("{head}\nformat(\"{{}}\", label); }}"),
+            "constant",
+            2,
+        );
+    }
+    cli.check_pair("std::string fmt; void log_line() { format(fmt); }", "void log_line() {}", "constant", 1);
+    cli.accepted(&[
+        &format!("void format(std::string s) {{}} {head} format(label); }}"),
+        &format!("{head} format(label); }} void format(std::string s) {{}}"),
+        &format!("{head} auto format = [](std::string s) {{}}; format(label); }}"),
+        &format!("void format(const char* fmt, std::string s) {{}} {head} format(\"{{:d}}\", label); }}"),
+        &format!("{head} format(&label); }} void format(std::string* text) {{}}"),
+        "namespace n { struct X {}; void format(std::string fmt, X x) {} } void run(std::string s, n::X x) { format(s, x); }",
+    ]);
+}
+
+#[test]
+fn argument_origin_fixed_numeric_input() {
+    let cli = Cli::new();
+    for name in ["Sleep", "usleep"] {
+        for arg in ["vec2()", "text"] {
+            let head = "std::string text; void pause() {";
+            let bad = format!("{head}\n{name}({arg}); }}");
+            cli.check_pair(&bad, &format!("{head}\n{name}(1); }}"), "call-type", 2);
+            let ty = if arg == "text" { "std::string" } else { "vec2" };
+            cli.accepted(&[&format!("{bad} void {name}({ty} s) {{}}")]);
+        }
+    }
+    cli.accepted(&[
+        "enum class Key { first }; void pause() { Sleep(Key::first); }",
+        "void show() { get_window_title(vec2()); }",
+        "namespace n { struct X {}; void Sleep(X x) {} } void pause(n::X x) { Sleep(x); }",
+    ]);
+}
+
+#[test]
+fn argument_origin_range_input() {
+    let cli = Cli::new();
+    let head = "void walk(std::string text, std::vector<std::string> rows) {";
+    for (bad, good) in [("size(&text)", "size(text)"), ("begin(&rows)", "begin(rows)")] {
+        cli.check_pair(&format!("{head}\n{bad}; }}"), &format!("{head}\n{good}; }}"), "call-type", 2);
+    }
+    cli.accepted(&[&format!("void size(std::string* p) {{}} {head} size(&text); }}")]);
+}
+
+#[test]
+fn argument_origin_iterator_step() {
+    let cli = Cli::new();
+    let head = "void walk(std::vector<std::string> rows) {";
+    for (name, it) in [("next", "rows.begin()"), ("prev", "rows.end()")] {
+        cli.check_pair(&format!("{head}\n{name}(rows); }}"), &format!("{head}\n{name}({it}); }}"), "operand", 2);
+        let op = if name == "next" { "++" } else { "--" };
+        cli.accepted(&[&format!("{head} {name}(rows); }} void operator{op}(std::vector<std::string>& rows) {{}}")]);
+        cli.accepted(&[&format!("{head} {name}(rows); }} void {name}(std::vector<std::string> rows) {{}}")]);
+    }
+}
+
+#[test]
+fn argument_origin_same_line_and_allow() {
+    let cli = Cli::new();
+    for (one, other) in [("format(text);", "Sleep(text);"), ("Sleep(text);", "format(text);")] {
+        let source = format!("std::string text; void main() {{ {one} {other} }}");
+        for mode in MODES {
+            let found = cli.diagnostics(mode, &source, 1);
+            assert_eq!(found.len(), 2, "{found:?}");
+            for (name, rule, skip) in [("format", "constant", "call-type"), ("Sleep", "call-type", "constant")] {
+                let only = cli.diagnostics(&[mode, &["--allow", name, "--rules", rule]].concat(), &source, 1);
+                assert_eq!(only, cli.diagnostics(&[mode, &["--skip", skip]].concat(), &source, 1));
+                assert_eq!(only.len(), 1);
+                assert_eq!(only[0]["rule"], rule);
+            }
+        }
+    }
+}
+
+#[test]
+fn argument_origin_needs_a_reached_statement() {
+    let cli = Cli::new();
+    let ns = "namespace items { struct Item {}; void show(Item x) {} void set(Item& x, int32 n) {} }";
+    let head = "void run(items::Item x, std::vector<items::Item> rows, std::string text) {";
+    for call in ["format(text)", "Sleep(text)", "show(rows)", "set(x, \"text\")"] {
+        let source = format!("{ns} {head} {call}; }}");
+        for mode in MODES {
+            assert!(!cli.diagnostics(mode, &source, 0).iter().any(|d| d["severity"] == "error"));
+            for quiet in [
+                format!("{ns} template<class T> {head} {call}; }}"),
+                format!("{ns} {head} if constexpr (false) {{ {call}; }} }}"),
+                format!("{ns} {head} return; {call}; }}"),
+                format!("{ns} {head} bool ok = noexcept({call}); }}"),
+            ] {
+                cli.lint(&[mode, &["--rules", "constant,call-type"]].concat(), &quiet, Expect::default());
+            }
+            cli.cli(&[mode, &["--json", "-"]].concat(), &entry(&source), 1);
+        }
+    }
+}
+
+#[test]
+fn argument_origin_after_selected_exit() {
+    let cli = Cli::new();
+    let stop = "[[noreturn]] void halt() { throw 1; }";
+    let program = |body: &str| format!("{stop}\nvoid main() {{ std::string s; {body} }}");
+    for (first, rule, last) in [("format(s);", "constant", "Sleep(s);"), ("Sleep(s);", "call-type", "format(s);")] {
+        for mode in MODES {
+            for args in [mode.to_vec(), [mode, &["--rules", "constant,call-type"]].concat()] {
+                cli.lint(&args, &program(&format!("halt(); {first} {last}")), Expect::default());
+                let found = cli.lint(&args, &program(&format!("{first} halt(); {last}")), error(rule));
+                assert_eq!(found["findings"][0]["line"], 2);
+                cli.lint(&args, &program(&format!("noexcept(halt()); {first}")), error(rule));
+            }
+        }
+    }
+    let ns = "namespace items { struct Item {}; void show(Item x) {} void set(Item& x, int32 n) {} }";
+    for call in ["size(&text)", "show(rows)", "set(x, \"text\")"] {
+        let head = "void run(items::Item x, std::vector<items::Item> rows, std::string text) {";
+        let source = format!("{stop} {ns} {head}\n{call}; }}");
+        cli.check_pair(&source, &source.replace('\n', "\n{ halt(); } "), "call-type", 2);
+    }
+}
+
+const TUPLE_ROWS: &str = "void order() { std::vector<std::tuple<int32, int32>> rows = {{2, 8}, {4, 5}};";
+
+#[test]
+fn algorithm_tuple_comparison() {
+    let cli = Cli::new();
+    let compare = "[](const auto& x, const auto& y) { return x < y; }";
+    let sort = "std::sort(rows.begin(), rows.end(), less);";
+    let head = format!("{TUPLE_ROWS} auto less = {compare};");
+    let body = format!("{head}\n{sort} }}");
+    let inline = format!("{TUPLE_ROWS}\n{} }}", sort.replace("less", compare));
+    for source in [&inline, &body] {
+        cli.check_pair(source, &source.replace("x < y", "false"), "operand", 2);
+        cli.accepted(&[
+            &source.replace("std::tuple", "std::pair"),
+            &source.replace("std::sort", "return; std::sort"),
+            &source.replace("std::sort", "if constexpr (false) std::sort"),
+            &source.replace("void order", "template<class U> void order"),
+            &source.replace("[](const", "[&](const"),
+            &source.replace("const auto&", "auto"),
+            &source.replace("return x < y;", "return false; return x < y;"),
+        ]);
+    }
+    let other = "less(rows[1], rows[0]);";
+    cli.accepted(&[
+        &format!("{head} {other} {sort} }}"),
+        &format!("{head} {sort} {other} }}"),
+        &format!("{head} auto copy = less; {sort} }}"),
+        &format!("{head} {sort} auto copy = less; }}"),
+        &body.replace("std::sort", "if (true) { return; } else { return; } std::sort"),
+        &body.replace("auto less", "const auto& less"),
+        &format!("using Row = std::tuple<int32, int32>; {}", body.replace("std::tuple<int32, int32>", "Row")),
+        &format!("{body} bool operator<(const std::tuple<int32, int32>& a, const std::tuple<int32, int32>& b) {{ return true; }}"),
+    ]);
+}
+
+#[test]
+fn algorithm_tuple_bindings() {
+    let cli = Cli::new();
+    let body = "auto [i, j] = a; auto [k, l] = b; return i < k;";
+    let source =
+        format!("{TUPLE_ROWS}\nstd::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {{ {body} }}); }}");
+    cli.check_pair(&source, &source.replace(body, "return false;"), "convert", 2);
+    cli.accepted(&[
+        &source.replace("std::tuple", "std::pair"),
+        &source.replace("auto [", "auto& ["),
+        &source.replace(body, &format!("if constexpr (false) {{ {body} }} return true;")),
+        &source.replace(body, "auto copy = a; auto [i, j] = copy; return i < j;"),
+    ]);
+}
+
+#[test]
+fn algorithm_tuple_predicate() {
+    let cli = Cli::new();
+    let test = "[](const auto& row) { return std::get<1>(row) == 7; }";
+    let source = format!("{TUPLE_ROWS}\nauto pos = std::find_if(rows.begin(), rows.end(), {test}); }}");
+    cli.check_pair(&source, &source.replace("std::get<1>(row) == 7", "true"), "call-type", 2);
+    cli.accepted(&[
+        &source.replace("std::tuple", "std::pair"),
+        &source.replace("[](const", "[=](const"),
+        &source.replace("auto pos", "return; auto pos"),
+        &source.replace("auto pos", "if constexpr (false) auto pos"),
+        &source.replace("auto pos = ", "bool valid = noexcept(").replace("});", "}));"),
+        &source.replace("auto pos", "auto more = rows; auto pos").replace("rows.end", "more.end"),
+    ]);
+}
+
+#[test]
+fn algorithm_accumulator_assignment() {
+    let cli = Cli::new();
+    for start in ["0", "\"prefix\""] {
+        let source = format!("std::vector<std::string> items;\nvoid combine() {{ std::accumulate(items.begin(), items.end(), {start}); }}");
+        cli.check_pair(&source, &source.replace(start, "std::string()"), "convert", 2);
+        cli.accepted(&[
+            &source.replace("std::accumulate", "if constexpr (false) std::accumulate"),
+            &source.replace("std::accumulate", "return; std::accumulate"),
+            &source.replace("void combine", "template<class T> void combine"),
+            &source.replace("std::accumulate", "bool ok = noexcept(std::accumulate").replace("); }", ")); }"),
+            &source.replace("items;", "items, more;").replace("items.end", "more.end"),
+        ]);
+    }
+    cli.accepted(&[
+        "void combine() { std::vector<int64> items; std::accumulate(items.begin(), items.end(), 0); }",
+        "void combine() { std::vector<std::string> items; std::accumulate(items.begin(), items.end(), 0, [](int32 x, const std::string& y) { return x; }); }",
+    ]);
+}
+
+#[test]
+fn algorithm_transform_operand() {
+    let cli = Cli::new();
+    let source = "void adjust() { std::vector<int32> values = {2, 3};\nauto result = std::transform(values, [](auto n) { return n + 2; }); }";
+    cli.check_pair(source, &source.replace("int32", "int64"), "call-type", 2);
+    cli.accepted(&[
+        &source.replace("auto result", "return; auto result"),
+        &source.replace("auto result", "if constexpr (false) auto result"),
+        &source.replace("void adjust", "template<class T> void adjust"),
+        &source.replace("auto result = ", "bool ok = noexcept(").replace("});", "}));"),
+        &source.replace("[](auto", "[&](auto"),
+        &source.replace("std::transform(values", "std::transform({2, 3}"),
+        &format!("using Values = std::vector<int32>; {}", source.replace("std::vector<int32>", "Values")),
+    ]);
+}
+
+#[test]
+fn algorithm_same_line() {
+    let cli = Cli::new();
+    let call = "std::transform(items, [](auto n) { return n + 1; });";
+    let peer = "missing_action();";
+    for (a, b) in [(call, peer), (peer, call)] {
+        let source = entry(&format!("void adjust() {{ std::vector<int32> items;\n{a} {b} }}"));
+        for mode in MODES {
+            for (rule, skip) in [("call-type", "undeclared"), ("undeclared", "call-type")] {
+                let only = cli.diagnostics(&[mode, &["--rules", rule]].concat(), &source, 1);
+                assert_eq!(only, cli.diagnostics(&[mode, &["--skip", skip]].concat(), &source, 1));
+                assert_eq!(only.len(), 1);
+                assert_eq!(only[0]["rule"], rule);
+                assert_eq!(only[0]["line"], 2);
+            }
+            cli.lint(&[mode, &["--allow", "missing_action"]].concat(), &source, error("call-type"));
+            let both = cli.diagnostics(mode, &source.replace(peer, "int32 n = \"text\";"), 1);
+            assert_eq!(both.len(), 2, "{both:?}");
+            assert!(both.iter().any(|d| d["rule"] == "convert"));
+            assert!(both.iter().any(|d| d["rule"] == "call-type"));
+        }
+    }
+}
+
+#[test]
+fn algorithm_text_size() {
+    let cli = Cli::new();
+    let source = "void order() { std::vector<std::string> items;\nstd::sort(items.begin(), items.end(), [](const auto& a, const auto& b) { return std::size(a) < std::size(b); }); }";
+    cli.check_pair(source, &source.replace("std::size(a) < std::size(b)", "a.size() < b.size()"), "call-type", 2);
+    cli.accepted(&[
+        &source.replace("const auto&", "const std::string&"),
+        &source.replace("std::sort", "return; std::sort"),
+        &source.replace("[](const", "[&](const"),
+    ]);
+}
+
+#[test]
+fn algorithm_formatter_in_a_selected_callback() {
+    let cli = Cli::new();
+    let source = "template<class F> void supply(F emit) { emit(2); }\nvoid display() { supply([](const auto& value) { println(std::format(\"{}\", value)); }); }";
+    cli.check_pair(source, &source.replace("const auto&", "const int32&"), "call-type", 2);
+    cli.accepted(&[
+        &source.replace("emit(2);", ""),
+        &source.replace("emit(2);", "if constexpr (false) emit(2);"),
+        &source.replace("supply([]", "return; supply([]"),
+        &source.replace("[](const", "[&](const"),
+        &source.replace("void display", "template<class T> void display"),
+        &format!("{source} void println(std::string s) {{}}"),
+        &format!("void println(std::string s) {{}} {source}"),
+        &format!("{source} void supply(int64 n) {{}}"),
+        &source.replace("emit(2);", "return; emit(2);"),
+    ]);
+}
+
+#[test]
+fn algorithm_unqualified_input() {
+    let cli = Cli::new();
+    let compare = "[](const auto& left, const auto& right) { return q < right; }";
+    let source =
+        format!("void order() {{ std::vector<int64> values;\nstd::sort(values.begin(), values.end(), {compare}); }}");
+    cli.check_pair(&source, &source.replace("q <", "left <"), "undeclared", 2);
+    cli.accepted(&[
+        &format!("int64 q; {source}"),
+        &format!("{source} int64 q;"),
+        &source.replace("const auto&", "auto"),
+        &source.replace("[](", "[&]("),
+        &source.replace("std::sort", "if constexpr (false) std::sort"),
+        &source.replace("std::sort", "return; std::sort"),
+    ]);
+    for mode in MODES {
+        cli.lint(&[mode, &["--allow", "q"]].concat(), &source, Expect::default());
+        cli.lint(&[mode, &["--allow", "right"]].concat(), &source, error("undeclared"));
+    }
+}
+
+#[test]
+fn algorithm_void_format() {
+    let cli = Cli::new();
+    let source = "void log_event() {}\nvoid write() { auto text = std::format(log_event()); }";
+    cli.check_pair(source, &source.replace("format(log_event())", "format(\"ok\")"), "convert", 2);
+    cli.accepted(&[
+        &source.replace("auto text", "return; auto text"),
+        &source.replace("auto text", "if constexpr (false) auto text"),
+        &source.replace("auto text = ", "bool ok = noexcept(").replace("());", "()));"),
+        &format!("{source} void log_event(int64 x) {{}}"),
+        &format!("void log_event(int64 x) {{}} {source}"),
+        &source.replace("void write", "template<class T> void write"),
+    ]);
+}
+
+const BLOCK_FRIENDS: &str = "template<class T, int64 N> struct Block { T cells[N];
+    friend Block operator+(const Block& x, const Block& y) { return x; }
+    friend Block operator*(const Block& x, T scale) { return x; }
+    friend Block operator-(const Block& x) { return x; } };";
+const BLOCK_FREE: &str = "template<class T, int64 N> struct Block { T cells[N]; };
+    template<class T, int64 N> Block<T,N> operator+(const Block<T,N>& x, const Block<T,N>& y) { return x; }
+    template<class T, int64 N> Block<T,N> operator*(const Block<T,N>& x, T scale) { return x; }
+    template<class T, int64 N> Block<T,N> operator-(const Block<T,N>& x) { return x; }";
+const BLOCK_CALLS: &str = "template<class T, int64 N> Block<T,N> copy_block(const Block<T,N>& x) { return x; }
+    template<class T, int64 N> T dot(const Block<T,N>& x, const Block<T,N>& y) { return x.cells[0]; }";
+const BLOCK_BODY: &str = "void run(const Block<float64,3>& a, const Block<float64,3>& b) {";
+
+#[test]
+fn producer_operand_side() {
+    let cli = Cli::new();
+    for operators in [BLOCK_FREE, BLOCK_FRIENDS] {
+        let source = |body: &str| format!("{operators}\n{BLOCK_CALLS}\n{BLOCK_BODY}\n{body} }}");
+        for arg in ["(a + b) * 2.0", "-(a + b)"] {
+            cli.check_pair(&source(&format!("auto y = {arg};")), &source("auto y = a * 2.0 * 2.0;"), "operand", 8);
+        }
+        cli.accepted(&[
+            &source("auto y = a + b;"),
+            &source("auto y = a + copy_block(b);"),
+            &source("Block<float64,3> sum = a + b; auto y = sum * 2.0;"),
+            &source("return; auto y = -(a + b);"),
+            &source("{ return; } auto y = -(a + b);"),
+            &source("if constexpr (false) { auto y = -(a + b); }"),
+            &source("bool ok = noexcept(-(a + b));"),
+            &format!("{operators} Block<float64,3> operator-(Block<float64,3> x) {{ return x; }} {BLOCK_BODY} auto y = -(a + b); }}"),
+        ]);
+    }
+}
+
+#[test]
+fn producer_friend_deduction() {
+    let cli = Cli::new();
+    let source = |body: &str| format!("{BLOCK_FRIENDS}\n{BLOCK_CALLS}\n{BLOCK_BODY}\n{body} }}");
+    cli.check_pair(
+        &source("auto y = copy_block(a + b);"),
+        &source("auto y = copy_block(copy_block(a));"),
+        "call-type",
+        8,
+    );
+    cli.check_pair(&source("auto y = a * 2.0 + b * 2.0;"), &source("auto y = a + b * 2.0;"), "operand", 8);
+    cli.check_pair(
+        &source("auto x = a * 2.0; auto z = x * 2.0; auto y = z + x;"),
+        &source("auto x = a * 2.0; auto y = b + x;"),
+        "operand",
+        8,
+    );
+    cli.accepted(&[
+        &source("auto y = a * 2.0 + b;"),
+        &source("auto y = dot(a + b, b);"),
+        &source("auto y = copy_block<float64,3>(a + b);"),
+        &source("auto y = copy_block(a) + b;"),
+        &source("Block<float64,3> part = b * 2.0; auto y = a + part;"),
+        &source("auto part = b * 2.0; Block<float64,3> other = a * 2.0; auto y = other + part;"),
+        &source("return; copy_block(a + b);"),
+        &format!(
+            "{BLOCK_FRIENDS} {BLOCK_CALLS} void copy_block(Block<float64,3> x) {{}} {BLOCK_BODY} copy_block(a + b); }}"
+        ),
+    ]);
+}
+
+#[test]
+fn producer_same_line() {
+    let cli = Cli::new();
+    let first = "auto x = copy_block(a + b);";
+    let second = "auto y = -(a + b);";
+    let body = |name: &str, stmt: &str| format!("{} {stmt} }}", BLOCK_BODY.replace("run", name));
+    for (a, b) in [(first, second), (second, first)] {
+        for pair in [
+            body("go", &format!("{a} {b}")),
+            format!("{} {}", body("go", a), body("test", b)),
+            format!("#line 12 \"code.em\"\n{}\n#line 12 \"code.em\"\n{}", body("go", a), body("test", b)),
+        ] {
+            let source = entry(&format!("{BLOCK_FRIENDS}\n{BLOCK_CALLS}\n{pair}"));
+            for mode in MODES {
+                let all = cli.diagnostics(mode, &source, 1);
+                assert_eq!(all.len(), 2, "{all:?}");
+                for (rule, other) in [("operand", "call-type"), ("call-type", "operand")] {
+                    let only = cli.diagnostics(&[mode, &["--rules", rule]].concat(), &source, 1);
+                    assert_eq!(only.len(), 1);
+                    assert_eq!(only[0]["rule"], rule);
+                    assert_eq!(
+                        only,
+                        cli.diagnostics(&[mode, &["--skip", other, "--allow", "copy_block"]].concat(), &source, 1)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn producer_selected_loop_argument() {
+    let cli = Cli::new();
+    let head = "struct Item { int64 n; }; template<class T> bool equal_size(const T& x, const T& y) { return true; }";
+    let rows = "std::deque<Item> rows[3];";
+    let each = "for (auto& row : rows) { equal_size(row.size(), row.size()); }";
+    let source = format!("{head}\nstruct Range {{ void visit() {{ {each} }} {rows} }};");
+    cli.check_pair(&source, &format!("{head}\nstruct Range {{ {rows} void visit() {{ {each} }} }};"), "call-type", 2);
+    cli.accepted(&[
+        &source.replace("row.size(), row.size()", "row.size(), (int64)0"),
+        &source.replace("equal_size(row", "equal_size<int64>(row"),
+        &source.replace("auto&", "std::deque<Item>&"),
+        &source.replace("for (", "return; for ("),
+        &source.replace("for (", "{ return; } for ("),
+        &format!("{source} bool equal_size(int64 x, int64 y) {{ return true; }}"),
+    ]);
+}
+
+#[test]
+fn producer_selected_instance() {
+    let cli = Cli::new();
+    let head = "template<class T, int32 R, int32 C> struct Tile {
+        template<int32 K> Tile<T,R,K> operator*(const Tile<T,C,K>& rhs) const { return {}; } };
+        template<class T, int32 N> Tile<T,N,N> repeat_tile(const Tile<T,N,N>& x, int32 n) {
+        if (n == 0) return x;
+        return repeat_tile(x * x, n / 2); }";
+    let call = "void main() { Tile<int64,2,2> t; auto next = repeat_tile(t, 4); }";
+    let source = format!("{head}\n{call}");
+    cli.check_pair(&source, &source.replace("repeat_tile(x * x", "repeat_tile<T,N>(x * x"), "call-type", 5);
+    cli.accepted(&[
+        head,
+        &source.replace("auto next", "return; auto next"),
+        &source.replace("auto next = repeat_tile(t, 4);", "bool b = noexcept(repeat_tile(t, 4));"),
+        &source.replace("auto next = repeat_tile(t, 4);", "if constexpr (false) { repeat_tile(t, 4); }"),
+        &source.replace("return repeat_tile", "return x; return repeat_tile"),
+        &source.replace("repeat_tile(x * x", "repeat_tile(x"),
+        &source.replace("auto next", "{ return; } auto next"),
+        &source.replace("return repeat_tile", "if constexpr (true) return x; return repeat_tile"),
+        &source.replace(
+            "void main",
+            "Tile<int64,2,2> repeat_tile(const Tile<int64,2,2>& x, int32 n) { return x; } void main",
+        ),
+    ]);
+    for calls in [
+        "auto x = repeat_tile(a, 2); auto y = repeat_tile(b, 2);",
+        "auto y = repeat_tile(b, 2); auto x = repeat_tile(a, 2);",
+    ] {
+        let text = format!("{head}\nvoid main() {{ Tile<int64,2,2> a; Tile<int32,3,3> b; {calls} }}");
+        for mode in MODES {
+            let found = cli.diagnostics(mode, &text, 1);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0]["line"], 5);
+        }
+    }
+}
+
+#[test]
+fn producer_const_format_input() {
+    let cli = Cli::new();
+    let source = "struct Counter { int64 n; property int64 count { get { return n; } set { n = value; } } };
+        void show(Counter& a) { std::string s = std::format(\"{}\", std::max<int64>(a.count, 1)); }";
+    cli.check_pair(
+        source,
+        &source.replace("std::max<int64>(a.count, 1)", "static_cast<int64>(a.count)"),
+        "call-type",
+        2,
+    );
+    let any = "void run() { std::map<std::string, std::any> bag;\nprintln(std::format(\"{}\", std::any_cast<const std::string&>(bag[\"s\"]))); }";
+    cli.check_pair(any, &any.replace("const std::string&", "std::string"), "call-type", 2);
+    cli.accepted(&[
+        &source.replace("std::max<int64>(a.count, 1)", "(int64)std::max<int64>(a.count, 1)"),
+        &source.replace("std::string s", "return; std::string s"),
+        &any.replace("println", "{ return; } println"),
+    ]);
+}
+
+#[test]
+fn producer_binding_storage() {
+    let cli = Cli::new();
+    let head = "void run() { struct Entry { const char* label; int64 n; }; const Entry entries[] = {{\"a\", 1}};";
+    let show = "println(std::format(\"{}\", label));";
+    let source = format!("{head}\nfor (const auto& [label, n] : entries) {{ {show} }} }}");
+    let copied = format!("{head}\nfor (const Entry& row : entries) {{ std::string label = row.label; {show} }} }}");
+    cli.check_pair(&source, &copied, "call-type", 2);
+    cli.accepted(&[
+        &source.replace("const char*", "std::string"),
+        &source.replace("println", "return; println"),
+        &source.replace("for (", "{ return; } for ("),
+        &source.replace("label));", "std::string(label)));"),
+        &source.replace("label));", "n));"),
+    ]);
+}
+
+#[test]
+fn producer_format_pack_lookup() {
+    let cli = Cli::new();
+    for args in ["a", "a,b"] {
+        let call = format!("vformat(\"{{}}\", make_format_args({args}))");
+        for body in ["using namespace std; void go() {", "void go() { using namespace std;"] {
+            let source = format!("{body} int32 a = 1; int32 b = 2;\nstring s = {call}; }}");
+            cli.check_pair(
+                &source,
+                &source.replace("vformat", "std::vformat").replace("make_format_args", "std::make_format_args"),
+                "call-type",
+                2,
+            );
+            cli.accepted(&[
+                &source.replace("string s", "return; string s"),
+                &source.replace("string s", "{ return; } string s"),
+                &source.replace(&call, "format(\"{}\", a)"),
+                &source.replace("make_format_args", "std::make_format_args"),
+                &source.replace("vformat", "std::vformat"),
+                &format!("{source} int32 make_format_args(int32 a, int32 b = 0) {{ return a; }}"),
+                &format!("{source} template<class T> std::string vformat(const char* s, T a) {{ return s; }}"),
+            ]);
+        }
+    }
+}
+
+#[test]
+fn producer_downstream_demand() {
+    let cli = Cli::new();
+    let field = "struct Counter { int64 value; property int64 n { get { return value; } set { value = 1; } } };";
+    let body = "template<class T> int32 save(T text) { return sizeof(1 + gone(1)); }";
+    let default = "int32 n = 1; template<class T> void save(T x, int32 m = n[0]) {}";
+    let arg = "std::format(\"{}\", std::max<int64>(c.n, 1))";
+    for (head, rule) in [(body, "undeclared"), (default, "operand")] {
+        let source = format!("{field}\n{head}\nvoid run(Counter& c) {{ save({arg}); }}");
+        for mode in MODES {
+            for flags in [["--rules", rule], ["--skip", "call-type"]] {
+                let report = cli.lint(&[mode, &flags].concat(), &source, error(rule));
+                assert_eq!(report["findings"][0]["line"], 2);
+            }
+            let both = cli.diagnostics(mode, &entry(&source), 1);
+            assert_eq!(both.len(), 2, "{both:?}");
+            assert_eq!(both[0]["rule"], rule);
+            assert_eq!(both[1]["rule"], "call-type");
+        }
+    }
+}
+
+#[test]
+fn producer_downstream_capture() {
+    let cli = Cli::new();
+    let head = concat!(
+        "struct Counter { int64 value; property int64 n { get { return value; } set { value = 1; } } };\n",
+        "#line 32 \"pair.em\"\n",
+        "template<class T> void save(T text) { int32 n = 3; auto read = [n, n]() { }; }\n",
+    );
+    let arg = "std::format(\"{}\", std::max<int64>(c.n, 1))";
+    let call = format!("save({arg});");
+    let source = format!("{head}#line 32 \"pair.em\"\nvoid run(Counter& c) {{ {call} }}");
+    for mode in MODES {
+        let both = cli.diagnostics(mode, &entry(&source), 1);
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert!(both.iter().all(|d| d["line"] == 32 && d["file"] == "pair.em"));
+        for (keep, skip) in [("call-type", "scope"), ("scope", "call-type")] {
+            let one = cli.lint(&[mode, &["--rules", keep]].concat(), &source, error(keep));
+            assert!(both.contains(&one["diagnostics"][0]));
+            let rest = cli.lint(&[mode, &["--skip", skip]].concat(), &source, error(keep));
+            assert_eq!(rest["diagnostics"], one["diagnostics"]);
+        }
+        cli.lint(mode, &source.replace("[n, n]", "[n]"), error("call-type"));
+        cli.lint(mode, &source.replace(arg, "std::string(\"a\")"), error("scope"));
+        cli.lint(mode, &source.replace(&call, ""), Expect::default());
+    }
+}
+
+#[test]
+fn producer_keeps_result() {
+    let cli = Cli::new();
+    for expr in ["-(a + b)", "(a + b) * 2.0"] {
+        let source = entry(&format!("{BLOCK_FREE}\n{BLOCK_BODY}\nauto y = {expr};\ny.missing(); }}"));
+        for mode in MODES {
+            let all = cli.diagnostics(mode, &source, 1);
+            assert_eq!(all.len(), 2, "{all:?}");
+            assert_eq!(all[0]["rule"], "operand");
+            assert_eq!(all[1]["rule"], "member");
+            assert_eq!(all[1]["line"], 7);
+            assert_eq!(cli.diagnostics(&[mode, &["--skip", "operand"]].concat(), &source, 1), all[1..]);
+        }
+    }
+}
+
+#[test]
+fn producer_same_line_template_peer() {
+    let cli = Cli::new();
+    let head = format!("{BLOCK_FRIENDS}\n{BLOCK_CALLS}\ntemplate<class T> int32 number(T x) {{ return x; }}");
+    let peer = "void test() { auto v = number(\"x\"); }";
+    for (expr, rule) in [("-(a + b)", "operand"), ("copy_block(a + b)", "call-type")] {
+        let body = format!("{BLOCK_BODY} auto x = {expr}; }}");
+        for (a, b) in [(&body[..], peer), (peer, &body[..])] {
+            for sep in [" ", "\n#line 8 \"pair.em\"\n"] {
+                let source = entry(&format!("{head}\n#line 8 \"pair.em\"\n{a}{sep}{b}"));
+                for mode in MODES {
+                    let selected = format!("{rule},template");
+                    let both = cli.diagnostics(&[mode, &["--rules", &selected]].concat(), &source, 1);
+                    assert_eq!(both.len(), 2, "{source} {both:?}");
+                    assert!(both.iter().all(|d| d["file"] == "pair.em" && d["line"] == 8));
+                    for r in [rule, "template"] {
+                        let one = cli.lint(&[mode, &["--rules", r]].concat(), &source, error(r));
+                        assert!(both.contains(&one["diagnostics"][0]));
+                    }
+                }
+            }
+        }
+    }
 }

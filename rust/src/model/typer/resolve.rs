@@ -232,7 +232,7 @@ impl Typer {
             return QTy::UNKNOWN;
         }
         let is_std = front.is_empty() || matches!(front, [one] if one.name == Symbol::STD);
-        match self.program.find_path(path, scope, &self.library) {
+        match self.program.find_type_path(path, scope, &self.library) {
             Found::Decl(id) => self.type_of_decl(id, last.args, scope, depth),
             Found::Library(LibraryName::Type(k)) => self.library_type(k, last.args, depth),
             Found::Nothing if is_std => self.number_or_null(last.name),
@@ -677,6 +677,13 @@ impl Typer {
                 continue;
             };
             groups[k].extend(new.decl);
+            if let (Some(first), Some(other)) = (list[k].decl, new.decl) {
+                let a = self.program.decl(first);
+                let b = self.program.decl(other);
+                if a.scope == b.scope && a.name == b.name && self.noreturn.contains(&other) {
+                    self.noreturn.insert(first);
+                }
+            }
             let old = Rc::clone(self.types.signature(list[k].signature));
             let required = old.required.min(self.types.signature(new.signature).required);
             let required = required.min(self.required_together(&groups[k]));

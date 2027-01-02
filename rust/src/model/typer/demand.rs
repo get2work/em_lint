@@ -1,5 +1,7 @@
+mod nested;
+
 use super::{Known, Several, Typer};
-use crate::base::HashMap;
+use crate::base::{in_span, HashMap};
 use crate::model::index::ARGUMENT_DEPENDENT;
 use crate::model::library::LibraryName;
 use crate::model::problem::{Callee, Problem};
@@ -7,14 +9,28 @@ use crate::model::program::{Access, Decl, DeclId, DeclKind, Extent, Flags, Found
 use crate::model::syntax::{Constant, ExprId, ExprKind, List, Literal, StmtId, StmtKind, TypeNode, TypeNodeId};
 use crate::model::types::{Binding, Number, Owner, TyKind};
 use crate::model::words::{Op, Symbol};
+pub(super) use nested::{nested_defaults, selected_method};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Trigger {
+    Immediate,
+    Object { object: u32 },
+    Instantiation { at: u32 },
+    Called { at: u32 },
     Field { object: u32, specialized: bool },
     Accessor { setter: bool },
 }
 
 pub(crate) enum Operation {
+    ArrayBound,
+    Capture,
+    NestedReturn { block: u32 },
+    Closure,
+    Assertion,
+    Choice,
+    TextReturn,
+    LocalAddress,
+    Move,
     Method { name: String, declaration: u32 },
     List,
     Function,
@@ -67,9 +83,8 @@ fn local(p: &Program, id: DeclId) -> Option<&Decl> {
     .then_some(d)
 }
 
-fn objects(typer: &Typer) -> HashMap<DeclId, u32> {
+fn default_locals(typer: &Typer, mut visit: impl FnMut(DeclId)) {
     let p = &typer.program;
-    let mut reached = HashMap::default();
     for &id in typer.bodies.keys() {
         let function = p.decl(id);
         if function.kind != DeclKind::Function || function.scope != Program::FILE || !ordinary(function) {
@@ -80,6 +95,7 @@ fn objects(typer: &Typer) -> HashMap<DeclId, u32> {
         for stmt in p.list(list) {
             let vars = match p.stmt_kind(stmt) {
                 StmtKind::Local(vars) => vars,
+                StmtKind::Expr(expr) if typer.noreturn_calls.contains(&expr) => break,
                 StmtKind::Expr(_) | StmtKind::Bindings { .. } => continue,
                 StmtKind::Quiet => {
                     let k = p.tokens.at_offset(p.stmts[stmt.0 as usize].1.start);
@@ -92,39 +108,45 @@ fn objects(typer: &Typer) -> HashMap<DeclId, u32> {
             };
             for var in p.list(vars) {
                 let Some(d) = local(p, var) else { continue };
-                let Known::Yes(ty) = typer.declared[var.0 as usize] else { continue };
-                let TyKind::Class(Owner::Script(owner), _) = typer.types.kind(ty.id) else { continue };
-                let class = p.decl(owner);
-                let Some(inner) = class.inner else { continue };
-                let Some(first) = p.scope_of(inner).local_object else { continue };
                 if !typer.inactive_locals.contains(&var)
                     && d.ty.is_some_and(|t| matches!(p.node(t), TypeNode::Named { .. }))
-                    && (d.at == first
-                        || class.flags.has(Flags::SPECIALIZED)
-                            && d.at > class.at
-                            && !typer.is_open(ty)
-                            && typer.uses_default_fields(d))
+                    && typer.uses_default_fields(d)
                 {
-                    let at = reached.entry(owner).or_insert(d.at);
-                    *at = (*at).min(d.at);
+                    visit(var);
                 }
             }
         }
     }
+}
+
+fn objects(typer: &Typer) -> HashMap<DeclId, u32> {
+    let p = &typer.program;
+    let mut reached = HashMap::default();
+    default_locals(typer, |var| {
+        let Known::Yes(ty) = typer.declared[var.0 as usize] else { return };
+        let TyKind::Class(Owner::Script(owner), _) = typer.types.kind(ty.id) else { return };
+        let class = p.decl(owner);
+        let Some(inner) = class.inner else { return };
+        let d = p.decl(var);
+        let first = p.scope_of(inner).local_object;
+        let plain = class.scope == Program::FILE && ordinary(class) && !class.flags.has(Flags::SPECIALIZED);
+        if d.at > class.at
+            && !typer.is_open(ty)
+            && (plain || first.is_some_and(|at| at == d.at || class.flags.has(Flags::SPECIALIZED)))
+        {
+            let at = reached.entry(owner).or_insert(d.at);
+            *at = (*at).min(d.at);
+        }
+    });
     reached
 }
 
-fn field(typer: &Typer, id: DeclId, lambda: DeclId, reached: &HashMap<DeclId, u32>) -> Option<Trigger> {
+fn default_owner(typer: &Typer, id: DeclId) -> Option<DeclId> {
     let p = &typer.program;
     let field = p.decl(id);
     let scope = p.scope_of(field.scope);
     let owner = scope.owner?;
-    let object = *reached.get(&owner)?;
     let class = p.decl(owner);
-    let specialized = class.flags.has(Flags::SPECIALIZED);
-    let closure = p.decl(lambda);
-    let Init::Value(expr) = field.init else { return None };
-    let ExprKind::Call { args, .. } = p.expr_kind(expr) else { return None };
     if class.live != Live::Always
         || class.kind != DeclKind::Class
         || class.inner != Some(field.scope)
@@ -138,7 +160,22 @@ fn field(typer: &Typer, id: DeclId, lambda: DeclId, reached: &HashMap<DeclId, u3
         || field.flags != Flags::default()
         || !ordinary(field)
         || !scope.named(field.name).eq([id])
-        || field.scope != closure.scope
+    {
+        return None;
+    }
+    Some(owner)
+}
+
+fn field(typer: &Typer, id: DeclId, lambda: DeclId, reached: &HashMap<DeclId, u32>) -> Option<Trigger> {
+    let owner = default_owner(typer, id)?;
+    let p = &typer.program;
+    let field = p.decl(id);
+    let class = p.decl(owner);
+    let specialized = class.flags.has(Flags::SPECIALIZED);
+    let closure = p.decl(lambda);
+    let Init::Value(expr) = field.init else { return None };
+    let ExprKind::Call { args, .. } = p.expr_kind(expr) else { return None };
+    if field.scope != closure.scope
         || !ordinary(closure)
         || numeric(p, field.ty?)? != numeric(p, closure.ty?)?
         || !p.list(args).all(|arg| integer(p, arg).is_some())
@@ -146,6 +183,18 @@ fn field(typer: &Typer, id: DeclId, lambda: DeclId, reached: &HashMap<DeclId, u3
     {
         return None;
     }
+    if !specialized
+        && class.scope == Program::FILE
+        && class.arguments.is_none()
+        && p.scope_of(Program::FILE).named(class.name).eq([owner])
+    {
+        return if args.is_empty() {
+            Some(Trigger::Immediate)
+        } else {
+            Some(Trigger::Object { object: *reached.get(&owner)? })
+        };
+    }
+    let object = *reached.get(&owner)?;
     let closed = if specialized {
         class.scope == Program::FILE && class.arguments.is_some()
     } else {
@@ -415,6 +464,34 @@ fn switch(typer: &Typer, test: ExprId, body: StmtId) -> Option<(u32, Operation)>
     }
 }
 
+fn moved_local(typer: &Typer, id: DeclId, value: ExprId) -> bool {
+    let p = &typer.program;
+    let Some(expr) = typer.moved(value) else { return false };
+    let Found::Decl(source) = p.found(expr, &typer.library) else { return false };
+    let Some(from) = local(p, source) else { return false };
+    let to = p.decl(id);
+    let (Known::Yes(a), Known::Yes(b)) = (typer.declared[source.0 as usize], typer.declared[id.0 as usize]) else {
+        return false;
+    };
+    let TyKind::Class(Owner::Script(owner), _) = typer.types.kind(a.id) else { return false };
+    let class = p.decl(owner);
+    let direct = |d: &Decl| {
+        let Some(TypeNode::Named { path, .. }) = d.ty.map(|ty| p.node(ty)) else { return false };
+        !path.global && matches!(p.path(path), [one] if one.name == class.name && one.args.is_none())
+    };
+    from.scope == to.scope
+        && from.at < to.at
+        && from.init == Init::None
+        && a == b
+        && !typer.is_open(a)
+        && class.scope == Program::FILE
+        && ordinary(class)
+        && class.flags == Flags::default()
+        && p.bases_of(owner).is_empty()
+        && direct(from)
+        && direct(to)
+}
+
 fn operation(typer: &Typer, stmt: StmtId, reports: &HashMap<u32, Problem>) -> Option<(u32, Operation)> {
     let p = &typer.program;
     let expr = match p.stmt_kind(stmt) {
@@ -427,10 +504,24 @@ fn operation(typer: &Typer, stmt: StmtId, reports: &HashMap<u32, Problem>) -> Op
         StmtKind::Switch { first: None, test: Some(test), body } => return switch(typer, test, body),
         StmtKind::Defer(inner) => return deferred(typer, inner),
         StmtKind::Local(vars) if vars.len() == 1 => {
-            let var = local(p, p.list(vars).next()?)?;
+            let id = p.list(vars).next()?;
+            let var = local(p, id)?;
             match var.init {
+                Init::Value(value) if moved_local(typer, id, value) => {
+                    return Some((typer.start(value), Operation::Move))
+                }
+                Init::None => {
+                    let TypeNode::Array(element, Some(size)) = p.node(var.ty?) else {
+                        return Some((excess(typer, var.ty?)?, Operation::TypeArguments));
+                    };
+                    numeric(p, element)?;
+                    return matches!(
+                        p.expr_kind(size),
+                        ExprKind::Literal(Literal::Number(_, Some(Constant::Float(_))))
+                    )
+                    .then_some((typer.start(size), Operation::ArrayBound));
+                }
                 Init::Value(value) | Init::Braces(value) => value,
-                Init::None => return Some((excess(typer, var.ty?)?, Operation::TypeArguments)),
                 _ => return None,
             }
         }
@@ -495,8 +586,12 @@ pub(crate) fn read(typer: &Typer, fields: &[(DeclId, DeclId)]) -> HashMap<u32, S
         || !p.stuck.is_empty()
         || p.scope_of(Program::FILE).unsure
         || p.scope_of(Program::FILE).opened.iter().any(|&(_, at)| at != ARGUMENT_DEPENDENT)
-        || fields.is_empty() && typer.property_uses.is_empty()
+        || !p.scope_of(Program::FILE).named(Symbol::MAIN).any(|id| p.decl(id).body.is_some())
     {
+        return sites;
+    }
+    nested::instantiations(typer, &mut sites);
+    if fields.is_empty() && typer.property_uses.is_empty() && typer.instances.full_methods.is_empty() {
         return sites;
     }
     let reached = if fields.is_empty() { HashMap::default() } else { objects(typer) };
@@ -507,7 +602,7 @@ pub(crate) fn read(typer: &Typer, fields: &[(DeclId, DeclId)]) -> HashMap<u32, S
             triggers.insert(lambda, trigger);
         }
     }
-    if triggers.is_empty() && selected.is_empty() {
+    if triggers.is_empty() && selected.is_empty() && typer.instances.full_methods.is_empty() {
         return sites;
     }
     let reports: HashMap<_, _> = typer
@@ -522,6 +617,9 @@ pub(crate) fn read(typer: &Typer, fields: &[(DeclId, DeclId)]) -> HashMap<u32, S
         let StmtKind::Block(list) = p.stmt_kind(block) else { continue };
         let (body, trigger) = if let Some(&trigger) = triggers.get(&id) {
             (p.stmts[block.0 as usize].1.start, trigger)
+        } else if let Some(&at) = typer.instances.full_methods.get(&id) {
+            let Some(open) = f.tokens.and_then(|(_, end)| p.tokens.partner(end)) else { continue };
+            (p.tokens.get(open).at, Trigger::Called { at })
         } else if !selected.is_empty()
             && ordinary(f)
             && p.scope_of(f.scope).owner.is_some_and(|id| p.decl(id).scope == Program::FILE)
@@ -533,7 +631,27 @@ pub(crate) fn read(typer: &Typer, fields: &[(DeclId, DeclId)]) -> HashMap<u32, S
             continue;
         };
         for stmt in p.list(list) {
-            if let Some((at, operation)) = operation(typer, stmt, &reports) {
+            let checked = match trigger {
+                Trigger::Called { .. } => nested::method_operation(typer, f, stmt),
+                Trigger::Object { .. } => nested::plain(typer, stmt),
+                _ => operation(typer, stmt, &reports).or_else(|| match trigger {
+                    Trigger::Field { .. } => nested::operation(typer, stmt),
+                    Trigger::Immediate => nested::plain(typer, stmt),
+                    _ => None,
+                }),
+            };
+            if let Some((at, operation)) = checked {
+                if in_span(typer.after_exits(), at as usize) {
+                    break;
+                }
+                let trigger = if matches!(operation, Operation::Move | Operation::Capture) {
+                    let Trigger::Field { specialized: true, .. } = trigger else { continue };
+                    let Some(owner) = p.scope_of(f.scope).owner else { continue };
+                    let Some(&object) = typer.formed_objects.get(&owner) else { continue };
+                    Trigger::Field { object, specialized: true }
+                } else {
+                    trigger
+                };
                 sites.insert(at, Site { body, trigger, operation });
             }
             if !matches!(p.stmt_kind(stmt), StmtKind::Local(_) | StmtKind::Bindings { .. } | StmtKind::Expr(_)) {

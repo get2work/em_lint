@@ -63,7 +63,7 @@ impl Typer {
             || part.args.is_some()
             || !self.is_of(vector, "std::vector")
             || p.tokens.names.text(part.name) != "push_back"
-            || !self.is_script_class(row)
+            || !(self.is_script_class(row) || self.is_of(row, "std::variant") || self.is_of(row, "std::optional"))
         {
             return None;
         }
@@ -93,6 +93,24 @@ impl Typer {
             return None;
         }
         let name = part.name;
+        if !self.is_script_class(row) {
+            if !self.supply_visit() || self.is_open(vector) || row.constant {
+                return None;
+            }
+            let value = self.values[arg.0 as usize]?;
+            self.conversion_input(&value, row)?;
+            if self.is_of(row, "std::optional") {
+                self.boxed_literals(written, row, &[value])?;
+            } else if !matches!(
+                p.expr_kind(arg),
+                ExprKind::Construct { braces: true, .. } | ExprKind::Literal(Literal::Number(..))
+            ) || !self.refuses_value(row, &value, Init::Copy)
+            {
+                return None;
+            }
+            let issue = Problem::NoOverload { callee: Callee::Library(LibraryName::Type(k)), member: name, given: 1 };
+            return Some(self.conversion_issue((self.start(arg), issue), self.start(callee)));
+        }
         match p.expr_kind(arg) {
             ExprKind::Construct { ty, args, braces: true }
                 if self.values[arg.0 as usize]?.ty == row

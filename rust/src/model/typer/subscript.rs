@@ -294,6 +294,7 @@ impl Typer {
 
     fn class_element(&mut self, expr: ExprId, object: &Value, indexes: &[Value], usage: Use, at: u32) -> Value {
         let changed = usage.written && !usage.assigned;
+        let mut update = false;
         let set = self.operators(Op::Index, object.ty, None);
         let index = indexes[indexes.len() - 1];
         let problem = if set.list.is_empty() {
@@ -427,6 +428,12 @@ impl Typer {
                     self.unread_indexes.insert(expr, (problem, [*object, index]));
                     return Value::UNKNOWN;
                 }
+                Choice::Nothing
+                    if changed && indexes.len() == 1 && self.refused_map_update(expr, object, &index, &set) =>
+                {
+                    update = true;
+                    Problem::Subscript { base: object.ty, index: index.ty, written: false }
+                }
                 Choice::Argument { .. } | Choice::Nothing if self.takes_any_index(object, &index, &set, usage) => {
                     return Value::UNKNOWN;
                 }
@@ -436,8 +443,32 @@ impl Typer {
                 _ => return Value::UNKNOWN,
             }
         };
-        self.report(at, problem, &[*object, index]);
+        if self.report(at, problem, &[*object, index]) && update {
+            self.direct_updates.insert(at);
+        }
         Value::UNKNOWN
+    }
+
+    fn refused_map_update(&mut self, expr: ExprId, object: &Value, index: &Value, set: &Overloads) -> bool {
+        let TyKind::Pointer(of) = self.types.kind(index.ty.id) else { return false };
+        let Some(key) = self.key_of(object.ty) else { return false };
+        let integer = |ty| matches!(self.number_of(ty), Some(Number::Int32 | Number::Int64));
+        !object.ty.constant
+            && object.place == Place::Object
+            && object.shape == Shape::Name
+            && index.shape == Shape::Name
+            && self.has_bound_key(object.ty)
+            && integer(key)
+            && integer(of)
+            && set.complete
+            && set.list.iter().all(|one| {
+                let sig = self.types.signature(one.signature);
+                one.library.is_some()
+                    && one.on_object
+                    && matches!(sig.params[..], [param] if self.types.referred(param).0.id == key.id)
+                    && integer(self.types.referred(sig.result).0)
+            })
+            && matches!(self.scalar_update(expr), Some(Op::PlusAssign | Op::MinusAssign))
     }
 
     fn reads_const_element(&mut self, object: &Value, index: &Value, set: &Overloads) -> bool {

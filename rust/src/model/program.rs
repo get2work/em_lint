@@ -260,11 +260,14 @@ pub struct Program {
     pub decls: Vec<Decl>,
     pub scopes: Vec<Scope>,
     pub bases: Vec<Base>,
+    pub(super) completed: HashMap<DeclId, u32>,
     pub extent: Extent,
     pub matches: HashMap<ExprId, Match>,
     /// `(int64, bool) f()`: how many values the function returns.
     pub several: HashMap<TypeNodeId, u32>,
     pub results: HashMap<TypeNodeId, List>,
+    pub(super) free_specializations: Vec<(DeclId, Option<List>)>,
+    pub(super) operator_owners: Vec<(DeclId, TypeNodeId)>,
     /// `return a, b;` gives one value, `return (a, b);` two.
     pub yields: HashMap<ExprId, u32>,
     /// Tokens inside of expressions that were not understood.
@@ -314,10 +317,13 @@ impl Program {
             decls: Vec::new(),
             scopes: Vec::new(),
             bases: Vec::new(),
+            completed: HashMap::default(),
             extent: Extent::Whole,
             matches: HashMap::default(),
             several: HashMap::default(),
             results: HashMap::default(),
+            free_specializations: Vec::new(),
+            operator_owners: Vec::new(),
             yields: HashMap::default(),
             unread: Vec::new(),
             stuck: Vec::new(),

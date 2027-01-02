@@ -154,7 +154,12 @@ impl<'t> Reader<'t> {
         let names: Vec<Symbol> = parts.iter().map(|part| part.name).collect();
         let is_single = names.len() == 1;
         for count in 1..=names.len() {
-            match program.find(&names[..count], path.global, scope, parts[0].at, &self.typer.library) {
+            let found = if is_single && is_type {
+                program.find_type_path(path, scope, &self.typer.library)
+            } else {
+                program.find(&names[..count], path.global, scope, parts[0].at, &self.typer.library)
+            };
+            match found {
                 Found::Nothing => return true,
                 Found::Library(name) if is_single => return !is_type && matches!(name, LibraryName::Namespace(_)),
                 Found::Library(_) => return count == 1,
@@ -173,9 +178,8 @@ impl<'t> Reader<'t> {
         self.typer.program.path(path).iter().map(|part| part.at as usize).collect()
     }
 
-    fn find(&mut self, path: Path, scope: ScopeId) -> Found {
-        let found = self.typer.program.find_path(path, scope, &self.typer.library);
-        if let Found::Functions(list) = &found {
+    fn record(&mut self, path: Path, found: &Found) {
+        if let Found::Functions(list) = found {
             let program = &self.typer.program;
             let mut last = None;
             for one in list.iter().map(|&id| program.decl(id)).map(|decl| (decl.scope, decl.name)) {
@@ -187,11 +191,11 @@ impl<'t> Reader<'t> {
         if let Some(&first) = self.typer.program.path(path).first() {
             self.add(first.at, found.clone());
         }
-        found
     }
 
     fn type_name(&mut self, path: Path, scope: ScopeId) {
-        let found = self.find(path, scope);
+        let found = self.typer.program.find_type_path(path, scope, &self.typer.library);
+        self.record(path, &found);
         let places = self.places(path);
         match found {
             Found::Decl(decl) if self.typer.program.decl(decl).is_type() => self.out.types.extend(&places),
@@ -203,7 +207,8 @@ impl<'t> Reader<'t> {
     }
 
     fn value_name(&mut self, path: Path, scope: ScopeId) {
-        let found = self.find(path, scope);
+        let found = self.typer.program.find_path(path, scope, &self.typer.library);
+        self.record(path, &found);
         let places = self.places(path);
         let Some(&at) = places.last() else { return };
         self.is_later(path, scope, &found, at);

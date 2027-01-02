@@ -273,11 +273,46 @@ fn default_parameter(typer: &mut Typer, decl: &Decl) {
     for (k, &id) in params.iter().enumerate() {
         let param = *typer.program.decl(id);
         let Init::Value(value) = param.init else { continue };
-        let ExprKind::Name { .. } = typer.program.expr_kind(value) else { continue };
-        let Found::Decl(used) = typer.program.found(value, &typer.library) else { continue };
+        let read = match typer.program.expr_kind(value) {
+            ExprKind::Name { .. } => value,
+            ExprKind::Call { callee, args }
+                if args.len() == 1
+                    && decl.scope == Program::FILE
+                    && decl.kind == DeclKind::Function
+                    && decl.body.is_some()
+                    && decl.constraint.is_none()
+                    && decl.arguments.is_none()
+                    && !decl.flags.has(Flags::FRIEND.with(Flags::SPECIALIZED).with(Flags::VARIADIC))
+                    && typer.program.extent == Extent::Whole
+                    && typer.program.stuck.is_empty()
+                    && typer.program.unread.is_empty() =>
+            {
+                let p = &typer.program;
+                let ExprKind::Name { path, scope } = p.expr_kind(callee) else { continue };
+                let [part] = p.path(path) else { continue };
+                let Some(arg) = p.list(args).next() else { continue };
+                if path.global
+                    || part.args.is_some()
+                    || part.name.is_reserved()
+                    || !typer.clear_lookup(scope)
+                    || Some(scope) != decl.inner
+                    || !matches!(p.expr_kind(arg), ExprKind::Name { path, scope: inner } if !path.global
+                        && scope == inner && matches!(p.path(path), [name] if name.args.is_none()))
+                {
+                    continue;
+                }
+                arg
+            }
+            _ => continue,
+        };
+        let Found::Decl(used) = typer.program.found(read, &typer.library) else { continue };
         if params[..k].contains(&used) && param.name != Symbol::NONE {
             let parts = Parts { names: [param.name, typer.program.decl(used).name], ..Parts::default() };
+            let before = typer.reports.len();
             typer.refuse_member(decl, param.at, &DEFAULT_PARAMETER, parts);
+            if read != value {
+                typer.mark_statement(before, decl.at);
+            }
             return;
         }
     }

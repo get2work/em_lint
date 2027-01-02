@@ -107,6 +107,9 @@ impl Reader<'_, '_> {
             decl.constraint = constraint;
         }
         if defines {
+            if known.is_some() {
+                program.completed.insert(id, part.at);
+            }
             decl.flags = flags;
             decl.live = self.live;
             let around = self.header.scope.unwrap_or(scope);

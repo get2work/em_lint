@@ -6870,6 +6870,7 @@ template<typename T> void h(T x) { struct L { nope_t a; }; }
 void main() {}
 == names_dead_arm_generic_type rejects
 //: 8 5 error undeclared: unknown type `nope_t`
+//: 10 5 error undeclared: unknown type `nope_t`
 namespace n { int32 k = 1; struct a_t { int32 v; }; }
 struct S { int32 v; };
 enum class e_t { ONE };
@@ -6878,6 +6879,7 @@ void g() { if constexpr (false) { auto k = [](auto a) { nope_t y; }; } }
 void main() {}
 == names_dead_arm_generic_root rejects
 //: 8 5 error undeclared: unknown namespace or type `foo`
+//: 10 5 error undeclared: unknown namespace or type `foo`
 namespace n { int32 k = 1; struct a_t { int32 v; }; }
 struct S { int32 v; };
 enum class e_t { ONE };

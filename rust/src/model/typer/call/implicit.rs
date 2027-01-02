@@ -1,3 +1,7 @@
+mod components;
+mod consumer;
+mod producer;
+
 use super::{Call, Init, Member, Place, Several, Shape, Start, Typer, Value};
 use crate::model::index::ARGUMENT_DEPENDENT;
 use crate::model::library::LibraryName;
@@ -187,6 +191,11 @@ impl Typer {
             let by_ref = binding == Some(Binding::Lvalue) && ty.constant && arg.shape == Shape::Index;
             if !matches!(self.types.kind(ty.id), TyKind::Parameter(0)) || binding.is_some() && !by_ref {
                 return None;
+            }
+        }
+        if let Some(target @ ("std::make_pair" | "std::format")) = function {
+            if let Some(issue) = self.component_argument(callee, target, set, call) {
+                return Some(self.statement_issue(issue, issue.0));
             }
         }
         if function == Some("std::format")
@@ -934,7 +943,7 @@ impl Typer {
             return None;
         }
         let Found::Decl(local) = self.program.found(arg.expr?, &self.library) else { return None };
-        let copy = self.program.decl(local);
+        let copy = *self.program.decl(local);
         let Start::Value(init) = copy.init else { return None };
         let Found::Decl(input) = self.program.found(init, &self.library) else { return None };
         let setter = self.program.decl(self.context.function?);
@@ -944,7 +953,6 @@ impl Typer {
             || !self.program.list::<DeclId>(setter.params).eq([input])
             || copy.kind != DeclKind::Variable
             || copy.live != Live::Always
-            || self.library.has_enumerator(self.program.tokens.names.text(copy.name))
             || copy.flags.has(Flags::STATIC)
             || !matches!(self.program.node(copy.ty?), TypeNode::Named { .. })
             || !matches!(self.direct_statement(setter.body?, copy.at), Some(StmtKind::Local(locals)) if self.program.list::<DeclId>(locals).eq([local]))
@@ -953,7 +961,38 @@ impl Typer {
         {
             return None;
         }
-        self.direct_deduction(callee, one, 1)
+        let id = self.direct_deduction(callee, one, 1)?;
+        let text = self.program.tokens.names.text(copy.name);
+        if !self.library.has_enumerator(text) {
+            return Some(id);
+        }
+        if self.number_of(self.types.signature(one.signature).result).is_none()
+            || !self.context.in_body_prefix
+            || self.context.after_exit
+            || self.has_follower(one)
+        {
+            return None;
+        }
+        self.rejected_enumerator(local, arg)?;
+        let at = self.start(callee);
+        self.statement_sites.insert((at, "call-type"), at);
+        Some(id)
+    }
+
+    fn rejected_enumerator(&mut self, local: DeclId, arg: &Value) -> Option<()> {
+        let p = &self.program;
+        let decl = p.decl(local);
+        let (space, enumerator) = self.library.namespace_enumerator(p.tokens.names.text(decl.name))?;
+        if self.is_named_outside(decl.name)
+            || p.tokens.names.find(space).is_some_and(|name| {
+                self.is_named_outside(name) || p.reaches(decl.scope, |s| p.scope_of(s).named(name).next().is_some())
+            })
+            || p.reaches(decl.scope, |s| p.scope_of(s).named(decl.name).any(|other| other != local))
+        {
+            return None;
+        }
+        let to = self.library.constant(enumerator, &mut self.types);
+        self.convert(arg, to, Init::Argument).is_no().then_some(())
     }
 
     fn direct_deduction(&mut self, callee: ExprId, one: &Candidate, count: usize) -> Option<DeclId> {

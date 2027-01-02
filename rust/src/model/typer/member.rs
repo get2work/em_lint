@@ -375,7 +375,7 @@ impl Typer {
 
     fn target(&mut self, base: &Value, arrow: bool) -> Target {
         match self.types.kind(base.ty.id) {
-            TyKind::Class(..) if arrow => self.behind_arrow(base.ty),
+            TyKind::Class(..) if arrow => self.behind_arrow(base),
             TyKind::Class(..) => Target::Class(base.ty, base.place),
             TyKind::Pointer(to) | TyKind::Array(to, _) if arrow && self.is_class(to) => {
                 Target::Class(to, Place::Object)
@@ -395,8 +395,8 @@ impl Typer {
         self.is_class(object.ty)
     }
 
-    fn behind_arrow(&mut self, class: QTy) -> Target {
-        let mut class = class;
+    fn behind_arrow(&mut self, base: &Value) -> Target {
+        let mut class = base.ty;
         for step in 0..ARROWS {
             let set = self.operators(Op::Arrow, class, None);
             if set.list.is_empty() {
@@ -410,7 +410,12 @@ impl Typer {
             let result = self.types.signature(set.list[k].signature).result;
             let (result, _) = self.types.referred(result);
             match self.types.kind(result.id) {
-                TyKind::Pointer(to) if self.is_class(to) => return Target::Class(to, Place::Object),
+                TyKind::Pointer(to) if self.is_class(to) => {
+                    if step == 0 && self.is_script_class(to) {
+                        self.implicit_method(base, &set, result);
+                    }
+                    return Target::Class(to, Place::Object);
+                }
                 TyKind::Class(..) => class = result,
                 TyKind::Pointer(to) if matches!(self.types.kind(to.id), TyKind::Number(_) | TyKind::Enum(_)) => {
                     return Target::NoClass

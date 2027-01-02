@@ -234,7 +234,7 @@ fn ppi_char(token: &str) -> Result<Number, PpError> {
         },
     };
     if value > if wide { 65535 } else { 255 } {
-        return Err(PpError::new("character constant out of range in #if"));
+        return Err(PpError::directive(Fault::CharRange, "character constant out of range in #if"));
     }
     Ok((if !wide && value >= 128 { value - 256 } else { value }, false))
 }

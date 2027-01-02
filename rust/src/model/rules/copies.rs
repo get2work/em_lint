@@ -662,7 +662,7 @@ impl Typer {
         })
     }
 
-    pub(super) fn moved(&self, expr: ExprId) -> Option<ExprId> {
+    pub(in crate::model) fn moved(&self, expr: ExprId) -> Option<ExprId> {
         let ExprKind::Call { callee, args } = self.program.expr_kind(expr) else { return None };
         let Found::Library(LibraryName::Function(k)) = self.program.found(callee, &self.library) else { return None };
         let of_move = self.library.function_name(k) == "std::move" && args.len() == 1;

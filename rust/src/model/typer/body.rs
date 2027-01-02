@@ -1,3 +1,5 @@
+mod choice;
+mod defaults;
 mod values;
 
 use super::constant::is_true;
@@ -257,6 +259,8 @@ enum Wanted {
 
 impl Typer {
     pub fn walk(&mut self) {
+        self.noreturn = self.noreturn_functions();
+        self.operator_overrides();
         let constructors: Vec<DeclId> = (0..self.program.decls.len() as u32)
             .map(DeclId)
             .filter(|&id| {
@@ -284,7 +288,14 @@ impl Typer {
                         let field = decl.kind == DeclKind::Field;
                         let before = self.reports.len();
                         let context = self.context_of(id);
-                        self.within(context, |typer| typer.local(id));
+                        self.within(context, |typer| {
+                            typer.local(id);
+                            if typer.reports.len() == before {
+                                if let Some((at, problem)) = typer.stored_alternatives(id) {
+                                    typer.report(at, problem, &[]);
+                                }
+                            }
+                        });
                         if field && self.reports.len() == before + 1 && self.reports[before].local.is_none() {
                             self.reports[before].local = self.local_field_check(id, self.reports[before]);
                         }
@@ -855,6 +866,19 @@ impl Typer {
         {
             return None;
         }
+        if class.scope == Program::FILE && class.arguments.is_none() && !class.flags.has(Flags::SPECIALIZED) {
+            let StmtKind::Block(stmts) = p.stmt_kind(lambda.body?) else { return None };
+            let first = p.list(stmts).next()?;
+            if p.stmt_kind(first) != StmtKind::Local(locals)
+                || !lambda.params.is_empty()
+                || !lambda.inits.is_empty()
+                || lambda.constraint.is_some()
+                || !p.scope_of(class.scope).named(class.name).eq([owner])
+            {
+                return None;
+            }
+            return self.callable_result(yes, no).is_no().then_some(crate::base::LocalCheck::CommonResult { body, at });
+        }
         let refused = match (p.expr_kind(yes), p.expr_kind(no)) {
             (ExprKind::Name { .. }, ExprKind::Name { .. }) => self.choice_function(yes)? != self.choice_function(no)?,
             (ExprKind::Lambda(a), ExprKind::Lambda(b)) if !self.has_captures(a) && !self.has_captures(b) => {
@@ -896,7 +920,11 @@ impl Typer {
             return None;
         }
         let local = p.scope_of(class.scope).kind == ScopeKind::Block;
-        if matches!(report.problem, Problem::Arms { .. }) && (local || class.flags.has(Flags::SPECIALIZED)) {
+        if matches!(report.problem, Problem::Arms { .. })
+            && (local
+                || class.flags.has(Flags::SPECIALIZED)
+                || class.scope == Program::FILE && class.arguments.is_none())
+        {
             return self.field_choice(id, report);
         }
         if !local {
@@ -1245,8 +1273,11 @@ impl Typer {
             }
             if let Init::Value(value) = init {
                 let start = self.start(value);
-                let new = self.reports.split_off(count);
+                let mut new = self.reports.split_off(count);
                 let to = self.declared(param);
+                if let [report] = &mut new[..] {
+                    self.local_reference_default(param, value, to, report);
+                }
                 if new.is_empty()
                     && self.is_of(to, "std::unique_ptr")
                     && self.owned_class(to).is_some()
@@ -1321,6 +1352,20 @@ impl Typer {
         self.statement_after(stmt, None);
     }
 
+    fn mark_operator_statement(&mut self, before: usize, stmt: StmtId) {
+        let Some([report]) = self.reports.get(before..) else { return };
+        let Some(id) = self.context.function else { return };
+        let (kind, span) = self.program.stmts[stmt.0 as usize];
+        if report.in_instance
+            && (span.start..span.end).contains(&report.at)
+            && matches!(kind, StmtKind::Local(_) | StmtKind::Expr(_) | StmtKind::Return(_))
+            && self.is_in_instance(id)
+            && matches!(self.program.decl(id).kind, DeclKind::Conversion | DeclKind::Operator(Op::Arrow | Op::Equal))
+        {
+            self.statement_issue((report.at, report.problem), span.start);
+        }
+    }
+
     fn statement_after(&mut self, stmt: StmtId, guard: Option<u32>) -> bool {
         let statement = self.program.stmt_kind(stmt);
         match statement {
@@ -1351,9 +1396,13 @@ impl Typer {
                 self.value(expr, Use::default());
                 if self.reports.len() == count {
                     self.check_assigned_results(expr);
+                    if let Some((at, problem)) = self.shared_read(expr) {
+                        self.report(at, problem, &[]);
+                    }
                 }
                 self.refuse_arms(expr);
                 self.refuse_index(expr);
+                return self.noreturn_calls.contains(&expr);
             }
             StmtKind::Return(value) => self.returned_value(value, self.program.stmts[stmt.0 as usize].1.start),
             StmtKind::Block(list) => {
@@ -1363,6 +1412,7 @@ impl Typer {
                 let outer_exit = self.context.after_exit;
                 let outside = self.context.behind_return;
                 let prefix = self.context.in_body_prefix;
+                let empty_test = self.instances.empty_test.take();
                 self.context.in_body_prefix =
                     self.context.function.and_then(|id| self.program.decl(id).body) == Some(stmt);
                 let mut guard = guard;
@@ -1377,7 +1427,11 @@ impl Typer {
                         exited = false;
                     }
                     self.context.after_exit = outer_exit || exited;
-                    if exited && !outer_exit && self.context.arguments.is_none() {
+                    if let (Some(function), Some(args)) = (self.context.function, self.context.arguments) {
+                        if !self.instance_statement(inner, function, args) {
+                            continue;
+                        }
+                    } else if exited && !outer_exit && self.context.arguments.is_none() {
                         let span = self.program.stmts[inner.0 as usize].1;
                         self.skipped.push((span.start as usize, span.end as usize));
                     }
@@ -1387,11 +1441,22 @@ impl Typer {
                         if let Some((at, problem)) = self.constraint_query(kind) {
                             self.report(at, problem, &[]);
                         }
-                        if let Some((at, problem)) = self.shared_vector_statement(kind) {
+                        self.check_omission(kind);
+                        let owner = self.shared_vector_statement(kind).or_else(|| self.demanded_owner(kind));
+                        if let Some((at, problem)) = owner {
                             self.report(at, problem, &[]);
                         }
+                    } else if self.context.in_body_prefix && self.context.arguments.is_some() {
+                        self.mark_operator_statement(before, inner);
                     }
-                    self.context.in_body_prefix = self.context.in_body_prefix && self.straight_line(inner);
+                    if (self.context.in_body_prefix || self.instances.empty_test.is_some())
+                        && !self.straight_line(inner)
+                    {
+                        self.context.in_body_prefix = false;
+                        if !matches!(kind, StmtKind::If { test, .. } if test == self.instances.empty_test) {
+                            self.instances.empty_test = None;
+                        }
+                    }
                     guard = match kind {
                         StmtKind::If { test, yes, no: None, constant: false, .. } => self.guarded_return(test, yes),
                         StmtKind::Local(_) | StmtKind::Expr(_) => guard,
@@ -1405,6 +1470,7 @@ impl Typer {
                 self.context.behind_return = outside;
                 self.context.after_exit = outer_exit;
                 self.context.in_body_prefix = prefix;
+                self.instances.empty_test = empty_test;
                 return exited;
             }
             StmtKind::If { first, test, yes, no, constant } => {
@@ -1418,10 +1484,7 @@ impl Typer {
                         self.statement_after(no, self.guarded_return(test, yes))
                     }
                 });
-                let selected = chosen.or_else(|| match self.program.expr_kind(test?) {
-                    ExprKind::Literal(Literal::Number(_, Some(value))) => Some(is_true(value)),
-                    _ => None,
-                });
+                let selected = chosen.or_else(|| self.literal_test(test?));
                 return match selected {
                     Some(true) => left,
                     Some(false) => right,
@@ -1431,10 +1494,13 @@ impl Typer {
             StmtKind::While { first, test, body } => {
                 self.condition(first, test, false);
                 self.statement(body);
+                return test.and_then(|test| self.literal_test(test)) == Some(true) && !self.breaks_loop(body);
             }
             StmtKind::Do { body, test } => {
-                self.statement(body);
+                let exits = self.statement_after(body, None);
                 self.condition(None, Some(test), false);
+                return exits && self.without_jump(body)
+                    || self.literal_test(test) == Some(true) && !self.breaks_loop(body);
             }
             StmtKind::For { first, test, step, body } => {
                 if let Some(first) = first {
@@ -1447,13 +1513,14 @@ impl Typer {
                     self.value(step, Use::default());
                 }
                 self.statement(body);
+                return test.is_none_or(|test| self.literal_test(test) == Some(true)) && !self.breaks_loop(body);
             }
             StmtKind::Each { locals, bindings, range, body } => {
                 self.each_of(locals, bindings, range);
                 let prefix_range = self.context.in_body_prefix.then_some(range);
                 self.within(Context { prefix_range, ..self.context }, |typer| typer.statement(body));
             }
-            StmtKind::Switch { first, test, body } => self.switch(first, test, body),
+            StmtKind::Switch { first, test, body } => return self.switch(first, test, body),
             StmtKind::Case(Some(value)) => {
                 self.value(value, Use::default());
             }
@@ -1472,13 +1539,18 @@ impl Typer {
                 }
             }
             StmtKind::Try { body, handlers } => {
-                self.statement(body);
-                self.each(handlers, |typer, handler| typer.handler(StmtId(handler)));
+                let mut exits = self.statement_after(body, None) && !handlers.is_empty();
+                for k in handlers.start..handlers.end {
+                    exits &= self.handler(StmtId(self.program.lists[k as usize]));
+                }
+                return exits;
             }
             StmtKind::Defer(inner) => {
                 let before = self.reports.len();
                 self.statement(inner);
-                if let Some(lambda) = self.context.lambda {
+                if let Some(proof) = self.deferred_choice(inner, before) {
+                    self.reports[before].local = Some(proof);
+                } else if let Some(lambda) = self.context.lambda {
                     for index in before..self.reports.len() {
                         if let Some(check) = self.deferred_field(lambda, inner, self.reports[index]) {
                             self.reports[index].local = Some(check);
@@ -1567,16 +1639,18 @@ impl Typer {
         }
     }
 
-    fn handler(&mut self, handler: StmtId) {
-        let StmtKind::Block(list) = self.program.stmt_kind(handler) else { return self.statement(handler) };
+    fn handler(&mut self, handler: StmtId) -> bool {
+        let StmtKind::Block(list) = self.program.stmt_kind(handler) else { return self.statement_after(handler, None) };
+        let mut exits = false;
         for k in list.start..list.end {
             let stmt = StmtId(self.program.lists[k as usize]);
             let caught = k == list.start && k + 1 < list.end;
             match self.program.stmt_kind(stmt) {
                 StmtKind::Local(locals) if caught => self.caught(locals),
-                _ => self.statement(stmt),
+                _ => exits = self.statement_after(stmt, None),
             }
         }
+        exits
     }
 
     fn arm(&mut self, body: StmtId, dead: bool, unsure: bool) -> bool {
@@ -1626,13 +1700,58 @@ impl Typer {
         Some((Value::object(self.types.referred(ty).0, Shape::Name), self.program.decl(local).at))
     }
 
-    fn switch(&mut self, first: Option<StmtId>, test: Option<ExprId>, body: StmtId) {
+    fn literal_test(&self, test: ExprId) -> Option<bool> {
+        match self.program.expr_kind(test) {
+            ExprKind::Literal(Literal::Number(_, Some(value))) => Some(is_true(value)),
+            _ => None,
+        }
+    }
+
+    fn breaks_loop(&self, stmt: StmtId) -> bool {
+        let p = &self.program;
+        match p.stmt_kind(stmt) {
+            StmtKind::Block(list) => p.list(list).any(|id| self.breaks_loop(id)),
+            StmtKind::If { test, yes, no, .. } => {
+                let selected = test.and_then(|test| self.literal_test(test));
+                selected != Some(false) && self.breaks_loop(yes)
+                    || selected != Some(true) && no.is_some_and(|no| self.breaks_loop(no))
+            }
+            StmtKind::Try { body, handlers } => {
+                self.breaks_loop(body) || p.list(handlers).any(|id| self.breaks_loop(id))
+            }
+            StmtKind::Opaque => true,
+            StmtKind::Quiet | StmtKind::Expr(_) => {
+                let span = p.stmts[stmt.0 as usize].1;
+                (p.tokens.at_offset(span.start)..p.tokens.at_offset(span.end))
+                    .any(|k| matches!(p.tokens.name(k), Some(Symbol::BREAK | Symbol::GOTO)))
+            }
+            _ => false,
+        }
+    }
+
+    fn without_jump(&self, body: StmtId) -> bool {
+        let span = self.program.stmts[body.0 as usize].1;
+        let tokens = &self.program.tokens;
+        (tokens.at_offset(span.start)..tokens.at_offset(span.end))
+            .all(|k| !matches!(tokens.name(k), Some(Symbol::BREAK | Symbol::CONTINUE | Symbol::GOTO)))
+    }
+
+    fn switch(&mut self, first: Option<StmtId>, test: Option<ExprId>, body: StmtId) -> bool {
         if let Some(first) = first {
             self.statement(first);
         }
         let tested = self.tested(first, test);
-        self.statement(body);
-        let Some((value, at)) = tested.filter(|(value, _)| !self.is_open(value.ty)) else { return };
+        let exits = self.statement_after(body, None);
+        if let Some((value, at)) = tested.filter(|(value, _)| !self.is_open(value.ty)) {
+            self.switch_cases(test, body, value, at);
+        }
+        let StmtKind::Block(list) = self.program.stmt_kind(body) else { return false };
+        exits
+            && self.program.list(list).any(|id| self.program.stmt_kind(id) == StmtKind::Case(None))
+            && self.without_jump(body)
+    }
+
+    fn switch_cases(&mut self, test: Option<ExprId>, body: StmtId, value: Value, at: u32) {
         let fits = match self.types.kind(value.ty.id) {
             TyKind::Number(number) => !number.is_float(),
             TyKind::Enum(_) => true,
@@ -1647,6 +1766,17 @@ impl Typer {
             return;
         }
         let integer = test.is_some() && matches!(self.types.kind(value.ty.id), TyKind::Number(_));
+        if integer
+            && self.context.in_body_prefix
+            && !self.context.after_exit
+            && self.context.class.is_none()
+            && self.context.lambda.is_none()
+            && self.context.live == Live::Always
+            && !self.instances.querying
+            && self.program.extent == Extent::Whole
+        {
+            self.check_case_entry(body);
+        }
         let checked = self.checked_body(at).filter(|_| integer);
         for case in self.cases(body) {
             let label = self.value(case, Use::default());
@@ -1932,6 +2062,26 @@ impl Typer {
                         };
                     let problem = Problem::Convert { how: How::Return, from: from.ty, to: QTy::VOID };
                     self.report_body(at, problem, &[from], checked);
+                } else if asked
+                    && matches!(kind, TyKind::Functions(_))
+                    && self.context.in_body_prefix
+                    && !self.context.after_exit
+                    && self.program.stuck.is_empty()
+                    && self.name_count(Symbol::IMPORT) == 0
+                {
+                    if let Some(name) = self.library_nonvalue(expr, from) {
+                        static OVERLOAD: Kind = Kind {
+                            rule: "undeclared",
+                            text: "`std::{name}` names several functions, not a value to return",
+                            live: &[Live::Always],
+                            silent: None,
+                        };
+                        let parts = Parts { names: [name; 2], ..Parts::default() };
+                        let before = self.reports.len();
+                        if self.report(at, Problem::Other { kind: &OVERLOAD, parts }, &[]) {
+                            self.reports[before].local = Some(crate::base::LocalCheck::Lookup);
+                        }
+                    }
                 }
             }
         }
@@ -2083,7 +2233,30 @@ impl Typer {
         }
         if self.has_auto(node) {
             let before = self.reports.len();
-            let found = self.visit_init(decl.init);
+            let mut found = self.visit_init(decl.init);
+            let mut from_temporary = false;
+            if self.reports.len() == before
+                && matches!(self.program.node(node), TypeNode::Reference(inner, Binding::Lvalue)
+                    if self.program.node(inner) == TypeNode::Auto)
+            {
+                if let Some((value, _)) = &mut found {
+                    if let Some(result) = self.temporary_result(*value) {
+                        *value = result;
+                        from_temporary = true;
+                    }
+                }
+            }
+            if let (TypeNode::Auto, DeclKind::Variable, Init::Value(expr)) =
+                (self.program.node(node), decl.kind, decl.init)
+            {
+                self.check_callable_result(&decl, expr, before);
+                if before == self.reports.len() {
+                    if let Some((at, problem)) = self.shared_choice(expr, None) {
+                        self.report(at, problem, &[]);
+                        return;
+                    }
+                }
+            }
             if let Some(problem) = self.auto_problem(node, decl.name, decl.init, found) {
                 let checked = match (self.program.node(node), decl.init) {
                     (TypeNode::Pointer(_), Init::Value(expr)) => {
@@ -2107,6 +2280,9 @@ impl Typer {
                     if self.program.list(items).all(literal) {
                         self.reports[before].local = Some(crate::base::LocalCheck::AccessorLiteral(body));
                     }
+                }
+                if from_temporary {
+                    self.mark_statement(before, decl.at);
                 }
                 return;
             }
@@ -2228,6 +2404,16 @@ impl Typer {
             Init::Value(expr) => {
                 let before = self.reports.len();
                 let fits = self.initialise(to, &[expr], How::Copy, self.start(expr));
+                if before == self.reports.len()
+                    && decl.kind == DeclKind::Variable
+                    && matches!(self.program.expr_kind(expr), ExprKind::Conditional { .. })
+                    && self.is_of(to, "std::shared_ptr")
+                {
+                    if let Some((at, problem)) = self.shared_choice(expr, Some(to)) {
+                        self.report(at, problem, &[]);
+                        return;
+                    }
+                }
                 if fits && decl.kind == DeclKind::Variable && self.program.scope_of(decl.scope).kind == ScopeKind::Block
                 {
                     if matches!(self.program.node(node), TypeNode::Array(_, None))
@@ -2254,6 +2440,9 @@ impl Typer {
                 }
                 self.refuse_bound_arms(to, expr);
                 let from = self.value(expr, Use::default());
+                if let Some(proof) = self.constructor_choice(&decl, expr, to, before) {
+                    self.reports[before].local = Some(proof);
+                }
                 if fits && decl.kind == DeclKind::Variable && self.is_open(from.ty) {
                     if let Some(name) = self.unrelated_instance(to, node, expr) {
                         let parts = Parts { names: [name; 2], types: [Some(to), None], ..Parts::default() };
@@ -2454,7 +2643,9 @@ impl Typer {
             None
         };
         if let Some((at, problem)) = issue {
-            self.report(at, problem, &[]);
+            if self.report(at, problem, &[]) && self.supply_visit() && matches!(local.init, Init::Value(_)) {
+                self.conversion_issue((at, problem), local.at);
+            }
         }
     }
 
@@ -2647,10 +2838,13 @@ impl Typer {
     }
 
     fn choice_binding(&mut self, to: QTy, expr: ExprId, stored: bool) -> Option<Problem> {
-        if let (TyKind::Delegate(delegate), ExprKind::Lambda(lambda)) =
-            (self.types.kind(to.id), self.program.expr_kind(expr))
-        {
-            return self.null_delegate_result(delegate, lambda);
+        if let TyKind::Delegate(delegate) = self.types.kind(to.id) {
+            if let ExprKind::Lambda(lambda) = self.program.expr_kind(expr) {
+                return self.null_delegate_result(delegate, lambda);
+            }
+            if !stored {
+                return self.delegate_overloads(delegate, expr);
+            }
         }
         let (target, Some(Binding::Lvalue)) = self.types.referred(to) else { return None };
         if target.constant || self.is_open(target) {

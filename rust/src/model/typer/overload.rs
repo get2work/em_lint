@@ -371,6 +371,18 @@ impl Typer {
         (completed, fit)
     }
 
+    pub(super) fn rejected_input(&mut self, one: &Candidate, call: Call) -> Option<(u16, QTy)> {
+        let sig = Rc::clone(self.types.signature(one.signature));
+        if one.on_object || one.templates != 0 || sig.variadic || sig.params.len() != call.args.len() {
+            return None;
+        }
+        let (_, fit) = self.try_candidate(one, &sig, call.args, call, 0, &mut Vec::new());
+        match fit {
+            Fit::No(input) => input,
+            _ => None,
+        }
+    }
+
     pub(super) fn deleted_binding(&mut self, callee: ExprId, set: &Overloads, chosen: Candidate, call: Call) -> bool {
         let ([a, b], [arg], Some(id)) = (&set.list[..], call.args, chosen.decl) else { return false };
         let deleted = self.program.decl(id);

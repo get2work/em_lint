@@ -13,6 +13,7 @@ mod duplicated;
 mod early;
 mod field_defaults;
 mod format;
+mod formation;
 mod forwarded;
 mod handed;
 mod hidden_types;
@@ -21,6 +22,7 @@ mod jumps;
 mod lambdas;
 mod lifetime;
 mod method;
+mod obligations;
 mod operators;
 mod places;
 mod property_ops;
@@ -34,6 +36,7 @@ mod tests;
 mod too_early;
 mod undecided;
 
+pub(super) use formation::parameter as template_parameter;
 pub(super) use templates::MISSING_ENUMERATOR;
 pub(super) use too_early::MISSING_PARAMETER_TYPE;
 
@@ -82,6 +85,7 @@ pub fn check(typer: &mut Typer) {
     hidden_types::check(typer);
     too_early::check(typer);
     attributes::check(typer);
+    formation::check(typer);
     imports::check(typer);
     jumps::check(typer);
     lambdas::check(typer);
@@ -104,6 +108,7 @@ pub fn check_instances(typer: &mut Typer) {
     field_defaults::drop_unused(typer);
     accessors::check(typer);
     selected::check(typer);
+    obligations::check(typer);
 }
 
 fn drop_unread(typer: &mut Typer, known: usize) {

@@ -34,7 +34,7 @@ pub use order::{rule_const_order, rule_order};
 #[cfg(all(feature = "model", feature = "decl"))]
 pub use qualified::rule_qualified_name;
 #[cfg(all(feature = "model", feature = "decl"))]
-pub(crate) use qualified::{absent_from_std, is_absent};
+pub(crate) use qualified::{absent_from_std, is_absent, refused_std};
 pub use roles::{bracket_opener, declares, enclosing, is_declared_inside, name_role, name_sites, Role};
 pub(crate) use text::last_word;
 #[cfg(all(feature = "model", feature = "decl"))]

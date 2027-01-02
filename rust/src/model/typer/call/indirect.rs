@@ -167,8 +167,7 @@ impl Typer {
         candidate: Candidate,
     ) -> Option<QTy> {
         let [arg] = call.args else { return None };
-        if arg.place != Place::Temporary
-            || !set.complete
+        if !set.complete
             || set.list[..] != [candidate]
             || candidate.library.is_some()
             || candidate.templates != 0
@@ -178,7 +177,6 @@ impl Typer {
             || self.instances.element.is_some()
             || !self.program.stuck.is_empty()
             || !self.in_plain_function()
-            || self.owned_class(arg.ty).is_none()
             || self.is_constrained(&candidate)
             || !self.fixed_signature(candidate.signature)
         {
@@ -186,7 +184,51 @@ impl Typer {
         }
         let sig = self.types.signature(candidate.signature);
         let [to] = sig.params[..] else { return None };
-        if sig.required != 1 || to == arg.ty || self.owned_class(to).is_none() {
+        if sig.required != 1 || to == arg.ty {
+            return None;
+        }
+        if self.is_of(to, "std::variant") || self.is_of(to, "std::optional") {
+            let p = &self.program;
+            let ExprKind::Name { scope, .. } = p.expr_kind(callee) else { return None };
+            let StmtKind::Expr(expr) = self.forwarding_statement(callee, scope)? else { return None };
+            let local = self.direct_owner_local(callee)?;
+            let ty = self.indirect_owner_parameter(callee, candidate)?;
+            if !matches!(p.expr_kind(expr), ExprKind::Call { callee: target, .. } if target == callee) {
+                return None;
+            }
+            let target = match local.init {
+                Start::Value(init) if p.node(local.ty?) == TypeNode::Auto => match p.expr_kind(init) {
+                    ExprKind::Lambda(lambda) if self.is_of(to, "std::optional") => lambda,
+                    ExprKind::Name { .. } if self.is_of(to, "std::variant") => {
+                        let Found::Functions(ids) = p.found(init, &self.library) else { return None };
+                        let [id] = ids[..] else { return None };
+                        if self.name_count(p.decl(id).name) != 2 {
+                            return None;
+                        }
+                        id
+                    }
+                    _ => return None,
+                },
+                Start::None if self.is_of(to, "std::variant") => {
+                    let class = self.written_record(local.ty?)?;
+                    if !self.isolated_record(class, 2) {
+                        return None;
+                    }
+                    candidate.decl?
+                }
+                _ => return None,
+            };
+            let param = p.decl(p.list(p.decl(target).params).next()?);
+            if param.ty != Some(ty) || self.name_count(param.name) != 1 {
+                return None;
+            }
+            self.unsupplied_slot(arg, to, ty)?;
+            let at = self.start(arg.expr?);
+            self.conversion_sites.insert(at);
+            self.statement_sites.insert((at, "call-type"), self.start(expr));
+            return Some(to);
+        }
+        if arg.place != Place::Temporary || self.owned_class(arg.ty).is_none() || self.owned_class(to).is_none() {
             return None;
         }
         let p = &self.program;

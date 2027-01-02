@@ -98,24 +98,34 @@ fn may_stop_elsewhere(unit: &Unit, start: usize, end: usize) -> bool {
 }
 
 fn stops_by_attribute(unit: &Unit, start: usize, end: usize) -> bool {
-    if !unit.source_text.contains("noreturn") {
-        return false;
-    }
-    let text = unit.text.as_str();
-    noreturn_functions(unit).any(|name| {
-        word_sites(&text[..end], |word| word == name, start).any(|word| {
-            let next = skip_space(text, word.start + name.len(), end);
-            let Some(stop) = ident_end(text, next, end) else { return true };
-            byte_at(text, skip_space(text, stop, end)) != b';'
+    struct Stops(Vec<usize>);
+    let Stops(sites) = unit.cached(|| {
+        let names: crate::base::HashSet<_> = noreturn_functions(unit).collect();
+        if names.is_empty() {
+            return Stops(Vec::new());
+        }
+        let text = unit.text.as_str();
+        let sites = word_sites(text, |word| names.contains(word), 0).filter(|word| {
+            let next = skip_space(text, word.end(), text.len());
+            let Some(stop) = ident_end(text, next, text.len()) else { return true };
+            byte_at(text, skip_space(text, stop, text.len())) != b';'
                 || !text[statement_start(&unit.text, word.start)..word.start].trim().is_empty()
-        })
-    })
+        });
+        Stops(sites.map(|word| word.start).collect())
+    });
+    sites.get(sites.partition_point(|&at| at < start)).is_some_and(|&at| at < end)
 }
 
 fn noreturn_functions(unit: &Unit) -> impl Iterator<Item = &str> {
     let text = unit.text.as_str();
+    let mut from = 0;
     unit.source_text.match_indices("noreturn").filter_map(move |(at, _)| {
+        if at < from {
+            return None;
+        }
+        from = text.len();
         let open = at + text.get(at..)?.find('(')?;
+        from = open + 1;
         let end = text[..open].trim_end().len();
         let start = word_start(text, end);
         (start < end).then(|| &text[start..end])
@@ -221,6 +231,79 @@ fn operator_bodies(unit: &Unit, state: &State) -> Vec<Body> {
     out
 }
 
+fn fallthrough(unit: &Unit, flow: &Flow, body: &Body) -> Option<Finding> {
+    if flow.with_result(&body.ret).block(body.start + 1, body.end, 0, false).0 != Some(true)
+        || stops_by_attribute(unit, body.start, body.end)
+        || Opinion::of(unit).is_some_and(|known| !known.gives_a_value(body.head))
+    {
+        return None;
+    }
+    let (file, line) = unit.at(unit.line_of(body.head));
+    let name = &body.name;
+    let message = format!("control reaches the end of `{name}` without a `return`, and it returns a value");
+    let hint = format!("add a `return` with a value before the closing `}}` of `{name}`");
+    let advisory = may_stop_elsewhere(unit, body.start, body.end);
+    let finding = Finding::new("return", file, line, message).with_offsets(vec![body.start + 1]);
+    Some(finding.with_hint(Some(hint)).with_advisory(advisory))
+}
+
+fn bare_return(unit: &Unit, at: usize, name: &str) -> Finding {
+    let (file, line) = unit.at(unit.line_of(at));
+    let message = format!("non-void function `{name}` must return a value");
+    Finding::new("return", file, line, message).with_offsets(vec![at])
+}
+
+#[cfg(feature = "model")]
+fn specializations(unit: &Unit, flow: &Flow, out: &mut Vec<Finding>) {
+    use super::statement::Prefix;
+
+    if !has_entry_point(unit) || !unit.text.contains("template") {
+        return;
+    }
+    let Ok(Some(model)) = crate::model::Analysis::wait(unit) else { return };
+    let Some(obligations) = model.ask(crate::model::typer::specialization::returns) else { return };
+    let mut prefixes = crate::base::HashMap::default();
+    for mut one in obligations {
+        let body = &mut one.body;
+        let Some(known) = Opinion::of(unit).filter(|known| known.gives_a_value(body.head)) else { continue };
+        let call = if one.demands.is_empty() {
+            None
+        } else {
+            let Some(demand) = one.demands.iter().find(|demand| {
+                let start = demand.caller + 1;
+                let prefix = prefixes
+                    .entry(start)
+                    .or_insert_with(|| Prefix::new(start, closing_brace(&unit.text, demand.caller)));
+                flow.completes_before(prefix, demand.statement) == Some(true)
+                    && !stops_by_attribute(unit, start, demand.statement)
+            }) else {
+                continue;
+            };
+            body.name.push_str(&demand.suffix);
+            Some(demand.site)
+        };
+        let mut finding = if let Some(at) = one.bare {
+            if !known.returns_from(at, body.head)
+                || flow.block(body.start + 1, at, 0, false).0 != Some(true)
+                || stops_by_attribute(unit, body.start, at)
+            {
+                continue;
+            }
+            bare_return(unit, at, &body.name)
+        } else {
+            let Some(finding) = fallthrough(unit, flow, body) else { continue };
+            finding
+        };
+        finding.local = Some(crate::base::LocalCheck::SpecializedReturn {
+            head: body.head,
+            body: body.start,
+            bare: one.bare.is_some(),
+            call,
+        });
+        out.push(finding);
+    }
+}
+
 pub fn rule_return(unit: &Unit, state: &State) -> Vec<Finding> {
     let text: &str = &unit.text;
     let flow = Flow::for_returns(unit);
@@ -263,12 +346,13 @@ pub fn rule_return(unit: &Unit, state: &State) -> Vec<Finding> {
                 }
             };
             if dead.checks_types(at) && is_wrong() {
-                let (file, line) = unit.at(unit.line_of(at));
-                let message = match ret {
-                    "void" => format!("void function `{name}` must not return a value"),
-                    _ => format!("non-void function `{name}` must return a value"),
+                let mut finding = if ret == "void" {
+                    let (file, line) = unit.at(unit.line_of(at));
+                    let message = format!("void function `{name}` must not return a value");
+                    Finding::new("return", file, line, message).with_offsets(vec![at])
+                } else {
+                    bare_return(unit, at, name)
                 };
-                let mut finding = Finding::new("return", file, line, message).with_offsets(vec![at]);
                 if value.is_empty() && word_here(text, body.head, "get") {
                     finding.local = Some(crate::base::LocalCheck::GetterReturn(body.start));
                 } else if value.is_empty() {
@@ -280,18 +364,10 @@ pub fn rule_return(unit: &Unit, state: &State) -> Vec<Finding> {
         if ret == "void" || entry_point(text, body.head, body.start) || !dead.checks_types(body.start) {
             continue;
         }
-        if flow.with_result(ret).block(body.start + 1, body.end, 0, false).0 == Some(true)
-            && !stops_by_attribute(unit, body.start, body.end)
-            && opinion().is_none_or(|known| known.gives_a_value(body.head))
-        {
-            let (file, line) = unit.at(unit.line_of(body.head));
-            let message = format!("control reaches the end of `{name}` without a `return`, and it returns a value");
-            let hint = format!("add a `return` with a value before the closing `}}` of `{name}`");
-            let advisory = may_stop_elsewhere(unit, body.start, body.end);
-            let finding = Finding::new("return", file, line, message).with_offsets(vec![body.start + 1]);
-            out.push(finding.with_hint(Some(hint)).with_advisory(advisory));
-        }
+        out.extend(fallthrough(unit, &flow, body));
     }
+    #[cfg(feature = "model")]
+    specializations(unit, &flow, &mut out);
     for lambda in lambda_definitions(&unit.text, 0, text.len()) {
         if flow.block(lambda.body + 1, lambda.stop, 0, false).0 == Some(true)
             && returns_value(unit, lambda)

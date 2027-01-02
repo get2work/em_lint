@@ -10,13 +10,37 @@ pub enum LocalPart {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Obligation {
+    Member,
+    QualifiedConstructor,
+    Specifiers,
+    StatementAttribute,
+    LayoutAttribute,
+    MethodAttribute,
+    UnionAttribute,
+    ParameterName,
+    Namespace,
+    DefaultLambda,
+    DefaultReference,
+    DefaultUse,
+    LocalCapture,
+    SetterCapture,
+    Guide,
+    TemplateHead,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalCheck {
+    Syntax { part: Obligation, owner: u32, target: u32, at: u32 },
     Declaration { part: LocalPart, made: Option<u32> },
     DefaultArgument { call: u32, at: u32 },
     DefinitionLookup { body: u32, site: u32, at: u32 },
     ConstraintName { body: u32, at: u32 },
     Lookup,
     Formation { demand: u32, at: u32 },
+    TemplateField { class: u32, at: u32 },
+    NestedDefault { class: u32, object: u32, at: u32 },
+    ClassUse,
     IndependentCall { class: u32, body: Option<u32> },
     ForwardMethod { body: u32, at: u32 },
     LinkDemand { body: u32, at: u32 },
@@ -30,6 +54,7 @@ pub enum LocalCheck {
     SelectedDeclaration { test: u32, selected: bool, start: u32, end: u32, at: u32 },
     SelectedOperation { body: u32, property: u32, setter: bool, at: u32 },
     BareReturn(usize),
+    SpecializedReturn { head: usize, body: usize, bare: bool, call: Option<usize> },
     AccessorQuery(usize),
     SelectedQuery { body: u32, property: u32, setter: bool },
     LocalAccessor(u32),
@@ -39,6 +64,7 @@ pub enum LocalCheck {
     ConversionHead,
     FieldLocal,
     FieldChoice { body: u32, at: u32 },
+    CommonResult { body: u32, at: u32 },
     DeferredField { body: u32, block: u32 },
     NestedField { body: u32, block: u32 },
     LambdaResult,

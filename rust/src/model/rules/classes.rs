@@ -418,7 +418,7 @@ fn static_value(typer: &mut Typer, id: DeclId, decl: &Decl) {
     }
 }
 
-fn checks_formed_fields(typer: &Typer) -> bool {
+pub(super) fn checks_formed_fields(typer: &Typer) -> bool {
     let p = &typer.program;
     p.extent == Extent::Whole
         && p.stuck.is_empty()
